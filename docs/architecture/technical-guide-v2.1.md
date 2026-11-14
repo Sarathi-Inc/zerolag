@@ -63,7 +63,7 @@ These are product assumptions chosen so implementation can start. They are not f
 | Hosting model | Multi-tenant hosted SaaS | Customer-managed or self-hosted |
 | Agent reuse | One immutable version serves many tenants | Dedicated deployment for enterprise isolation |
 | Agent runtime | Isolated execution containers from an autoscaled worker pool | Dedicated worker pools or containers |
-| Workflow orchestration | Temporal, preferably managed | Another durable orchestrator behind an internal interface |
+| Workflow orchestration | Self-hosted open-source Temporal server, PostgreSQL persistence ([ADR 0005](../adr/0005-temporal-deployment.md)) | Another durable orchestrator behind an internal interface |
 | Primary database | Managed PostgreSQL with tenant isolation and Row-Level Security | Sharded PostgreSQL when load justifies it |
 | Vector search | pgvector | Dedicated vector service when scale demands it |
 | Object storage | S3-compatible | Customer-managed storage for self-hosting |
@@ -721,7 +721,7 @@ Seventeen product and operations choices are still open. Each has a V1 default s
 | Connector vendor | Provider-neutral adapter; pick a vendor only after security and cost review | Production OAuth connections |
 | Model providers | One primary provider and one optional fallback | Production model proxy |
 | Exact model IDs | Pin supported IDs and record provider limitations | Agent publish |
-| Orchestrator | Temporal or managed Temporal | Durable execution implementation |
+| Orchestrator | **Decided:** self-hosted open-source Temporal, PostgreSQL persistence ([ADR 0005](../adr/0005-temporal-deployment.md)) | — |
 | Hosting platform | Managed container platform with isolated jobs, autoscaling, image registry | Runtime implementation |
 | Worker isolation tier | Evaluate gVisor-backed sandboxes; hardened containers only where the threat model accepts a shared kernel | Later option: Firecracker or microVM for higher-risk workloads |
 | Workflow scheduling | Temporal task queues are authoritative; sandbox launcher provisions environments | Later option: separate dispatch queue only for a demonstrated need |
