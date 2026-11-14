@@ -21,6 +21,7 @@ Read the full design in the [technical guide (V2.1)](docs/architecture/technical
 ```
 .
 ├── apps/               User-facing applications (builder UI, phase 9)
+├── deploy/compose/     Local development stack (docker compose)
 ├── docs/
 │   ├── architecture/   Technical guide and design documents
 │   └── adr/            Architecture Decision Records
@@ -63,6 +64,8 @@ uv run ruff format .    # format
 
 uv run agent-spec validate path/to/agent.yaml   # check an agent spec
 ```
+
+To run the platform's services locally (Temporal, PostgreSQL, SeaweedFS, OpenBao), see [`deploy/compose`](deploy/compose/).
 
 ## Contributing
 

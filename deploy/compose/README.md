@@ -1,0 +1,54 @@
+# Local development stack
+
+Every open-source service the platform needs, on your machine with one command ([ADR 0005](../../docs/adr/0005-temporal-deployment.md), [ADR 0006](../../docs/adr/0006-open-source-dependencies.md)). Requires Docker with Compose v2.
+
+```bash
+docker compose -f deploy/compose/docker-compose.yaml up -d      # start (first run pulls images)
+docker compose -f deploy/compose/docker-compose.yaml ps -a      # status
+docker compose -f deploy/compose/docker-compose.yaml down       # stop, keep data
+docker compose -f deploy/compose/docker-compose.yaml down -v    # stop and delete all data
+```
+
+Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in-process test environment. Use the stack to run workers locally and explore runs in the Temporal UI.
+
+## What runs
+
+| Service | Address on your machine | What it's for |
+| --- | --- | --- |
+| Temporal server 1.32.2 | `127.0.0.1:7233` (gRPC) | Orchestration. Namespace `dev`, 4 history shards. |
+| Temporal web UI 2.58.1 | <http://127.0.0.1:8080> | Browse workflows and their histories |
+| Temporal's PostgreSQL 18.7 | internal only | Temporal persistence and visibility (`temporal`, `temporal_visibility`) |
+| Platform PostgreSQL 18 + pgvector 0.8.7 | `127.0.0.1:5432`, database `platform` | Platform data: operation journal (#56) and, later, tenants, memory and knowledge |
+| SeaweedFS 4.53 (S3 API) | `http://127.0.0.1:8333`, bucket `agent-payloads` | Large payloads kept out of workflow history (#55) |
+| OpenBao 2.7.2 (dev mode) | `http://127.0.0.1:8200` | Secrets, and the `payload-codec` transit key (#57) |
+
+The one-off jobs `temporal-schema`, `temporal-namespace`, `seaweedfs-bucket` and `openbao-setup` prepare the services and then exit with code 0. They're safe to run again.
+
+All ports bind to `127.0.0.1`. Nothing is exposed to your network.
+
+## Local credentials
+
+These defaults are for a laptop only. Override any of them in a `.env` file next to `docker-compose.yaml`:
+
+| Variable | Default |
+| --- | --- |
+| `TEMPORAL_DB_USER` / `TEMPORAL_DB_PASSWORD` | `temporal` / `temporal-local-only` |
+| `PLATFORM_DB_USER` / `PLATFORM_DB_PASSWORD` | `platform` / `platform-local-only` |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | `local-access-key` / `local-secret-key-only` |
+| `OPENBAO_DEV_TOKEN` | `dev-root-token-local-only` |
+| `PAYLOAD_BUCKET` | `agent-payloads` |
+
+## Things to know
+
+- **OpenBao runs in dev mode:** in memory, unsealed, with a fixed root token. Its data, **including the `payload-codec` key**, is lost when the container restarts, and `openbao-setup` creates a new key. Payloads encrypted before the restart can't be decrypted afterwards. That's acceptable on a laptop. Issue #57 decides whether the local stack needs persistent OpenBao storage. Never use dev mode anywhere else.
+- **History shards are fixed when the cluster is created** (ADR 0005). Changing `NUM_HISTORY_SHARDS` needs `down -v` locally, and a new cluster in production.
+- **Startup noise:** for a few seconds after start, the Temporal server logs `shard status unknown` while it claims its shards. That's expected and stops on its own.
+- **Upgrading Temporal:** bump `temporalio/server` and `temporalio/admin-tools` together, and replace `temporal/config.yaml` with `config/docker.yaml` from the matching Temporal release. Then run `up -d`: `temporal-schema` applies any new schema versions.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `docker-compose.yaml` | The stack, and the inventory of services with their licences (ADR 0006) |
+| `temporal/config.yaml` | Temporal's own server config template for v1.32.2, vendored unchanged (MIT) |
+| `temporal/dynamicconfig.yaml` | Temporal dynamic config (server defaults for now) |
