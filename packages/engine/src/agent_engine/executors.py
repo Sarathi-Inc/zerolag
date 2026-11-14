@@ -1,0 +1,126 @@
+"""Executor interfaces and fakes.
+
+The engine never talks to providers directly. It hands a call description to an
+executor and gets a result or a `NodeError` back. In phase 2 these become
+Temporal activities; in tests they are the fakes below.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .errors import NodeError
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    execution_id: str
+    node_id: str
+    instance: str
+    model: str
+    provider: str
+    model_id: str
+    instructions: str
+    input: Mapping[str, Any]
+    output_schema: Mapping[str, Any]
+    max_output_tokens: int
+    attempt: int
+
+
+@dataclass(frozen=True)
+class ConnectorCall:
+    execution_id: str
+    node_id: str
+    instance: str
+    connector: str
+    action: str
+    input: Mapping[str, Any]
+    idempotency_key: str
+    side_effects: bool
+    attempt: int
+
+
+@dataclass(frozen=True)
+class EmitCall:
+    execution_id: str
+    node_id: str
+    instance: str
+    destination: str
+    payload: Mapping[str, Any]
+    idempotency_key: str
+    attempt: int
+
+
+@dataclass(frozen=True)
+class StepResult:
+    output: Any
+    cost_credits: float = 0.0
+    tokens: int = 0
+
+
+class ModelExecutor(Protocol):
+    def run(self, call: ModelCall) -> StepResult: ...
+
+
+class ConnectorExecutor(Protocol):
+    def run(self, call: ConnectorCall) -> StepResult: ...
+
+
+class EmitExecutor(Protocol):
+    def run(self, call: EmitCall) -> StepResult: ...
+
+
+# --------------------------------------------------------------------- fakes
+
+Response = Any
+"""A fake response: a value, a StepResult, an exception to raise, or a callable
+taking the call and returning any of those. A list gives one response per
+attempt (the last one repeats)."""
+
+
+@dataclass
+class Fake:
+    """A scripted executor, keyed by node ID. Records every call it receives."""
+
+    responses: dict[str, Response] = field(default_factory=dict)
+    default: Response = None
+    calls: list[Any] = field(default_factory=list)
+    on_call: Callable[[Any], None] | None = None
+
+    def run(self, call: Any) -> StepResult:
+        self.calls.append(call)
+        if self.on_call is not None:
+            self.on_call(call)
+        if call.node_id in self.responses:
+            response = self.responses[call.node_id]
+        elif self.default is not None:
+            response = self.default
+        else:
+            raise NodeError("internal_error", f"no fake response for node '{call.node_id}'")
+        if isinstance(response, list):
+            response = response[min(call.attempt, len(response)) - 1]
+        if callable(response) and not isinstance(response, type):
+            response = response(call)
+        if isinstance(response, BaseException):
+            raise response
+        if isinstance(response, StepResult):
+            return response
+        return StepResult(response)
+
+    def calls_for(self, node_id: str) -> list[Any]:
+        return [c for c in self.calls if c.node_id == node_id]
+
+
+def FakeModels(responses: dict[str, Response] | None = None, **kw: Any) -> Fake:
+    return Fake(responses or {}, **kw)
+
+
+def FakeConnectors(responses: dict[str, Response] | None = None, **kw: Any) -> Fake:
+    return Fake(responses or {}, **kw)
+
+
+def RecordingEmitter(**kw: Any) -> Fake:
+    """Accepts every emit and records it."""
+    return Fake({}, default={"delivered": True}, **kw)

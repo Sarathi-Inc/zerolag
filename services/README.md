@@ -6,7 +6,7 @@ Planned services, in [build order](../docs/architecture/technical-guide-v2.1.md#
 
 | Service | Phase | Responsibility |
 | --- | --- | --- |
-| `engine` / `worker` | 1–2 | Walks the workflow graph; Temporal workflows and activities |
+| `worker` | 2 | Runs the engine on Temporal (workflows and activities). The phase 1 in-memory engine lives in [`packages/engine`](../packages/engine/). |
 | `ingestion` | 3 | Asynchronous knowledge ingestion |
 | `connection-service` | 4 | Connector interface, token vault, credential brokering |
 | `sandbox-launcher` | 5 | Provisions and destroys per-run sandboxes |
