@@ -11,9 +11,11 @@ in declared order. Concurrent branches arrive with the Temporal runtime (#59).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import random
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,7 +42,7 @@ from agent_spec.nodes import (
 
 from .cel_eval import CelEvalError, evaluate
 from .errors import NodeError
-from .executors import ConnectorCall, EmitCall, ModelCall, StepResult
+from .executors import ConnectorCall, EmitCall, ModelCall
 from .runtime import Runtime
 from .state import ExecutionRecord, FailureReason, RunStatus
 from .values import Absent, Frame, RunContext, resolve, resolve_mapping
@@ -370,13 +372,17 @@ class Interpreter:
         while True:
             attempt += 1
             try:
-                self.check_budget(node, frame)
-                if side_effects:
-                    self.journal[key] = {"status": "dispatched", "attempt": attempt}
-                    self.save()
-                self.event(key, "started", attempt=attempt)
-                started = self.now()
-                result = await self.dispatch(node, key, frame, attempt, idempotency_key)
+                request = self.build_call(node, key, frame, attempt, idempotency_key)
+                self.reserve(node, key, frame, request)
+                try:
+                    if side_effects:
+                        self.journal[key] = {"status": "dispatched", "attempt": attempt}
+                        self.save()
+                    self.event(key, "started", attempt=attempt)
+                    started = self.now()
+                    result = await self.runtime.execute(request)
+                finally:
+                    self.record.reservations.pop(key, None)
                 elapsed = self.now() - started
                 cost += result.cost_credits
                 tokens += result.tokens
@@ -421,56 +427,50 @@ class Interpreter:
                 connector_calls=calls,
             )
 
-    async def dispatch(
+    def build_call(
         self,
         node: ModelNode | ConnectorNode | EmitNode,
         key: str,
         frame: Frame,
         attempt: int,
         idempotency_key: str,
-    ) -> StepResult:
+    ) -> ModelCall | ConnectorCall | EmitCall:
         eid = self.record.execution_id
         if isinstance(node, ModelNode):
             cfg = self.spec.models[node.model]
-            return await self.runtime.execute(
-                ModelCall(
-                    execution_id=eid,
-                    node_id=node.id,
-                    instance=key,
-                    model=node.model,
-                    provider=cfg.provider,
-                    model_id=cfg.model_id,
-                    instructions=node.instructions,
-                    input=resolve_mapping(node.input, frame, self.ctx),
-                    output_schema=node.output_schema,
-                    max_output_tokens=node.max_output_tokens,
-                    attempt=attempt,
-                )
-            )
-        if isinstance(node, ConnectorNode):
-            return await self.runtime.execute(
-                ConnectorCall(
-                    execution_id=eid,
-                    node_id=node.id,
-                    instance=key,
-                    connector=node.connector,
-                    action=node.action,
-                    input=resolve_mapping(node.input, frame, self.ctx),
-                    idempotency_key=idempotency_key,
-                    side_effects=node.side_effects,
-                    attempt=attempt,
-                )
-            )
-        return await self.runtime.execute(
-            EmitCall(
+            return ModelCall(
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,
-                destination=node.destination,
-                payload=resolve_mapping(node.payload, frame, self.ctx),
-                idempotency_key=idempotency_key,
+                model=node.model,
+                provider=cfg.provider,
+                model_id=cfg.model_id,
+                instructions=node.instructions,
+                input=resolve_mapping(node.input, frame, self.ctx),
+                output_schema=node.output_schema,
+                max_output_tokens=node.max_output_tokens,
                 attempt=attempt,
             )
+        if isinstance(node, ConnectorNode):
+            return ConnectorCall(
+                execution_id=eid,
+                node_id=node.id,
+                instance=key,
+                connector=node.connector,
+                action=node.action,
+                input=resolve_mapping(node.input, frame, self.ctx),
+                idempotency_key=idempotency_key,
+                side_effects=node.side_effects,
+                attempt=attempt,
+            )
+        return EmitCall(
+            execution_id=eid,
+            node_id=node.id,
+            instance=key,
+            destination=node.destination,
+            payload=resolve_mapping(node.payload, frame, self.ctx),
+            idempotency_key=idempotency_key,
+            attempt=attempt,
         )
 
     def check_output(self, node: AnyNode, output: Any) -> None:
@@ -487,37 +487,72 @@ class Interpreter:
             )
             raise NodeError(code, f"output does not match output_schema: {exc.message}") from None
 
-    def check_budget(self, node: AnyNode, frame: Frame) -> None:
+    def reserve(
+        self, node: AnyNode, key: str, frame: Frame, call: ModelCall | ConnectorCall | EmitCall
+    ) -> None:
+        """Hold this call's maximum cost before it starts (§14).
+
+        Committed usage plus budget held by calls in flight plus this call must fit
+        every limit, so concurrent branches can't spend the same remaining balance.
+        The check and the hold happen with no `await` in between, so they are atomic
+        on a single-threaded event loop (and in a Temporal workflow).
+        """
+        hold = {
+            "cost_credits": float(self.runtime.estimate_cost(call)),
+            "tokens": float(node.max_output_tokens) if isinstance(node, ModelNode) else 0.0,
+            "connector_calls": 1.0 if isinstance(node, ConnectorNode) else 0.0,
+        }
         limits = self.spec.limits
-        usage = self.record.usage()
-        if usage["cost_credits"] >= limits.max_cost_credits:
-            raise NodeError(CanonicalError.BUDGET_EXCEEDED, "limits.max_cost_credits is used up")
-        if isinstance(node, ModelNode) and usage["tokens"] >= limits.max_model_tokens:
-            raise NodeError(CanonicalError.LIMIT_REACHED, "limits.max_model_tokens is used up")
-        if (
-            isinstance(node, ConnectorNode)
-            and usage["connector_calls"] >= limits.max_connector_calls
-        ):
-            raise NodeError(CanonicalError.LIMIT_REACHED, "limits.max_connector_calls is used up")
+        self._check_scope(
+            "",
+            hold,
+            cost=limits.max_cost_credits,
+            tokens=limits.max_model_tokens,
+            calls=limits.max_connector_calls,
+            what="limits",
+        )
         for f in frame.chain():
             for foreach_id, prefix in f.foreach_prefixes.items():
                 foreach = find_node(self.spec, foreach_id)
-                spent = self.record.usage(prefix)
-                if spent["cost_credits"] >= foreach.budget.max_cost_credits:
-                    raise NodeError(
-                        CanonicalError.BUDGET_EXCEEDED,
-                        f"the budget of foreach '{foreach_id}' is used up",
-                    )
-                max_calls = foreach.budget.max_connector_calls
-                if (
-                    isinstance(node, ConnectorNode)
-                    and max_calls is not None
-                    and spent["connector_calls"] >= max_calls
-                ):
-                    raise NodeError(
-                        CanonicalError.LIMIT_REACHED,
-                        f"foreach '{foreach_id}' has used its connector calls",
-                    )
+                self._check_scope(
+                    prefix,
+                    hold,
+                    cost=foreach.budget.max_cost_credits,
+                    tokens=None,
+                    calls=foreach.budget.max_connector_calls,
+                    what=f"the budget of foreach '{foreach_id}'",
+                )
+        self.record.reservations[key] = hold
+
+    def _check_scope(
+        self,
+        prefix: str,
+        hold: dict[str, float],
+        *,
+        cost: float,
+        tokens: int | None,
+        calls: int | None,
+        what: str,
+    ) -> None:
+        used = self.record.usage(prefix)
+        held = self.record.reserved(prefix)
+        spent = used["cost_credits"] + held["cost_credits"]
+        # With no estimate, a call may start while any balance is left (the
+        # in-flight exposure §14 asks us to bound and disclose).
+        if spent >= cost or (hold["cost_credits"] and spent + hold["cost_credits"] > cost):
+            raise NodeError(CanonicalError.BUDGET_EXCEEDED, f"{what}: max_cost_credits is used up")
+        if (
+            tokens is not None
+            and hold["tokens"]
+            and used["tokens"] + held["tokens"] + hold["tokens"] > tokens
+        ):
+            raise NodeError(CanonicalError.LIMIT_REACHED, f"{what}: max_model_tokens is used up")
+        if (
+            calls is not None
+            and hold["connector_calls"]
+            and used["connector_calls"] + held["connector_calls"] + 1 > calls
+        ):
+            raise NodeError(CanonicalError.LIMIT_REACHED, f"{what}: max_connector_calls is used up")
 
     def backoff(self, policy: Any, key: str, attempt: int) -> float:
         base = policy.initial_backoff_ms * policy.backoff_multiplier ** (attempt - 1)
@@ -533,6 +568,9 @@ class Interpreter:
         results: dict[str, tuple[bool, Any, dict | None]] = {}
         winner: str | None = None
         first_error: dict[str, Any] | None = None
+        if self.runtime.concurrent():
+            results, winner, first_error = await self.parallel_concurrently(node, key, frame)
+            return self.join(node, key, started, results, winner, first_error)
         for i, branch in enumerate(node.branches):
             child = frame.child(f"{key}/{branch.id}/")
             res = await self.scope(branch, child)
@@ -547,6 +585,18 @@ class Interpreter:
                 if node.failure_policy is FailurePolicy.FAIL_FAST:
                     self.cancel_rest(key, [b.id for b in node.branches[i + 1 :]])
                     break
+        return self.join(node, key, started, results, winner, first_error)
+
+    def join(
+        self,
+        node: ParallelNode,
+        key: str,
+        started: float,
+        results: dict[str, tuple[bool, Any, dict | None]],
+        winner: str | None,
+        first_error: dict[str, Any] | None,
+    ) -> Outcome:
+        """Apply the join policy to the branches that finished (ADR 0002)."""
         if node.timeout_seconds is not None and self.now() - started > node.timeout_seconds:
             return self.failed(
                 key,
@@ -556,18 +606,99 @@ class Interpreter:
             )
         if node.join is JoinPolicy.ALL_SUCCESS:
             if all(ok for ok, _, _ in results.values()) and len(results) == len(node.branches):
-                return self.succeed(key, {"branches": {b: o for b, (_, o, _) in results.items()}})
+                outputs = {b.id: results[b.id][1] for b in node.branches}  # declared order
+                return self.succeed(key, {"branches": outputs})
             return self.branch_failure(key, first_error)
         if node.join is JoinPolicy.ANY_SUCCESS:
             if winner is not None:
                 return self.succeed(key, {"winner": winner, "output": results[winner][1]})
             return self.branch_failure(key, first_error)
         branches = {}
-        for b, (ok, out, err) in results.items():
-            branches[b] = (
+        for branch in node.branches:
+            ok, out, err = results[branch.id]
+            branches[branch.id] = (
                 {"status": "succeeded", "output": out} if ok else {"status": "failed", "error": err}
             )
         return self.succeed(key, {"branches": branches})
+
+    async def parallel_concurrently(
+        self, node: ParallelNode, key: str, frame: Frame
+    ) -> tuple[dict[str, tuple[bool, Any, dict | None]], str | None, dict[str, Any] | None]:
+        """Run branches at the same time, up to max_concurrency, in completion order."""
+
+        def job(branch: Scope) -> Callable[[], Awaitable[tuple[bool, Any, dict | None]]]:
+            async def run() -> tuple[bool, Any, dict | None]:
+                child = frame.child(f"{key}/{branch.id}/")
+                res = await self.scope(branch, child)
+                output = self.scope_output(branch, child) if res.ok else None
+                return res.ok, output, res.error
+
+            return run
+
+        def stop(result: tuple[bool, Any, dict | None]) -> bool:
+            ok = result[0]
+            if node.join is JoinPolicy.ANY_SUCCESS:
+                return ok
+            return not ok and node.failure_policy is FailurePolicy.FAIL_FAST
+
+        finished, cancelled = await self.run_concurrently(
+            [(b.id, job(b)) for b in node.branches], node.max_concurrency, stop
+        )
+        self.cancel_rest(key, cancelled)
+        results = dict(finished)
+        winner = next((b for b, (ok, _, _) in finished if ok), None)
+        if node.join is not JoinPolicy.ANY_SUCCESS:
+            winner = None
+        first_error = next((err for _, (ok, _, err) in finished if not ok), None)
+        return results, winner, first_error
+
+    async def run_concurrently(
+        self,
+        jobs: list[tuple[str, Callable[[], Awaitable[Any]]]],
+        limit: int,
+        stop: Callable[[Any], bool],
+    ) -> tuple[list[tuple[str, Any]], list[str]]:
+        """Run jobs concurrently, at most `limit` at a time.
+
+        Returns (finished jobs in completion order, IDs of jobs cancelled before
+        finishing). When `stop(result)` is true for a finished job, the rest are
+        cancelled. Completion order comes from a FIFO queue the jobs feed
+        themselves, so it is deterministic under Temporal's event loop.
+        A control exception (Suspend, Uncertain, RunTimedOut) from any job cancels
+        the others and is re-raised.
+        """
+        gate = asyncio.Semaphore(limit)
+        done: asyncio.Queue[tuple[str, Any, BaseException | None]] = asyncio.Queue()
+
+        async def run(job_id: str, fn: Callable[[], Awaitable[Any]]) -> None:
+            try:
+                async with gate:
+                    result = await fn()
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                done.put_nowait((job_id, None, exc))
+                return
+            done.put_nowait((job_id, result, None))
+
+        tasks = {job_id: asyncio.ensure_future(run(job_id, fn)) for job_id, fn in jobs}
+        finished: list[tuple[str, Any]] = []
+        try:
+            while len(finished) < len(tasks):
+                job_id, result, exc = await done.get()
+                if exc is not None:
+                    raise exc
+                finished.append((job_id, result))
+                if stop(result):
+                    break
+        finally:
+            pending = [task for task in tasks.values() if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+        ended = {job_id for job_id, _ in finished}
+        return finished, [job_id for job_id in tasks if job_id not in ended]
 
     def branch_failure(self, key: str, error: dict[str, Any] | None) -> Outcome:
         error = error or _error(CanonicalError.INTERNAL_ERROR, "a branch failed", False, 1)
@@ -612,6 +743,8 @@ class Interpreter:
                 CanonicalError.LIMIT_REACHED,
                 f"{len(items)} items exceed max_items ({node.max_items})",
             )
+        if self.runtime.concurrent():
+            return await self.foreach_concurrently(node, key, frame, items)
         outputs: list[Any] = []
         seen: set[str] = set()
         for index, item in enumerate(items):
@@ -637,6 +770,48 @@ class Interpreter:
                 return self.branch_failure(key, res.error)
             outputs.append(self.scope_output(node.body, child))
         return self.succeed(key, outputs)
+
+    async def foreach_concurrently(
+        self, node: ForeachNode, key: str, frame: Frame, items: list[Any]
+    ) -> Outcome:
+        """Run items at the same time, up to max_concurrency. Outputs keep item order."""
+        keys: list[str] = []
+        for index, item in enumerate(items):
+            probe = frame.child("")
+            probe.each[node.id] = {"item": item, "index": index}
+            try:
+                item_key = str(resolve(node.item_key, probe, self.ctx))
+            except Absent:
+                return self.failed(key, CanonicalError.INVALID_INPUT, f"item {index} has no key")
+            if item_key in keys:
+                return self.failed(
+                    key, CanonicalError.INVALID_INPUT, f"duplicate item key '{item_key}'"
+                )
+            keys.append(item_key)
+
+        def job(index: int) -> Callable[[], Awaitable[tuple[bool, Any, dict | None]]]:
+            async def run() -> tuple[bool, Any, dict | None]:
+                child = frame.child(f"{key}[{keys[index]}]/")
+                child.each[node.id] = {"item": items[index], "index": index}
+                child.foreach_prefixes[node.id] = f"{key}["
+                res = await self.scope(node.body, child)
+                output = self.scope_output(node.body, child) if res.ok else None
+                return res.ok, output, res.error
+
+            return run
+
+        finished, cancelled = await self.run_concurrently(
+            [(str(i), job(i)) for i in range(len(items))],
+            node.max_concurrency,
+            lambda result: not result[0],
+        )
+        failure = next((r for _, r in finished if not r[0]), None)
+        if failure is not None:
+            if cancelled:
+                self.event(key, "cancelled_items", items=cancelled)
+            return self.branch_failure(key, failure[2])
+        by_index = {int(i): r[1] for i, r in finished}
+        return self.succeed(key, [by_index[i] for i in range(len(items))])
 
     async def approval(self, node: ApprovalNode, key: str, frame: Frame) -> Outcome:
         if key not in self.journal:
@@ -698,6 +873,8 @@ class Interpreter:
 
     async def run(self) -> None:
         """Walk the workflow from `start`. Raises Suspend, Uncertain or RunTimedOut."""
+        # Nothing is in flight when a walk starts; holds left by a crashed walk are stale.
+        self.record.reservations.clear()
         self.check_deadline()
         start = next(n for n in self.spec.workflow.nodes if isinstance(n, StartNode))
         nodes = {n.id: n for n in self.spec.workflow.nodes}

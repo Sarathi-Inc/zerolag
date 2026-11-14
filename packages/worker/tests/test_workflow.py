@@ -108,10 +108,8 @@ async def test_invoice_approval(env):
     async with running(env, spec_of("invoice-reminders"), **ex) as engine:
         run = await engine.start({"customer_id": "c_1"})
         assert run.status is RunStatus.WAITING
-        assert [c.instance for c in ex["models"].calls] == [
-            "drafts[inv_1]/draft",
-            "drafts[inv_2]/draft",
-        ]
+        drafted = {c.instance for c in ex["models"].calls}  # concurrent, so in any order
+        assert drafted == {"drafts[inv_1]/draft", "drafts[inv_2]/draft"}
         run = await approve(engine, run)
     assert run.output == {"status": "sent"}
     [send] = ex["connectors"].calls_for("send")

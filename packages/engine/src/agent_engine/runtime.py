@@ -30,6 +30,14 @@ class Runtime(Protocol):
         """An unguessable token for an approval or wait."""
         ...
 
+    def concurrent(self) -> bool:
+        """Whether `parallel` branches and `foreach` items may run at the same time."""
+        ...
+
+    def estimate_cost(self, call: Call) -> float:
+        """Estimated maximum credits for one call, reserved before it starts (§14)."""
+        ...
+
     def checkpoint(self, record: ExecutionRecord) -> None:
         """Persist the record. A runtime with its own durable history may do nothing."""
         ...
