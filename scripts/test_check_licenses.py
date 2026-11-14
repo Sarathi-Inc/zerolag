@@ -50,11 +50,13 @@ def test_sources_are_read_in_order():
         FakeDist("a", License_Expression="MIT"),
         FakeDist("b", Classifier="License :: OSI Approved :: Apache Software License"),
         FakeDist("c", License="BSD"),
+        FakeDist("e", License="3-Clause BSD License"),  # protobuf's spelling
         FakeDist("d", License="Some long custom licence text\nwith several lines"),
     )
     assert found["a"].ok and found["a"].source == "License-Expression"
     assert found["b"].ok and found["b"].license == "Apache-2.0"
     assert found["c"].ok and found["c"].source == "License field"
+    assert found["e"].ok and found["e"].license == "BSD-3-Clause"
     assert not found["d"].ok and "unknown" in found["d"].reason
 
 

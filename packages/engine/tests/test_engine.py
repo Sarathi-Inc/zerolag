@@ -524,3 +524,14 @@ def test_trace_records_history_once():
     )
     assert instances(run, "succeeded").count("pick_deadline") == 1  # replay is silent
     json.dumps(run.trace)
+
+
+def test_engine_works_from_async_code():
+    """Engine is synchronous, but async callers (an API handler) can use it too."""
+    import asyncio
+
+    async def handler():
+        return triage().engine.start(TRIAGE_INPUT)
+
+    run = asyncio.run(handler())
+    assert run.status is RunStatus.SUCCEEDED

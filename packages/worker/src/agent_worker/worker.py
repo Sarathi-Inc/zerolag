@@ -1,0 +1,41 @@
+"""Building a worker for the agent run workflow."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from temporalio.client import Client
+from temporalio.worker import Worker
+
+from .activities import AgentActivities
+from .client import DEFAULT_TASK_QUEUE
+from .workflow import AgentRunWorkflow
+
+
+def build_worker(
+    client: Client,
+    *,
+    models: Any = None,
+    connectors: Any = None,
+    emitter: Any = None,
+    task_queue: str = DEFAULT_TASK_QUEUE,
+    max_concurrent_activities: int = 16,
+    max_cached_workflows: int = 1000,
+) -> Worker:
+    """A worker that runs agent workflows and the given executors as activities.
+
+    `max_cached_workflows=0` disables the workflow cache, so every workflow task
+    replays the run's full history. Tests use it to check determinism on every
+    step, and to make a worker restart behave like a fresh worker immediately.
+    """
+    activities = AgentActivities(models=models, connectors=connectors, emitter=emitter)
+    return Worker(
+        client,
+        task_queue=task_queue,
+        workflows=[AgentRunWorkflow],
+        activities=activities.all(),
+        activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_activities),
+        max_concurrent_activities=max_concurrent_activities,
+        max_cached_workflows=max_cached_workflows,
+    )
