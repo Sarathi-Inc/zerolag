@@ -1,0 +1,26 @@
+name: Feature or design proposal
+description: Suggest a feature or a change to the architecture
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem would this solve, and for whom?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: input
+    id: guide-section
+    attributes:
+      label: Related technical guide section
+      placeholder: "e.g. §10 Safe external writes"
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
