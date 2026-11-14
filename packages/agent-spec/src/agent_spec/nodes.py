@@ -76,7 +76,6 @@ class ExecutableNode(NodeBase):
     retry_policy: Identifier | None = Field(
         default=None, description="Name of an entry in the spec's retry_policies."
     )
-    max_attempts: PositiveInt = 1
     max_output_bytes: PositiveInt | None = None
     permissions: tuple[str, ...] = Field(
         default=(), description="Permissions this node requires, from the spec's permissions."

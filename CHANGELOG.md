@@ -13,4 +13,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `agent-spec`: spec models and generated JSON Schema (ADRs 0002 to 0004).
 - `agent-spec validate`: structural, semantic, security and operational validation, including a CEL checker.
 - Example specs, valid and invalid, validated in CI.
+- Spec schema 0.2.0: node-level `max_attempts` removed; 0.1.0 specs are upgraded on load.
+- `agent-worker`: specs run as Temporal workflows, with recorded-history replay tests in CI.
 - `agent-engine`: deterministic in-memory engine with journal replay, checkpoints, retries, approvals, waits, budgets and crash recovery.

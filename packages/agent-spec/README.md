@@ -74,6 +74,17 @@ These are working defaults for schema `0.1.0` and are open to change in review:
 - **List indexes need `minItems`.** `x[0]` is only guaranteed if the schema declares `minItems > 0`. Otherwise it counts as possibly absent, and `has()` can't guard an index.
 - **Secret detection uses specific patterns** (cloud keys, tokens, private keys, credential assignments). Generic-looking strings aren't flagged, because a false positive would block publishing.
 
+## Schema versions
+
+The current schema is **0.2.0** (`schema_version: "0.2.0"`). Runs in flight carry the spec they started with, so older documents are **upgraded on load** by `agent_spec.migrations` before validation, and `agent-spec validate` warns that the file should be updated.
+
+| Version | Change | Upgrade |
+| --- | --- | --- |
+| 0.2.0 | Node-level `max_attempts` removed; attempts come only from `retry_policy` (#48) | Dropped. It never had an effect; a value other than 1 produces a note. |
+| 0.1.0 | First schema | — |
+
+A migration may only drop or rename things that never affected how a run behaves. Anything else needs a new major version and an ADR. The worker's replay tests use histories recorded with older versions, so a migration that breaks in-flight runs fails CI.
+
 ## Updating the schema
 
 Edit the models, then regenerate the schema:

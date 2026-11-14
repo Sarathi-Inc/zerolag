@@ -5,7 +5,7 @@
 # fail_fast (ADR 0002), reading branch outputs through the parallel node's
 # output, and a transform that reshapes data without computing anything.
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: account-brief
 version: 1.0.0
 metadata:

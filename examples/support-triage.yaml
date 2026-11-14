@@ -5,7 +5,7 @@
 # output, a CEL condition, a connector write with a failure path, and reading
 # `nodes.<id>.error` on that path.
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: support-triage
 version: 1.0.0
 metadata:

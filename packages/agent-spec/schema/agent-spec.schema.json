@@ -405,12 +405,6 @@
           "title": "Input",
           "type": "object"
         },
-        "max_attempts": {
-          "default": 1,
-          "exclusiveMinimum": 0,
-          "title": "Max Attempts",
-          "type": "integer"
-        },
         "max_output_bytes": {
           "anyOf": [
             {
@@ -646,12 +640,6 @@
           "pattern": "^[a-z][a-z0-9_]{0,62}$",
           "title": "Id",
           "type": "string"
-        },
-        "max_attempts": {
-          "default": 1,
-          "exclusiveMinimum": 0,
-          "title": "Max Attempts",
-          "type": "integer"
         },
         "max_output_bytes": {
           "anyOf": [
@@ -1237,12 +1225,6 @@
           "title": "Instructions",
           "type": "string"
         },
-        "max_attempts": {
-          "default": 1,
-          "exclusiveMinimum": 0,
-          "title": "Max Attempts",
-          "type": "integer"
-        },
         "max_output_bytes": {
           "anyOf": [
             {
@@ -1764,12 +1746,6 @@
           "title": "Id",
           "type": "string"
         },
-        "max_attempts": {
-          "default": 1,
-          "exclusiveMinimum": 0,
-          "title": "Max Attempts",
-          "type": "integer"
-        },
         "max_output_bytes": {
           "anyOf": [
             {
@@ -2042,7 +2018,7 @@
       "type": "object"
     }
   },
-  "$id": "https://github.com/Sarathi-Inc/agent-builder/schema/agent-spec/0.1.0",
+  "$id": "https://github.com/Sarathi-Inc/agent-builder/schema/agent-spec/0.2.0",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "One immutable version of an agent (technical guide \u00a76).",
@@ -2142,8 +2118,8 @@
       "type": "object"
     },
     "schema_version": {
-      "const": "0.1.0",
-      "default": "0.1.0",
+      "const": "0.2.0",
+      "default": "0.2.0",
       "title": "Schema Version",
       "type": "string"
     },

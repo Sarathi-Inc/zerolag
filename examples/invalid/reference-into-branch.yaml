@@ -1,7 +1,7 @@
 # Reads a step inside a parallel branch from outside it.
 # expect: invalid_reference
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-reference-into-branch
 version: 1.0.0
 metadata:

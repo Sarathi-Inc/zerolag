@@ -1,7 +1,7 @@
 # Passes tenant identity as data. The platform binds identity from trusted context.
 # expect: identity_in_mapping
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-identity-as-data
 version: 1.0.0
 metadata:

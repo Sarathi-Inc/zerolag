@@ -19,7 +19,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ..loader import SpecLoadError, load_spec, parse_spec
+from ..common import SCHEMA_VERSION
+from ..loader import SpecLoadError, parse_spec, read_document
+from ..migrations import migrate
 from ..spec import AgentSpec
 from . import operational, security, semantic, structural
 from .graph import build_graph
@@ -82,14 +84,36 @@ def validate_data(data: Mapping[str, Any]) -> Report:
         spec = parse_spec(data)
     except ValidationError as exc:
         return Report(shape_issues(exc))
-    return validate(spec)
+    report = validate(spec)
+    report.issues[:0] = migration_warnings(data)
+    return report
+
+
+def migration_warnings(data: Mapping[str, Any]) -> list[Issue]:
+    """Warn when a document uses an older schema version that was upgraded on load."""
+    migration = migrate(data)
+    if not migration.upgraded:
+        return []
+    issues = [
+        Issue(
+            Stage.SHAPE,
+            "schema_upgraded",
+            "schema_version",
+            f"written for schema {migration.from_version}; upgraded to {SCHEMA_VERSION} on load. "
+            f"Update the file to schema_version {SCHEMA_VERSION}",
+            Severity.WARNING,
+        )
+    ]
+    issues += [
+        Issue(Stage.SHAPE, "schema_upgrade_change", "spec", note, Severity.WARNING)
+        for note in migration.notes
+    ]
+    return issues
 
 
 def validate_file(path: str | Path) -> Report:
     try:
-        spec = load_spec(path)
+        data = read_document(path)
     except SpecLoadError as exc:
         return Report([Issue(Stage.SHAPE, "unreadable", str(path), str(exc))])
-    except ValidationError as exc:
-        return Report(shape_issues(exc))
-    return validate(spec)
+    return validate_data(data)

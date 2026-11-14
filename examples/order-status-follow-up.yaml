@@ -4,7 +4,7 @@
 # outcome. Shows: a durable wait with a deadline and a timeout path, an emit
 # node, and an optional reference guarded with has() in a condition.
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: order-status-follow-up
 version: 1.0.0
 metadata:
