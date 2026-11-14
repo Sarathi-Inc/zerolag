@@ -1,7 +1,7 @@
 """Deterministic in-memory engine for Agent Builder specs (phase 1)."""
 
 from .clock import Clock, FakeClock, SystemClock
-from .engine import Engine, payload_hash
+from .engine import Engine, InMemoryRuntime
 from .errors import (
     EngineError,
     ExecutionNotFound,
@@ -20,6 +20,8 @@ from .executors import (
     RecordingEmitter,
     StepResult,
 )
+from .interpreter import Interpreter, payload_hash
+from .runtime import Runtime
 from .state import ExecutionRecord, FailureReason, RunStatus
 from .store import CheckpointStore, InMemoryStore
 
@@ -37,12 +39,15 @@ __all__ = [
     "FakeClock",
     "FakeConnectors",
     "FakeModels",
+    "InMemoryRuntime",
     "InMemoryStore",
     "InputNotValid",
+    "Interpreter",
     "ModelCall",
     "NodeError",
     "RecordingEmitter",
     "RunStatus",
+    "Runtime",
     "SignalRejected",
     "SpecNotValid",
     "StepResult",

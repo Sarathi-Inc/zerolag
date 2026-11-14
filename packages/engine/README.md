@@ -17,6 +17,17 @@ run.status  # RunStatus.SUCCEEDED
 run.output  # {"category": "billing", "ticket_filed": True}
 ```
 
+## Structure
+
+| Module | Role |
+| --- | --- |
+| `interpreter.py` | The graph walk: node semantics, joins, foreach, conditions, approvals, waits, budgets, retries. It doesn't know where it runs. |
+| `runtime.py` | The `Runtime` interface: everything the walk needs from outside (time, tokens, checkpoints, executor calls, sleep, waiting for a signal) |
+| `engine.py` | `Engine` (the public interface) and `InMemoryRuntime` |
+| `signals.py` | The rules for approvals, signals, cancellation and reconciliation, shared by every runtime |
+
+The Temporal worker (#54) is a second `Runtime`. Executor calls become activities, `sleep` and `wait_for` become durable timers and signals, and time and tokens come from Temporal's deterministic APIs. `tests/test_runtime.py` already runs the interpreter on a runtime that waits in place, the way Temporal will.
+
 ## How it works
 
 - **Replay from a journal.** Every node *instance* writes its result to the run's journal, and the run is checkpointed after each node. Resuming walks the graph again from `start`, and journaled nodes return their recorded result without running. After a pause, a signal or a crash, work continues exactly where it stopped. This is the same replay model Temporal uses (§9).
