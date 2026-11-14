@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Discriminator, Field, Tag, model_validator
 
 from .common import Identifier, JsonSchema, NodeId, PositiveInt, SpecModel
 from .refs import ReferenceStr
@@ -35,7 +35,25 @@ class Const(SpecModel):
     const: Any
 
 
-MappingValue = Ref | Const
+def _mapping_kind(value: Any) -> str | None:
+    if isinstance(value, Ref | Const):
+        return "ref" if isinstance(value, Ref) else "const"
+    if isinstance(value, dict):
+        if "ref" in value:
+            return "ref"
+        if "const" in value:
+            return "const"
+    return None
+
+
+MappingValue = Annotated[
+    Annotated[Ref, Tag("ref")] | Annotated[Const, Tag("const")],
+    Discriminator(
+        _mapping_kind,
+        custom_error_type="invalid_mapping",
+        custom_error_message="expected { ref: <reference> } or { const: <value> }",
+    ),
+]
 Mapping = dict[Identifier, MappingValue]
 
 

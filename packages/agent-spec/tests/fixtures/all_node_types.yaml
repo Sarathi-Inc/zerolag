@@ -44,7 +44,7 @@ permissions:
   side_effects: true
 
 limits:
-  max_duration_seconds: 600
+  max_duration_seconds: 1209600  # 14 days: covers the 7-day wait and 1-day approval
   max_cost_credits: 50
   max_model_tokens: 20000
   max_connector_calls: 20
@@ -92,6 +92,7 @@ workflow:
                 customer_id: { ref: input.customer_id }
               output_schema:
                 type: object
+                required: [items]
                 properties:
                   items: { type: array, maxItems: 50 }
         - id: profile
