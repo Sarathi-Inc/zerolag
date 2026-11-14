@@ -27,3 +27,5 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest
+      - name: Validate example specs
+        run: uv run agent-spec validate --strict examples/*.yaml

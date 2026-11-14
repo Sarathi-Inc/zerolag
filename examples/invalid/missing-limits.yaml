@@ -1,0 +1,54 @@
+# Limits are required; there are no hidden defaults.
+# expect: missing
+
+schema_version: "0.1.0"
+id: invalid-missing-limits
+version: 1.0.0
+metadata:
+  name: "Invalid: missing limits"
+  owner: examples
+
+contract:
+  input:
+    type: object
+    required: [email]
+    properties:
+      email: { type: string }
+  output:
+    type: object
+    required: [status]
+    properties:
+      status: { type: string }
+
+connectors:
+  gmail:
+    connector_id: gmail
+    version: 2.0.0
+    actions: [messages.send]
+
+permissions:
+  connector_actions: [gmail.messages.send]
+  side_effects: true
+
+limits:
+  max_duration_seconds: 60
+
+workflow:
+  nodes:
+    - id: start
+      type: start
+      on_success: send
+    - id: send
+      type: connector
+      connector: gmail
+      action: messages.send
+      side_effects: true
+      input:
+        to: { ref: input.email }
+        body: { const: "Thanks for signing up." }
+      output_schema: { type: object }
+      on_success: done
+    - id: done
+      type: end
+      output:
+        status: { const: sent }
