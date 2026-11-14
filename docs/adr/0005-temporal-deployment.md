@@ -1,7 +1,7 @@
 # 0005. Temporal deployment
 
-- Status: proposed
-- Date: 2026-11-14
+- Status: accepted
+- Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Phase: [2, Durable execution](https://github.com/Sarathi-Inc/agent-builder/milestone/2)
 
 ## Context
@@ -66,16 +66,16 @@ The Temporal server is open source (MIT licence) and self-hostable, so it meets 
 - Model, connector and emit calls, the operation journal and object-storage writes run as **activities**.
 - **Replay tests:** recorded workflow histories from the example specs are replayed against new code in CI, so a non-deterministic change fails before it ships (#18).
 
-## Open questions for review
+## Resolved review questions
 
-1. **Production container platform.** §20 says "managed container platform" and §15 says Kubernetes isn't a V1 requirement. Under the open-source constraint, should the reference production setup target plain Docker hosts (with compose or a similar tool), or Kubernetes through Temporal's open-source Helm charts? Proposed: compose first, Helm when a self-hoster or the hosted service needs it.
-2. **Shard count.** Proposed: 512 for the hosted service, and 4 for the local and compose setups. It can't be changed later without a migration.
-3. **Payload codec key service.** It needs an open-source secrets service. HashiCorp Vault is no longer open source (BSL), so the proposed default is [OpenBao](https://openbao.org/), the open-source fork. Confirm here, or in a separate ADR on secrets.
+1. **Production setup: compose first.** The reference production setup targets Docker hosts with `docker compose`. Temporal's open-source Helm charts are added when a self-hoster or the hosted service needs Kubernetes, which §15 says V1 doesn't require.
+2. **History shards: 512 for the hosted service, 4 for local and compose setups.** The count is recorded in the deployment configuration, because changing it later means a new cluster and a migration.
+3. **Payload-codec keys: OpenBao**, the open-source (MPL-2.0) fork of Vault. The wider secrets choice is recorded in ADR 0006.
 
 ## Consequences
 
 - The project runs anywhere with no vendor account. Contributors need only Python, uv and, optionally, the Temporal CLI. CI needs no secrets.
 - We take on running a stateful Temporal cluster: sizing, upgrades, backups and monitoring. That is real operational work. The reference setup and runbooks become part of the repository.
 - The payload codec adds a key-management dependency, and the web UI shows ciphertext unless it's connected to an authorised, audited codec endpoint.
-- §3 and §20 of the technical guide are updated to record this decision once it's accepted: "Temporal, self-hosted open-source server".
-- The same constraint affects other §20 choices, for example Redis vs Valkey, Vault vs OpenBao, and the connector vendor. Those need their own decisions in a follow-up ADR.
+- §3 and §20 of the technical guide now record this decision.
+- The same constraint affects other §20 choices, for example Redis vs Valkey, Vault vs OpenBao, and the connector vendor. Those are decided in ADR 0006.
