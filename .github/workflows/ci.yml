@@ -24,6 +24,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
+      - name: Check dependency licences (ADR 0006)
+        run: uv run python scripts/check_licenses.py
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest

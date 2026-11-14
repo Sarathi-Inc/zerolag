@@ -26,7 +26,12 @@ Before opening a pull request:
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
+uv run python scripts/check_licenses.py
 ```
+
+### Dependencies
+
+Every dependency must be open source and self-hostable ([ADR 0006](docs/adr/0006-open-source-dependencies.md)). CI checks the licence of every locked Python package against [`licenses.toml`](licenses.toml). If a package's metadata doesn't state its licence, add an `[overrides]` entry with the licence you verified in its LICENSE file. Allowing a new licence, or making an exception, needs an ADR.
 
 ## Workflow
 

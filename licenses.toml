@@ -1,0 +1,26 @@
+# Dependency licence policy: ADR 0006, section 1.
+# Checked in CI by scripts/check_licenses.py against every installed package.
+# Adding a licence to `allowed` or a package to `exceptions` needs an ADR.
+
+# Permissive OSI licences (and file-level weak copyleft) allowed for
+# libraries we import. SPDX identifiers.
+allowed = [
+  "MIT",
+  "MIT-0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "Apache-2.0",
+  "ISC",
+  "PostgreSQL",
+  "PSF-2.0",
+  "Python-2.0",
+  "MPL-2.0",
+]
+
+# Packages whose metadata doesn't state a licence clearly, with the licence
+# verified by hand from the project's LICENSE file.
+# Format: package-name = { license = "SPDX-ID", source = "URL", verified = "YYYY-MM-DD" }
+[overrides]
+
+# Packages allowed despite the policy. Each entry must cite its ADR.
+[exceptions]
