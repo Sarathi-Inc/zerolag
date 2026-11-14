@@ -1,7 +1,7 @@
 # 0004. Data reference syntax
 
-- Status: proposed
-- Date: 2026-11-14
+- Status: accepted
+- Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Issue: [#5](https://github.com/Sarathi-Inc/agent-builder/issues/5)
 
 ## Context
@@ -106,11 +106,11 @@ A node's input mapping says, field by field, where each value comes from. Each f
 - Node IDs match `[a-z][a-z0-9_]{0,62}` and are unique across the whole workflow, including nested branches and `foreach` bodies.
 - IDs can't be CEL reserved words, such as `in`, `as`, `if`, `else`, `for`, `let`, `loop`, `var`, `true`, `false` or `null`. The validator holds the full list.
 
-## Open questions for review
+## Resolved review questions
 
-1. **Possible references:** allow references to nodes that may not have run, as optional and guarded by `has()` (proposed)? The stricter alternative allows only nodes on every path. It's simpler, but it forces an extra `transform` after branches that should meet again.
-2. **`run.*` fields:** keep the read-only set to `execution_id`, `agent_id` and `agent_version` (proposed), or also expose the run's start time? The start time is fixed per run, so it doesn't break replay, but it brings time into conditions, which ADR 0003 excluded.
-3. **Input mappings:** require `{ ref: ... }` / `{ const: ... }` everywhere (proposed), or allow a bare string as a shorthand for a reference?
+1. **Possible references are allowed.** A node may reference an upstream node that might not have run, but only as an optional value: guarded by `has()` in expressions, or filling an optional input field.
+2. **`run.*` stays minimal.** Only `execution_id`, `agent_id` and `agent_version`. No start time, so time stays out of conditions, consistent with ADR 0003.
+3. **Explicit mappings only.** Input mappings always use `{ ref: ... }` or `{ const: ... }`. There is no bare-string shorthand.
 
 ## Consequences
 
