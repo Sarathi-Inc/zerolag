@@ -66,9 +66,9 @@ These are product assumptions chosen so implementation can start. They are not f
 | Workflow orchestration | Self-hosted open-source Temporal server, PostgreSQL persistence ([ADR 0005](../adr/0005-temporal-deployment.md)) | Another durable orchestrator behind an internal interface |
 | Primary database | Managed PostgreSQL with tenant isolation and Row-Level Security | Sharded PostgreSQL when load justifies it |
 | Vector search | pgvector | Dedicated vector service when scale demands it |
-| Object storage | S3-compatible | Customer-managed storage for self-hosting |
-| Cache and coordination | Redis | Managed equivalent |
-| Connector authorization | Platform connection service and token vault | Connector vendor vault, if it meets isolation and audit needs |
+| Object storage | S3-compatible API; SeaweedFS in the reference setup ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Customer-managed storage for self-hosting |
+| Cache and coordination | Valkey ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Another open-source, RESP-compatible store |
+| Connector authorization | Platform connection service and OpenBao token vault ([ADR 0006](../adr/0006-open-source-dependencies.md)) | — |
 | Model access | Shared model proxy with per-tenant and per-run budgets | Customer-provided model credentials for exported deployments |
 | Package export | Not a V1 requirement | Licensed export or self-hosting |
 | Long-running jobs | Durable task execution | Advanced event-driven workflows |
@@ -374,7 +374,7 @@ Connectors are hand-built, reviewed and tested. The builder only picks connector
 
 Every connector implements one common internal interface: authentication, token refresh, request validation, rate-limit handling, pagination, retries, idempotency, cancellation, error normalization, health checks and audit events. Retries are connector-specific, use bounded exponential backoff, and never repeat permanent authorization or validation failures.
 
-A vendor such as Composio, Nango or Arcade may sit behind that interface after review of supported actions, token custody, scopes, tenant isolation, auditability, rate limits, portability, pricing and data-processing terms. The vendor must not leak into the agent spec.
+Behind that interface, tool integrations come from open-source Activepieces pieces, and additional requirements are met with custom MCP connectors ([ADR 0006](../adr/0006-open-source-dependencies.md)). Nango, Composio and Arcade were evaluated and rejected under the open-source, self-hostable constraint. No framework may leak into the agent spec.
 
 ## 12. Data, memory and knowledge
 
@@ -718,7 +718,7 @@ Seventeen product and operations choices are still open. Each has a V1 default s
 | Decision | V1 default | Validate before |
 | --- | --- | --- |
 | First five connectors | Chosen from initial customer workflows; need read and write scopes, idempotency, testability | Connector implementation |
-| Connector vendor | Provider-neutral adapter; pick a vendor only after security and cost review | Production OAuth connections |
+| Connector vendor | **Decided:** Activepieces pieces plus custom MCP connectors, behind our own interface ([ADR 0006](../adr/0006-open-source-dependencies.md)) | — |
 | Model providers | One primary provider and one optional fallback | Production model proxy |
 | Exact model IDs | Pin supported IDs and record provider limitations | Agent publish |
 | Orchestrator | **Decided:** self-hosted open-source Temporal, PostgreSQL persistence ([ADR 0005](../adr/0005-temporal-deployment.md)) | — |
@@ -747,14 +747,14 @@ These are defaults, not hard dependencies. Internal interfaces should stop vendo
 | Workflow orchestration | Temporal | Authoritative durable workflow state and task queues |
 | Database | PostgreSQL | Durable transactional state, tenant scoping, relational metadata |
 | Vector search | pgvector plus keyword search | Initial hybrid retrieval path |
-| Object storage | S3-compatible service | Documents, artifacts, package-adjacent data |
-| Cache and locks | Redis | Ephemeral coordination only |
-| Connector layer | Provider-neutral interface; evaluate Composio, Nango or Arcade | Avoid vendor lock-in in agent contracts |
-| Secrets | Managed cloud secrets service or Vault | Credential custody, access audit, rotation |
+| Object storage | S3-compatible API; SeaweedFS reference ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Documents, artifacts, package-adjacent data |
+| Cache and locks | Valkey ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Ephemeral coordination only |
+| Connector layer | Our interface over Activepieces pieces and custom MCP connectors ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Avoid vendor lock-in in agent contracts |
+| Secrets | OpenBao ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Credential custody, access audit, rotation |
 | Model proxy | Custom provider adapter service | Central policy and usage accounting |
 | Runtime packaging | OCI containers | Portable immutable agent artifacts |
 | Execution infrastructure | Managed sandbox jobs and autoscaled workers; evaluate gVisor | Per-run isolation without an always-on container per agent |
-| Observability | OpenTelemetry-compatible stack | Cross-service traces, metrics, logs |
+| Observability | OpenTelemetry Collector, Prometheus, Jaeger, Grafana and Loki ([ADR 0006](../adr/0006-open-source-dependencies.md)) | Cross-service traces, metrics, logs |
 | Agent evaluation | Versioned internal test harness; optional evaluation UI | Behavioural and regression testing |
 
 ### External references
