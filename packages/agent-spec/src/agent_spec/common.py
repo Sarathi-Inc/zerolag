@@ -37,7 +37,7 @@ CEL_RESERVED_WORDS = frozenset(
     }
 )
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"
 """Version of the agent spec schema this package implements."""
 
 IDENTIFIER_PATTERN = r"^[a-z][a-z0-9_]*$"

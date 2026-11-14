@@ -1,7 +1,7 @@
 # A loop between two steps. Loops must use a bounded foreach.
 # expect: cycle
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-cycle
 version: 1.0.0
 metadata:

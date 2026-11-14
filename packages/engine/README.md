@@ -63,6 +63,5 @@ The Temporal worker (#54) is a second `Runtime`. Executor calls become activitie
 
 ## Not yet
 
-- Node `max_attempts` is not used: attempts come from the node's `retry_policy`. Schema 0.2 should remove one of the two (tracked as follow-up).
 - Timeouts are checked after a call returns, using the injected clock. Real preemption comes with Temporal activities.
 - Usage from failed attempts before a crash is not recovered. The real ledger (phase 7) records usage events as they happen.

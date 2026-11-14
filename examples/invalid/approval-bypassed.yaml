@@ -1,7 +1,7 @@
 # An action that needs approval runs without one.
 # expect: approval_missing
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-approval-bypassed
 version: 1.0.0
 metadata:

@@ -5,7 +5,7 @@
 # foreach with a per-item key and aggregate budget, a human approval bound to an
 # exact payload, and an approvals rule the validator enforces on the send.
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invoice-reminders
 version: 1.0.0
 metadata:

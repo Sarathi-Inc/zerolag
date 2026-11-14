@@ -1,7 +1,7 @@
 # A condition reads an optional field without has(), and mixes int with double.
 # expect: invalid_condition
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-unguarded-optional
 version: 1.0.0
 metadata:

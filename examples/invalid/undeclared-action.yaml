@@ -1,7 +1,7 @@
 # Calls a connector action the spec never declared.
 # expect: undeclared_action, action_not_permitted
 
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invalid-undeclared-action
 version: 1.0.0
 metadata:

@@ -1,5 +1,5 @@
 # Test fixture that exercises every node type. Not a realistic agent.
-schema_version: "0.1.0"
+schema_version: "0.2.0"
 id: invoice-follow-up
 version: 1.0.0
 metadata:
