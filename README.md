@@ -24,6 +24,7 @@ Read the full design in the [technical guide (V2.1)](docs/architecture/technical
 ├── docs/
 │   ├── architecture/   Technical guide and design documents
 │   └── adr/            Architecture Decision Records
+├── examples/           Example agent specs, valid and deliberately invalid
 ├── packages/
 │   └── agent-spec/     Agent spec schema and validation (phase 1)
 └── services/           Platform services (gateway, orchestrator workers, model proxy, ...)
