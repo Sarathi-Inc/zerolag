@@ -1,0 +1,192 @@
+# Test fixture that exercises every node type. Not a realistic agent.
+schema_version: "0.1.0"
+id: invoice-follow-up
+version: 1.0.0
+metadata:
+  name: Invoice follow-up
+  description: Looks up overdue invoices and drafts reminders, with approval for large amounts.
+  tags: [finance, email]
+  owner: team-finance
+
+contract:
+  input:
+    type: object
+    required: [customer_id, amount]
+    properties:
+      customer_id: { type: string }
+      amount: { type: number }
+    additionalProperties: false
+  output:
+    type: object
+    required: [status]
+    properties:
+      status: { type: string }
+
+models:
+  drafter:
+    provider: example_provider
+    model_id: example-model-2026-01-01
+
+connectors:
+  billing:
+    connector_id: billing
+    version: 1.2.0
+    actions: [invoices.list]
+    scopes: [invoices.read]
+  gmail:
+    connector_id: gmail
+    version: 2.0.0
+    actions: [messages.send]
+    scopes: [gmail.send]
+
+permissions:
+  connector_actions: [billing.invoices.list, gmail.messages.send]
+  side_effects: true
+
+limits:
+  max_duration_seconds: 600
+  max_cost_credits: 50
+  max_model_tokens: 20000
+  max_connector_calls: 20
+  max_parallel_nodes: 4
+  max_payload_bytes: 1048576
+  max_nesting_depth: 3
+  max_expression_length: 500
+  max_expression_depth: 10
+
+retry_policies:
+  default:
+    max_attempts: 3
+    initial_backoff_ms: 200
+    max_backoff_ms: 5000
+    retryable_errors: [rate_limited, connector_error]
+
+approvals:
+  - connector_action: gmail.messages.send
+    approver_roles: [finance_manager]
+    expires_after_seconds: 86400
+
+workflow:
+  nodes:
+    - id: start
+      type: start
+      on_success: gather
+
+    - id: gather
+      type: parallel
+      max_concurrency: 2
+      join: all_success
+      failure_policy: fail_fast
+      timeout_seconds: 60
+      branches:
+        - id: invoices
+          entry: list_invoices
+          output: nodes.list_invoices.output
+          nodes:
+            - id: list_invoices
+              type: connector
+              connector: billing
+              action: invoices.list
+              retry_policy: default
+              input:
+                customer_id: { ref: input.customer_id }
+              output_schema:
+                type: object
+                properties:
+                  items: { type: array, maxItems: 50 }
+        - id: profile
+          entry: shape_profile
+          output: nodes.shape_profile.output
+          nodes:
+            - id: shape_profile
+              type: transform
+              output:
+                customer_id: { ref: input.customer_id }
+                channel: { const: email }
+              output_schema: { type: object }
+      on_success: route
+      on_failure: failed
+
+    - id: route
+      type: condition
+      cases:
+        - when: "input.amount > 1000.0"
+          next: drafts
+      default: done
+
+    - id: drafts
+      type: foreach
+      items: nodes.gather.output.branches.invoices.items
+      item_key: each.drafts.item.invoice_id
+      max_items: 50
+      max_concurrency: 4
+      budget: { max_cost_credits: 20 }
+      body:
+        entry: draft
+        output: nodes.draft.output
+        nodes:
+          - id: draft
+            type: model
+            model: drafter
+            instructions: Draft a short, polite payment reminder.
+            input:
+              invoice: { ref: each.drafts.item }
+            output_schema:
+              type: object
+              properties:
+                body: { type: string }
+            max_output_tokens: 400
+      on_success: approve
+
+    - id: approve
+      type: approval
+      payload:
+        drafts: { ref: nodes.drafts.output }
+      approver_roles: [finance_manager]
+      expires_after_seconds: 86400
+      on_success: send
+      on_rejected: done
+      on_failure: failed
+
+    - id: send
+      type: connector
+      connector: gmail
+      action: messages.send
+      side_effects: true
+      permissions: [gmail.messages.send]
+      input:
+        drafts: { ref: nodes.drafts.output }
+        reference: { ref: run.execution_id }
+      output_schema: { type: object }
+      on_success: wait_for_reply
+      on_failure: failed
+
+    - id: wait_for_reply
+      type: wait
+      signal: customer_replied
+      deadline_seconds: 604800
+      on_success: notify
+      on_timeout: notify
+
+    - id: notify
+      type: emit
+      destination: webhook
+      payload:
+        execution: { ref: run.execution_id }
+      on_success: done
+
+    - id: done
+      type: end
+      output:
+        status: { const: completed }
+
+    - id: failed
+      type: end
+      output:
+        status: { const: failed }
+
+tests:
+  - id: small_amount_skips_drafting
+    kind: functional
+    input: { customer_id: c_1, amount: 10 }
+    expect: { path: [start, gather, route, done], output: { status: completed } }
