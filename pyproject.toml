@@ -3,7 +3,7 @@ name = "agent-builder-workspace"
 version = "0.0.0"
 description = "Workspace root for Agent Builder"
 requires-python = ">=3.12"
-dependencies = ["agent-spec"]
+dependencies = ["agent-engine", "agent-spec"]
 
 [tool.uv]
 package = false
@@ -12,6 +12,7 @@ package = false
 members = ["packages/*"]
 
 [tool.uv.sources]
+agent-engine = { workspace = true }
 agent-spec = { workspace = true }
 
 [dependency-groups]
@@ -30,11 +31,12 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 ignore = ["SIM102", "SIM108"]  # nested ifs and if/else often read better than the merged form
 
 [tool.ruff.lint.isort]
-known-first-party = ["agent_spec"]
+known-first-party = ["agent_engine", "agent_spec"]
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["S101"]
+"**/tests/**" = ["S101", "S105", "S106"]  # asserts and fake tokens are fine in tests
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
+pythonpath = ["packages/engine/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"

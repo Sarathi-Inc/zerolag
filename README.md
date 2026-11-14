@@ -4,7 +4,7 @@ Agent Builder turns a chat instruction into a working agent. Other apps and agen
 
 The builder writes a **spec**, not application code. The spec is validated and tested, then packaged as an immutable, signed artifact. Once published, the agent runs on durable, tenant-isolated infrastructure and no longer needs the builder.
 
-> **Status: pre-alpha.** The V1 architecture has been proposed and no runtime code exists yet. Expect breaking changes everywhere.
+> **Status: pre-alpha.** Phase 1 is in place: specs are modelled, validated in four stages, and run by an in-memory engine with fake model and connector executors. Nothing talks to real providers yet. Expect breaking changes everywhere.
 
 ## Core ideas
 
@@ -26,7 +26,8 @@ Read the full design in the [technical guide (V2.1)](docs/architecture/technical
 │   └── adr/            Architecture Decision Records
 ├── examples/           Example agent specs, valid and deliberately invalid
 ├── packages/
-│   └── agent-spec/     Agent spec schema and validation (phase 1)
+│   ├── agent-spec/     Agent spec models, validation and the agent-spec CLI
+│   └── engine/         Deterministic in-memory engine with replay and checkpoints
 └── services/           Platform services (gateway, orchestrator workers, model proxy, ...)
 ```
 

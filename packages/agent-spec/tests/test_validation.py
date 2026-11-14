@@ -382,3 +382,11 @@ def test_cli_unreadable_file(tmp_path):
     path = tmp_path / "spec.txt"
     path.write_text("x")
     assert main(["validate", str(path)]) == 1
+
+
+def test_required_field_without_properties_entry_is_present(data):
+    # 'required' guarantees presence even when the field has no 'properties' entry.
+    node(data, "send")["output_schema"] = {"type": "object", "required": ["receipt"]}
+    node(data, "notify")["payload"]["receipt"] = {"ref": "nodes.send.output.receipt"}
+    report = validate_data(data)
+    assert "optional_reference_unchecked" not in report.codes()

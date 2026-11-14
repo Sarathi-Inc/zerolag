@@ -119,7 +119,8 @@ def walk(schema: Schema, segments: tuple[Segment, ...], start: Resolved | None =
                 if extra is False:
                     raise PathError(f"'{name}' is not a declared property")
                 child = extra if isinstance(extra, dict) else ANY
-                absent = i
+                if name not in s.get("required", []):
+                    absent = i
         if _nullable(child):
             null = i
         current = Resolved(child, absent, null)
