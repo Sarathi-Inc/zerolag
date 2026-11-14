@@ -1,0 +1,214 @@
+# Agent Builder local development stack (issue #52, ADRs 0005 and 0006).
+#
+# This file is the inventory of services the platform depends on. Adding a
+# service needs a PR that states its licence (ADR 0006).
+#
+# | Service            | Image                          | Licence      |
+# | ------------------ | ------------------------------ | ------------ |
+# | Temporal server    | temporalio/server              | MIT          |
+# | Temporal tools     | temporalio/admin-tools         | MIT          |
+# | Temporal web UI    | temporalio/ui                  | MIT          |
+# | PostgreSQL         | postgres                       | PostgreSQL   |
+# | PostgreSQL+pgvector| pgvector/pgvector              | PostgreSQL   |
+# | SeaweedFS (S3 API) | chrislusf/seaweedfs            | Apache-2.0   |
+# | OpenBao            | openbao/openbao                | MPL-2.0      |
+#
+# Every port binds to 127.0.0.1 only. Credentials are local-only defaults;
+# override them through environment variables or a .env file next to this one.
+#
+#   docker compose -f deploy/compose/docker-compose.yaml up -d
+#   docker compose -f deploy/compose/docker-compose.yaml down -v   # also deletes data
+
+name: agent-builder
+
+x-temporal-db-env: &temporal-db-env
+  DB: postgres12
+  POSTGRES_SEEDS: temporal-postgres
+  DB_PORT: "5432"
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${TEMPORAL_DB_USER:-temporal}
+  POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal-local-only}
+
+services:
+  # --- Temporal (ADR 0005) -----------------------------------------------------
+
+  temporal-postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: ${TEMPORAL_DB_USER:-temporal}
+      POSTGRES_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal-local-only}
+    volumes:
+      - temporal-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-off job: create Temporal's databases and apply schema migrations.
+  # Safe to run repeatedly; it only applies missing versions.
+  temporal-schema:
+    image: temporalio/admin-tools:1.32.2
+    depends_on:
+      temporal-postgres:
+        condition: service_healthy
+    environment:
+      <<: *temporal-db-env
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        tool="temporal-sql-tool --plugin postgres12 --ep temporal-postgres -p 5432 -u $${POSTGRES_USER} --pw $${POSTGRES_PWD}"
+        schema=/etc/temporal/schema/postgresql/v12
+        for db in temporal:temporal temporal_visibility:visibility; do
+          name=$${db%%:*}; dir=$${db##*:}
+          $$tool --db $$name create-database 2>/dev/null || echo "database $$name already exists"
+          $$tool --db $$name setup-schema -v 0.0 2>/dev/null || echo "schema table for $$name already exists"
+          $$tool --db $$name update-schema -d $$schema/$$dir/versioned
+        done
+    restart: "no"
+
+  temporal:
+    image: temporalio/server:1.32.2
+    depends_on:
+      temporal-schema:
+        condition: service_completed_successfully
+    environment:
+      <<: *temporal-db-env
+      NUM_HISTORY_SHARDS: "4" # fixed when the cluster is created (ADR 0005)
+      TEMPORAL_SERVER_CONFIG_FILE_PATH: /etc/temporal/config/config.yaml
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig/dynamicconfig.yaml
+    volumes:
+      - ./temporal/config.yaml:/etc/temporal/config/config.yaml:ro
+      - ./temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/dynamicconfig.yaml:ro
+    ports:
+      - "127.0.0.1:7233:7233"
+
+  # One-off job: wait for the server, then create the `dev` namespace
+  # (one namespace per environment, ADR 0005).
+  temporal-namespace:
+    image: temporalio/admin-tools:1.32.2
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until temporal operator cluster health >/dev/null 2>&1; do sleep 1; done
+        temporal operator namespace describe --namespace dev >/dev/null 2>&1 \
+          || temporal operator namespace create --namespace dev --retention 72h
+        echo "namespace dev is ready"
+    restart: "no"
+
+  temporal-ui:
+    image: temporalio/ui:2.58.1
+    depends_on:
+      - temporal
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_DEFAULT_NAMESPACE: dev
+      TEMPORAL_CORS_ORIGINS: http://localhost:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # --- Platform data (ADR 0006) ---------------------------------------------------
+
+  # The platform database, separate from Temporal's (ADR 0005).
+  platform-postgres:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_USER: ${PLATFORM_DB_USER:-platform}
+      POSTGRES_PASSWORD: ${PLATFORM_DB_PASSWORD:-platform-local-only}
+      POSTGRES_DB: platform
+    volumes:
+      - platform-postgres:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d platform"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3 API object storage for large payloads (issue #55).
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    configs:
+      - source: seaweedfs-s3
+        target: /etc/seaweedfs/s3.json
+    volumes:
+      - seaweedfs:/data
+    ports:
+      - "127.0.0.1:8333:8333"
+
+  # One-off job: create the payload bucket.
+  seaweedfs-bucket:
+    image: chrislusf/seaweedfs:4.53
+    depends_on:
+      - seaweedfs
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        bucket="${PAYLOAD_BUCKET:-agent-payloads}"
+        until echo "cluster.check" | weed shell -master=seaweedfs:9333 >/dev/null 2>&1; do sleep 1; done
+        if echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 2>/dev/null | awk '{print $$1}' | grep -qx "$$bucket"; then
+          echo "bucket $$bucket already exists"
+        else
+          echo "s3.bucket.create -name $$bucket" | weed shell -master=seaweedfs:9333
+        fi
+        echo "bucket $$bucket is ready"
+    restart: "no"
+
+  # Secrets and payload-codec keys (issue #57). Dev mode: in-memory, unsealed,
+  # with a fixed root token. Never use dev mode outside a laptop.
+  openbao:
+    image: openbao/openbao:2.7.2
+    command: ["server", "-dev", "-dev-listen-address=0.0.0.0:8200"]
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "127.0.0.1:8200:8200"
+
+  # One-off job: enable the transit engine and create the payload-codec key.
+  openbao-setup:
+    image: openbao/openbao:2.7.2
+    depends_on:
+      - openbao
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until bao status >/dev/null 2>&1; do sleep 1; done
+        bao secrets list | grep -q '^transit/' || bao secrets enable transit
+        bao read transit/keys/payload-codec >/dev/null 2>&1 \
+          || bao write -f transit/keys/payload-codec type=aes256-gcm96
+        echo "transit key payload-codec is ready"
+    restart: "no"
+
+configs:
+  seaweedfs-s3:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "agent-builder-local",
+            "credentials": [
+              {
+                "accessKey": "${S3_ACCESS_KEY:-local-access-key}",
+                "secretKey": "${S3_SECRET_KEY:-local-secret-key-only}"
+              }
+            ],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+          }
+        ]
+      }
+
+volumes:
+  temporal-postgres:
+  platform-postgres:
+  seaweedfs:

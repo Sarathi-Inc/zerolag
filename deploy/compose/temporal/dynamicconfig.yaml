@@ -1,0 +1,2 @@
+# Temporal dynamic configuration for the local stack. Empty: server defaults.
+# Keys: https://github.com/temporalio/temporal/blob/v1.32.2/common/dynamicconfig/constants.go
