@@ -1,7 +1,7 @@
 # 0002. Parallel join representation
 
-- Status: proposed
-- Date: 2026-11-14
+- Status: accepted
+- Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Issue: [#3](https://github.com/Sarathi-Inc/agent-builder/issues/3)
 
 ## Context
@@ -119,6 +119,12 @@ Without a `join` node, the only way to join concurrent work is the `parallel` no
 
 Each branch runs inside one cancellation scope that belongs to the parallel node. Branch nodes stay as activities. The join is evaluated in deterministic workflow code, using completion events from history. Branches may become child workflows later if history size requires it. That's an implementation detail, invisible in the spec.
 
+## Resolved review questions
+
+1. **No `min_successes` setting on `best_effort`.** `best_effort` never fails because a branch failed. Downstream nodes read each branch's `status`. If a validated use case needs a threshold, it can be added later as an optional field without breaking existing specs.
+2. **Losing branches are cancelled under `any_success`.** Once a winner is recorded, outstanding branches are cancelled. Side effects they already completed stay in place, and their connector writes stay in the operation journal.
+3. **Maximum nesting depth is an operational limit.** The schema doesn't hard-code a number. The depth is set in the spec's operational limits, and the platform may enforce a stricter plan limit.
+
 ## Consequences
 
 - The spec schema has a recursive `Branch` model. The validator walks nested scopes for reachability, cycle checks, reference resolution and ID uniqueness.
@@ -126,4 +132,4 @@ Each branch runs inside one cancellation scope that belongs to the parallel node
 - The parallel node's output schema is derived from its branch outputs and the join policy, so downstream references are type-checked like any other node's.
 - A future visual editor renders `parallel` as a container, the same way as `foreach`, rather than as free-form edges.
 - Unstructured joins are deliberately not expressible. If a validated use case needs one, a new ADR can introduce a `join` node in a later schema version without breaking existing specs.
-- §6 of the technical guide is updated to record this choice once this ADR is accepted.
+- §6 of the technical guide now records this choice and links to this ADR.

@@ -160,7 +160,7 @@ Every node declares a stable ID and type, input mapping and output schema, succe
 - **Cancellation** reaches child branches where supported. Completed external side effects are not undone.
 - **Signals and approvals** are tied to execution ID, node ID, expected state and an unguessable token. Duplicate or stale signals are rejected.
 
-V1 must pick one join representation, a dedicated `join` node or an explicit join contract on `parallel`, and use it consistently.
+V1 uses an explicit join contract on `parallel`: branches are nested sub-graphs owned by the node, and there is no dedicated `join` node. See [ADR 0002](../adr/0002-parallel-join-representation.md).
 
 ### Top-level fields
 
