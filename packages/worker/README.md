@@ -61,9 +61,20 @@ async with build_worker(client, models=my_models, connectors=my_connectors):
 - retries with backoff, and non-retryable errors;
 - idempotent admission, survival across a worker restart (#13, #17), reconciliation of an unknown side effect (#15), cancellation, and node timeouts.
 
+## Replay tests: keeping in-flight runs safe
+
+A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the 11 recorded scenarios in `tests/histories/`: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
+
+When a change is **meant** to alter the workflow's steps:
+
+1. Keep the old behaviour for runs already in flight: `if workflow.patched("my-change-id"): new() else: old()`.
+2. Re-record the histories: `uv run python packages/worker/tests/record_histories.py`.
+3. Keep the old histories as well (rename them, for example `invoices_approved_v1.json`), so the old branch stays covered. Remove the patch only once no run that started before it can still be open.
+
+Changes to activities, executors, the CLI or the client don't affect replay. Changes to the interpreter or `TemporalRuntime` do.
+
 ## Not yet
 
 - Branches and foreach items still run one at a time (#59).
 - Large payloads are still kept in history (#55), and payloads are not yet encrypted (#57).
-- There are no recorded-history replay tests in CI yet (#58).
 - There are no real model or connector executors yet: phases 4 and 7.
