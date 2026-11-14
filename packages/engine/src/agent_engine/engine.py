@@ -19,6 +19,7 @@ import json
 import secrets
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -49,6 +50,21 @@ from .interpreter import (
 from .runtime import Call
 from .state import ExecutionRecord, FailureReason, RunStatus
 from .store import CheckpointStore, InMemoryStore
+
+
+def _run_coroutine(coro: Any) -> None:
+    """Run the interpreter to completion, whether or not the caller has an event loop.
+
+    `Engine` is synchronous. From async code (a FastAPI handler, a test), run the
+    walk on a helper thread with its own loop instead of nesting `asyncio.run`.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(coro)
+        return
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(asyncio.run, coro).result()
 
 
 class InMemoryRuntime:
@@ -262,7 +278,7 @@ class Engine:
         interpreter = Interpreter(self.spec, record, self.runtime, self._output_validator)
         now = self.clock.now
         try:
-            asyncio.run(interpreter.run())
+            _run_coroutine(interpreter.run())
         except Suspend:
             record.status = RunStatus.WAITING
             record_event(record, now(), "", "waiting")

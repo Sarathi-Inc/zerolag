@@ -42,6 +42,8 @@ FREE_TEXT_TO_SPDX = {
     "bsd license": "BSD-3-Clause",
     "bsd-2-clause": "BSD-2-Clause",
     "bsd-3-clause": "BSD-3-Clause",
+    "3-clause bsd license": "BSD-3-Clause",
+    "bsd 3-clause license": "BSD-3-Clause",
     "new bsd": "BSD-3-Clause",
     "apache 2.0": "Apache-2.0",
     "apache-2.0": "Apache-2.0",

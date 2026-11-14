@@ -49,11 +49,13 @@ class WaitingRuntime:
         self.clock.advance(seconds)
 
     async def wait_for(self, record, instance, deadline_at):
+        record.status = RunStatus.WAITING
         while record.journal[instance]["status"] == "waiting":
             if self.clock.now() >= deadline_at:
                 return False
             await self.changed.wait()
             self.changed.clear()
+        record.status = RunStatus.RUNNING
         return True
 
 

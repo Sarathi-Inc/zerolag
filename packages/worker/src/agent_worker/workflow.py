@@ -1,0 +1,345 @@
+"""The agent run workflow: the shared interpreter on a Temporal runtime (#54, ADR 0005).
+
+* Workflow ID = `execution_id`.
+* Model, connector and emit calls are activities with a single Temporal attempt;
+  the interpreter applies the spec's retry policy, so attempts are journaled
+  exactly as in memory.
+* Approvals and waits are Workflow Updates. Their validators run the same rules
+  as the in-memory engine (`agent_engine.signals`) on a copy of the record, so a
+  bad token, role, hash or late decision is rejected without touching the run.
+* Waits and approval expiry are durable timers; the run deadline is absolute.
+* A side-effecting call whose outcome is unknown (the activity timed out or the
+  worker died) moves the run to `needs_reconciliation`. It is never retried
+  blindly (§10). The `reconcile` update settles it and the walk continues.
+* Cancelling the workflow cancels the run and records why.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ActivityError, ApplicationError
+
+with workflow.unsafe.imports_passed_through():
+    from jsonschema import Draft202012Validator
+
+    from agent_engine import (
+        ConnectorCall,
+        EmitCall,
+        ExecutionRecord,
+        FailureReason,
+        Interpreter,
+        ModelCall,
+        NodeError,
+        RunStatus,
+        StepResult,
+    )
+    from agent_engine import signals as rules
+    from agent_engine.errors import SignalRejected
+    from agent_engine.interpreter import (
+        RunTimedOut,
+        Uncertain,
+        error_dict,
+        find_node,
+        record_event,
+    )
+    from agent_spec import AgentSpec, CanonicalError, parse_spec
+
+    from .activities import NODE_ERROR
+
+DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
+
+
+# --- inputs ------------------------------------------------------------------------
+
+
+@dataclass
+class RunInput:
+    spec: dict[str, Any]
+    input: dict[str, Any]
+    execution_id: str
+    idempotency_key: str | None = None
+
+
+@dataclass
+class ApproveRequest:
+    instance: str
+    token: str
+    decision: str
+    approver: str
+    role: str
+    payload_hash: str
+
+
+@dataclass
+class SignalRequest:
+    instance: str
+    token: str
+    signal: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ReconcileRequest:
+    instance: str
+    succeeded: bool
+    output: Any = None
+    error_code: str = CanonicalError.CONNECTOR_ERROR.value
+
+
+# --- the runtime -------------------------------------------------------------------
+
+
+class TemporalRuntime:
+    """`agent_engine.Runtime` on Temporal's deterministic workflow APIs."""
+
+    def __init__(self, spec: AgentSpec) -> None:
+        self.spec = spec
+
+    def now(self) -> float:
+        return workflow.now().timestamp()
+
+    def new_token(self) -> str:
+        # Deterministic under replay (seeded by Temporal) and unguessable to callers.
+        # Workflow payloads are encrypted by the payload codec (#57).
+        return workflow.uuid4().hex + workflow.uuid4().hex
+
+    def checkpoint(self, record: ExecutionRecord) -> None:
+        """Nothing to do: Temporal's event history is the durable record."""
+
+    async def execute(self, call: ModelCall | ConnectorCall | EmitCall) -> StepResult:
+        node = find_node(self.spec, call.node_id)
+        timeout = getattr(node, "timeout_seconds", None)
+        activity = {
+            ModelCall: "agent.model",
+            ConnectorCall: "agent.connector",
+            EmitCall: "agent.emit",
+        }[type(call)]
+        side_effects = bool(getattr(node, "side_effects", False))
+        try:
+            return await workflow.execute_activity(
+                activity,
+                call,
+                result_type=StepResult,
+                start_to_close_timeout=timedelta(seconds=timeout)
+                if timeout
+                else DEFAULT_ACTIVITY_TIMEOUT,
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            )
+        except ActivityError as err:
+            cause = err.cause
+            if isinstance(cause, ApplicationError) and cause.type == NODE_ERROR:
+                code = cause.details[0] if cause.details else CanonicalError.INTERNAL_ERROR.value
+                raise NodeError(code, cause.message) from None
+            if side_effects:
+                # The provider may or may not have acted (§10): never guess.
+                raise Uncertain(call.instance) from None
+            raise NodeError(
+                CanonicalError.EXECUTION_TIMED_OUT
+                if "timeout" in type(cause).__name__.lower()
+                else CanonicalError.INTERNAL_ERROR,
+                str(cause or err),
+            ) from None
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    async def wait_for(self, record: ExecutionRecord, instance: str, deadline_at: float) -> bool:
+        def resolved() -> bool:
+            return record.journal[instance]["status"] != "waiting"
+
+        remaining = deadline_at - self.now()
+        if resolved():
+            return True
+        if remaining <= 0:
+            return False
+        # Waiting in place: the run shows as `waiting` while the walk is parked here.
+        record.status = RunStatus.WAITING
+        record_event(record, self.now(), "", "waiting")
+        try:
+            await workflow.wait_condition(resolved, timeout=timedelta(seconds=remaining))
+        except TimeoutError:
+            return resolved()
+        finally:
+            if record.status is RunStatus.WAITING:  # not cancelled meanwhile
+                record.status = RunStatus.RUNNING
+        return True
+
+
+# --- the workflow ------------------------------------------------------------------
+
+
+def _as_dict(record: ExecutionRecord) -> dict[str, Any]:
+    return json.loads(record.to_json())
+
+
+@workflow.defn(name="AgentRun")
+class AgentRunWorkflow:
+    def __init__(self) -> None:
+        self.spec: AgentSpec | None = None
+        self.record: ExecutionRecord | None = None
+
+    @workflow.run
+    async def run(self, inp: RunInput) -> dict[str, Any]:
+        spec = self.spec = parse_spec(inp.spec)
+        now = workflow.now().timestamp()
+        record = self.record = ExecutionRecord(
+            execution_id=inp.execution_id,
+            agent_id=spec.id,
+            agent_version=spec.version,
+            idempotency_key=inp.idempotency_key,
+            input=inp.input,
+            started_at=now,
+            deadline_at=now + spec.limits.max_duration_seconds,
+        )
+        record_event(record, now, "", "admitted")
+        interpreter = Interpreter(
+            spec, record, TemporalRuntime(spec), Draft202012Validator(spec.contract.output)
+        )
+        try:
+            while not record.status.terminal:
+                record.status = RunStatus.RUNNING
+                try:
+                    await interpreter.run()
+                except Uncertain as exc:
+                    record.status = RunStatus.NEEDS_RECONCILIATION
+                    record.error = error_dict(
+                        CanonicalError.CONNECTOR_ERROR,
+                        f"the outcome of '{exc.instance}' is unknown; reconcile it to continue",
+                        False,
+                        0,
+                    )
+                    record_event(
+                        record, workflow.now().timestamp(), exc.instance, "needs_reconciliation"
+                    )
+                    await workflow.wait_condition(
+                        lambda: record.status is not RunStatus.NEEDS_RECONCILIATION
+                    )
+                except RunTimedOut:
+                    record.status = RunStatus.FAILED
+                    record.error = {
+                        **error_dict(
+                            CanonicalError.EXECUTION_TIMED_OUT,
+                            "the run passed limits.max_duration_seconds",
+                            False,
+                            0,
+                        ),
+                        "reason": FailureReason.TIMEOUT.value,
+                    }
+                    record_event(record, workflow.now().timestamp(), "", "timed_out")
+        except asyncio.CancelledError:
+            rules.apply_cancel(record, workflow.now().timestamp())
+        return _as_dict(record)
+
+    # --- queries ------------------------------------------------------------------
+
+    @workflow.query(name="record")
+    def get_record(self) -> dict[str, Any] | None:
+        return _as_dict(self.record) if self.record is not None else None
+
+    # --- updates (validated with the shared rules, then applied) --------------------
+
+    def _require_record(self) -> ExecutionRecord:
+        if self.record is None:
+            raise ApplicationError("the run has not started yet", type="SignalRejected")
+        return self.record
+
+    @workflow.update(name="approve")
+    async def approve(self, req: ApproveRequest) -> dict[str, Any]:
+        record = self._require_record()
+        _rejecting(
+            rules.apply_approval, record, req.instance, workflow.now().timestamp(), **_approval(req)
+        )
+        return _as_dict(record)
+
+    @approve.validator
+    def _validate_approve(self, req: ApproveRequest) -> None:
+        trial = copy.deepcopy(self._require_record())
+        _rejecting(
+            rules.apply_approval, trial, req.instance, workflow.now().timestamp(), **_approval(req)
+        )
+
+    @workflow.update(name="signal")
+    async def deliver_signal(self, req: SignalRequest) -> dict[str, Any]:
+        record = self._require_record()
+        _rejecting(
+            rules.apply_signal,
+            self.spec,
+            record,
+            req.instance,
+            workflow.now().timestamp(),
+            **_signal(req),
+        )
+        return _as_dict(record)
+
+    @deliver_signal.validator
+    def _validate_signal(self, req: SignalRequest) -> None:
+        trial = copy.deepcopy(self._require_record())
+        _rejecting(
+            rules.apply_signal,
+            self.spec,
+            trial,
+            req.instance,
+            workflow.now().timestamp(),
+            **_signal(req),
+        )
+
+    @workflow.update(name="reconcile")
+    async def reconcile(self, req: ReconcileRequest) -> dict[str, Any]:
+        record = self._require_record()
+        _rejecting(
+            rules.apply_reconcile,
+            record,
+            req.instance,
+            workflow.now().timestamp(),
+            **_reconcile(req),
+        )
+        return _as_dict(record)
+
+    @reconcile.validator
+    def _validate_reconcile(self, req: ReconcileRequest) -> None:
+        trial = copy.deepcopy(self._require_record())
+        _rejecting(
+            rules.apply_reconcile,
+            trial,
+            req.instance,
+            workflow.now().timestamp(),
+            **_reconcile(req),
+        )
+
+
+def _approval(req: ApproveRequest) -> dict[str, Any]:
+    return {
+        "token": req.token,
+        "decision": req.decision,
+        "approver": req.approver,
+        "role": req.role,
+        "payload_hash": req.payload_hash,
+    }
+
+
+def _signal(req: SignalRequest) -> dict[str, Any]:
+    return {"token": req.token, "signal": req.signal, "payload": req.payload}
+
+
+def _reconcile(req: ReconcileRequest) -> dict[str, Any]:
+    return {
+        "succeeded": req.succeeded,
+        "output": req.output,
+        "error_code": CanonicalError(req.error_code),
+    }
+
+
+def _rejecting(fn: Any, *args: Any, **kwargs: Any) -> None:
+    """Run a rule; turn its SignalRejected into an error the caller receives."""
+    try:
+        fn(*args, **kwargs)
+    except SignalRejected as exc:
+        raise ApplicationError(str(exc), type="SignalRejected", non_retryable=True) from None

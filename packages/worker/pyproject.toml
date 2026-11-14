@@ -1,0 +1,26 @@
+[project]
+name = "agent-worker"
+version = "0.0.1"
+description = "Temporal worker that runs Agent Builder specs as durable workflows"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "agent-engine",
+  "agent-spec",
+  "temporalio>=1.35.0,<1.36",
+]
+
+[project.scripts]
+agent-worker = "agent_worker.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_worker"]
+
+[tool.uv.sources]
+agent-engine = { workspace = true }
+agent-spec = { workspace = true }
