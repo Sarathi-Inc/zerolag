@@ -5,7 +5,7 @@ The agent spec models (Pydantic) and the generated JSON Schema. This is **phase 
 ```python
 from agent_spec import load_spec
 
-spec = load_spec("my-agent.yaml")   # raises pydantic.ValidationError if the shape is wrong
+spec = load_spec("my-agent.yaml")  # raises pydantic.ValidationError if the shape is wrong
 ```
 
 ## What's here
