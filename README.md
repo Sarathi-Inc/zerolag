@@ -58,6 +58,8 @@ uv sync                 # create the virtualenv and install the workspace
 uv run pytest           # run tests
 uv run ruff check .     # lint
 uv run ruff format .    # format
+
+uv run agent-spec validate path/to/agent.yaml   # check an agent spec
 ```
 
 ## Contributing

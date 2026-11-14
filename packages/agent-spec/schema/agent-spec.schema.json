@@ -83,7 +83,7 @@
           "minProperties": 1,
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },
@@ -389,7 +389,7 @@
         "input": {
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },
@@ -696,7 +696,7 @@
         "payload": {
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },
@@ -794,7 +794,7 @@
         "output": {
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },
@@ -1216,7 +1216,7 @@
           "description": "Structured data passed to the model, kept separate from instructions.",
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },
@@ -1813,7 +1813,7 @@
         "output": {
           "patternProperties": {
             "^[a-z][a-z0-9_]*$": {
-              "anyOf": [
+              "oneOf": [
                 {
                   "$ref": "#/$defs/Ref"
                 },

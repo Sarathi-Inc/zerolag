@@ -1,0 +1,244 @@
+"""Stage 2, semantic (technical guide §6): the graph is sound and data flows type-check."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from jsonschema.exceptions import ValidationError as JsonValidationError
+
+from ..nodes import (
+    ApprovalNode,
+    ConditionNode,
+    Const,
+    EmitNode,
+    EndNode,
+    FailurePolicy,
+    ForeachNode,
+    JoinPolicy,
+    Mapping,
+    ParallelNode,
+    StartNode,
+    TransformNode,
+)
+from ..spec import AgentSpec
+from .cel import check_expression
+from .graph import Graph, ScopeInfo
+from .issues import Collector, Issue, Stage
+from .references import Point, ReferenceProblem, References
+from .schemas import Schema, compatible, json_types
+
+
+def check(spec: AgentSpec, graph: Graph, refs: References) -> list[Issue]:
+    c = Collector(Stage.SEMANTIC)
+    for scope in graph.scopes:
+        _graph_shape(c, scope, is_root=scope is graph.root)
+        for nid, node in scope.nodes.items():
+            path = f"{scope.name}.{nid}"
+            point = Point(scope, nid)
+            _node_rules(c, spec, refs, scope, node, path, point)
+        if scope.output is not None:
+            _, problems = refs.scope_output(scope)
+            for p in problems:
+                c.error("invalid_scope_output", f"{scope.name}.output", p)
+    return c.issues
+
+
+# --- graph shape -------------------------------------------------------------
+
+
+def _graph_shape(c: Collector, scope: ScopeInfo, is_root: bool) -> None:
+    reachable = scope.reachable_from(scope.entry)
+    for nid in scope.nodes:
+        if nid not in reachable:
+            c.error("unreachable_node", f"{scope.name}.{nid}", f"'{nid}' can never run")
+
+    cycle = _find_cycle(scope)
+    if cycle:
+        c.error(
+            "cycle",
+            f"{scope.name}.{cycle[0]}",
+            "workflows must be acyclic; loop with a bounded foreach instead: " + " -> ".join(cycle),
+        )
+
+    if not is_root:
+        return
+    ends = [nid for nid in reachable if isinstance(scope.nodes[nid], EndNode)]
+    if not ends:
+        c.error("no_reachable_end", scope.name, "no end node is reachable from start")
+    for nid, node in scope.nodes.items():
+        if isinstance(node, EndNode | ConditionNode | StartNode):
+            continue
+        if getattr(node, "on_success", None) is None:
+            c.error(
+                "missing_on_success",
+                f"{scope.name}.{nid}",
+                "top-level nodes need on_success; only nodes inside a branch or foreach body "
+                "may end their scope (ADR 0002)",
+            )
+
+
+def _find_cycle(scope: ScopeInfo) -> list[str] | None:
+    WHITE, GREY, BLACK = 0, 1, 2
+    color = dict.fromkeys(scope.nodes, WHITE)
+    stack: list[str] = []
+
+    def visit(n: str) -> list[str] | None:
+        color[n] = GREY
+        stack.append(n)
+        for t in scope.succ(n):
+            if color[t] == GREY:
+                return [*stack[stack.index(t) :], t]
+            if color[t] == WHITE and (found := visit(t)):
+                return found
+        stack.pop()
+        color[n] = BLACK
+        return None
+
+    for n in scope.nodes:
+        if color[n] == WHITE and (found := visit(n)):
+            return found
+    return None
+
+
+# --- per-node rules ----------------------------------------------------------
+
+
+def _node_rules(
+    c: Collector,
+    spec: AgentSpec,
+    refs: References,
+    scope: ScopeInfo,
+    node: Any,
+    path: str,
+    point: Point,
+) -> None:
+    if isinstance(node, ParallelNode):
+        if (
+            node.failure_policy is FailurePolicy.FAIL_FAST
+            and node.join is not JoinPolicy.ALL_SUCCESS
+        ):
+            c.error(
+                "invalid_failure_policy",
+                f"{path}.failure_policy",
+                f"fail_fast is only valid with join all_success, not {node.join.value} (ADR 0002)",
+            )
+
+    if isinstance(node, ForeachNode):
+        _foreach(c, refs, scope, node, path, point)
+
+    if isinstance(node, ConditionNode):
+        for i, case in enumerate(node.cases):
+
+            def resolve(text: str, _p: Point = point):
+                return refs.resolve(text, _p)
+
+            for message in check_expression(case.when, resolve):
+                c.error("invalid_condition", f"{path}.cases[{i}].when", message)
+
+    target_schema: Schema | None = None
+    mapping: Mapping | None = None
+    field = ""
+    if isinstance(node, EndNode):
+        mapping, field, target_schema = node.output, "output", spec.contract.output
+    elif isinstance(node, TransformNode):
+        mapping, field, target_schema = node.output, "output", node.output_schema
+    elif isinstance(node, ApprovalNode | EmitNode):
+        mapping, field = node.payload, "payload"
+    elif hasattr(node, "input"):
+        mapping, field = node.input, "input"  # type: ignore[attr-defined]
+    if mapping is not None:
+        _mapping(c, refs, mapping, f"{path}.{field}", point, target_schema)
+
+
+def _foreach(
+    c: Collector, refs: References, scope: ScopeInfo, node: ForeachNode, path: str, point: Point
+) -> None:
+    try:
+        items = refs.resolve(node.items, point)
+        types = json_types(items.schema)
+        if types is not None and "array" not in types:
+            c.error("foreach_items_not_array", f"{path}.items", f"{node.items} is not an array")
+        if items.absent_after:
+            c.error(
+                "foreach_items_optional", f"{path}.items", f"{node.items} may be absent or not run"
+            )
+        declared = items.schema.get("maxItems")
+        if isinstance(declared, int) and declared > node.max_items:
+            c.warning(
+                "foreach_may_exceed_max_items",
+                f"{path}.max_items",
+                f"{node.items} allows up to {declared} items but max_items is {node.max_items}; "
+                "larger inputs will fail with limit_reached",
+            )
+    except ReferenceProblem as exc:
+        c.error("invalid_reference", f"{path}.items", str(exc))
+
+    if not node.item_key.startswith(f"each.{node.id}.item"):
+        c.error("invalid_item_key", f"{path}.item_key", f"must be a field of each.{node.id}.item")
+    body = next((s for s in scope.children if s.container is node), None)
+    if body is not None:
+        try:
+            key = refs.resolve(node.item_key, Point(body, body.entry))
+            if key.absent_after:
+                c.error("invalid_item_key", f"{path}.item_key", "the item key must always exist")
+        except ReferenceProblem as exc:
+            c.error("invalid_item_key", f"{path}.item_key", str(exc))
+
+
+def _mapping(
+    c: Collector,
+    refs: References,
+    mapping: Mapping,
+    path: str,
+    point: Point,
+    target: Schema | None,
+) -> None:
+    props: dict[str, Schema] = (target or {}).get("properties", {})
+    required: list[str] = (target or {}).get("required", [])
+    closed = (target or {}).get("additionalProperties", True) is False
+
+    if target is not None:
+        for name in required:
+            if name not in mapping:
+                c.error("missing_required_field", path, f"required field '{name}' is not mapped")
+
+    for key, value in mapping.items():
+        fpath = f"{path}.{key}"
+        if target is not None and closed and key not in props:
+            c.error("unknown_field", fpath, f"'{key}' is not a property of the target schema")
+            continue
+        field_schema = props.get(key)
+        if isinstance(value, Const):
+            if field_schema is not None:
+                try:
+                    Draft202012Validator(field_schema).validate(value.const)
+                except (JsonValidationError, SchemaError) as exc:
+                    c.error("const_type_mismatch", fpath, f"constant does not match: {exc.message}")
+            continue
+        try:
+            resolved = refs.resolve(value.ref, point)
+        except ReferenceProblem as exc:
+            c.error("invalid_reference", fpath, str(exc))
+            continue
+        if resolved.absent_after:
+            if target is None:
+                c.warning(
+                    "optional_reference_unchecked",
+                    fpath,
+                    f"{value.ref} may be absent; make sure the receiving field is optional",
+                )
+            elif key in required:
+                c.error(
+                    "optional_fills_required",
+                    fpath,
+                    f"{value.ref} may be absent but '{key}' is required (ADR 0004)",
+                )
+        if field_schema is not None and not compatible(resolved.schema, field_schema):
+            c.error(
+                "type_mismatch",
+                fpath,
+                f"{value.ref} has type {sorted(json_types(resolved.schema) or [])} but "
+                f"'{key}' expects {sorted(json_types(field_schema) or [])}",
+            )
