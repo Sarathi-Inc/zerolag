@@ -1,7 +1,7 @@
 # 0003. Condition expression language
 
-- Status: proposed
-- Date: 2026-11-14
+- Status: accepted
+- Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Issue: [#4](https://github.com/Sarathi-Inc/agent-builder/issues/4)
 
 ## Context
@@ -96,11 +96,11 @@ The [semantic validator](https://github.com/Sarathi-Inc/agent-builder/issues/9) 
 
 The static checker is ours, because it works against our JSON Schemas. For parsing and evaluating, the implementation issue will compare an existing Python CEL library against a small evaluator of our own for this subset. Either way, the result must pass the relevant cases from the [cel-spec conformance tests](https://github.com/google/cel-spec), plus our own tests for every excluded construct.
 
-## Open questions for review
+## Resolved review questions
 
-1. **Arithmetic:** keep it out of conditions entirely (proposed), or allow `+ - *` on integers for simple checks such as `a.total - a.paid > 0`?
-2. **Case order:** use first-match ordered cases (proposed), or require the cases to be mutually exclusive and have the validator check that where it can?
-3. **Default limits:** what should the expression length and depth limits be? The limits can stay in operational settings, but the schema could also ship a recommended default.
+1. **No arithmetic in conditions.** Values that need calculating are computed in a `transform` node first. Allowing arithmetic later needs a new ADR.
+2. **First-match ordered cases.** Cases are evaluated in order and the first `true` case wins. Cases don't need to be mutually exclusive, and the validator doesn't try to prove that they are. The order is part of the spec and visible in review.
+3. **Limits stay in operational settings.** The schema doesn't fix a recommended expression length or depth. Each is required to exist as an operational limit, and the platform may enforce stricter plan limits.
 
 ## Consequences
 
