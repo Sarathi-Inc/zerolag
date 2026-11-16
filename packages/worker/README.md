@@ -156,6 +156,36 @@ async with build_worker(client, connectors=my_connectors, journal=journal):
 
 The table (`connector_operations`) lives in the platform database, which is separate from Temporal's (ADR 0005). It comes from a migration ([`platform-db`](../platform-db/), #74), so run `uv run platform-db migrate` first; the journal refuses to connect to a database that hasn't been migrated. Operations are tenant-owned under row-level security (ADR 0007): each one runs inside its tenant, taken from `ConnectorCall.tenant_id`, and the PostgreSQL journal refuses an operation without one. The tenant and principal come from the run's trusted context (#76). Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
 
+## Knowledge ingestion
+
+Uploaded documents are ingested by their own durable workflow (`KnowledgeIngestion`, task queue `knowledge-ingestion`), separate from agent runs (§12, ADR 0008, #78):
+
+```python
+from agent_worker.knowledge.activities import Ingestion, KnowledgeActivities, build_knowledge_worker
+from agent_worker.knowledge.parser import TikaParser
+from agent_worker.knowledge.scanner import ClamdScanner
+
+acts = KnowledgeActivities(
+    store=knowledge_store, objects=s3, scanner=ClamdScanner(), parser=TikaParser()
+)
+async with build_knowledge_worker(client, acts):
+    version = await Ingestion(client, knowledge_store, s3).upload(
+        tenant_id, source_id, data, filename="handbook.pdf"
+    )
+```
+
+```
+queued → scanning → parsing → chunking → embedding → indexing → ready      (or failed)
+```
+
+- **Upload:** the original goes to object storage under `tenants/<tenant>/knowledge/<source>/v<n>/original`, and a new version is recorded. Uploading the same bytes again returns the existing version. There's one workflow per tenant, source, version and pipeline version (`pipeline-v1+chunker-v1`).
+- **Scan first:** ClamAV (`clamd`, over its `INSTREAM` protocol) checks the file before any parser sees it. Malware fails the version with reason `malware`, and the file is quarantined, never parsed. If the scanner is down, the step waits and retries; nothing is indexed unscanned.
+- **Parse in Tika:** Apache Tika returns XHTML, read into headings, paragraphs, list items and table cells, with page numbers for paged formats. Corrupt or unsupported files fail with `unparseable`.
+- **Chunk (`chunker-v1`):** chunks never cross a heading and record their heading path and page. They're about 500 tokens with roughly 50 tokens of overlap, and the chunker is deterministic.
+- **Embed and index:** vectors and index generations come in #79. Until then the step is a pass, and chunks are stored without vectors.
+- **Ready, atomically:** the version becomes ready and the source's `active_version` in one transaction. An older version that finishes late never takes over, and **a failed version never replaces what retrieval serves.**
+- **Safe to retry:** every step is a compare-and-set on the version's status, and skips work already done. Contents and chunks never pass through Temporal history: the workflow carries only IDs. The stored file's SHA-256 is checked before scanning and parsing.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
