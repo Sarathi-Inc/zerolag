@@ -1,0 +1,31 @@
+table connector_operations
+  column operation_id text not null
+  column tenant_id text
+  column execution_id text not null
+  column instance text not null
+  column node_id text not null
+  column connection_id text
+  column connector text not null
+  column action text not null
+  column idempotency_key text not null
+  column request_hash text not null
+  column status text not null
+  column provider_reference text
+  column response jsonb
+  column error jsonb
+  column attempts integer not null default 0
+  column created_at timestamp with time zone not null default now()
+  column updated_at timestamp with time zone not null default now()
+  constraint connector_operations_pkey PRIMARY KEY (operation_id)
+  constraint connector_operations_status_check CHECK ((status = ANY (ARRAY['prepared'::text, 'submitted'::text, 'confirmed'::text, 'uncertain'::text, 'reconciling'::text, 'failed'::text, 'manual_review'::text])))
+  index CREATE INDEX connector_operations_attention ON connector_operations USING btree (status) WHERE (status = ANY (ARRAY['uncertain'::text, 'manual_review'::text]))
+  index CREATE INDEX connector_operations_execution ON connector_operations USING btree (execution_id)
+  index CREATE UNIQUE INDEX connector_operations_pkey ON connector_operations USING btree (operation_id)
+
+table schema_migrations
+  column version integer not null
+  column name text not null
+  column checksum text not null
+  column applied_at timestamp with time zone not null default now()
+  constraint schema_migrations_pkey PRIMARY KEY (version)
+  index CREATE UNIQUE INDEX schema_migrations_pkey ON schema_migrations USING btree (version)

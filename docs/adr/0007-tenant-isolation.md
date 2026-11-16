@@ -76,7 +76,7 @@ CREATE POLICY tenant_isolation ON <t>
 
 ### 5. Migrations
 
-- **Versioned SQL files** (`packages/platform-db/migrations/NNNN_name.sql`), applied in order by a small in-repo runner using `asyncpg`, which is already a dependency. Each file runs in one transaction. The runner records it in `schema_migrations` with a checksum, and refuses to start if an applied file has since been edited.
+- **Versioned SQL files** (`packages/platform-db/src/platform_db/migrations/NNNN_name.sql`, inside the package so they ship with it), applied in order by a small in-repo runner using `asyncpg`, which is already a dependency. Each file runs in one transaction. The runner records it in `schema_migrations` with a checksum, and refuses to start if an applied file has since been edited.
 - **Plain SQL rather than an ORM tool,** because the important parts (policies, grants, functions) are SQL anyway, and reviewers should read exactly what runs.
 - **Forward-only.** Breaking changes use expand → migrate → contract across releases (§16). A rollback never relies on undoing a migration.
 - `connector_operations` (#56) moves from create-on-connect into the first migration and becomes tenant-owned (`tenant_id NOT NULL`). Its existing local and test data is disposable; nothing is in production.

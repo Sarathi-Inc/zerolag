@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 2
 requires-python = ">=3.12"
 
 [manifest]
@@ -8,6 +8,7 @@ members = [
     "agent-engine",
     "agent-spec",
     "agent-worker",
+    "platform-db",
 ]
 
 [[package]]
@@ -18,6 +19,7 @@ dependencies = [
     { name = "agent-engine" },
     { name = "agent-spec" },
     { name = "agent-worker" },
+    { name = "platform-db" },
 ]
 
 [package.dev-dependencies]
@@ -33,6 +35,7 @@ requires-dist = [
     { name = "agent-engine", editable = "packages/engine" },
     { name = "agent-spec", editable = "packages/agent-spec" },
     { name = "agent-worker", editable = "packages/worker" },
+    { name = "platform-db", editable = "packages/platform-db" },
 ]
 
 [package.metadata.requires-dev]
@@ -428,6 +431,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce89
 wheels = [
     { url = "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl", hash = "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c", size = 129956, upload-time = "2026-08-04T18:15:27.159Z" },
 ]
+
+[[package]]
+name = "platform-db"
+version = "0.0.1"
+source = { editable = "packages/platform-db" }
+dependencies = [
+    { name = "asyncpg" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "asyncpg", specifier = ">=0.32,<0.33" }]
 
 [[package]]
 name = "pluggy"

@@ -19,9 +19,9 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     services:
-      # The platform database, for the operation journal tests (#56).
+      # The platform database, the same image as deploy/compose (migrations, #74).
       postgres:
-        image: postgres:18.7-alpine
+        image: pgvector/pgvector:0.8.7-pg18
         env:
           POSTGRES_USER: platform
           POSTGRES_PASSWORD: platform-ci-only
@@ -56,6 +56,11 @@ jobs:
         run: uv run python scripts/check_licenses.py
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - name: Apply all migrations to an empty database and check the schema snapshot
+        run: |
+          uv run platform-db migrate
+          uv run platform-db status
+          uv run platform-db snapshot --check
       - run: uv run pytest
       - name: Validate example specs
         run: uv run agent-spec validate --strict examples/*.yaml
