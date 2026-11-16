@@ -40,6 +40,9 @@ class ConnectorCall:
     idempotency_key: str
     side_effects: bool
     attempt: int
+    # The run's tenant, from trusted platform context only (#76), never from the
+    # agent's data. The operation journal scopes the call's operation to it.
+    tenant_id: str | None = None
 
 
 @dataclass(frozen=True)

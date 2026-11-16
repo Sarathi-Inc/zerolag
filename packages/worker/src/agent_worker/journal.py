@@ -64,7 +64,7 @@ class Operation:
     idempotency_key: str
     request_hash: str
     status: OperationStatus = OperationStatus.PREPARED
-    tenant_id: str | None = None  # bound from trusted context in phase 3
+    tenant_id: str | None = None  # from trusted run context (#76); required in PostgreSQL
     connection_id: str | None = None  # bound by the connection service in phase 4
     provider_reference: str | None = None
     response: Any = None
@@ -75,17 +75,25 @@ class Operation:
 
 
 class OperationJournal(Protocol):
+    """Operations are scoped to their tenant: the same ID in two tenants is two operations."""
+
     async def begin(self, op: Operation) -> Operation:
         """Record `op` as prepared, or return the existing operation with the same ID."""
         ...
 
     async def transition(
-        self, operation_id: str, expected: OperationStatus, new: OperationStatus, **fields: Any
+        self,
+        operation_id: str,
+        expected: OperationStatus,
+        new: OperationStatus,
+        *,
+        tenant_id: str | None = None,
+        **fields: Any,
     ) -> Operation:
         """Move from `expected` to `new`, setting `fields`. Raises InvalidTransition."""
         ...
 
-    async def get(self, operation_id: str) -> Operation | None: ...
+    async def get(self, operation_id: str, *, tenant_id: str | None = None) -> Operation | None: ...
 
 
 def _check(current: OperationStatus, expected: OperationStatus, new: OperationStatus) -> None:
@@ -96,27 +104,33 @@ def _check(current: OperationStatus, expected: OperationStatus, new: OperationSt
 
 
 class InMemoryOperationJournal:
-    """For tests. Same rules as the PostgreSQL journal."""
+    """For tests. Same rules as the PostgreSQL journal, keyed by (tenant, operation)."""
 
     def __init__(self) -> None:
-        self.operations: dict[str, Operation] = {}
+        self.operations: dict[tuple[str | None, str], Operation] = {}
 
     async def begin(self, op: Operation) -> Operation:
-        return self.operations.setdefault(op.operation_id, op)
+        return self.operations.setdefault((op.tenant_id, op.operation_id), op)
 
     async def transition(
-        self, operation_id: str, expected: OperationStatus, new: OperationStatus, **fields: Any
+        self,
+        operation_id: str,
+        expected: OperationStatus,
+        new: OperationStatus,
+        *,
+        tenant_id: str | None = None,
+        **fields: Any,
     ) -> Operation:
-        current = self.operations.get(operation_id)
+        current = self.operations.get((tenant_id, operation_id))
         if current is None:
             raise InvalidTransition(f"no operation {operation_id}")
         _check(current.status, expected, new)
         updated = replace(current, status=new, updated_at=datetime.now(UTC), **fields)
-        self.operations[operation_id] = updated
+        self.operations[(tenant_id, operation_id)] = updated
         return updated
 
-    async def get(self, operation_id: str) -> Operation | None:
-        return self.operations.get(operation_id)
+    async def get(self, operation_id: str, *, tenant_id: str | None = None) -> Operation | None:
+        return self.operations.get((tenant_id, operation_id))
 
 
 _COLUMNS = (
@@ -128,51 +142,66 @@ _UPDATABLE = {"provider_reference", "response", "error", "attempts"}
 
 
 class PostgresOperationJournal:
-    """The journal in the platform PostgreSQL (separate from Temporal's, ADR 0005)."""
+    """The journal in the platform PostgreSQL (separate from Temporal's, ADR 0005).
 
-    def __init__(self, pool: Any) -> None:
-        self.pool = pool
+    Every statement runs inside its tenant (`Database.tenant`), so row-level
+    security keeps one tenant's operations invisible to another (ADR 0007). An
+    operation without a tenant raises `TenantRequired`.
+    """
+
+    def __init__(self, db: Any) -> None:
+        self.db = db
+
+    @property
+    def pool(self) -> Any:
+        return self.db.pool
 
     @classmethod
     async def connect(
-        cls, dsn: str, *, schema: str | None = None, min_size: int = 1, max_size: int = 10
+        cls,
+        dsn: str,
+        *,
+        schema: str | None = None,
+        role: str | None = None,
+        min_size: int = 1,
+        max_size: int = 10,
     ) -> PostgresOperationJournal:
         """Connect to a migrated database (`platform-db migrate`, #74).
 
         The journal never creates its table: migrations run separately, as the
-        owner role (ADR 0007). `schema` selects an isolated schema (tests).
+        owner role (ADR 0007). `schema` and `role` are for tests and tooling
+        (see `platform_db.Database.connect`).
         """
-        import asyncpg
+        from platform_db import Database
 
-        settings = {"search_path": f'"{schema}"'} if schema else None
-        pool = await asyncpg.create_pool(
-            dsn, min_size=min_size, max_size=max_size, server_settings=settings
+        db = await Database.connect(
+            dsn, schema=schema, role=role, min_size=min_size, max_size=max_size
         )
         try:
-            async with pool.acquire() as conn:
+            async with db.pool.acquire() as conn:
                 exists = await conn.fetchval(
                     "SELECT to_regclass('connector_operations') IS NOT NULL"
                 )
         except BaseException:
-            await pool.close()
+            await db.close()
             raise
         if not exists:
-            await pool.close()
+            await db.close()
             raise RuntimeError(
                 "connector_operations doesn't exist: run `platform-db migrate` first"
             )
-        return cls(pool)
+        return cls(db)
 
     async def close(self) -> None:
-        await self.pool.close()
+        await self.db.close()
 
     async def begin(self, op: Operation) -> Operation:
-        async with self.pool.acquire() as conn:
+        async with self.db.tenant(op.tenant_id) as conn:
             row = await conn.fetchrow(
                 f"""
                 INSERT INTO connector_operations ({_COLUMNS})
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-                ON CONFLICT (operation_id) DO NOTHING
+                ON CONFLICT (tenant_id, operation_id) DO NOTHING
                 RETURNING {_COLUMNS}
                 """,  # noqa: S608 - only constant column names are interpolated
                 op.operation_id,
@@ -201,7 +230,13 @@ class PostgresOperationJournal:
         return _operation(row)
 
     async def transition(
-        self, operation_id: str, expected: OperationStatus, new: OperationStatus, **fields: Any
+        self,
+        operation_id: str,
+        expected: OperationStatus,
+        new: OperationStatus,
+        *,
+        tenant_id: str | None = None,
+        **fields: Any,
     ) -> Operation:
         if new not in TRANSITIONS[expected]:
             raise InvalidTransition(f"{expected.value} can't become {new.value}")
@@ -213,7 +248,7 @@ class PostgresOperationJournal:
         for name, value in fields.items():
             args.append(_json(value) if name in ("response", "error") else value)
             sets.append(f"{name} = ${len(args)}")
-        async with self.pool.acquire() as conn:
+        async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
                 f"""
                 UPDATE connector_operations SET {", ".join(sets)}
@@ -232,8 +267,8 @@ class PostgresOperationJournal:
                 )
         return _operation(row)
 
-    async def get(self, operation_id: str) -> Operation | None:
-        async with self.pool.acquire() as conn:
+    async def get(self, operation_id: str, *, tenant_id: str | None = None) -> Operation | None:
+        async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
                 f"SELECT {_COLUMNS} FROM connector_operations WHERE operation_id = $1",  # noqa: S608
                 operation_id,
@@ -248,6 +283,8 @@ def _json(value: Any) -> str | None:
 def _operation(row: Any) -> Operation:
     data = dict(row)
     data["status"] = OperationStatus(data["status"])
+    if data["tenant_id"] is not None:
+        data["tenant_id"] = str(data["tenant_id"])
     for name in ("response", "error"):
         if data[name] is not None:
             data[name] = json.loads(data[name])
