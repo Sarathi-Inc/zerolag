@@ -14,6 +14,8 @@
 # | OpenBao            | openbao/openbao                | MPL-2.0      |
 # | Apache Tika server | apache/tika                    | Apache-2.0   |
 # | ClamAV (clamd)     | clamav/clamav                  | GPL-2.0 (*)  |
+# | Ollama             | ollama/ollama                  | MIT          |
+# |   nomic-embed-text v1.5 (model weights)             | Apache-2.0   |
 #
 # (*) A separate, unmodified service reached over its network protocol, which
 #     ADR 0006 allows for copyleft services. Nothing links against it.
@@ -234,6 +236,31 @@ services:
       timeout: 5s
       retries: 60
 
+  # Embeddings through the OpenAI-compatible /v1/embeddings API (ADR 0008 §4,
+  # issue #79). Host port 11435, so it doesn't clash with an Ollama installed
+  # natively on 11434.
+  ollama:
+    image: ollama/ollama:0.40.15
+    ports:
+      - "127.0.0.1:11435:11434"
+    volumes:
+      - ollama:/root/.ollama
+
+  # One-off job: download the default embedding model (about 270 MB, once).
+  ollama-models:
+    image: ollama/ollama:0.40.15
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: ollama:11434
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        ollama pull nomic-embed-text:v1.5
+        echo "embedding model nomic-embed-text:v1.5 is ready"
+    restart: "no"
+
 configs:
   seaweedfs-s3:
     content: |
@@ -254,6 +281,7 @@ configs:
 
 volumes:
   clamav:
+  ollama:
   temporal-postgres:
   platform-postgres:
   seaweedfs:

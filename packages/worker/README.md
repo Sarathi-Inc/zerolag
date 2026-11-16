@@ -182,9 +182,25 @@ queued → scanning → parsing → chunking → embedding → indexing → read
 - **Scan first:** ClamAV (`clamd`, over its `INSTREAM` protocol) checks the file before any parser sees it. Malware fails the version with reason `malware`, and the file is quarantined, never parsed. If the scanner is down, the step waits and retries; nothing is indexed unscanned.
 - **Parse in Tika:** Apache Tika returns XHTML, read into headings, paragraphs, list items and table cells, with page numbers for paged formats. Corrupt or unsupported files fail with `unparseable`.
 - **Chunk (`chunker-v1`):** chunks never cross a heading and record their heading path and page. They're about 500 tokens with roughly 50 tokens of overlap, and the chunker is deterministic.
-- **Embed and index:** vectors and index generations come in #79. Until then the step is a pass, and chunks are stored without vectors.
+- **Embed (`GenerationIndexer`, #79):** each chunk, prefixed by its headings, is embedded through the OpenAI-compatible `/v1/embeddings` API (`OpenAIEmbeddings`: Ollama locally, TEI or vLLM in production). Model profiles give the vector size and the prefixes a model expects (`nomic-embed-text:v1.5`, 768, is the default; `bge-m3`, 1,024, the multilingual alternative). Vectors go into every generation that needs them: the tenant's active one, and any being built. An embedding outage waits and retries.
 - **Ready, atomically:** the version becomes ready and the source's `active_version` in one transaction. An older version that finishes late never takes over, and **a failed version never replaces what retrieval serves.**
 - **Safe to retry:** every step is a compare-and-set on the version's status, and skips work already done. Contents and chunks never pass through Temporal history: the workflow carries only IDs. The stored file's SHA-256 is checked before scanning and parsing.
+
+### Index generations: changing the embedding model
+
+A **generation** is one model (and vector size) applied to one chunker version's chunks. A tenant's first upload creates its active generation. To change models without downtime:
+
+```python
+from agent_worker.knowledge.activities import start_reindex
+
+generation = await start_reindex(client, index_store, tenant_id, model="bge-m3", dimensions=1024)
+```
+
+1. The new generation is **built beside** the active one by the `KnowledgeReindex` workflow, in batches. Uploads that arrive meanwhile are embedded into both.
+2. Once every served chunk has a vector, it **switches** in one transaction (`activate=False` leaves the switch to you: `index_store.activate(tenant_id, generation.id)`). Switching to an incomplete generation is refused.
+3. The old generation is **retired, not deleted**, so rolling back is the same one-step switch. `index_store.drop()` deletes a retired generation's vectors when you no longer need it.
+
+Vectors are stored in pgvector with an HNSW index (cosine distance) per supported size, 768 and 1,024. A new size needs a migration that adds its index. A new chunker version re-ingests documents (it's part of the pipeline version), rather than re-embedding old chunks.
 
 ## Replay tests: keeping in-flight runs safe
 

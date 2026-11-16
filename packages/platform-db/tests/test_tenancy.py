@@ -84,6 +84,19 @@ async def tenants(app):
                 tenant,
                 source,
             )
+            generation = await conn.fetchval(
+                "INSERT INTO index_generations (tenant_id, model, dimensions, chunker_version)"
+                " VALUES ($1, 'm', 768, 'c') RETURNING id",
+                tenant,
+            )
+            await conn.execute(
+                "INSERT INTO knowledge_embeddings (tenant_id, generation_id, source_id, version,"
+                " chunk_index, dimensions, embedding) VALUES ($1, $2, $3, 1, 0, 768, $4::vector)",
+                tenant,
+                generation,
+                source,
+                "[" + ",".join(["0.1"] * 768) + "]",
+            )
     return a, b
 
 
@@ -94,6 +107,8 @@ TENANT_TABLES = [
     "knowledge_sources",
     "knowledge_versions",
     "knowledge_chunks",
+    "index_generations",
+    "knowledge_embeddings",
 ]
 
 

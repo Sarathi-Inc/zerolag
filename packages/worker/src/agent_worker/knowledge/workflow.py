@@ -44,6 +44,48 @@ class FailRequest:
     quarantine: bool = False
 
 
+@dataclass
+class ReindexInput:
+    tenant_id: str
+    generation_id: str
+    activate: bool = True  # switch to the generation once it's complete
+    batches_done: int = 0
+
+
+@workflow.defn(name="KnowledgeReindex")
+class ReindexWorkflow:
+    """Fill a building generation with vectors, then (optionally) switch to it (#79)."""
+
+    @workflow.run
+    async def run(self, inp: ReindexInput) -> str:
+        retry = RetryPolicy(
+            initial_interval=timedelta(seconds=2),
+            maximum_interval=timedelta(minutes=5),
+            maximum_attempts=0,  # an embedding server outage just waits
+        )
+        while True:
+            embedded = await workflow.execute_activity(
+                "knowledge.fill_generation",
+                inp,
+                start_to_close_timeout=timedelta(minutes=10),
+                retry_policy=retry,
+            )
+            if not embedded:
+                break
+            inp.batches_done += 1
+            if inp.batches_done % 500 == 0:  # keep the history short on big tenants
+                workflow.continue_as_new(inp)
+        if not inp.activate:
+            return "complete"
+        await workflow.execute_activity(
+            "knowledge.activate_generation",
+            inp,
+            start_to_close_timeout=timedelta(minutes=1),
+            retry_policy=retry,
+        )
+        return "active"
+
+
 @workflow.defn(name="KnowledgeIngestion")
 class IngestionWorkflow:
     @workflow.run
