@@ -1,6 +1,6 @@
 # 0008. Memory and knowledge: access, parsing and embeddings
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-16
 - Issue: [#73](https://github.com/Sarathi-Inc/agent-builder/issues/73)
 
@@ -91,12 +91,12 @@ New node types would duplicate all of that. The validator gains rules tying thes
 - **Memory and knowledge are separate domains,** with separate tables, policies and retention. Memory reads are structured (category, scope, recency) in phase 3; semantic memory search can come later.
 - **Citations:** every result carries the source ID, version and chunk ID, and the run records which ones it used.
 
-## Open questions for review
+## Resolved review questions
 
-1. **Platform actions through connector nodes** (proposed), or dedicated `memory` and `knowledge` node types?
-2. **Default embedding model:** `nomic-embed-text-v1.5` (proposed; small and English-first), or `bge-m3` (multilingual, larger)?
-3. **Local embedding server:** Ollama (proposed; it will also serve chat models), or TEI (embedding-only)?
-4. **Default parser:** Apache Tika server (proposed), or Docling from the start for better tables and layout?
+1. **Platform actions through connector nodes.** Memory and knowledge are `platform.*` connector actions, so they reuse the existing permission, budget, approval and journaling machinery. No new node types.
+2. **Default embedding model: `nomic-embed-text-v1.5`.** It's small and English-first. `bge-m3` stays the documented alternative for multilingual tenants. Index generations make switching a side-by-side rebuild.
+3. **Local embedding server: Ollama**, which will also serve chat models. The platform talks only to the OpenAI-compatible `/v1/embeddings` API, so TEI or any compatible server can replace it by configuration.
+4. **Default parser: Apache Tika server**, isolated from platform processes. Docling can be added later behind the same parser interface, for documents that need better table and layout handling.
 
 ## Consequences
 
