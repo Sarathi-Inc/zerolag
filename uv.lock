@@ -88,6 +88,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "boto3" },
     { name = "cryptography" },
+    { name = "platform-db" },
     { name = "temporalio" },
 ]
 
@@ -98,6 +99,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.32,<0.33" },
     { name = "boto3", specifier = ">=1.43.121,<1.44" },
     { name = "cryptography", specifier = ">=50.0.2,<51" },
+    { name = "platform-db", editable = "packages/platform-db" },
     { name = "temporalio", specifier = ">=1.35.0,<1.37" },
 ]
 

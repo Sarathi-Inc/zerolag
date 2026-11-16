@@ -39,6 +39,7 @@ class SettleRequest:
     succeeded: bool
     output: Any = None
     error_code: str = CanonicalError.CONNECTOR_ERROR.value
+    tenant_id: str | None = None  # the run's tenant (#76)
 
 
 class AgentActivities:
@@ -82,8 +83,10 @@ class AgentActivities:
                 action=call.action,
                 idempotency_key=call.idempotency_key,
                 request_hash=req,
+                tenant_id=call.tenant_id,
             )
         )
+        tenant = op.tenant_id
         if op.status is OperationStatus.CONFIRMED:  # done before: return it, don't resend
             return StepResult(op.response)
         if op.status is OperationStatus.FAILED and op.error:
@@ -94,7 +97,9 @@ class AgentActivities:
                 non_retryable=True,
             )
         if op.status is OperationStatus.SUBMITTED:  # an earlier attempt never came back
-            await self.journal.transition(op.operation_id, op.status, OperationStatus.UNCERTAIN)
+            await self.journal.transition(
+                op.operation_id, op.status, OperationStatus.UNCERTAIN, tenant_id=tenant
+            )
             raise _uncertain(op.operation_id)
         if op.status is not OperationStatus.PREPARED:  # uncertain, reconciling, manual review
             raise _uncertain(op.operation_id)
@@ -103,6 +108,7 @@ class AgentActivities:
             op.operation_id,
             OperationStatus.PREPARED,
             OperationStatus.SUBMITTED,
+            tenant_id=tenant,
             attempts=op.attempts + 1,
         )
         try:
@@ -112,6 +118,7 @@ class AgentActivities:
                 op.operation_id,
                 OperationStatus.SUBMITTED,
                 OperationStatus.FAILED,
+                tenant_id=tenant,
                 error={"code": err.code.value, "message": err.message},
             )
             raise ApplicationError(
@@ -120,7 +127,10 @@ class AgentActivities:
         except Exception:
             # The provider may or may not have acted. Record that, and stop.
             await self.journal.transition(
-                op.operation_id, OperationStatus.SUBMITTED, OperationStatus.UNCERTAIN
+                op.operation_id,
+                OperationStatus.SUBMITTED,
+                OperationStatus.UNCERTAIN,
+                tenant_id=tenant,
             )
             raise _uncertain(op.operation_id) from None
         reference = result.output.get("id") if isinstance(result.output, dict) else None
@@ -128,6 +138,7 @@ class AgentActivities:
             op.operation_id,
             OperationStatus.SUBMITTED,
             OperationStatus.CONFIRMED,
+            tenant_id=tenant,
             response=result.output,
             provider_reference=str(reference) if reference else None,
         )
@@ -138,18 +149,20 @@ class AgentActivities:
         """Record an operator's reconciliation (uncertain -> reconciling -> confirmed | failed)."""
         if self.journal is None:
             return
-        op = await self.journal.get(req.operation_id)
+        tenant = req.tenant_id
+        op = await self.journal.get(req.operation_id, tenant_id=tenant)
         if op is None or op.status in (OperationStatus.CONFIRMED, OperationStatus.FAILED):
             return  # nothing journaled for it, or already settled (a retried activity)
         if op.status in (OperationStatus.UNCERTAIN, OperationStatus.MANUAL_REVIEW):
             op = await self.journal.transition(
-                op.operation_id, op.status, OperationStatus.RECONCILING
+                op.operation_id, op.status, OperationStatus.RECONCILING, tenant_id=tenant
             )
         if req.succeeded:
             await self.journal.transition(
                 op.operation_id,
                 OperationStatus.RECONCILING,
                 OperationStatus.CONFIRMED,
+                tenant_id=tenant,
                 response=req.output,
             )
         else:
@@ -157,6 +170,7 @@ class AgentActivities:
                 op.operation_id,
                 OperationStatus.RECONCILING,
                 OperationStatus.FAILED,
+                tenant_id=tenant,
                 error={"code": req.error_code, "message": "failed (reconciled by an operator)"},
             )
 

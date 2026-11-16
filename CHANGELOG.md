@@ -17,3 +17,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `agent-worker`: specs run as Temporal workflows, with recorded-history replay tests in CI.
 - `agent-engine`: deterministic in-memory engine with journal replay, checkpoints, retries, approvals, waits, budgets and crash recovery.
 - `platform-db`: versioned SQL migrations for the platform database, with checksums, an advisory lock and a checked-in schema snapshot (#74). The connector operation journal no longer creates its own table.
+- Tenant isolation in PostgreSQL (ADR 0007, #75): platform roles, `tenants` and `principals`, forced row-level security on every tenant-owned table, `Database.tenant()` for tenant-scoped transactions, and cross-tenant tests. Connector operations are now tenant-owned.

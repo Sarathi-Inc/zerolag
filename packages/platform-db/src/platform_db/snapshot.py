@@ -21,7 +21,8 @@ from .runner import migrate
 SNAPSHOT = Path(__file__).resolve().parents[2] / "schema.snapshot"
 
 TABLES = """
-SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity
+SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity,
+       pg_get_userbyid(c.relowner) AS owner
 FROM pg_class c
 WHERE c.relnamespace = $1::regnamespace AND c.relkind IN ('r', 'p')
 ORDER BY c.relname
@@ -49,12 +50,26 @@ SELECT policyname, permissive, roles::text[] AS roles, cmd, qual, with_check
 FROM pg_policies WHERE schemaname = $1 AND tablename = $2 ORDER BY policyname
 """
 FUNCTIONS = """
-SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args,
-       pg_get_function_result(p.oid) AS result, p.prosecdef, p.provolatile, p.prosrc
+SELECT p.oid, p.proname, pg_get_function_identity_arguments(p.oid) AS args,
+       pg_get_userbyid(p.proowner) AS owner, p.proconfig,
+       pg_get_function_result(p.oid) AS result, p.prosecdef,
+       p.provolatile::text AS provolatile, p.prosrc
 FROM pg_proc p
 WHERE p.pronamespace = $1::regnamespace
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')
 ORDER BY p.proname, args
+"""
+GRANTS = """
+SELECT pg_get_userbyid(g.grantee) AS grantee,
+       string_agg(g.privilege_type, ', ' ORDER BY g.privilege_type) AS privileges
+FROM pg_class c, aclexplode(c.relacl) g
+WHERE c.oid = $1 AND g.grantee <> c.relowner
+GROUP BY g.grantee ORDER BY 1
+"""
+FUNCTION_GRANTS = """
+SELECT CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END AS grantee
+FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) g
+WHERE p.oid = $1 AND g.grantee <> p.proowner ORDER BY 1
 """
 VOLATILITY = {"i": "IMMUTABLE", "s": "STABLE", "v": "VOLATILE"}
 
@@ -62,6 +77,10 @@ VOLATILITY = {"i": "IMMUTABLE", "s": "STABLE", "v": "VOLATILE"}
 async def describe(conn: Any) -> str:
     """Describe the schema that unqualified names resolve to on `conn`."""
     schema = await conn.fetchval("SELECT current_schema()")
+    runner = await conn.fetchval("SELECT current_user")
+
+    def role(name: str) -> str:  # the migration login differs between deployments
+        return "(migration runner)" if name == runner else name
 
     def local(text: str | None) -> str | None:
         return None if text is None else text.replace(f"{schema}.", "")
@@ -73,7 +92,12 @@ async def describe(conn: Any) -> str:
             rls.append("row level security")
         if table["relforcerowsecurity"]:
             rls.append("forced")
-        lines.append(f"table {table['relname']}" + (f" ({', '.join(rls)})" if rls else ""))
+        lines.append(
+            f"table {table['relname']} owner {role(table['owner'])}"
+            + (f" ({', '.join(rls)})" if rls else "")
+        )
+        for grant in await conn.fetch(GRANTS, table["oid"]):
+            lines.append(f"  grant {grant['privileges']} to {role(grant['grantee'])}")
         for col in await conn.fetch(COLUMNS, table["oid"]):
             line = f"  column {col['attname']} {col['type']}"
             if col["attnotnull"]:
@@ -99,8 +123,13 @@ async def describe(conn: Any) -> str:
         security = " security definer" if fn["prosecdef"] else ""
         lines.append(
             f"function {fn['proname']}({fn['args']}) returns {local(fn['result'])} "
-            f"{VOLATILITY[fn['provolatile']]}{security}"
+            f"{VOLATILITY[fn['provolatile']]}{security} owner {role(fn['owner'])}"
         )
+        for setting in fn["proconfig"] or []:
+            name = setting.split("=", 1)[0]  # values may name the schema: show the name only
+            lines.append(f"  set {name}")
+        grantees = [g["grantee"] for g in await conn.fetch(FUNCTION_GRANTS, fn["oid"])]
+        lines.append(f"  execute granted to {', '.join(grantees) or 'owner only'}")
         lines.extend(f"    {line.rstrip()}" for line in fn["prosrc"].strip().splitlines())
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
