@@ -58,29 +58,45 @@ async def history_events(env, execution_id):
     return [e.event_type for e in history.events]
 
 
+def timed(seconds, value, spans):
+    """Like `slow`, but records when each call ran."""
+
+    def respond(call):
+        start = time.monotonic()
+        time.sleep(seconds)
+        spans.append((start, time.monotonic()))
+        return value
+
+    return respond
+
+
 async def test_branches_run_at_the_same_time(env):
-    ex = brief_executors(slow(0.5, {"name": "Acme", "owner": "u_1"}), slow(0.5, {"invoices": []}))
+    spans: list[tuple[float, float]] = []
+    ex = brief_executors(
+        timed(0.5, {"name": "Acme", "owner": "u_1"}, spans), timed(0.5, {"invoices": []}, spans)
+    )
     async with running(env, brief(), **ex) as engine:
-        started = time.monotonic()
         run = await engine.start({"account_id": "a_1"})
-        elapsed = time.monotonic() - started
         events = await history_events(env, run.execution_id)
     assert run.status is RunStatus.SUCCEEDED
     first_done = events.index(EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED)
     scheduled = events[:first_done].count(EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED)
     assert scheduled == 2  # both branch calls were scheduled before either finished
-    assert elapsed < 1.5  # about one call's duration, not two
+    # The calls overlapped in time: each started before the other finished. Unlike a
+    # wall-clock limit on the whole run, this holds however slow the machine is.
+    (a_start, a_end), (b_start, b_end) = spans
+    assert a_start < b_end and b_start < a_end
 
 
 async def test_fail_fast_reacts_to_the_first_failure(env):
-    ex = brief_executors(NodeError("not_authorized"), slow(2, {"invoices": []}))
+    ex = brief_executors(NodeError("not_authorized"), slow(5, {"invoices": []}))
     async with running(env, brief(), **ex) as engine:
         started = time.monotonic()
         run = await engine.start({"account_id": "a_1"})
         elapsed = time.monotonic() - started
     assert run.journal["gather"]["status"] == "failed"
     assert run.output["brief"] == "Account data is temporarily unavailable."
-    assert elapsed < 1.5  # didn't wait for the slow branch
+    assert elapsed < 3.5  # didn't wait for the 5-second branch (wide margin for slow CI)
     assert "gather/billing/" in [t["instance"] for t in run.trace if t["event"] == "cancelled"]
 
 

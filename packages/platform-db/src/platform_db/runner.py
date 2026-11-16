@@ -101,19 +101,27 @@ async def connect(dsn: str, *, schema: str | None = None) -> Any:
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
-    if schema is not None:
-        try:
-            await use_schema(conn, schema)
-        except BaseException:
-            await conn.close()
-            raise
+    try:
+        await use_schema(conn, schema)
+    except BaseException:
+        await conn.close()
+        raise
     return conn
 
 
-async def use_schema(conn: Any, schema: str) -> None:
-    check_schema_name(schema)
-    await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-    await conn.execute(f'SET search_path TO "{schema}"')
+def search_path(schema: str | None) -> str:
+    """The schema's own objects first, then shared extensions such as pgvector.
+
+    Extensions live in their own schema, which holds no tables, so nothing of
+    one schema can resolve into another (migration 0006).
+    """
+    return f'"{check_schema_name(schema or "public")}", extensions'
+
+
+async def use_schema(conn: Any, schema: str | None) -> None:
+    if schema is not None:
+        await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{check_schema_name(schema)}"')
+    await conn.execute(f"SET search_path TO {search_path(schema)}")
 
 
 async def applied(conn: Any) -> list[Applied]:
@@ -158,8 +166,7 @@ async def migrate(
     try:
         await conn.execute("SELECT pg_advisory_lock($1)", LOCK_KEY)
         try:
-            if schema is not None:  # under the lock: concurrent CREATE SCHEMA can collide
-                await use_schema(conn, schema)
+            await use_schema(conn, schema)  # under the lock: concurrent CREATE SCHEMA collides
             await conn.execute(BOOKKEEPING)
             pending = verify(await applied(conn), migrations)
             for migration in pending:

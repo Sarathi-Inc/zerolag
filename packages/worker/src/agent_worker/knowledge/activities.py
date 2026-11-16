@@ -19,6 +19,7 @@ from temporalio.common import (
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.worker import Worker
 
+from platform_db.index import Generation, IndexStore
 from platform_db.knowledge import PIPELINE, Chunk, KnowledgeStore, StatusConflict, Version
 
 from ..client import TENANT_ID
@@ -27,7 +28,14 @@ from ..worker import workflow_runner
 from .chunker import CHUNKER_VERSION, chunk
 from .parser import DocumentNotParseable, Parser
 from .scanner import Scanner
-from .workflow import REJECTED, FailRequest, IngestInput, IngestionWorkflow
+from .workflow import (
+    REJECTED,
+    FailRequest,
+    IngestInput,
+    IngestionWorkflow,
+    ReindexInput,
+    ReindexWorkflow,
+)
 
 # Everything that shapes the chunks: a change here re-ingests on the next upload.
 PIPELINE_VERSION = f"pipeline-v1+{CHUNKER_VERSION}"
@@ -35,12 +43,14 @@ TASK_QUEUE = "knowledge-ingestion"
 MAX_BYTES = 50 * 1024 * 1024
 
 
-class Embedder(Protocol):
-    """Index generations and vectors arrive in #79; until then this step is a pass."""
+class Indexer(Protocol):
+    """Embeds chunks into the tenant's index generations (`GenerationIndexer`, #79)."""
 
-    async def index(
+    async def index_version(
         self, tenant_id: str, source_id: str, version: int, chunks: Sequence[Chunk]
     ) -> None: ...
+
+    async def fill(self, tenant_id: str, generation_id: str, *, batch: int = 64) -> int: ...
 
 
 def _rejected(reason: str, detail: str, *, quarantine: bool = False) -> ApplicationError:
@@ -60,10 +70,12 @@ class KnowledgeActivities:
         objects: ObjectStore,
         scanner: Scanner,
         parser: Parser,
-        embedder: Embedder | None = None,
+        indexer: Indexer | None = None,
+        index: IndexStore | None = None,
     ) -> None:
         self.store, self.objects = store, objects
-        self.scanner, self.parser, self.embedder = scanner, parser, embedder
+        self.scanner, self.parser, self.indexer = scanner, parser, indexer
+        self.index = index
 
     async def _version(self, inp: IngestInput) -> Version:
         v = await self.store.get_version(inp.tenant_id, inp.source_id, inp.version)
@@ -124,9 +136,9 @@ class KnowledgeActivities:
         v = await self._version(inp)
         if _after(v.status, "embedding"):
             return
-        if self.embedder is not None:
+        if self.indexer is not None:  # without one, chunks are stored without vectors
             chunks = await self.store.chunks(inp.tenant_id, inp.source_id, inp.version)
-            await self.embedder.index(inp.tenant_id, inp.source_id, inp.version, chunks)
+            await self.indexer.index_version(inp.tenant_id, inp.source_id, inp.version, chunks)
         await self.store.advance(
             inp.tenant_id, inp.source_id, inp.version, expected=["embedding"], new="indexing"
         )
@@ -146,8 +158,28 @@ class KnowledgeActivities:
             quarantine=req.quarantine,
         )
 
+    @activity.defn(name="knowledge.fill_generation")
+    async def fill_generation(self, inp: ReindexInput) -> int:
+        if self.indexer is None:
+            raise ApplicationError("this worker has no indexer", non_retryable=True)
+        return await self.indexer.fill(inp.tenant_id, inp.generation_id)
+
+    @activity.defn(name="knowledge.activate_generation")
+    async def activate_generation(self, inp: ReindexInput) -> None:
+        if self.index is None:
+            raise ApplicationError("this worker has no index store", non_retryable=True)
+        await self.index.activate(inp.tenant_id, inp.generation_id)  # refuses if incomplete
+
     def all(self) -> list[Any]:
-        return [self.scan, self.parse, self.embed, self.activate, self.fail]
+        return [
+            self.scan,
+            self.parse,
+            self.embed,
+            self.activate,
+            self.fail,
+            self.fill_generation,
+            self.activate_generation,
+        ]
 
 
 def build_knowledge_worker(
@@ -160,7 +192,7 @@ def build_knowledge_worker(
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[IngestionWorkflow],
+        workflows=[IngestionWorkflow, ReindexWorkflow],
         activities=activities.all(),
         workflow_runner=workflow_runner(),
         max_cached_workflows=max_cached_workflows,
@@ -232,3 +264,30 @@ class Ingestion:
             f"{version.pipeline_version}".encode()
         ).hexdigest()
         return f"ingest_{digest[:32]}"
+
+
+async def start_reindex(
+    client: Client,
+    index: IndexStore,
+    tenant_id: str,
+    *,
+    model: str,
+    dimensions: int,
+    chunker_version: str = CHUNKER_VERSION,
+    activate: bool = True,
+    task_queue: str = TASK_QUEUE,
+) -> Generation:
+    """Start building a new generation for a tenant (idempotent per generation)."""
+    generation = await index.start_generation(
+        tenant_id, model=model, dimensions=dimensions, chunker_version=chunker_version
+    )
+    with contextlib.suppress(WorkflowAlreadyStartedError):
+        await client.start_workflow(
+            ReindexWorkflow.run,
+            ReindexInput(tenant_id, generation.id, activate),
+            id=f"reindex_{generation.id}",
+            task_queue=task_queue,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            search_attributes=TypedSearchAttributes([SearchAttributePair(TENANT_ID, tenant_id)]),
+        )
+    return generation

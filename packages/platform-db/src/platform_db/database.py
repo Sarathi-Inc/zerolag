@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from .runner import check_schema_name
+from .runner import search_path
 
 ROLES = ("agent_builder_owner", "agent_builder_app", "agent_builder_readonly")
 
@@ -67,7 +67,7 @@ class Database:
         """
         import asyncpg
 
-        settings = {"search_path": f'"{check_schema_name(schema)}"'} if schema else None
+        settings = {"search_path": search_path(schema)}
         setup = None
         if role is not None:
             if role not in ROLES:
