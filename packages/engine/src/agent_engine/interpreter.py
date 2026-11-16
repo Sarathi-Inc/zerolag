@@ -23,6 +23,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonValidationError
 
 from agent_spec import AgentSpec, CanonicalError
+from agent_spec.catalog import PLATFORM_CONNECTOR
 from agent_spec.nodes import (
     ApprovalNode,
     ConditionNode,
@@ -466,6 +467,7 @@ class Interpreter:
             data = resolve_mapping(node.input, frame, self.ctx)
             req = request_hash(node.connector, node.action, data)
             return ConnectorCall(
+                platform=self.platform_policy(node),
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,
@@ -489,6 +491,31 @@ class Interpreter:
             attempt=attempt,
             **identity,
         )
+
+    def platform_policy(self, node: ConnectorNode) -> dict[str, Any] | None:
+        """What a platform action needs from the spec, or None for other connectors."""
+        use = self.spec.connectors.get(node.connector)
+        if use is None or use.connector_id != PLATFORM_CONNECTOR:
+            return None
+        memory, knowledge = self.spec.memory, self.spec.knowledge
+        return {
+            "agent_id": self.spec.id,
+            "memory": None
+            if memory is None
+            else {
+                "categories": list(memory.categories),
+                "retention_days": memory.retention_days,
+                "max_records_per_retrieval": memory.max_records_per_retrieval,
+                "access": self.spec.permissions.memory.value,
+            },
+            "knowledge": None
+            if knowledge is None
+            else {
+                "sources": [s.source_id for s in knowledge.sources],
+                "top_k": knowledge.top_k,
+                "access": self.spec.permissions.knowledge.value,
+            },
+        }
 
     @staticmethod
     def request_hash_of(call: ModelCall | ConnectorCall | EmitCall) -> str:

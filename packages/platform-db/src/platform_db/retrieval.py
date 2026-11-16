@@ -37,6 +37,7 @@ class Hit:
     source_id: str
     source_name: str
     version: int
+    source_key: str | None
     chunk_index: int
     text: str
     heading_path: tuple[str, ...]
@@ -49,6 +50,7 @@ class Hit:
     def citation(self) -> dict[str, Any]:
         return {
             "source_id": self.source_id,
+            "source_key": self.source_key,
             "source_name": self.source_name,
             "version": self.version,
             "chunk_index": self.chunk_index,
@@ -74,6 +76,7 @@ def _readers(principal_id: str) -> list[str]:
 
 
 def _sources(source_ids: Sequence[str] | None) -> list[str] | None:
+    """Source IDs or keys, normalised (a UUID in any case matches its ID)."""
     if source_ids is None:
         return None
     out = []
@@ -81,7 +84,7 @@ def _sources(source_ids: Sequence[str] | None) -> list[str] | None:
         try:
             out.append(str(uuid.UUID(str(s))))
         except ValueError:
-            continue  # an unknown ID matches nothing
+            out.append(str(s))  # a key; an unknown one matches nothing
     return out
 
 
@@ -90,12 +93,12 @@ def _sources(source_ids: Sequence[str] | None) -> list[str] | None:
 # $2 = source IDs or NULL. Joined by every search below.
 _PERMITTED = """
     permitted AS (
-        SELECT s.id, s.name, s.active_version
+        SELECT s.id, s.key, s.name, s.active_version
         FROM knowledge_sources s
         JOIN knowledge_versions v ON v.tenant_id = s.tenant_id AND v.source_id = s.id
              AND v.version = s.active_version AND v.status = 'ready'
         WHERE s.status = 'active' AND s.allowed_principals && $1::text[]
-          AND ($2::uuid[] IS NULL OR s.id = ANY($2::uuid[]))
+          AND ($2::text[] IS NULL OR s.id::text = ANY($2::text[]) OR s.key = ANY($2::text[]))
     )
 """
 
@@ -150,6 +153,7 @@ class KnowledgeRetriever:
                 str(r["source_id"]),
                 r["name"],
                 r["version"],
+                r["key"],
                 r["chunk_index"],
                 r["text"],
                 tuple(r["heading_path"]),
@@ -190,7 +194,8 @@ class KnowledgeRetriever:
                       AND (e.source_id, e.version) IN (
                           SELECT s.id, s.active_version FROM knowledge_sources s
                           WHERE s.status = 'active' AND s.allowed_principals && $1::text[]
-                            AND ($2::uuid[] IS NULL OR s.id = ANY($2::uuid[])))
+                            AND ($2::text[] IS NULL OR s.id::text = ANY($2::text[])
+                                 OR s.key = ANY($2::text[])))
                     ORDER BY e.embedding::vector({dimensions}) <=> $7::vector({dimensions})
                     LIMIT {candidates}
                 ) nearest
@@ -227,7 +232,8 @@ class KnowledgeRetriever:
                 FROM vector_hits v
                 FULL OUTER JOIN keyword_hits k USING (source_id, version, chunk_index)
             )
-            SELECT f.source_id, p.name, f.version, f.chunk_index, c.text, c.heading_path, c.page,
+            SELECT f.source_id, p.name, f.version, p.key, f.chunk_index, c.text, c.heading_path,
+                   c.page,
                    f.score, f.vector_rank, f.keyword_rank
             FROM fused f
             JOIN permitted p ON p.id = f.source_id AND p.active_version = f.version

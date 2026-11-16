@@ -136,6 +136,7 @@ async def test_results_in_both_lists_rank_highest_and_carry_citations(world):
     assert best.vector_rank == 1 and best.keyword_rank == 1
     assert best.citation == {
         "source_id": src.id,
+        "source_key": None,
         "source_name": src.name,
         "version": 1,
         "chunk_index": 0,
@@ -150,7 +151,7 @@ async def test_top_k_and_source_limits(world):
     assert len((await world.search("refund note", top_k=3)).hits) == 3
     only_b = await world.search("refund", source_ids=[b.id], top_k=20)
     assert {h.source_id for h in only_b.hits} == {b.id}
-    assert (await world.search("refund", source_ids=["not-a-uuid"])).hits == []
+    assert (await world.search("refund", source_ids=["no-such-key"])).hits == []
     assert a.id in {h.source_id for h in (await world.search("refund", top_k=20)).hits}
 
 
@@ -239,3 +240,18 @@ async def test_without_vectors_search_still_works_on_keywords(world):
     await world.doc(["invoice overdue reminder"], embed_it=False)
     result = await world.search("overdue invoice", vectors=False)
     assert texts(result) == ["invoice overdue reminder"] and result.keyword_only
+
+
+async def test_sources_can_be_named_by_key(world):
+    src = await world.knowledge.create_source(
+        world.tenant,
+        name="Handbook",
+        created_by="admin",
+        allowed_principals=["*"],
+        key="employee-handbook",
+    )
+    await world.version(src, ["holiday allowance is twenty five days"])
+    await world.doc(["holiday allowance elsewhere"])
+    result = await world.search("holiday allowance", source_ids=["employee-handbook"])
+    assert texts(result) == ["holiday allowance is twenty five days"]
+    assert result.hits[0].citation["source_key"] == "employee-handbook"

@@ -55,6 +55,18 @@ An invalid spec can't be packaged or published: publishing requires `report.ok`.
 | **security** | No embedded secrets; connector actions are permitted; actions that need approval sit on an approval's *approved* path; node permissions are granted; side effects are allowed; identity fields are never passed as data; memory and knowledge access is configured; unused permissions are warned about |
 | **operational** | Concurrency, nesting depth, budgets, timeouts, waits, tokens, payload size and expression size all fit within `limits` |
 
+## Memory and knowledge: the `platform` connector
+
+Agents use memory and knowledge through connector nodes on the built-in `platform` connector (ADR 0008, [`catalog.py`](src/agent_spec/catalog.py)). See [`examples/policy-answers.yaml`](../../examples/policy-answers.yaml).
+
+| Action | Input | Needs |
+| --- | --- | --- |
+| `knowledge.search` | `query`, optional `top_k` | `knowledge` with `sources`, and `permissions.knowledge: read` |
+| `memory.read` | optional `categories`, `limit` | `memory`, and `permissions.memory: read` or `read_write` |
+| `memory.write` | `category`, `content`, optional `confidence`, `needs_confirmation` | `memory`, `permissions.memory: read_write`, and a category in `memory.categories` |
+
+The security stage checks the catalog version and actions, each node's input against the action's schema (constant values included), and the rules above. `knowledge.sources` names sources by their stable key (such as `employee-handbook`) or ID. At run time, the platform takes the tenant and caller from the run's trusted context, and the agent's policy from the spec. A node can only narrow them: fewer categories, fewer results, never more.
+
 ## Design choices not covered by an ADR
 
 These are working defaults for schema `0.1.0` and are open to change in review:

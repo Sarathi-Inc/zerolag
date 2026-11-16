@@ -52,11 +52,13 @@ class AgentActivities:
         connectors: Any = None,
         emitter: Any = None,
         journal: OperationJournal | None = None,
+        platform: Any = None,
     ) -> None:
         self.models = models
         self.connectors = connectors
         self.emitter = emitter
         self.journal = journal
+        self.platform = platform  # PlatformActions: memory and knowledge (#81)
 
     @activity.defn(name="agent.model")
     def run_model(self, call: ModelCall) -> StepResult:
@@ -64,11 +66,25 @@ class AgentActivities:
 
     @activity.defn(name="agent.connector")
     async def run_connector(self, call: ConnectorCall) -> StepResult:
+        if call.platform is not None:  # built-in memory and knowledge actions
+            return await self._platform(call)
         if self.journal is None or not call.side_effects:
             return await asyncio.to_thread(
                 _run, self.connectors, call, CanonicalError.CONNECTOR_ERROR, "connector"
             )
         return await self._journaled(call)
+
+    async def _platform(self, call: ConnectorCall) -> StepResult:
+        try:
+            if self.platform is None:
+                raise NodeError(
+                    CanonicalError.CONNECTOR_ERROR, "no platform actions configured on this worker"
+                )
+            return await self.platform.run(call)
+        except NodeError as err:
+            raise ApplicationError(
+                err.message, err.code.value, type=NODE_ERROR, non_retryable=True
+            ) from None
 
     async def _journaled(self, call: ConnectorCall) -> StepResult:
         assert self.journal is not None  # noqa: S101 - checked by the caller
