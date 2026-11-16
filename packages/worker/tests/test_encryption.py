@@ -91,9 +91,62 @@ async def test_unwrapped_keys_are_cached():
     assert keys.unwrapped == 1
 
 
-async def test_unencrypted_payloads_pass_through():
+async def test_unencrypted_payloads_are_refused():
+    """Review #2: swapping ciphertext for plain text must not get past decryption."""
+    plain = payload("attacker-chosen data")
+    with pytest.raises(PayloadDecryptionError, match="not encrypted"):
+        await EncryptionCodec(InMemoryKeyService()).decode([plain])
+
+
+async def test_plaintext_only_during_a_migration_window():
     plain = payload("from before encryption was turned on")
-    assert await EncryptionCodec(InMemoryKeyService()).decode([plain]) == [plain]
+    codec = EncryptionCodec(InMemoryKeyService(), allow_plaintext=True)
+    assert await codec.decode([plain]) == [plain]
+
+
+async def test_plaintext_behind_a_reference_is_refused():
+    """A ref to a plain object in the store is refused once fetched."""
+    store = InMemoryObjectStore()
+    [ref] = await OffloadingCodec(store, threshold=10).encode([payload("x" * 100)])
+    codec = CompositeCodec([EncryptionCodec(InMemoryKeyService()), OffloadingCodec(store)])
+    with pytest.raises(PayloadDecryptionError, match="not encrypted"):
+        await codec.decode([ref])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["no_key", "truncated", "bad_key_text", "empty_data"],
+)
+async def test_malformed_encrypted_payloads_raise_the_documented_error(damage):
+    """Review #7."""
+    codec = EncryptionCodec(InMemoryKeyService())
+    [p] = await codec.encode([payload("x")])
+    if damage == "no_key":
+        del p.metadata["encryption-key"]
+    elif damage == "truncated":
+        p.data = p.data[:10]
+    elif damage == "bad_key_text":
+        p.metadata["encryption-key"] = b"\xff\xfe"
+    else:
+        p.data = b""
+    with pytest.raises(PayloadDecryptionError):
+        await codec.decode([p])
+
+
+async def test_retiring_a_key_version_takes_effect_after_the_cache_ttl():
+    """Review #4: cached data keys expire, so retirement isn't delayed until restart."""
+    import asyncio
+
+    keys = InMemoryKeyService()
+    [old] = await EncryptionCodec(keys).encode([payload("v1 data")])
+    reader = EncryptionCodec(keys, key_cache_ttl_seconds=0.05)
+    assert await reader.decode([old]) == [payload("v1 data")]  # now cached
+    keys.rotate()
+    keys.retire(1)
+    assert await reader.decode([old]) == [payload("v1 data")]  # still within the TTL
+    await asyncio.sleep(0.06)
+    with pytest.raises(PayloadDecryptionError, match="retired"):
+        await reader.decode([old])
 
 
 async def test_encrypted_before_offloaded():
@@ -216,6 +269,125 @@ def test_codec_server_cors_preflight(server):
     assert "Authorization" in headers["Access-Control-Allow-Headers"]
 
 
+def raw_request(server, headers: dict, body: bytes = b"") -> tuple[int, str]:
+    import http.client
+    from urllib.parse import urlparse
+
+    url = urlparse(server.address)
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+    conn.putrequest("POST", "/decode")
+    for k, v in headers.items():
+        conn.putheader(k, v)
+    conn.endheaders()
+    if body:
+        conn.send(body)
+    response = conn.getresponse()
+    return response.status, response.read().decode()
+
+
+@pytest.mark.parametrize("length", ["-1", "abc"])
+def test_codec_server_rejects_bad_content_length(server, length, caplog):
+    """Review #1: a negative or junk Content-Length is refused and audited."""
+    s, _ = server
+    with caplog.at_level(logging.INFO, logger="agent_worker.codec.audit"):
+        status, body = raw_request(
+            s, {"Authorization": "Bearer s3cret-token", "Content-Length": length}
+        )
+    assert status == 400
+    assert "Content-Length" in body
+    assert json.loads(caplog.records[-1].message)["outcome"] == "bad_length"
+
+
+def test_codec_server_allows_both_local_ui_origins(server):
+    """Review #5: the UI may be opened at localhost or 127.0.0.1."""
+    s, _ = server
+    for origin in ("http://localhost:8080", "http://127.0.0.1:8080"):
+        request = urllib.request.Request(
+            f"{s.address}/decode", headers={"Origin": origin}, method="OPTIONS"
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.headers["Access-Control-Allow-Origin"] == origin
+    request = urllib.request.Request(
+        f"{s.address}/decode", headers={"Origin": "http://evil.example"}, method="OPTIONS"
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.headers["Access-Control-Allow-Origin"] != "http://evil.example"
+
+
+class DownKeys:
+    def generate_data_key(self):
+        raise AssertionError("not used")
+
+    def unwrap(self, wrapped):
+        from agent_worker.encryption import KeyServiceUnavailable
+
+        raise KeyServiceUnavailable("OpenBao unreachable")
+
+
+class SlowKeys(InMemoryKeyService):
+    def unwrap(self, wrapped):
+        import time
+
+        time.sleep(2)
+        return super().unwrap(wrapped)
+
+
+async def test_codec_server_reports_outages_and_timeouts(caplog):
+    """Review #8: an outage is a 503, a slow decode a 504, bad data a 400."""
+    keys = InMemoryKeyService()
+    encrypted = await EncryptionCodec(keys).encode([payload("x")])
+    body = json_format.MessageToDict(Payloads(payloads=encrypted))
+
+    down = CodecServer(EncryptionCodec(DownKeys()), token="t", port=0)
+    slow_keys = SlowKeys()
+    slow_keys.versions = keys.versions
+    slow = CodecServer(EncryptionCodec(slow_keys), token="t", port=0, request_timeout=0.3)
+    for s in (down, slow):
+        s.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="agent_worker.codec.audit"):
+            assert post(down, "/decode", body, token="t")[0] == 503
+            assert post(slow, "/decode", body, token="t")[0] == 504
+            assert post(down, "/decode", {"payloads": [{"data": "!!"}]}, token="t")[0] == 400
+        outcomes = [json.loads(r.message)["outcome"] for r in caplog.records]
+        assert "timeout" in outcomes
+    finally:
+        for s in (down, slow):
+            s.stop()
+
+
+def test_openbao_timeouts_are_key_service_errors():
+    """Review #9: a stalled OpenBao becomes KeyServiceUnavailable, not a raw TimeoutError."""
+    import socket
+    import threading
+
+    from agent_worker.encryption import KeyServiceUnavailable
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    held = []
+    threading.Thread(target=lambda: held.append(listener.accept()), daemon=True).start()
+    keys = OpenBaoTransit(f"http://127.0.0.1:{listener.getsockname()[1]}", "t", timeout=0.3)
+    try:
+        with pytest.raises(KeyServiceUnavailable):
+            keys.unwrap("vault:v1:abc")
+    finally:
+        listener.close()
+
+
+def test_cli_reads_the_compose_token_name(monkeypatch):
+    """Review #6: the token set for the compose stack also reaches the CLI."""
+    from agent_worker.cli import openbao_token
+
+    monkeypatch.delenv("OPENBAO_TOKEN", raising=False)
+    monkeypatch.setenv("OPENBAO_DEV_TOKEN", "from-compose")
+    assert openbao_token() == "from-compose"
+    monkeypatch.setenv("OPENBAO_TOKEN", "explicit-env")
+    assert openbao_token() == "explicit-env"
+    assert openbao_token("flag") == "flag"
+
+
 def test_anonymous_mode_is_localhost_only():
     codec = EncryptionCodec(InMemoryKeyService())
     with pytest.raises(ValueError):
@@ -271,3 +443,57 @@ async def test_openbao_wrong_token_fails_clearly(transit_key):
     keys = OpenBaoTransit(BAO, "not-a-token", key=transit_key)
     with pytest.raises(Exception, match="OpenBao"):
         await EncryptionCodec(keys).encode([payload("x")])
+
+
+async def test_strict_mode_handles_every_workflow_feature(env):
+    """Strict decryption must not refuse anything Temporal itself produces:
+    concurrency markers, update results, activity failures, reconciliation."""
+    from worker_support import example, find
+
+    connectors = FakeConnectors(
+        {
+            "list_overdue": {
+                "invoices": [
+                    {"invoice_id": "a", "amount_due": 1.0, "currency": "USD"},
+                    {"invoice_id": "b", "amount_due": 2.0, "currency": "USD"},
+                ]
+            },
+            "send": RuntimeError("worker died mid-call"),
+        }
+    )
+    models = FakeModels({"draft": {"subject": SECRET, "body": SECRET}})
+    async with running(
+        env, spec_of("invoice-reminders"), models=models, connectors=connectors
+    ) as e:
+        run = await e.start({"customer_id": "c_1"})
+        p = run.pending[0]
+        run = await e.approve(
+            run.execution_id,
+            "approve",
+            token=p["token"],
+            decision="approved",
+            approver="u",
+            role="finance_manager",
+            payload_hash=p["payload_hash"],
+        )
+        assert run.status is RunStatus.NEEDS_RECONCILIATION
+        run = await e.reconcile(run.execution_id, "send", succeeded=True, output={"id": "m"})
+        history = await env.client.get_workflow_handle(run.execution_id).fetch_history()
+    assert run.output == {"status": "sent"}
+    assert SECRET.encode() not in b"".join(ev.SerializeToString() for ev in history.events)
+
+    # A node timeout: Temporal generates the timeout failure itself.
+    import time as clock
+
+    data = example("support-triage")
+    find(data, "classify")["timeout_seconds"] = 1
+
+    def slow(call):
+        clock.sleep(3)
+        return {"category": "other", "urgent": False}
+
+    ex = {"models": FakeModels({"classify": slow}), "connectors": FakeConnectors()}
+    async with running(env, spec_of(data), **ex) as e:
+        run = await e.start({"message": "hi", "customer_email": SECRET})
+    assert run.status is RunStatus.FAILED
+    assert run.error["code"] == "execution_timed_out"

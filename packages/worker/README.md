@@ -84,7 +84,7 @@ client = await Client.connect(
 Clients and workers **must use the same converter**: a worker built from this client does so automatically.
 
 - **Integrity:** objects are stored under their SHA-256 (`payloads/sha256/<hex>`). On read the digest and size are checked, and a mismatch or a missing object raises `PayloadIntegrityError`. Wrong data never reaches a run.
-- **Deduplication:** identical payloads are stored once.
+- **Deduplication:** identical payloads are stored once, but only when encryption is off. Encryption uses a fresh nonce every time, so with it on, every copy is stored.
 - **Not yet:** per-tenant key prefixes, retention and deletion arrive with the tenant model in phase 3 (#68).
 
 ## Encryption
@@ -99,10 +99,11 @@ converter = data_converter(store, keys=keys)  # encrypt first, then offload
 ```
 
 - **Envelope encryption:** OpenBao's transit engine issues data keys, and payloads are encrypted locally with **AES-256-GCM**. Each payload carries its *wrapped* data key, so OpenBao never sees payload contents.
-- **Key use:** a data key is reused for up to 10,000 payloads or 10 minutes, and unwrapped keys are cached.
+- **Key use:** a data key is reused for up to 10,000 payloads or 10 minutes. Unwrapped keys are cached for at most **5 minutes**, so retiring a key version takes effect within that window, not at the next restart.
 - **Tamper detection:** a changed ciphertext, or a payload encrypted with another key, fails authentication with `PayloadDecryptionError`.
-- **Rotation:** rotate the transit key (`bao write -f transit/keys/payload-codec/rotate`). New payloads use the new version, and old runs stay readable until you retire old versions with `min_decryption_version`.
-- **No stranded runs:** unencrypted payloads (from before encryption was turned on) still decode, so turning it on doesn't break in-flight runs.
+- **Rotation:** rotate the transit key (`bao write -f transit/keys/payload-codec/rotate`). New payloads use the new version, and old runs stay readable until you retire old versions with `min_decryption_version`. Retirement takes effect within the 5-minute cache window.
+- **Strict by default:** decoding **refuses unencrypted payloads**, so someone able to write history or the object store can't swap ciphertext for plain text. While runs that started *before* encryption was turned on finish, pass `allow_plaintext=True` to `data_converter`, then remove it.
+- **Errors:** every malformed or undecryptable payload raises `PayloadDecryptionError`. An unreachable or slow OpenBao raises `KeyServiceUnavailable`.
 
 **Reading payloads in the Temporal UI.** The UI shows ciphertext unless it's connected to a codec server:
 
@@ -113,9 +114,13 @@ agent-worker codec-server --allow-anonymous        # local stack only; refuses n
 
 Set `TEMPORAL_CODEC_ENDPOINT=http://127.0.0.1:8081` for the UI (in `deploy/compose/.env`). The codec server:
 - requires a bearer token (constant-time comparison), unless run in anonymous mode on localhost;
-- writes one JSON **audit** line per request: time, client, namespace, payload count and outcome (§17);
+- writes one JSON **audit** line per request, including rejected ones: time, client, namespace, payload count and outcome (§17);
 - serves `/decode` only;
-- allows only the configured UI origin.
+- rejects bad or oversized bodies, and drops clients that stall;
+- answers 400 for undecodable data, 503 for an OpenBao or storage outage, and 504 for a decode past the time limit, which is then cancelled;
+- allows only the configured UI origins (default: `http://127.0.0.1:8080` and `http://localhost:8080`; add others with `--ui-origin`).
+
+The OpenBao token comes from `--openbao-token`, then `OPENBAO_TOKEN`, then `OPENBAO_DEV_TOKEN` (the local stack's setting).
 
 ## Connector operation journal
 

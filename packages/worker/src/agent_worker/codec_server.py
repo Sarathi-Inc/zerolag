@@ -10,9 +10,12 @@ form, answered with the decoded payloads in the same form.
 * **Audited:** every request writes one JSON line to the `agent_worker.codec.audit`
   logger: time, path, client, namespace, payload count, and outcome (§17).
 * **Decode only by default.** `/encode` is off unless explicitly enabled.
-* **CORS** is limited to the configured UI origin.
+* **CORS** is limited to the configured UI origins (both local spellings by default).
+* **Errors say whose fault they are:** undecodable data is a 400, a key-service or
+  storage outage a 503, a decode that runs past the time limit a 504 (and it is
+  cancelled, not left running). Every request, good or bad, writes one audit line.
 
-    agent-worker codec-server --token "$CODEC_TOKEN" --ui-origin http://127.0.0.1:8080
+    agent-worker codec-server --token "$CODEC_TOKEN"
 """
 
 from __future__ import annotations
@@ -33,6 +36,21 @@ from temporalio.converter import PayloadCodec
 
 audit = logging.getLogger("agent_worker.codec.audit")
 MAX_BODY = 8 * 1024 * 1024
+LOCAL_UI_ORIGINS = ("http://127.0.0.1:8080", "http://localhost:8080")
+
+
+def _status_for(exc: BaseException) -> HTTPStatus:
+    """Map a decode failure to whose problem it is."""
+    from .encryption import KeyServiceUnavailable, PayloadDecryptionError
+    from .payloads import PayloadIntegrityError
+
+    if isinstance(exc, KeyServiceUnavailable):
+        return HTTPStatus.SERVICE_UNAVAILABLE
+    if isinstance(exc, PayloadDecryptionError | PayloadIntegrityError | json_format.ParseError):
+        return HTTPStatus.BAD_REQUEST
+    if isinstance(exc, ValueError | TypeError):
+        return HTTPStatus.BAD_REQUEST
+    return HTTPStatus.SERVICE_UNAVAILABLE  # storage errors and other dependencies
 
 
 class CodecServer:
@@ -41,11 +59,13 @@ class CodecServer:
         codec: PayloadCodec,
         *,
         token: str | None,
-        ui_origin: str = "http://127.0.0.1:8080",
+        ui_origins: tuple[str, ...] | list[str] = LOCAL_UI_ORIGINS,
         host: str = "127.0.0.1",
         port: int = 8081,
         allow_anonymous: bool = False,
         allow_encode: bool = False,
+        request_timeout: float = 30.0,
+        socket_timeout: float = 15.0,
     ) -> None:
         if not token and not allow_anonymous:
             raise ValueError("a codec server needs a token (allow_anonymous is for localhost only)")
@@ -53,8 +73,12 @@ class CodecServer:
             raise ValueError("allow_anonymous is only allowed when bound to localhost")
         self.codec = codec
         self.token = token
-        self.ui_origin = ui_origin
+        self.ui_origins = tuple(ui_origins)
+        if not self.ui_origins:
+            raise ValueError("at least one UI origin is required")
         self.allow_encode = allow_encode
+        self.request_timeout = request_timeout
+        self.socket_timeout = socket_timeout
         self.loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.httpd = ThreadingHTTPServer((host, port), self._handler())
@@ -88,17 +112,25 @@ class CodecServer:
     def _run(self, path: str, payloads: Payloads) -> Payloads:
         method = self.codec.decode if path == "/decode" else self.codec.encode
         future = asyncio.run_coroutine_threadsafe(method(list(payloads.payloads)), self.loop)
-        return Payloads(payloads=future.result(timeout=30))
+        try:
+            return Payloads(payloads=future.result(timeout=self.request_timeout))
+        except TimeoutError:
+            future.cancel()  # don't leave the decode running on the loop
+            raise
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = server.socket_timeout  # a client that stalls can't hold a thread
+
             def log_message(self, format: str, *args: Any) -> None:
                 pass  # the audit log below is the request log
 
             def _cors(self) -> None:
-                self.send_header("Access-Control-Allow-Origin", server.ui_origin)
+                origin = self.headers.get("Origin")
+                allowed = origin if origin in server.ui_origins else server.ui_origins[0]
+                self.send_header("Access-Control-Allow-Origin", allowed)
                 self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
                 self.send_header(
                     "Access-Control-Allow-Headers", "Authorization, Content-Type, X-Namespace"
@@ -143,16 +175,26 @@ class CodecServer:
                 if not server._authorised(self.headers.get("Authorization")):
                     self._audit("denied")
                     return self._reply(HTTPStatus.UNAUTHORIZED, {"error": "unauthorised"})
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    self._audit("bad_length")
+                    return self._reply(HTTPStatus.BAD_REQUEST, {"error": "bad Content-Length"})
                 if length > MAX_BODY:
                     self._audit("too_large")
                     return self._reply(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too large"})
                 try:
                     request = json_format.Parse(self.rfile.read(length) or b"{}", Payloads())
                     result = server._run(self.path, request)
+                except TimeoutError:
+                    self._audit("timeout")
+                    return self._reply(HTTPStatus.GATEWAY_TIMEOUT, {"error": "timed out"})
                 except Exception as exc:
+                    status = _status_for(exc)
                     self._audit(f"error:{type(exc).__name__}")
-                    return self._reply(HTTPStatus.BAD_REQUEST, {"error": type(exc).__name__})
+                    return self._reply(status, {"error": type(exc).__name__})
                 self._audit("ok", len(request.payloads))
                 self._reply(HTTPStatus.OK, json_format.MessageToDict(result))
 

@@ -15,8 +15,9 @@ On decode the stored bytes are fetched and their digest is checked before use, s
 a corrupted or substituted object fails loudly instead of feeding wrong data to a
 run.
 
-Keys are content-addressed (`<prefix>/sha256/<hex>`): identical payloads are
-stored once, and a key can never point at different bytes. Per-tenant prefixes
+Keys are content-addressed (`<prefix>/sha256/<hex>`), so a key can never point
+at different bytes. Identical payloads are stored once only when encryption is
+off: encryption uses a fresh nonce each time, so every copy differs. Per-tenant prefixes
 and deletion arrive with the tenant model (phase 3).
 """
 
@@ -150,6 +151,7 @@ def data_converter(
     *,
     threshold: int = DEFAULT_THRESHOLD,
     keys: Any = None,
+    allow_plaintext: bool = False,
 ) -> DataConverter:
     """The data converter that clients and workers must share.
 
@@ -157,13 +159,14 @@ def data_converter(
     * `store`: move payloads over `threshold` bytes to object storage (#55).
 
     With both, payloads are encrypted first and then offloaded, so neither
-    Temporal nor the object store ever holds plain text.
+    Temporal nor the object store ever holds plain text. Decryption refuses
+    unencrypted payloads unless `allow_plaintext` (a migration window only).
     """
     from .encryption import CompositeCodec, EncryptionCodec
 
     codecs: list[PayloadCodec] = []
     if keys is not None:
-        codecs.append(EncryptionCodec(keys))
+        codecs.append(EncryptionCodec(keys, allow_plaintext=allow_plaintext))
     if store is not None:
         codecs.append(OffloadingCodec(store, threshold=threshold))
     if not codecs:
