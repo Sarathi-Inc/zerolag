@@ -65,6 +65,7 @@ class Operation:
     request_hash: str
     status: OperationStatus = OperationStatus.PREPARED
     tenant_id: str | None = None  # from trusted run context (#76); required in PostgreSQL
+    principal_id: str | None = None  # who the run acts for, from the same context
     connection_id: str | None = None  # bound by the connection service in phase 4
     provider_reference: str | None = None
     response: Any = None
@@ -136,7 +137,7 @@ class InMemoryOperationJournal:
 _COLUMNS = (
     "operation_id, tenant_id, execution_id, instance, node_id, connection_id, connector, "
     "action, idempotency_key, request_hash, status, provider_reference, response, error, "
-    "attempts, created_at, updated_at"
+    "attempts, created_at, updated_at, principal_id"
 )
 _UPDATABLE = {"provider_reference", "response", "error", "attempts"}
 
@@ -200,7 +201,8 @@ class PostgresOperationJournal:
             row = await conn.fetchrow(
                 f"""
                 INSERT INTO connector_operations ({_COLUMNS})
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+                        $10, $11, $12, $13, $14, $15, $16, $17, $18)
                 ON CONFLICT (tenant_id, operation_id) DO NOTHING
                 RETURNING {_COLUMNS}
                 """,  # noqa: S608 - only constant column names are interpolated
@@ -221,6 +223,7 @@ class PostgresOperationJournal:
                 op.attempts,
                 op.created_at,
                 op.updated_at,
+                op.principal_id,
             )
             if row is None:  # it already existed
                 row = await conn.fetchrow(

@@ -51,6 +51,7 @@ async with build_worker(client, models=my_models, connectors=my_connectors):
 | A side-effecting call with an unknown outcome (activity timeout or worker crash) | The run moves to `needs_reconciliation`, and the call is not retried (§10, #15). The `reconcile` update settles it. |
 | Cancel | Temporal workflow cancellation; the record shows `cancelled` |
 | Status | The `record` query |
+| Tenant and principal (#76) | `TemporalEngine(..., context=RunContext(tenant_id, principal_id))`. Stored on the record and passed to every activity beside the agent's data, never inside it. Idempotency keys are scoped per tenant, and an engine sees only its own tenant's runs (any other looks like `ExecutionNotFound`). The tenant ID is the only identity in the clear in Temporal: the `AgentTenantId` search attribute, registered with `register_search_attributes` (deploy/compose does it for `dev`). |
 
 ## Tests
 
@@ -153,7 +154,7 @@ async with build_worker(client, connectors=my_connectors, journal=journal):
     ...
 ```
 
-The table (`connector_operations`) lives in the platform database, which is separate from Temporal's (ADR 0005). It comes from a migration ([`platform-db`](../platform-db/), #74), so run `uv run platform-db migrate` first; the journal refuses to connect to a database that hasn't been migrated. Operations are tenant-owned under row-level security (ADR 0007): each one runs inside its tenant, taken from `ConnectorCall.tenant_id`, and the PostgreSQL journal refuses an operation without one. Filling that tenant from the run's trusted context is #76. Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
+The table (`connector_operations`) lives in the platform database, which is separate from Temporal's (ADR 0005). It comes from a migration ([`platform-db`](../platform-db/), #74), so run `uv run platform-db migrate` first; the journal refuses to connect to a database that hasn't been migrated. Operations are tenant-owned under row-level security (ADR 0007): each one runs inside its tenant, taken from `ConnectorCall.tenant_id`, and the PostgreSQL journal refuses an operation without one. The tenant and principal come from the run's trusted context (#76). Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
 
 ## Replay tests: keeping in-flight runs safe
 

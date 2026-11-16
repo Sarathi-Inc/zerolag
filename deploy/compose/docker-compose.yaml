@@ -97,6 +97,10 @@ services:
         until temporal operator cluster health >/dev/null 2>&1; do sleep 1; done
         temporal operator namespace describe --namespace dev >/dev/null 2>&1 \
           || temporal operator namespace create --namespace dev --retention 72h
+        # The tenant ID is the only identity runs expose to Temporal (#76).
+        temporal operator search-attribute list --namespace dev | grep -q AgentTenantId \
+          || temporal operator search-attribute create --namespace dev \
+               --name AgentTenantId --type Keyword
         echo "namespace dev is ready"
     restart: "no"
 

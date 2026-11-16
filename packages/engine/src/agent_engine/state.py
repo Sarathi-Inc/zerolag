@@ -52,6 +52,16 @@ class ExecutionRecord:
     trace: list[dict[str, Any]] = field(default_factory=list)
     # Budget held by calls in flight, by node instance (§14). Released when the call ends.
     reservations: dict[str, dict[str, float]] = field(default_factory=dict)
+    # The trusted execution envelope (RunContext.as_dict()), set at admission only (#76).
+    context: dict[str, str] | None = None
+
+    @property
+    def tenant_id(self) -> str | None:
+        return None if self.context is None else self.context["tenant_id"]
+
+    @property
+    def principal_id(self) -> str | None:
+        return None if self.context is None else self.context["principal_id"]
 
     @property
     def pending(self) -> list[dict[str, Any]]:

@@ -70,6 +70,8 @@ class RunInput:
     input: dict[str, Any]
     execution_id: str
     idempotency_key: str | None = None
+    # The trusted envelope (RunContext.as_dict()), set by TemporalEngine.start (#76).
+    context: dict[str, str] | None = None
 
 
 @dataclass
@@ -221,6 +223,7 @@ class AgentRunWorkflow:
             input=inp.input,
             started_at=now,
             deadline_at=now + spec.limits.max_duration_seconds,
+            context=inp.context,
         )
         record_event(record, now, "", "admitted")
         interpreter = Interpreter(
@@ -339,7 +342,9 @@ class AgentRunWorkflow:
             **_reconcile(req),
         )
         if operation:
-            self.settlement = SettleRequest(operation, req.succeeded, req.output, req.error_code)
+            self.settlement = SettleRequest(
+                operation, req.succeeded, req.output, req.error_code, record.tenant_id
+            )
         return _as_dict(record)
 
     @reconcile.validator

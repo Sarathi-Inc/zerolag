@@ -27,6 +27,8 @@ class ModelCall:
     output_schema: Mapping[str, Any]
     max_output_tokens: int
     attempt: int
+    tenant_id: str | None = None  # trusted run context (#76), beside the data
+    principal_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -40,9 +42,10 @@ class ConnectorCall:
     idempotency_key: str
     side_effects: bool
     attempt: int
-    # The run's tenant, from trusted platform context only (#76), never from the
-    # agent's data. The operation journal scopes the call's operation to it.
+    # The run's tenant and principal, from trusted platform context only (#76),
+    # never from the agent's data. The operation journal scopes operations to them.
     tenant_id: str | None = None
+    principal_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,8 @@ class EmitCall:
     payload: Mapping[str, Any]
     idempotency_key: str
     attempt: int
+    tenant_id: str | None = None  # trusted run context (#76), beside the data
+    principal_id: str | None = None
 
 
 @dataclass(frozen=True)

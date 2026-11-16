@@ -441,6 +441,11 @@ class Interpreter:
         attempt: int,
     ) -> ModelCall | ConnectorCall | EmitCall:
         eid = self.record.execution_id
+        # Identity rides beside the data, from the trusted envelope only (#76).
+        identity = {
+            "tenant_id": self.record.tenant_id,
+            "principal_id": self.record.principal_id,
+        }
         if isinstance(node, ModelNode):
             cfg = self.spec.models[node.model]
             return ModelCall(
@@ -455,6 +460,7 @@ class Interpreter:
                 output_schema=node.output_schema,
                 max_output_tokens=node.max_output_tokens,
                 attempt=attempt,
+                **identity,
             )
         if isinstance(node, ConnectorNode):
             data = resolve_mapping(node.input, frame, self.ctx)
@@ -469,6 +475,7 @@ class Interpreter:
                 idempotency_key=idempotency_key(eid, key, req),
                 side_effects=node.side_effects,
                 attempt=attempt,
+                **identity,
             )
         data = resolve_mapping(node.payload, frame, self.ctx)
         req = request_hash(node.destination, "emit", data)
@@ -480,6 +487,7 @@ class Interpreter:
             payload=data,
             idempotency_key=idempotency_key(eid, key, req),
             attempt=attempt,
+            **identity,
         )
 
     @staticmethod

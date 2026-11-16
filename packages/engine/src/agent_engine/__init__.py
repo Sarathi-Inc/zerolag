@@ -1,6 +1,7 @@
 """Deterministic in-memory engine for Agent Builder specs (phase 1)."""
 
 from .clock import Clock, FakeClock, SystemClock
+from .context import ContextNotValid, RunContext
 from .engine import Engine, InMemoryRuntime
 from .errors import (
     EngineError,
@@ -29,6 +30,7 @@ __all__ = [
     "CheckpointStore",
     "Clock",
     "ConnectorCall",
+    "ContextNotValid",
     "EmitCall",
     "Engine",
     "EngineError",
@@ -46,6 +48,7 @@ __all__ = [
     "ModelCall",
     "NodeError",
     "RecordingEmitter",
+    "RunContext",
     "RunStatus",
     "Runtime",
     "SignalRejected",
