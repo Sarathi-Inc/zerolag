@@ -4,6 +4,7 @@
     platform-db status               # applied and pending migrations
     platform-db snapshot --check     # fail if schema.snapshot is out of date
     platform-db snapshot --write     # regenerate schema.snapshot
+    platform-db expire-memories      # delete memories past their retention (schedule it)
 
 The database comes from `--dsn`, else `AGENT_BUILDER_DATABASE_URL`, else the
 local stack (`deploy/compose`). Migrations run as the owner role (ADR 0007).
@@ -30,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="apply pending migrations")
     commands.add_parser("status", help="list applied and pending migrations")
+    expire = commands.add_parser("expire-memories", help="delete expired memories")
+    expire.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     snap = commands.add_parser("snapshot", help="compare or regenerate schema.snapshot")
     mode = snap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="fail if the snapshot is stale")
@@ -56,6 +59,16 @@ async def _run(args: argparse.Namespace) -> int:
             print(f"applied  {row.version:04d}_{row.name}  {row.applied_at:%Y-%m-%d %H:%M:%S}")
         for migration in pending:
             print(f"pending  {migration.filename}")
+        return 0
+    if args.command == "expire-memories":
+        from .database import Database
+        from .memory import MemoryStore
+
+        db = await Database.connect(args.dsn, schema=args.schema, role=args.role, max_size=2)
+        try:
+            print(f"expired {await MemoryStore(db).expire()} memories")
+        finally:
+            await db.close()
         return 0
     current = await build(args.dsn)
     if args.write:
