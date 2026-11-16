@@ -49,7 +49,9 @@ def test_urgent_message_files_a_ticket():
         "body": "I was charged twice",
         "priority": "high",
     }
-    assert call.idempotency_key == "exec_1:file_ticket"
+    # execution, node instance, and a fingerprint of the exact request (§10)
+    assert call.idempotency_key.startswith("exec_1:file_ticket:")
+    assert len(call.idempotency_key.rsplit(":", 1)[1]) == 16
 
 
 def test_non_urgent_message_skips_the_ticket():
@@ -535,3 +537,37 @@ def test_engine_works_from_async_code():
 
     run = asyncio.run(handler())
     assert run.status is RunStatus.SUCCEEDED
+
+
+def test_retries_reuse_the_idempotency_key():
+    h = triage(file_ticket=[NodeError("rate_limited"), {"ticket_id": "T-1"}])
+    data = example("support-triage")
+    find(data, "file_ticket")["retry_policy"] = "transient"
+    data["retry_policies"]["transient"]["retryable_errors"].append("rate_limited")
+    h = Harness(spec_of(data), **h.executors)
+    h.engine.start(TRIAGE_INPUT)
+    keys = {c.idempotency_key for c in h.executors["connectors"].calls_for("file_ticket")}
+    assert len(h.executors["connectors"].calls_for("file_ticket")) == 2
+    assert len(keys) == 1  # the same request keeps its key, so the provider can dedupe
+
+
+def test_changed_request_gets_a_new_operation():
+    from agent_engine.operations import idempotency_key, operation_id, request_hash
+
+    a = request_hash("helpdesk", "tickets.create", {"body": "hi"})
+    b = request_hash("helpdesk", "tickets.create", {"body": "hi!"})
+    assert a != b
+    assert request_hash("helpdesk", "tickets.create", {"body": "hi"}) == a  # canonical
+    assert idempotency_key("e", "n", a) != idempotency_key("e", "n", b)
+    assert operation_id("e", "n", a) != operation_id("e", "n", b)
+
+
+def test_dispatched_entries_record_the_operation():
+    h = triage()
+    h.executors["connectors"].responses["file_ticket"] = [RuntimeError("worker killed")]
+    with pytest.raises(RuntimeError):
+        h.engine.start(TRIAGE_INPUT)
+    entry = h.store.load("exec_1").journal["file_ticket"]
+    assert entry["status"] == "dispatched"
+    assert entry["request_hash"].startswith("sha256:")
+    assert entry["operation_id"].startswith("op_")

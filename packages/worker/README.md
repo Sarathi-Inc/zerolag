@@ -87,6 +87,39 @@ Clients and workers **must use the same converter**: a worker built from this cl
 - **Deduplication:** identical payloads are stored once.
 - **Not yet:** per-tenant key prefixes, retention and deletion arrive with the tenant model in phase 3 (#68).
 
+## Connector operation journal
+
+Every **side-effecting** connector call is journaled durably (§10), so a write is never blindly repeated:
+
+```
+prepared ──► submitted ──► confirmed
+                 │    └──► failed
+                 └──────► uncertain ──► reconciling ──► confirmed | failed
+                                  └───────────────────► manual_review
+```
+
+- **Before calling the provider**, the activity looks up the operation:
+  - **confirmed**: return the stored result, with no second call;
+  - **failed**: report the same failure;
+  - **submitted**, meaning an earlier attempt never recorded its outcome (the worker died mid-call): mark it **uncertain** and stop.
+- **Otherwise**, it records the intent (`prepared`), then `submitted`, calls the provider, and records `confirmed` (with the response and the provider's ID), `failed` (a definitive provider error), or `uncertain` (anything else).
+- **An uncertain outcome** moves the run to `needs_reconciliation`. After an operator's `reconcile`, the workflow runs `agent.settle_operation`, which records the decision in the journal (behind the `operation-journal-v1` patch).
+- **The operation ID and the provider idempotency key** both include a hash of the exact request, so a changed request is a new operation (§10). Every status change is a compare-and-set, so two workers can't both advance one operation.
+- **Read-only calls** are not journaled.
+
+```python
+from agent_worker import build_worker
+from agent_worker.journal import PostgresOperationJournal
+
+journal = await PostgresOperationJournal.connect(
+    "postgresql://platform:...@127.0.0.1:5432/platform"
+)
+async with build_worker(client, connectors=my_connectors, journal=journal):
+    ...
+```
+
+The table (`connector_operations`) is created on first connect, in the platform database, which is separate from Temporal's (ADR 0005). Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.

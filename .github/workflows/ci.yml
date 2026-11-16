@@ -18,6 +18,21 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.12", "3.13"]
+    services:
+      # The platform database, for the operation journal tests (#56).
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_USER: platform
+          POSTGRES_PASSWORD: platform-ci-only
+          POSTGRES_DB: platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U platform -d platform"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      AGENT_BUILDER_DATABASE_URL: postgresql://platform:platform-ci-only@localhost:5432/platform
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
