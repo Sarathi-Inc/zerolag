@@ -66,10 +66,35 @@ async def tenants(app):
                 " now() + interval '1 day')",
                 tenant,
             )
+            source = await conn.fetchval(
+                "INSERT INTO knowledge_sources (tenant_id, name, created_by)"
+                " VALUES ($1, 'Handbook', 'u') RETURNING id",
+                tenant,
+            )
+            await conn.execute(
+                "INSERT INTO knowledge_versions (tenant_id, source_id, version, object_key,"
+                " sha256, size_bytes, pipeline_version) VALUES ($1, $2, 1, 'k', $3, 1, 'p')",
+                tenant,
+                source,
+                "0" * 64,
+            )
+            await conn.execute(
+                "INSERT INTO knowledge_chunks (tenant_id, source_id, version, chunk_index, text,"
+                " token_count) VALUES ($1, $2, 1, 0, 'secret', 1)",
+                tenant,
+                source,
+            )
     return a, b
 
 
-TENANT_TABLES = ["principals", "connector_operations", "memories"]
+TENANT_TABLES = [
+    "principals",
+    "connector_operations",
+    "memories",
+    "knowledge_sources",
+    "knowledge_versions",
+    "knowledge_chunks",
+]
 
 
 # --- reads ---------------------------------------------------------------------------
@@ -123,7 +148,7 @@ async def test_another_tenants_rows_cant_be_updated_or_deleted(app, tenants, tab
     a, b = tenants
     async with app.tenant(a) as conn:
         updated = await conn.execute(
-            f"UPDATE {table} SET created_at = now() WHERE tenant_id = $1",  # noqa: S608
+            f"UPDATE {table} SET tenant_id = tenant_id WHERE tenant_id = $1",  # noqa: S608
             b,
         )
         deleted = await conn.execute(

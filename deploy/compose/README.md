@@ -18,9 +18,11 @@ Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in
 | Temporal server 1.32.2 | `127.0.0.1:7233` (gRPC) | Orchestration. Namespace `dev`, 4 history shards. |
 | Temporal web UI 2.58.1 | <http://127.0.0.1:8080> | Browse workflows and their histories |
 | Temporal's PostgreSQL 18.7 | internal only | Temporal persistence and visibility (`temporal`, `temporal_visibility`) |
-| Platform PostgreSQL 18 + pgvector 0.8.7 | `127.0.0.1:5432`, database `platform` | Platform data: operation journal (#56) and, later, tenants, memory and knowledge |
+| Platform PostgreSQL 18 + pgvector 0.8.7 | `127.0.0.1:5432`, database `platform` | Platform data: tenants, the operation journal, memory and knowledge. Apply the schema with `uv run platform-db migrate`. |
 | SeaweedFS 4.53 (S3 API) | `http://127.0.0.1:8333`, bucket `agent-payloads` | Large payloads kept out of workflow history (#55) |
 | OpenBao 2.7.2 (dev mode) | `http://127.0.0.1:8200` | Secrets, and the `payload-codec` transit key (#57) |
+| Apache Tika 4.2.0 | `http://127.0.0.1:9998` | Parses uploaded documents for knowledge ingestion (#78). Read-only filesystem, CPU and memory limits. |
+| ClamAV 1.5.4 (`clamd`) | `127.0.0.1:3310` | Scans every upload before it's parsed (#78). The first start downloads signatures, which takes a minute or two; wait for it to be healthy. |
 
 The one-off jobs `temporal-schema`, `temporal-namespace`, `seaweedfs-bucket` and `openbao-setup` prepare the services and then exit with code 0. They're safe to run again.
 

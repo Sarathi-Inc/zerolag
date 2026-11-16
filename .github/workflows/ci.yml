@@ -31,6 +31,13 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U platform -d platform"
           --health-interval 2s --health-timeout 3s --health-retries 30
+      # Document parsing, for the knowledge ingestion tests (#78). ClamAV is not
+      # run here: it downloads its signatures on every start; a fake clamd
+      # covers the protocol, and a local run covers the real scanner.
+      tika:
+        image: apache/tika:4.2.0
+        ports:
+          - 9998:9998
       # Payload-codec keys, for the encryption tests (#57). Dev mode: CI only.
       openbao:
         image: openbao/openbao:2.7.2
@@ -46,12 +53,15 @@ jobs:
       AGENT_BUILDER_DATABASE_URL: postgresql://platform:platform-ci-only@localhost:5432/platform
       AGENT_BUILDER_OPENBAO_ADDR: http://localhost:8200
       AGENT_BUILDER_OPENBAO_TOKEN: openbao-ci-only
+      AGENT_BUILDER_TIKA_URL: http://localhost:9998
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
+      - name: Wait for Tika
+        run: for i in $(seq 60); do curl -sf http://localhost:9998/version && exit 0; sleep 2; done; exit 1
       - name: Check dependency licences (ADR 0006)
         run: uv run python scripts/check_licenses.py
       - run: uv run ruff check .

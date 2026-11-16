@@ -12,6 +12,11 @@
 # | PostgreSQL+pgvector| pgvector/pgvector              | PostgreSQL   |
 # | SeaweedFS (S3 API) | chrislusf/seaweedfs            | Apache-2.0   |
 # | OpenBao            | openbao/openbao                | MPL-2.0      |
+# | Apache Tika server | apache/tika                    | Apache-2.0   |
+# | ClamAV (clamd)     | clamav/clamav                  | GPL-2.0 (*)  |
+#
+# (*) A separate, unmodified service reached over its network protocol, which
+#     ADR 0006 allows for copyleft services. Nothing links against it.
 #
 # Every port binds to 127.0.0.1 only. Credentials are local-only defaults;
 # override them through environment variables or a .env file next to this one.
@@ -197,6 +202,38 @@ services:
         echo "transit key payload-codec is ready"
     restart: "no"
 
+  # --- Knowledge ingestion (ADR 0008, issue #78) ---------------------------------
+
+  # Parses untrusted documents, so it runs apart from platform processes, with
+  # CPU and memory limits. In production also deny it network egress (it needs
+  # none); here the port must be published for a worker running on the host.
+  tika:
+    image: apache/tika:4.2.0
+    ports:
+      - "127.0.0.1:9998:9998"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: 2
+    mem_limit: 2g
+
+  # Scans every upload before it's parsed. The first start downloads the virus
+  # signatures (a few hundred MB), and freshclam keeps them current; that needs
+  # access to ClamAV's mirrors, or a local mirror (ADR 0008 §3).
+  # The Debian-based image, because the default image has no arm64 build.
+  clamav:
+    image: clamav/clamav:1.5.4-debian13-slim
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - clamav:/var/lib/clamav
+    mem_limit: 3g
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
 configs:
   seaweedfs-s3:
     content: |
@@ -216,6 +253,7 @@ configs:
       }
 
 volumes:
+  clamav:
   temporal-postgres:
   platform-postgres:
   seaweedfs:
