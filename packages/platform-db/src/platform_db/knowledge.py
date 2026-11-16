@@ -47,6 +47,7 @@ class Source:
     name: str
     allowed_principals: tuple[str, ...]
     created_by: str
+    key: str | None
     active_version: int | None
     status: str
     created_at: datetime
@@ -83,7 +84,7 @@ class Chunk:
 
 
 _SOURCE = (
-    "tenant_id, id, name, allowed_principals, created_by, active_version, status, "
+    "tenant_id, id, name, allowed_principals, created_by, key, active_version, status, "
     "created_at, updated_at"
 )
 _VERSION = (
@@ -132,16 +133,19 @@ class KnowledgeStore:
         name: str,
         created_by: str,
         allowed_principals: Sequence[str],
+        key: str | None = None,
     ) -> Source:
+        """`key` is an optional stable name, unique in the tenant, that specs can use."""
         async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
                 f"""
-                INSERT INTO knowledge_sources (tenant_id, name, created_by, allowed_principals)
-                VALUES (app_tenant(), $1, $2, $3) RETURNING {_SOURCE}
+                INSERT INTO knowledge_sources (tenant_id, name, created_by, allowed_principals, key)
+                VALUES (app_tenant(), $1, $2, $3, $4) RETURNING {_SOURCE}
                 """,  # noqa: S608 - constant column names
                 name,
                 created_by,
                 list(dict.fromkeys(allowed_principals)),
+                key,
             )
         return _source(row)
 

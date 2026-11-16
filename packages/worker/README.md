@@ -220,6 +220,24 @@ for hit in result.hits:
 - **Knowledge only:** memory is a separate domain (`platform_db.memory`) and is never returned here.
 - **Citations:** each hit names its source, version, chunk and page. `platform.knowledge.search` (#81) records them on the run.
 
+## Memory and knowledge actions
+
+`PlatformActions` runs the built-in `platform` connector's actions (`knowledge.search`, `memory.read`, `memory.write`; ADR 0008, #81) in the worker, against the platform database:
+
+```python
+from agent_worker.platform_actions import PlatformActions
+
+platform = PlatformActions(
+    memory=MemoryStore(db), search=KnowledgeSearch(KnowledgeRetriever(db), index_store, models)
+)
+async with build_worker(client, models=my_models, platform=platform):
+    ...
+```
+
+- The **tenant and caller** come from the run's context, and the **agent's policy** (memory categories and retention, knowledge sources and `top_k`) from the spec. Both ride beside the call's data, which can only narrow them. A run without a tenant and principal gets `not_authorized`.
+- **Search** is limited to the spec's sources and permission-filtered twice (#80), so a document the caller can't read never reaches the model (acceptance #28). Results and citations become the node's output, so the sources a run used are recorded on it.
+- **Memory writes** carry the call's operation ID, so a retried write is stored once. They aren't external side effects, so they don't go through the operation journal.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.

@@ -6,7 +6,10 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from ..nodes import ApprovalNode, ConnectorNode
+from jsonschema import Draft202012Validator
+
+from ..catalog import PLATFORM_ACTIONS, PLATFORM_CONNECTOR, PLATFORM_VERSION
+from ..nodes import ApprovalNode, ConnectorNode, Const
 from ..spec import Access, AgentSpec
 from .graph import Graph, ScopeInfo
 from .issues import Collector, Issue, Stage
@@ -184,7 +187,103 @@ def check(spec: AgentSpec, graph: Graph) -> list[Issue]:
             "permissions.knowledge",
             "knowledge access needs a knowledge configuration",
         )
+
+    # 9. Platform actions (memory and knowledge) match the catalog and the policy.
+    _check_platform(spec, graph, c)
     return c.issues
+
+
+def _check_platform(spec: AgentSpec, graph: Graph, c: Collector) -> None:
+    platform = {
+        name for name, use in spec.connectors.items() if use.connector_id == PLATFORM_CONNECTOR
+    }
+    for name in sorted(platform):
+        use = spec.connectors[name]
+        if use.version != PLATFORM_VERSION:
+            c.error(
+                "unknown_catalog_version",
+                f"connectors.{name}.version",
+                f"the platform connector is version {PLATFORM_VERSION}",
+            )
+        for action in use.actions:
+            if action not in PLATFORM_ACTIONS:
+                c.error(
+                    "unknown_platform_action",
+                    f"connectors.{name}.actions",
+                    f"'{action}' is not a platform action ({', '.join(sorted(PLATFORM_ACTIONS))})",
+                )
+    for scope in graph.scopes:
+        for nid, node in scope.nodes.items():
+            if not isinstance(node, ConnectorNode) or node.connector not in platform:
+                continue
+            path = f"{scope.name}.{nid}"
+            action = PLATFORM_ACTIONS.get(node.action)
+            if action is None:
+                continue  # reported above, or by the structural stage
+            _check_platform_input(c, path, node, action.input_schema)
+            if node.action == "knowledge.search":
+                if spec.knowledge is None:
+                    c.error(
+                        "knowledge_not_configured",
+                        path,
+                        "knowledge.search needs a knowledge configuration with sources",
+                    )
+                if spec.permissions.knowledge is not Access.READ:
+                    c.error(
+                        "knowledge_not_permitted", path, "knowledge.search needs knowledge: read"
+                    )
+            elif node.action == "memory.read":
+                if spec.memory is None:
+                    c.error("memory_not_configured", path, "memory.read needs a memory policy")
+                if spec.permissions.memory is Access.NONE:
+                    c.error(
+                        "memory_not_permitted", path, "memory.read needs memory: read or read_write"
+                    )
+            elif node.action == "memory.write":
+                if spec.memory is None:
+                    c.error("memory_not_configured", path, "memory.write needs a memory policy")
+                if spec.permissions.memory is not Access.READ_WRITE:
+                    c.error("memory_not_permitted", path, "memory.write needs memory: read_write")
+                category = node.input.get("category")
+                if (
+                    isinstance(category, Const)
+                    and spec.memory is not None
+                    and category.const not in spec.memory.categories
+                ):
+                    c.error(
+                        "memory_category_not_allowed",
+                        f"{path}.input.category",
+                        f"'{category.const}' is not in memory.categories",
+                    )
+            if node.side_effects:
+                c.warning(
+                    "platform_side_effects",
+                    f"{path}.side_effects",
+                    "platform actions run inside the platform; side_effects isn't needed",
+                )
+
+
+def _check_platform_input(
+    c: Collector, path: str, node: ConnectorNode, schema: dict[str, Any]
+) -> None:
+    properties = schema.get("properties", {})
+    for key in node.input:
+        if key not in properties:
+            c.error(
+                "invalid_platform_input",
+                f"{path}.input.{key}",
+                f"'{node.action}' takes no input '{key}' (it takes {', '.join(properties)})",
+            )
+    for key in schema.get("required", []):
+        if key not in node.input:
+            c.error(
+                "invalid_platform_input", f"{path}.input", f"'{node.action}' needs input '{key}'"
+            )
+    for key, value in node.input.items():
+        if isinstance(value, Const) and key in properties:
+            errors = list(Draft202012Validator(properties[key]).iter_errors(value.const))
+            if errors:
+                c.error("invalid_platform_input", f"{path}.input.{key}", errors[0].message)
 
 
 def _approved_before(scope: ScopeInfo, node_id: str) -> bool:

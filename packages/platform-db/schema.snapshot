@@ -105,10 +105,13 @@ table knowledge_sources owner agent_builder_owner (row level security, forced)
   column status text not null default 'active'::text
   column created_at timestamp with time zone not null default now()
   column updated_at timestamp with time zone not null default now()
+  column key text
+  constraint knowledge_sources_key_check CHECK ((key ~ '^[a-z0-9][a-z0-9_-]{0,99}$'::text))
   constraint knowledge_sources_name_check CHECK (((length(name) >= 1) AND (length(name) <= 300)))
   constraint knowledge_sources_pkey PRIMARY KEY (tenant_id, id)
   constraint knowledge_sources_status_check CHECK ((status = ANY (ARRAY['active'::text, 'deleting'::text, 'deleted'::text])))
   constraint knowledge_sources_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  index CREATE UNIQUE INDEX knowledge_sources_key ON knowledge_sources USING btree (tenant_id, key) WHERE (key IS NOT NULL)
   index CREATE UNIQUE INDEX knowledge_sources_pkey ON knowledge_sources USING btree (tenant_id, id)
   policy tenant_isolation permissive for all to public
     using (tenant_id = app_tenant())

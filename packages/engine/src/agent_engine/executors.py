@@ -46,6 +46,10 @@ class ConnectorCall:
     # never from the agent's data. The operation journal scopes operations to them.
     tenant_id: str | None = None
     principal_id: str | None = None
+    # For the built-in `platform` connector only: the agent's ID and its memory
+    # and knowledge policy, taken from the spec (#81). Like identity, it rides
+    # beside the data and can't be set by it.
+    platform: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
