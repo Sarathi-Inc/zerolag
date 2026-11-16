@@ -17,7 +17,9 @@ HISTORIES = sorted((Path(__file__).parent / "histories").glob("*.json"))
 
 
 def test_histories_are_recorded():
-    assert len(HISTORIES) >= 10
+    assert len(HISTORIES) >= 20
+    # Runs recorded before concurrent scopes (#59) and schema 0.2.0 must still replay.
+    assert any(p.stem.endswith("_v1") for p in HISTORIES)
 
 
 @pytest.mark.parametrize("path", HISTORIES, ids=lambda p: p.stem)

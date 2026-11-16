@@ -45,6 +45,7 @@ async with build_worker(client, models=my_models, connectors=my_connectors):
 | --- | --- |
 | Execution ID | Workflow ID. An idempotency key gives a stable ID, so a duplicate admission joins the existing run (#14). |
 | Model, connector and emit calls | Activities `agent.model`, `agent.connector` and `agent.emit`, with one Temporal attempt each. Retries follow the spec's `retry_policy` and are journaled by the interpreter, with backoff on durable timers. |
+| `parallel` branches and `foreach` items | Run concurrently, up to `max_concurrency`, behind the `concurrent-scopes-v1` patch. Runs that started earlier keep running one at a time. Each call reserves its budget before it starts (§14). |
 | Approvals and signals | Workflow Updates. Validators apply the shared rules (`agent_engine.signals`) to a copy of the record, so bad tokens, roles, hashes and late decisions are rejected without changing the run. |
 | Wait deadlines, approval expiry | Durable timers |
 | A side-effecting call with an unknown outcome (activity timeout or worker crash) | The run moves to `needs_reconciliation`, and the call is not retried (§10, #15). The `reconcile` update settles it. |
@@ -63,7 +64,7 @@ async with build_worker(client, models=my_models, connectors=my_connectors):
 
 ## Replay tests: keeping in-flight runs safe
 
-A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the 11 recorded scenarios in `tests/histories/`: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
+A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
 
 When a change is **meant** to alter the workflow's steps:
 
@@ -75,6 +76,6 @@ Changes to activities, executors, the CLI or the client don't affect replay. Cha
 
 ## Not yet
 
-- Branches and foreach items still run one at a time (#59).
+- Credit reservations use a cost estimate of 0 until the model proxy supplies real estimates (phase 7). Connector-call and token limits are reserved strictly now.
 - Large payloads are still kept in history (#55), and payloads are not yet encrypted (#57).
 - There are no real model or connector executors yet: phases 4 and 7.

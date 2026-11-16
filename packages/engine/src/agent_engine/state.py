@@ -50,6 +50,8 @@ class ExecutionRecord:
     error: dict[str, Any] | None = None
     journal: dict[str, dict[str, Any]] = field(default_factory=dict)
     trace: list[dict[str, Any]] = field(default_factory=list)
+    # Budget held by calls in flight, by node instance (§14). Released when the call ends.
+    reservations: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @property
     def pending(self) -> list[dict[str, Any]]:
@@ -67,6 +69,15 @@ class ExecutionRecord:
             if key.startswith(prefix):
                 for k in total:
                     total[k] += entry.get(k, 0)
+        return total
+
+    def reserved(self, prefix: str = "") -> dict[str, float]:
+        """Budget held by calls in flight under an instance prefix."""
+        total = {"cost_credits": 0.0, "tokens": 0.0, "connector_calls": 0.0}
+        for key, held in self.reservations.items():
+            if key.startswith(prefix):
+                for k in total:
+                    total[k] += held.get(k, 0)
         return total
 
     def to_json(self) -> str:

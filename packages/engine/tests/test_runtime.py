@@ -38,6 +38,12 @@ class WaitingRuntime:
     def new_token(self):
         return "tok"
 
+    def concurrent(self):
+        return False
+
+    def estimate_cost(self, call):
+        return 0.0
+
     def checkpoint(self, record):
         self.checkpoints += 1  # Temporal keeps its own durable history
 
@@ -80,8 +86,11 @@ def setup(data=None):
     return spec, clock, models, connectors, runtime, record, interp
 
 
-async def until_waiting(record, instance):
+async def until_waiting(record, instance, task):
     while record.journal.get(instance, {}).get("status") != "waiting":
+        if task.done():  # the run ended or crashed instead of waiting
+            task.result()
+            raise AssertionError(f"run finished without waiting at {instance}")
         await asyncio.sleep(0)
 
 
@@ -90,7 +99,7 @@ def test_approval_resolves_in_place():
 
     async def scenario():
         task = asyncio.create_task(interp.run())
-        await until_waiting(record, "approve")
+        await until_waiting(record, "approve", task)
         entry = record.journal["approve"]
         apply_approval(
             record,
@@ -117,7 +126,7 @@ def test_rejection_resolves_in_place():
 
     async def scenario():
         task = asyncio.create_task(interp.run())
-        await until_waiting(record, "approve")
+        await until_waiting(record, "approve", task)
         apply_approval(
             record,
             "approve",
@@ -141,7 +150,7 @@ def test_deadline_passes_while_waiting():
 
     async def scenario():
         task = asyncio.create_task(interp.run())
-        await until_waiting(record, "approve")
+        await until_waiting(record, "approve", task)
         clock.advance(172_801)  # past the approval's expiry
         runtime.changed.set()  # a durable timer firing, in Temporal terms
         await task
@@ -171,3 +180,63 @@ def test_retries_use_the_runtime_sleep():
     asyncio.run(interp.run())
     assert record.output == {"status": "nothing_due"}
     assert clock.now() - start == 1.0  # one backoff, through runtime.sleep
+
+
+class ConcurrentRuntime(WaitingRuntime):
+    """Runs branches and items concurrently, with a fixed cost estimate per call."""
+
+    def __init__(self, *args, estimate=8.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.estimate = estimate
+        self.in_flight = 0
+        self.peak = 0
+
+    def concurrent(self):
+        return True
+
+    def estimate_cost(self, call):
+        return self.estimate if call.__class__.__name__ == "ModelCall" else 0.0
+
+    async def execute(self, call):
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        try:
+            await asyncio.sleep(0)  # let other branches and items run, as real I/O would
+            result = await super().execute(call)
+        finally:
+            self.in_flight -= 1
+        from agent_engine import StepResult
+
+        return StepResult(result.output, cost_credits=self.estimate)
+
+
+def test_concurrent_items_cannot_overspend_credits():
+    """Acceptance #20: each draft reserves 8 credits; the foreach budget is 15."""
+    spec, clock, models, connectors, _, record, _ = setup()
+    connectors.responses["list_overdue"] = {
+        "invoices": [
+            {"invoice_id": f"inv_{i}", "amount_due": 1.0, "currency": "USD"} for i in range(4)
+        ]
+    }
+    runtime = ConcurrentRuntime(models, connectors, clock)
+    interp = Interpreter(spec, record, runtime, Draft202012Validator(spec.contract.output))
+    asyncio.run(interp.run())
+    assert len(models.calls) == 1  # 8 + 8 would exceed 15, so a second draft never starts
+    assert record.status is RunStatus.FAILED
+    assert record.error["code"] == "budget_exceeded"
+    assert record.reservations == {}  # every hold was released
+
+
+def test_concurrent_items_within_budget_overlap():
+    spec, clock, models, connectors, _, record, _ = setup()
+    runtime = ConcurrentRuntime(models, connectors, clock, estimate=1.0)
+    interp = Interpreter(spec, record, runtime, Draft202012Validator(spec.contract.output))
+
+    async def scenario():
+        task = asyncio.create_task(interp.run())
+        await until_waiting(record, "approve", task)
+        task.cancel()
+
+    asyncio.run(scenario())
+    assert runtime.peak == 2  # both drafts were in flight together
+    assert len(models.calls) == 2

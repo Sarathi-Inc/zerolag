@@ -79,6 +79,7 @@ class InMemoryRuntime:
         store: CheckpointStore,
         clock: Clock,
         new_token: Callable[[], str],
+        estimate_cost: Callable[[Call], float] | None = None,
     ) -> None:
         self.models = models
         self.connectors = connectors
@@ -86,12 +87,21 @@ class InMemoryRuntime:
         self.store = store
         self.clock = clock
         self._new_token = new_token
+        self._estimate_cost = estimate_cost
 
     def now(self) -> float:
         return self.clock.now()
 
     def new_token(self) -> str:
         return self._new_token()
+
+    def concurrent(self) -> bool:
+        # Without real waiting there's nothing to overlap; one at a time keeps
+        # fail_fast and any_success exact.
+        return False
+
+    def estimate_cost(self, call: Call) -> float:
+        return self._estimate_cost(call) if self._estimate_cost else 0.0
 
     def checkpoint(self, record: ExecutionRecord) -> None:
         self.store.save(record)
@@ -136,6 +146,7 @@ class Engine:
         clock: Clock | None = None,
         new_id: Callable[[], str] | None = None,
         new_token: Callable[[], str] | None = None,
+        estimate_cost: Callable[[Call], float] | None = None,
     ) -> None:
         report = validate(spec)
         if not report.ok:
@@ -152,6 +163,7 @@ class Engine:
             store=self.store,
             clock=self.clock,
             new_token=new_token or (lambda: secrets.token_urlsafe(32)),
+            estimate_cost=estimate_cost,
         )
         self._input_validator = Draft202012Validator(spec.contract.input)
         self._output_validator = Draft202012Validator(spec.contract.output)

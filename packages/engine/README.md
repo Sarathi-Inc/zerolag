@@ -33,7 +33,8 @@ The Temporal worker (#54) is a second `Runtime`. Executor calls become activitie
 - **Replay from a journal.** Every node *instance* writes its result to the run's journal, and the run is checkpointed after each node. Resuming walks the graph again from `start`, and journaled nodes return their recorded result without running. After a pause, a signal or a crash, work continues exactly where it stopped. This is the same replay model Temporal uses (§9).
 - **Instance keys** name a node in context: `send`, `gather/crm/get_account` (a parallel branch), or `drafts[inv_42]/draft` (a foreach item, keyed by its `item_key`).
 - **Executors** run model, connector and emit steps behind small interfaces (`ModelExecutor`, `ConnectorExecutor`, `EmitExecutor`). `FakeModels`, `FakeConnectors` and `RecordingEmitter` script responses per node: a value, a list (one per attempt), an exception, or a function.
-- **Branches and items run one at a time,** in declared order. Join, failure-policy and budget semantics are the real ones (ADR 0002). Real concurrency arrives with phase 2.
+- **In memory, branches and items run one at a time,** in declared order. On Temporal they run concurrently (#59). The join and failure-policy semantics are the same either way (ADR 0002).
+- **Budget reservations:** before every billable call, the interpreter holds that call's maximum (its estimated credits, `max_output_tokens`, and one connector call). Concurrent work can't spend the same remaining balance (§14).
 
 ## Public interface
 

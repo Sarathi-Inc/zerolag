@@ -56,6 +56,9 @@ with workflow.unsafe.imports_passed_through():
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
+# workflow.patched IDs. Never rename or remove one while a run that used it may be open.
+CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
+
 
 # --- inputs ------------------------------------------------------------------------
 
@@ -110,6 +113,22 @@ class TemporalRuntime:
         # Deterministic under replay (seeded by Temporal) and unguessable to callers.
         # Workflow payloads are encrypted by the payload codec (#57).
         return workflow.uuid4().hex + workflow.uuid4().hex
+
+    def concurrent(self) -> bool:
+        """Branches and foreach items run at the same time (#59).
+
+        Gated with `workflow.patched` so runs that started before this change
+        keep running their branches one at a time, as their histories record.
+        """
+        return workflow.patched(CONCURRENT_SCOPES_PATCH)
+
+    def estimate_cost(self, call: ModelCall | ConnectorCall | EmitCall) -> float:
+        """No cost estimate yet: the model proxy provides one in phase 7.
+
+        Connector-call and token limits are still reserved per call; credits are
+        checked against committed and held spend before each call starts.
+        """
+        return 0.0
 
     def checkpoint(self, record: ExecutionRecord) -> None:
         """Nothing to do: Temporal's event history is the durable record."""
