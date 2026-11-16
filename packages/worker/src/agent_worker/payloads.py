@@ -1,0 +1,176 @@
+"""Large payloads go to object storage; workflow history keeps a reference (§9, #55).
+
+This is the claim-check pattern, implemented as a Temporal payload codec. The
+codec runs in the client and the worker, outside workflow code, so it applies to
+every payload (activity inputs and outputs, workflow input and result, update
+arguments) without touching the workflow, and without affecting replay.
+
+A payload larger than the threshold is serialised, stored under its SHA-256 and
+replaced in history by a small reference:
+
+    metadata.encoding = "agent-builder/payload-ref"
+    data = {"ref": "<key>", "digest": "sha256:<hex>", "size": <bytes>}
+
+On decode the stored bytes are fetched and their digest is checked before use, so
+a corrupted or substituted object fails loudly instead of feeding wrong data to a
+run.
+
+Keys are content-addressed (`<prefix>/sha256/<hex>`): identical payloads are
+stored once, and a key can never point at different bytes. Per-tenant prefixes
+and deletion arrive with the tenant model (phase 3).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Iterator, Sequence
+from typing import Any, Protocol
+
+from google.protobuf.message import Message
+from temporalio.api.common.v1 import Payload
+from temporalio.converter import DataConverter, PayloadCodec
+
+REF_ENCODING = b"agent-builder/payload-ref"
+DEFAULT_THRESHOLD = 64 * 1024  # bytes; Temporal warns about payloads over 256 KiB
+
+
+class ObjectStore(Protocol):
+    def put(self, key: str, data: bytes) -> None: ...
+
+    def get(self, key: str) -> bytes: ...
+
+
+class PayloadIntegrityError(Exception):
+    """A stored payload is missing, or its bytes don't match the recorded digest."""
+
+
+class InMemoryObjectStore:
+    """For tests and local experiments."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put(self, key: str, data: bytes) -> None:
+        self.objects[key] = data
+
+    def get(self, key: str) -> bytes:
+        try:
+            return self.objects[key]
+        except KeyError:
+            raise PayloadIntegrityError(f"payload {key} is missing") from None
+
+
+class S3ObjectStore:
+    """Any S3-API store: SeaweedFS locally (ADR 0006), Ceph RGW, Garage, ..."""
+
+    def __init__(
+        self,
+        bucket: str,
+        *,
+        endpoint_url: str | None = None,
+        access_key: str | None = None,
+        secret_key: str | None = None,
+        region: str = "us-east-1",
+        client: Any = None,
+    ) -> None:
+        if client is None:
+            import boto3
+            from botocore.config import Config
+
+            client = boto3.client(
+                "s3",
+                endpoint_url=endpoint_url,
+                aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key,
+                region_name=region,
+                config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3}),
+            )
+        self.bucket = bucket
+        self.client = client
+
+    def put(self, key: str, data: bytes) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def get(self, key: str) -> bytes:
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except self.client.exceptions.NoSuchKey:
+            raise PayloadIntegrityError(f"payload {key} is missing") from None
+
+
+class OffloadingCodec(PayloadCodec):
+    def __init__(
+        self, store: ObjectStore, *, threshold: int = DEFAULT_THRESHOLD, prefix: str = "payloads"
+    ) -> None:
+        if threshold < 1:
+            raise ValueError("threshold must be at least 1 byte")
+        self.store = store
+        self.threshold = threshold
+        self.prefix = prefix.strip("/")
+
+    async def encode(self, payloads: Sequence[Payload]) -> list[Payload]:
+        return [await self._encode_one(p) for p in payloads]
+
+    async def decode(self, payloads: Sequence[Payload]) -> list[Payload]:
+        return [await self._decode_one(p) for p in payloads]
+
+    async def _encode_one(self, payload: Payload) -> Payload:
+        if payload.ByteSize() <= self.threshold:
+            return payload
+        data = payload.SerializeToString()
+        digest = hashlib.sha256(data).hexdigest()
+        key = f"{self.prefix}/sha256/{digest}"
+        await asyncio.to_thread(self.store.put, key, data)
+        ref = {"ref": key, "digest": f"sha256:{digest}", "size": len(data)}
+        return Payload(
+            metadata={"encoding": REF_ENCODING},
+            data=json.dumps(ref, separators=(",", ":")).encode(),
+        )
+
+    async def _decode_one(self, payload: Payload) -> Payload:
+        if payload.metadata.get("encoding") != REF_ENCODING:
+            return payload
+        ref = json.loads(payload.data)
+        data = await asyncio.to_thread(self.store.get, ref["ref"])
+        actual = f"sha256:{hashlib.sha256(data).hexdigest()}"
+        if actual != ref["digest"] or len(data) != ref["size"]:
+            raise PayloadIntegrityError(
+                f"payload {ref['ref']} does not match its digest "
+                f"(expected {ref['digest']}, {ref['size']} bytes; got {actual}, {len(data)} bytes)"
+            )
+        original = Payload()
+        original.ParseFromString(data)
+        return original
+
+
+def data_converter(
+    store: ObjectStore | None = None, *, threshold: int = DEFAULT_THRESHOLD
+) -> DataConverter:
+    """The data converter clients and workers must share. Without a store, payloads stay inline."""
+    if store is None:
+        return DataConverter.default
+    return DataConverter(payload_codec=OffloadingCodec(store, threshold=threshold))
+
+
+def iter_payloads(message: Message) -> Iterator[Payload]:
+    """Every Payload inside a protobuf message (a history event), at any depth."""
+    for _, value in message.ListFields():
+        if isinstance(value, Message):
+            values = [value]
+        elif hasattr(value, "values") and callable(value.values):  # map field
+            values = list(value.values())
+        elif isinstance(value, str | bytes | int | float | bool):
+            values = []
+        else:  # repeated field
+            values = list(value)
+        for v in values:
+            if isinstance(v, Payload):
+                yield v
+            elif isinstance(v, Message):
+                yield from iter_payloads(v)
+
+
+def is_reference(payload: Payload) -> bool:
+    return payload.metadata.get("encoding") == REF_ENCODING

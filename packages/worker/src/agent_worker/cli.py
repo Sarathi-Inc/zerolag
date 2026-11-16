@@ -1,6 +1,7 @@
 """`agent-worker`: run the example agents on a Temporal server.
 
     agent-worker demo [--address 127.0.0.1:7233] [--namespace dev] [--ui http://127.0.0.1:8080]
+                      [--s3-endpoint http://127.0.0.1:8333 | --no-offload]
 
 Starts a worker with scripted fake executors, runs each example spec through a
 realistic scenario (including an approval and a signal), and prints a link to
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from agent_engine import FakeConnectors, FakeModels, RecordingEmitter
 from agent_spec import load_spec
 
 from .client import TemporalEngine
+from .payloads import S3ObjectStore, data_converter, is_reference, iter_payloads
 from .worker import build_worker
 
 EXAMPLES = Path(__file__).resolve().parents[4] / "examples"
@@ -56,8 +59,18 @@ def _fakes() -> dict[str, Any]:
     }
 
 
-async def _demo(address: str, namespace: str, ui: str) -> int:
-    client = await Client.connect(address, namespace=namespace)
+async def _demo(address: str, namespace: str, ui: str, s3_endpoint: str | None) -> int:
+    store = None
+    if s3_endpoint:
+        store = S3ObjectStore(
+            os.environ.get("PAYLOAD_BUCKET", "agent-payloads"),
+            endpoint_url=s3_endpoint,
+            access_key=os.environ.get("S3_ACCESS_KEY", "local-access-key"),
+            secret_key=os.environ.get("S3_SECRET_KEY", "local-secret-key-only"),
+        )
+    # 4 KiB so the demo's drafts and records are big enough to be offloaded.
+    converter = data_converter(store, threshold=4096)
+    client = await Client.connect(address, namespace=namespace, data_converter=converter)
     queue = f"agents-demo-{uuid.uuid4().hex[:6]}"
     tag = uuid.uuid4().hex[:6]
     results: list[tuple[str, Any]] = []
@@ -105,12 +118,17 @@ async def _demo(address: str, namespace: str, ui: str) -> int:
         )
         results.append(("order-status-follow-up (signalled)", shipped))
 
-    print(f"Ran {len(results)} agents on {address}, namespace '{namespace}':\n")
+    where = f"objects in {s3_endpoint}" if store else "inline (offloading off)"
+    print(f"Ran {len(results)} agents on {address}, namespace '{namespace}'.")
+    print(f"Large payloads: {where}\n")
     ok = True
     for name, run in results:
         ok &= run.status.value == "succeeded"
+        history = await client.get_workflow_handle(run.execution_id).fetch_history()
+        refs = sum(is_reference(p) for e in history.events for p in iter_payloads(e))
         print(f"  {run.status.value:<10} {name}")
         print(f"             output: {run.output}")
+        print(f"             payloads offloaded from history: {refs}")
         print(f"             {ui}/namespaces/{namespace}/workflows/{run.execution_id}\n")
     return 0 if ok else 1
 
@@ -124,8 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--address", default="127.0.0.1:7233")
     demo.add_argument("--namespace", default="dev")
     demo.add_argument("--ui", default="http://127.0.0.1:8080")
+    demo.add_argument("--s3-endpoint", default="http://127.0.0.1:8333")
+    demo.add_argument("--no-offload", action="store_true", help="keep large payloads in history")
     args = parser.parse_args(argv)
-    return asyncio.run(_demo(args.address, args.namespace, args.ui))
+    endpoint = None if args.no_offload else args.s3_endpoint
+    return asyncio.run(_demo(args.address, args.namespace, args.ui, endpoint))
 
 
 if __name__ == "__main__":
