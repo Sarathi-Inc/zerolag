@@ -77,7 +77,7 @@ async def test_support_triage(env):
         run = await engine.start(TRIAGE_INPUT)
     assert run.status is RunStatus.SUCCEEDED
     assert run.output == {"category": "billing", "ticket_filed": True}
-    assert ex["connectors"].calls[0].idempotency_key == f"{run.execution_id}:file_ticket"
+    assert ex["connectors"].calls[0].idempotency_key.startswith(f"{run.execution_id}:file_ticket:")
 
 
 async def test_failure_path_reads_the_error(env):

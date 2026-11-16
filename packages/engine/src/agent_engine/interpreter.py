@@ -43,6 +43,7 @@ from agent_spec.nodes import (
 from .cel_eval import CelEvalError, evaluate
 from .errors import NodeError
 from .executors import ConnectorCall, EmitCall, ModelCall
+from .operations import idempotency_key, operation_id, request_hash
 from .runtime import Runtime
 from .state import ExecutionRecord, FailureReason, RunStatus
 from .values import Absent, Frame, RunContext, resolve, resolve_mapping
@@ -368,15 +369,20 @@ class Interpreter:
         tokens = 0
         calls = 0
         attempt = 0
-        idempotency_key = f"{self.record.execution_id}:{key}"
         while True:
             attempt += 1
             try:
-                request = self.build_call(node, key, frame, attempt, idempotency_key)
+                request = self.build_call(node, key, frame, attempt)
                 self.reserve(node, key, frame, request)
                 try:
                     if side_effects:
-                        self.journal[key] = {"status": "dispatched", "attempt": attempt}
+                        req_hash = self.request_hash_of(request)
+                        self.journal[key] = {
+                            "status": "dispatched",
+                            "attempt": attempt,
+                            "request_hash": req_hash,
+                            "operation_id": operation_id(self.record.execution_id, key, req_hash),
+                        }
                         self.save()
                     self.event(key, "started", attempt=attempt)
                     started = self.now()
@@ -433,7 +439,6 @@ class Interpreter:
         key: str,
         frame: Frame,
         attempt: int,
-        idempotency_key: str,
     ) -> ModelCall | ConnectorCall | EmitCall:
         eid = self.record.execution_id
         if isinstance(node, ModelNode):
@@ -452,26 +457,38 @@ class Interpreter:
                 attempt=attempt,
             )
         if isinstance(node, ConnectorNode):
+            data = resolve_mapping(node.input, frame, self.ctx)
+            req = request_hash(node.connector, node.action, data)
             return ConnectorCall(
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,
                 connector=node.connector,
                 action=node.action,
-                input=resolve_mapping(node.input, frame, self.ctx),
-                idempotency_key=idempotency_key,
+                input=data,
+                idempotency_key=idempotency_key(eid, key, req),
                 side_effects=node.side_effects,
                 attempt=attempt,
             )
+        data = resolve_mapping(node.payload, frame, self.ctx)
+        req = request_hash(node.destination, "emit", data)
         return EmitCall(
             execution_id=eid,
             node_id=node.id,
             instance=key,
             destination=node.destination,
-            payload=resolve_mapping(node.payload, frame, self.ctx),
-            idempotency_key=idempotency_key,
+            payload=data,
+            idempotency_key=idempotency_key(eid, key, req),
             attempt=attempt,
         )
+
+    @staticmethod
+    def request_hash_of(call: ModelCall | ConnectorCall | EmitCall) -> str:
+        if isinstance(call, ConnectorCall):
+            return request_hash(call.connector, call.action, call.input)
+        if isinstance(call, EmitCall):
+            return request_hash(call.destination, "emit", call.payload)
+        return request_hash(call.model, "model", call.input)
 
     def check_output(self, node: AnyNode, output: Any) -> None:
         schema = getattr(node, "output_schema", None)

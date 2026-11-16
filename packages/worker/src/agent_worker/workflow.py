@@ -52,12 +52,13 @@ with workflow.unsafe.imports_passed_through():
     )
     from agent_spec import AgentSpec, CanonicalError, parse_spec
 
-    from .activities import NODE_ERROR
+    from .activities import NODE_ERROR, UNCERTAIN, SettleRequest
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
 # workflow.patched IDs. Never rename or remove one while a run that used it may be open.
 CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
+OPERATION_JOURNAL_PATCH = "operation-journal-v1"
 
 
 # --- inputs ------------------------------------------------------------------------
@@ -154,6 +155,8 @@ class TemporalRuntime:
             )
         except ActivityError as err:
             cause = err.cause
+            if isinstance(cause, ApplicationError) and cause.type == UNCERTAIN:
+                raise Uncertain(call.instance) from None  # the journal says: don't guess
             if isinstance(cause, ApplicationError) and cause.type == NODE_ERROR:
                 code = cause.details[0] if cause.details else CanonicalError.INTERNAL_ERROR.value
                 raise NodeError(code, cause.message) from None
@@ -204,6 +207,7 @@ class AgentRunWorkflow:
     def __init__(self) -> None:
         self.spec: AgentSpec | None = None
         self.record: ExecutionRecord | None = None
+        self.settlement: SettleRequest | None = None  # set by the reconcile update
 
     @workflow.run
     async def run(self, inp: RunInput) -> dict[str, Any]:
@@ -241,6 +245,7 @@ class AgentRunWorkflow:
                     await workflow.wait_condition(
                         lambda: record.status is not RunStatus.NEEDS_RECONCILIATION
                     )
+                    await self._settle()
                 except RunTimedOut:
                     record.status = RunStatus.FAILED
                     record.error = {
@@ -256,6 +261,18 @@ class AgentRunWorkflow:
         except asyncio.CancelledError:
             rules.apply_cancel(record, workflow.now().timestamp())
         return _as_dict(record)
+
+    async def _settle(self) -> None:
+        """Bring the operation journal in line with an operator's reconciliation (§10)."""
+        settlement, self.settlement = self.settlement, None
+        if settlement is None or not workflow.patched(OPERATION_JOURNAL_PATCH):
+            return
+        await workflow.execute_activity(
+            "agent.settle_operation",
+            settlement,
+            start_to_close_timeout=timedelta(minutes=1),
+            retry_policy=RetryPolicy(maximum_attempts=10),  # idempotent: safe to retry
+        )
 
     # --- queries ------------------------------------------------------------------
 
@@ -313,6 +330,7 @@ class AgentRunWorkflow:
     @workflow.update(name="reconcile")
     async def reconcile(self, req: ReconcileRequest) -> dict[str, Any]:
         record = self._require_record()
+        operation = record.journal.get(req.instance, {}).get("operation_id")
         _rejecting(
             rules.apply_reconcile,
             record,
@@ -320,6 +338,8 @@ class AgentRunWorkflow:
             workflow.now().timestamp(),
             **_reconcile(req),
         )
+        if operation:
+            self.settlement = SettleRequest(operation, req.succeeded, req.output, req.error_code)
         return _as_dict(record)
 
     @reconcile.validator

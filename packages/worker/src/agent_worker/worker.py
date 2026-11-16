@@ -10,6 +10,7 @@ from temporalio.worker import Worker
 
 from .activities import AgentActivities
 from .client import DEFAULT_TASK_QUEUE
+from .journal import OperationJournal
 from .workflow import AgentRunWorkflow
 
 
@@ -19,6 +20,7 @@ def build_worker(
     models: Any = None,
     connectors: Any = None,
     emitter: Any = None,
+    journal: OperationJournal | None = None,
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -29,7 +31,9 @@ def build_worker(
     replays the run's full history. Tests use it to check determinism on every
     step, and to make a worker restart behave like a fresh worker immediately.
     """
-    activities = AgentActivities(models=models, connectors=connectors, emitter=emitter)
+    activities = AgentActivities(
+        models=models, connectors=connectors, emitter=emitter, journal=journal
+    )
     return Worker(
         client,
         task_queue=task_queue,
