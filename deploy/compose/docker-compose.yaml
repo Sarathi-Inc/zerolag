@@ -108,6 +108,9 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_DEFAULT_NAMESPACE: dev
       TEMPORAL_CORS_ORIGINS: http://localhost:8080
+      # Opt-in: show decrypted payloads, via `agent-worker codec-server` (#57).
+      # Set TEMPORAL_CODEC_ENDPOINT=http://127.0.0.1:8081 in deploy/compose/.env.
+      TEMPORAL_CODEC_ENDPOINT: ${TEMPORAL_CODEC_ENDPOINT:-}
     ports:
       - "127.0.0.1:8080:8080"
 

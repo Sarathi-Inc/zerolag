@@ -87,6 +87,36 @@ Clients and workers **must use the same converter**: a worker built from this cl
 - **Deduplication:** identical payloads are stored once.
 - **Not yet:** per-tenant key prefixes, retention and deletion arrive with the tenant model in phase 3 (#68).
 
+## Encryption
+
+Temporal and the object store hold **only ciphertext** (ADR 0005, rule 5). Pass a key service to `data_converter`:
+
+```python
+from agent_worker import OpenBaoTransit, data_converter
+
+keys = OpenBaoTransit("http://127.0.0.1:8200", token, key="payload-codec")
+converter = data_converter(store, keys=keys)  # encrypt first, then offload
+```
+
+- **Envelope encryption:** OpenBao's transit engine issues data keys, and payloads are encrypted locally with **AES-256-GCM**. Each payload carries its *wrapped* data key, so OpenBao never sees payload contents.
+- **Key use:** a data key is reused for up to 10,000 payloads or 10 minutes, and unwrapped keys are cached.
+- **Tamper detection:** a changed ciphertext, or a payload encrypted with another key, fails authentication with `PayloadDecryptionError`.
+- **Rotation:** rotate the transit key (`bao write -f transit/keys/payload-codec/rotate`). New payloads use the new version, and old runs stay readable until you retire old versions with `min_decryption_version`.
+- **No stranded runs:** unencrypted payloads (from before encryption was turned on) still decode, so turning it on doesn't break in-flight runs.
+
+**Reading payloads in the Temporal UI.** The UI shows ciphertext unless it's connected to a codec server:
+
+```bash
+agent-worker codec-server --token "$CODEC_TOKEN"   # authenticated; audit log on stdout
+agent-worker codec-server --allow-anonymous        # local stack only; refuses non-localhost binds
+```
+
+Set `TEMPORAL_CODEC_ENDPOINT=http://127.0.0.1:8081` for the UI (in `deploy/compose/.env`). The codec server:
+- requires a bearer token (constant-time comparison), unless run in anonymous mode on localhost;
+- writes one JSON **audit** line per request: time, client, namespace, payload count and outcome (§17);
+- serves `/decode` only;
+- allows only the configured UI origin.
+
 ## Connector operation journal
 
 Every **side-effecting** connector call is journaled durably (§10), so a write is never blindly repeated:
@@ -135,5 +165,5 @@ Changes to activities, executors, the CLI or the client don't affect replay. Cha
 ## Not yet
 
 - Credit reservations use a cost estimate of 0 until the model proxy supplies real estimates (phase 7). Connector-call and token limits are reserved strictly now.
-- Payloads are not yet encrypted (#57).
+- In production, the UI must sit behind platform login, so it can pass the user's token to the codec server (phase 6).
 - There are no real model or connector executors yet: phases 4 and 7.

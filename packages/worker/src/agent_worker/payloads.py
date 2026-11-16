@@ -146,12 +146,30 @@ class OffloadingCodec(PayloadCodec):
 
 
 def data_converter(
-    store: ObjectStore | None = None, *, threshold: int = DEFAULT_THRESHOLD
+    store: ObjectStore | None = None,
+    *,
+    threshold: int = DEFAULT_THRESHOLD,
+    keys: Any = None,
 ) -> DataConverter:
-    """The data converter clients and workers must share. Without a store, payloads stay inline."""
-    if store is None:
+    """The data converter that clients and workers must share.
+
+    * `keys` (a `KeyService`, e.g. `OpenBaoTransit`): encrypt every payload (#57).
+    * `store`: move payloads over `threshold` bytes to object storage (#55).
+
+    With both, payloads are encrypted first and then offloaded, so neither
+    Temporal nor the object store ever holds plain text.
+    """
+    from .encryption import CompositeCodec, EncryptionCodec
+
+    codecs: list[PayloadCodec] = []
+    if keys is not None:
+        codecs.append(EncryptionCodec(keys))
+    if store is not None:
+        codecs.append(OffloadingCodec(store, threshold=threshold))
+    if not codecs:
         return DataConverter.default
-    return DataConverter(payload_codec=OffloadingCodec(store, threshold=threshold))
+    codec = codecs[0] if len(codecs) == 1 else CompositeCodec(codecs)
+    return DataConverter(payload_codec=codec)
 
 
 def iter_payloads(message: Message) -> Iterator[Payload]:
