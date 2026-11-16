@@ -202,6 +202,24 @@ generation = await start_reindex(client, index_store, tenant_id, model="bge-m3",
 
 Vectors are stored in pgvector with an HNSW index (cosine distance) per supported size, 768 and 1,024. A new size needs a migration that adds its index. A new chunker version re-ingests documents (it's part of the pipeline version), rather than re-embedding old chunks.
 
+### Search: permission-filtered and hybrid
+
+```python
+from agent_worker.knowledge.search import KnowledgeSearch
+from platform_db.retrieval import KnowledgeRetriever
+
+search = KnowledgeSearch(KnowledgeRetriever(db), index_store, {"nomic-embed-text:v1.5": embeddings})
+result = await search.search(tenant_id, principal_id="alice", query="refund window", top_k=8)
+for hit in result.hits:
+    hit.text, hit.heading_path, hit.citation  # source, version, chunk and page
+```
+
+- **Hybrid:** vector search (pgvector HNSW, cosine, in the tenant's active generation, with the query embedded by that generation's model) and keyword search (PostgreSQL full-text, `websearch_to_tsquery`), merged with Reciprocal Rank Fusion (k = 60).
+- **Permissions are applied twice (acceptance #28).** First, inside the query: both searches only consider chunks of the active, ready version of a live source whose access list holds the caller or `*`, within the tenant (RLS). A forbidden chunk therefore can't take a candidate slot, however close it is; `hnsw.iterative_scan = relaxed_order` keeps the index scanning until enough permitted rows are found. Second, in code: `authorize()` re-reads the sources' access lists and drops anything the caller can't read, before results reach a model. `dropped` counts any disagreement, which is logged as an error.
+- **Degrades, doesn't fail:** with no generation yet, or the embedding server down, search falls back to keywords (`keyword_only=True`).
+- **Knowledge only:** memory is a separate domain (`platform_db.memory`) and is never returned here.
+- **Citations:** each hit names its source, version, chunk and page. `platform.knowledge.search` (#81) records them on the run.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.

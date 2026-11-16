@@ -62,10 +62,12 @@ table knowledge_chunks owner agent_builder_owner (row level security, forced)
   column heading_path text[] not null default '{}'::text[]
   column page integer
   column token_count integer not null
+  column search tsvector default to_tsvector('english'::regconfig, text)
   constraint knowledge_chunks_chunk_index_check CHECK ((chunk_index >= 0))
   constraint knowledge_chunks_pkey PRIMARY KEY (tenant_id, source_id, version, chunk_index)
   constraint knowledge_chunks_tenant_id_source_id_version_fkey FOREIGN KEY (tenant_id, source_id, version) REFERENCES knowledge_versions(tenant_id, source_id, version)
   index CREATE UNIQUE INDEX knowledge_chunks_pkey ON knowledge_chunks USING btree (tenant_id, source_id, version, chunk_index)
+  index CREATE INDEX knowledge_chunks_search ON knowledge_chunks USING gin (search)
   policy tenant_isolation permissive for all to public
     using (tenant_id = app_tenant())
     with check (tenant_id = app_tenant())
