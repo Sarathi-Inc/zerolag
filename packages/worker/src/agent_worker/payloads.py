@@ -62,6 +62,22 @@ class InMemoryObjectStore:
         except KeyError:
             raise PayloadIntegrityError(f"payload {key} is missing") from None
 
+    def list_prefix(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def delete_prefix(self, prefix: str) -> int:
+        keys = self.list_prefix(_checked_prefix(prefix))
+        for key in keys:
+            del self.objects[key]
+        return len(keys)
+
+
+def _checked_prefix(prefix: str) -> str:
+    """Deleting by prefix must never be able to mean "everything"."""
+    if not prefix or not prefix.endswith("/") or prefix.count("/") < 2:
+        raise ValueError(f"refusing to delete under the broad prefix {prefix!r}")
+    return prefix
+
 
 class S3ObjectStore:
     """Any S3-API store: SeaweedFS locally (ADR 0006), Ceph RGW, Garage, ..."""
@@ -99,6 +115,27 @@ class S3ObjectStore:
             return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
         except self.client.exceptions.NoSuchKey:
             raise PayloadIntegrityError(f"payload {key} is missing") from None
+
+    def list_prefix(self, prefix: str) -> list[str]:
+        keys: list[str] = []
+        pages = self.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=prefix
+        )
+        for page in pages:
+            keys.extend(obj["Key"] for obj in page.get("Contents", []))
+        return keys
+
+    def delete_prefix(self, prefix: str) -> int:
+        keys = self.list_prefix(_checked_prefix(prefix))
+        for start in range(0, len(keys), 1000):  # the S3 API's limit per request
+            batch = keys[start : start + 1000]
+            response = self.client.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True},
+            )
+            if response.get("Errors"):
+                raise OSError(f"could not delete {len(response['Errors'])} objects under {prefix}")
+        return len(keys)
 
 
 class OffloadingCodec(PayloadCodec):

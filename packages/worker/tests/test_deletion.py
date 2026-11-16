@@ -1,0 +1,193 @@
+"""Deleting tenants and users across every store, end to end on Temporal (#82).
+
+The tenant's data lives in three places: PostgreSQL rows, object-storage files,
+and Temporal run histories. A deletion must empty all three for that tenant,
+and touch nothing of any other.
+"""
+
+import asyncio
+import os
+import uuid
+from contextlib import asynccontextmanager
+
+import pytest
+import pytest_asyncio
+from temporalio.common import SearchAttributeKey
+from temporalio.testing import WorkflowEnvironment
+
+from agent_worker.deletion import (
+    DeletionActivities,
+    RetentionInput,
+    RetentionWorkflow,
+    build_deletion_worker,
+    delete_tenant,
+    forget_principal,
+    tenant_prefix,
+)
+from agent_worker.knowledge.activities import Ingestion, KnowledgeActivities, build_knowledge_worker
+from agent_worker.knowledge.parser import FakeParser
+from agent_worker.knowledge.scanner import FakeScanner
+from agent_worker.payloads import InMemoryObjectStore
+
+DATABASE_URL = os.environ.get("AGENT_BUILDER_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="set AGENT_BUILDER_DATABASE_URL")
+DOC = b"# Policy\nRefunds within 30 days.\n"
+
+
+@pytest_asyncio.fixture(scope="module")
+async def env():
+    """Temporal's dev server, not the time-skipping one: deletion lists a tenant's runs
+    by search attribute, which needs real visibility."""
+    async with await WorkflowEnvironment.start_local(
+        search_attributes=[SearchAttributeKey.for_keyword("AgentTenantId")]
+    ) as environment:
+        yield environment
+
+
+@asynccontextmanager
+async def stack(env):
+    from platform_db import Database, connect, migrate
+    from platform_db.deletion import Deletion
+    from platform_db.knowledge import KnowledgeStore
+    from platform_db.memory import MemoryStore
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    await migrate(DATABASE_URL, schema=schema)
+    db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
+    knowledge, memory, objects = KnowledgeStore(db), MemoryStore(db), InMemoryObjectStore()
+    queue = f"dq-{uuid.uuid4().hex[:8]}"  # deletion
+    kqueue = f"kq-{uuid.uuid4().hex[:8]}"  # ingestion
+    ingest_acts = KnowledgeActivities(
+        store=knowledge, objects=objects, scanner=FakeScanner(), parser=FakeParser()
+    )
+    delete_acts = DeletionActivities(
+        deletion=Deletion(db, batch_size=2), objects=objects, memory=memory, client=env.client
+    )
+    try:
+        async with (
+            build_knowledge_worker(
+                env.client, ingest_acts, task_queue=kqueue, max_cached_workflows=0
+            ),
+            build_deletion_worker(
+                env.client, delete_acts, task_queue=queue, max_cached_workflows=0
+            ),
+        ):
+            yield {
+                "db": db,
+                "knowledge": knowledge,
+                "memory": memory,
+                "objects": objects,
+                "ingestion": Ingestion(env.client, knowledge, objects, task_queue=kqueue),
+                "queue": queue,
+            }
+    finally:
+        await db.close()
+        conn = await connect(DATABASE_URL)
+        try:
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        finally:
+            await conn.close()
+
+
+async def tenant_with_data(env, s, name, *, uploader="admin", readers=("*",)):
+    tenant = await s["db"].create_tenant(name)
+    src = await s["knowledge"].create_source(
+        tenant, name="Doc", created_by=uploader, allowed_principals=list(readers)
+    )
+    v = await s["ingestion"].upload(tenant, src.id, DOC + name.encode())
+    assert await env.client.get_workflow_handle(s["ingestion"].workflow_id(v)).result() == "ready"
+    await s["memory"].write(
+        tenant,
+        principal_id="alice",
+        agent_id="a",
+        category="prefs",
+        content="likes tea",
+        allowed_categories=["prefs"],
+        retention_days=30,
+    )
+    return tenant, src
+
+
+async def runs_of(env, tenant, *, expect=None):
+    """The tenant's runs. Visibility is eventually consistent, so wait for `expect`."""
+    for _ in range(50):
+        runs = [w async for w in env.client.list_workflows(f"AgentTenantId = '{tenant}'")]
+        if expect is None or expect(runs):
+            return runs
+        await asyncio.sleep(0.2)
+    return runs
+
+
+async def test_deleting_a_tenant_empties_every_store_and_spares_the_others(env):
+    async with stack(env) as s:
+        acme, _ = await tenant_with_data(env, s, "Acme")
+        globex, _ = await tenant_with_data(env, s, "Globex")
+        assert s["objects"].list_prefix(tenant_prefix(acme))
+        assert await runs_of(env, acme, expect=bool)
+
+        handle = await delete_tenant(env.client, acme, task_queue=s["queue"])
+        summary = await handle.result()
+        assert summary["objects"] == 1 and summary["temporal_runs"] >= 1
+
+        from platform_db.deletion import Deletion
+
+        assert await Deletion(s["db"]).remaining_rows(acme) == {}
+        assert s["objects"].list_prefix(tenant_prefix(acme)) == []
+        assert await runs_of(env, acme, expect=lambda r: not r) == []
+        # Globex is untouched in all three.
+        assert await Deletion(s["db"]).remaining_rows(globex) != {}
+        assert len(s["objects"].list_prefix(tenant_prefix(globex))) == 1
+        assert await runs_of(env, globex, expect=bool)
+
+        again = await delete_tenant(env.client, acme, task_queue=s["queue"])
+        assert (await again.result()) == summary  # joining the finished deletion
+
+
+async def test_forgetting_a_user_removes_their_private_documents_and_memories(env):
+    async with stack(env) as s:
+        acme, shared = await tenant_with_data(env, s, "Acme", readers=["alice", "bob"])
+        private = await s["knowledge"].create_source(
+            acme, name="Alice's notes", created_by="alice", allowed_principals=["alice"]
+        )
+        v = await s["ingestion"].upload(acme, private.id, b"# Notes\nMy private notes.\n")
+        await env.client.get_workflow_handle(s["ingestion"].workflow_id(v)).result()
+
+        handle = await forget_principal(env.client, acme, "alice", task_queue=s["queue"])
+        summary = await handle.result()
+        assert summary["private_documents"] == 1 and summary["files"] == 1
+        assert summary["memories"] == 1 and summary["access_lists"] == 1
+        assert "alice" not in handle.id  # the workflow ID doesn't reveal who
+
+        assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{private.id}/") == []
+        assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{shared.id}/")) == 1
+        assert (await s["knowledge"].get_source(acme, shared.id)).allowed_principals == ("bob",)
+        assert await s["memory"].list_memories(acme, principal_id="alice") == []
+
+
+async def test_retention_removes_expired_data_everywhere(env):
+    async with stack(env) as s:
+        acme, src = await tenant_with_data(env, s, "Acme")
+        newer = await s["ingestion"].upload(acme, src.id, b"# Policy\nRefunds within 60 days.\n")
+        await env.client.get_workflow_handle(s["ingestion"].workflow_id(newer)).result()
+        async with s["db"].tenant(acme) as conn:
+            await conn.execute(
+                "UPDATE knowledge_versions SET updated_at = now() - interval '40 days'"
+                " WHERE version = 1"
+            )
+            await conn.execute("UPDATE memories SET expires_at = now() - interval '1 day'")
+        result = await env.client.execute_workflow(
+            RetentionWorkflow.run,
+            RetentionInput(),
+            id=f"retention-{uuid.uuid4().hex[:6]}",
+            task_queue=s["queue"],
+        )
+        assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0}
+        assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v1/") == []
+        assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v2/")) == 1
+
+
+def test_deleting_by_prefix_refuses_broad_prefixes():
+    store = InMemoryObjectStore()
+    for prefix in ("", "tenants/", "tenants", "tenants/x"):
+        with pytest.raises(ValueError):
+            store.delete_prefix(prefix)

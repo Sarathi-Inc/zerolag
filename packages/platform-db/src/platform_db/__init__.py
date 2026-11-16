@@ -1,6 +1,6 @@
 """The platform database: versioned SQL migrations and a schema snapshot (ADR 0007, #74)."""
 
-from .database import ROLES, Database, TenantRequired, tenant_uuid
+from .database import ROLES, Database, TenantRequired, TenantUnavailable, tenant_uuid
 from .runner import (
     MIGRATIONS,
     Applied,
@@ -21,6 +21,7 @@ __all__ = [
     "Migration",
     "MigrationError",
     "TenantRequired",
+    "TenantUnavailable",
     "applied",
     "connect",
     "discover",

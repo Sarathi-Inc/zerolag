@@ -32,6 +32,10 @@ class TenantRequired(ValueError):
     """Tenant work was attempted without a valid tenant ID."""
 
 
+class TenantUnavailable(Exception):
+    """The tenant doesn't exist (here), or is being deleted or has been deleted."""
+
+
 def tenant_uuid(tenant_id: object) -> str:
     """The canonical form of a tenant ID. Raises TenantRequired if it isn't one."""
     if tenant_id is None or tenant_id == "":
@@ -85,11 +89,20 @@ class Database:
         await self.pool.close()
 
     @asynccontextmanager
-    async def tenant(self, tenant_id: object) -> AsyncIterator[Any]:
-        """A connection in a transaction scoped to `tenant_id`."""
+    async def tenant(self, tenant_id: object, *, deleting: bool = False) -> AsyncIterator[Any]:
+        """A connection in a transaction scoped to `tenant_id`.
+
+        A tenant that's being deleted (or is deleted) is refused, so no new work
+        starts once deletion begins. Only the deletion itself passes `deleting=True`.
+        """
         tid = tenant_uuid(tenant_id)
         async with self.pool.acquire() as conn, conn.transaction():
             await conn.execute("SELECT set_config('app.tenant_id', $1, true)", tid)
+            status = await conn.fetchval("SELECT status FROM tenants WHERE id = app_tenant()")
+            if status is None:
+                raise TenantUnavailable(f"no tenant {tid}")
+            if status in ("deleting", "deleted") and not deleting:
+                raise TenantUnavailable(f"tenant {tid} is {status}")
             yield conn
 
     async def create_tenant(self, name: str) -> str:

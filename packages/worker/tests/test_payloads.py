@@ -189,3 +189,29 @@ async def test_s3_store_round_trip():
     )
     with pytest.raises(PayloadIntegrityError):
         await codec.decode([missing])
+
+
+@pytest.mark.skipif(
+    not os.environ.get("AGENT_BUILDER_S3_ENDPOINT"),
+    reason="set AGENT_BUILDER_S3_ENDPOINT (e.g. http://127.0.0.1:8333) to test against SeaweedFS",
+)
+def test_s3_store_lists_and_deletes_by_prefix():
+    """Tenant deletion (#82) removes everything under a tenant's prefix, and nothing else."""
+    import uuid
+
+    store = S3ObjectStore(
+        os.environ.get("AGENT_BUILDER_S3_BUCKET", "agent-payloads"),
+        endpoint_url=os.environ["AGENT_BUILDER_S3_ENDPOINT"],
+        access_key=os.environ.get("AGENT_BUILDER_S3_ACCESS_KEY", "local-access-key"),
+        secret_key=os.environ.get("AGENT_BUILDER_S3_SECRET_KEY", "local-secret-key-only"),
+    )
+    run = uuid.uuid4().hex[:8]
+    mine, theirs = f"test-{run}/tenants/a/", f"test-{run}/tenants/b/"
+    for i in range(3):
+        store.put(f"{mine}knowledge/{i}", b"x")
+    store.put(f"{theirs}knowledge/0", b"y")
+    assert len(store.list_prefix(mine)) == 3
+    assert store.delete_prefix(mine) == 3
+    assert store.list_prefix(mine) == []
+    assert store.list_prefix(theirs) == [f"{theirs}knowledge/0"]
+    store.delete_prefix(theirs)
