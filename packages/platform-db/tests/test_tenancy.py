@@ -45,7 +45,7 @@ async def app(schema):
 
 @pytest_asyncio.fixture
 async def tenants(app):
-    """Two tenants, each with one principal and one journaled operation."""
+    """Two tenants, each with one row in every tenant-owned table."""
     a, b = await app.create_tenant("Acme"), await app.create_tenant("Globex")
     for tenant in (a, b):
         async with app.tenant(tenant) as conn:
@@ -60,10 +60,16 @@ async def tenants(app):
                 " VALUES ('op_shared', $1, 'e', 'i', 'n', 'gmail', 'send', 'k', 'h', 'prepared')",
                 tenant,
             )
+            await conn.execute(
+                "INSERT INTO memories (tenant_id, principal_id, agent_id, category, content,"
+                " source, expires_at) VALUES ($1, 'u', 'a', 'preferences', 'likes tea', 'agent',"
+                " now() + interval '1 day')",
+                tenant,
+            )
     return a, b
 
 
-TENANT_TABLES = ["principals", "connector_operations"]
+TENANT_TABLES = ["principals", "connector_operations", "memories"]
 
 
 # --- reads ---------------------------------------------------------------------------
@@ -282,4 +288,6 @@ async def test_every_table_is_tenant_owned_with_forced_rls_or_explicitly_global(
         if t["owner"] != "agent_builder_owner":
             problems.append(f"{name}: owned by {t['owner']}, not agent_builder_owner")
     assert not problems, "\n".join(problems)
-    assert {"tenants", "principals", "connector_operations"} <= {t["relname"] for t in tables}
+    assert {"tenants", "principals", "connector_operations", "memories"} <= {
+        t["relname"] for t in tables
+    }

@@ -41,8 +41,39 @@ async with db.tenant(tenant_id) as conn:  # a transaction with app.tenant_id set
 - The tenant is set **per transaction** (`set_config('app.tenant_id', ..., true)`), so it can't leak to the next user of a pooled connection. It must come from trusted platform context, never from agent data (#76).
 - Every tenant-owned table has `tenant_id uuid NOT NULL` leading its indexes, `ENABLE` and `FORCE ROW LEVEL SECURITY`, and a `tenant_isolation` policy with `USING` and `WITH CHECK`. Without a tenant, queries return nothing and writes fail.
 - Roles: `agent_builder_owner` owns the tables (and is bound by RLS too), `agent_builder_app` reads and writes rows, and `agent_builder_readonly` reads. None is a superuser or has `BYPASSRLS`. The migration creates them `NOLOGIN`; operators grant `LOGIN` and passwords per deployment.
-- Tables so far: `tenants` (a tenant sees only its own row; created through the `create_tenant` function), `principals` (users and service identities), and `connector_operations`.
+- Tables so far: `tenants` (a tenant sees only its own row; created through the `create_tenant` function), `principals` (users and service identities), `connector_operations`, and `memories`.
+- **Platform jobs that visit every tenant** get the tenant IDs, and only the IDs, from the `list_tenant_ids()` function, then do their work inside each tenant's own transaction, so RLS still applies to the data. It's the one cross-tenant read, and the only reason the owner role can see every `tenants` row (ADR 0007, resolved question 3).
 - `tests/test_tenancy.py` proves this with hand-written SQL through the platform roles: tenant A can't read, insert, update, delete or move tenant B's rows, nothing is visible without a tenant, and the app role can't turn RLS off. A schema test fails if any table is neither tenant-owned with forced RLS and a policy, nor on the explicit global list.
+
+## Memory
+
+`platform_db.memory.MemoryStore` is the data layer for agent memory (§12, #77). Agents reach it through the `platform.memory.*` actions (#81), and users through the API in phase 10.
+
+```python
+store = MemoryStore(db)
+await store.write(
+    tenant_id,
+    principal_id="alice",
+    agent_id="support",
+    category="preferences",
+    content="prefers email over phone",
+    allowed_categories=spec.memory.categories,  # the agent's memory policy
+    retention_days=spec.memory.retention_days,
+    execution_id=...,
+    node_id=...,
+    operation_id=...,  # provenance; exactly-once
+)
+facts = await store.read(
+    tenant_id, principal_id="alice", agent_id="support", categories=["preferences"]
+)
+```
+
+- **Facts, not transcripts:** at most 2,000 characters, in a category the agent's policy allows.
+- **Scoped reads:** tenant (RLS), principal, agent and permitted categories. Only active, unexpired memories are returned, newest first, up to `max_records_per_retrieval`.
+- **Provenance:** source (`agent`, `user` or `import`), the run and node that wrote it, and a confidence. A retried write with the same `operation_id` is stored once.
+- **Confirmation:** `needs_confirmation=True` stores a memory as pending. Agents don't see it until the user confirms it.
+- **The user's controls:** `list_memories`, `correct` (the memory becomes user-sourced), `confirm`, `delete` and `delete_all`. Only for the principal's own memories; anyone else gets `MemoryNotFound`.
+- **Expiry:** each memory expires `retention_days` after it's written. Expired memories are never read, and `uv run platform-db expire-memories` deletes them; schedule it (hourly is plenty).
 
 ## How it works
 
