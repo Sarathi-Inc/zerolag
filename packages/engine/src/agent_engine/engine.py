@@ -30,6 +30,7 @@ from agent_spec.validation import validate
 
 from . import signals
 from .clock import Clock, SystemClock
+from .context import RunContext
 from .errors import ExecutionNotFound, InputNotValid, NodeError, SpecNotValid
 from .executors import (
     ConnectorCall,
@@ -147,12 +148,17 @@ class Engine:
         new_id: Callable[[], str] | None = None,
         new_token: Callable[[], str] | None = None,
         estimate_cost: Callable[[Call], float] | None = None,
+        context: RunContext | None = None,
     ) -> None:
+        """`context` is the trusted envelope (#76): every run this engine starts belongs
+        to its tenant and principal, and runs of any other tenant are invisible to it.
+        """
         report = validate(spec)
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
             raise SpecNotValid(f"spec {spec.id}@{spec.version} is not valid: {details}")
         self.spec = spec
+        self.context = context
         self.store: CheckpointStore = store if store is not None else InMemoryStore()
         self.clock: Clock = clock if clock is not None else SystemClock()
         self._new_id = new_id or (lambda: f"exec_{uuid.uuid4().hex}")
@@ -173,7 +179,7 @@ class Engine:
     def start(self, input: dict[str, Any], idempotency_key: str | None = None) -> ExecutionRecord:
         """Admit and run an execution. A repeated idempotency key returns the same run."""
         if idempotency_key is not None:
-            existing = self.store.find_by_idempotency_key(idempotency_key)
+            existing = self.store.find_by_idempotency_key(idempotency_key, self._tenant)
             if existing is not None:
                 return self.get(existing)
         try:
@@ -189,6 +195,7 @@ class Engine:
             input=json.loads(json.dumps(input)),
             started_at=now,
             deadline_at=now + self.spec.limits.max_duration_seconds,
+            context=self.context.as_dict() if self.context else None,
         )
         record_event(record, now, "", "admitted")
         self.store.save(record)
@@ -196,9 +203,14 @@ class Engine:
 
     def get(self, execution_id: str) -> ExecutionRecord:
         record = self.store.load(execution_id)
-        if record is None:
+        # Another tenant's run looks exactly like a missing one.
+        if record is None or record.tenant_id != self._tenant:
             raise ExecutionNotFound(execution_id)
         return record
+
+    @property
+    def _tenant(self) -> str | None:
+        return None if self.context is None else self.context.tenant_id
 
     def resume(self, execution_id: str) -> ExecutionRecord:
         """Continue a run from its last checkpoint (after a crash, or to process timeouts)."""

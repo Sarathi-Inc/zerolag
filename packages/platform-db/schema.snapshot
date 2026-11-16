@@ -18,6 +18,7 @@ table connector_operations owner agent_builder_owner (row level security, forced
   column attempts integer not null default 0
   column created_at timestamp with time zone not null default now()
   column updated_at timestamp with time zone not null default now()
+  column principal_id text
   constraint connector_operations_pkey PRIMARY KEY (tenant_id, operation_id)
   constraint connector_operations_status_check CHECK ((status = ANY (ARRAY['prepared'::text, 'submitted'::text, 'confirmed'::text, 'uncertain'::text, 'reconciling'::text, 'failed'::text, 'manual_review'::text])))
   constraint connector_operations_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)

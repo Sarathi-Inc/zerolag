@@ -84,6 +84,7 @@ class AgentActivities:
                 idempotency_key=call.idempotency_key,
                 request_hash=req,
                 tenant_id=call.tenant_id,
+                principal_id=call.principal_id,
             )
         )
         tenant = op.tenant_id

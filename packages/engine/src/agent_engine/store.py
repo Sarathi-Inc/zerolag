@@ -12,7 +12,9 @@ class CheckpointStore(Protocol):
 
     def save(self, record: ExecutionRecord) -> None: ...
 
-    def find_by_idempotency_key(self, key: str) -> str | None: ...
+    def find_by_idempotency_key(self, key: str, tenant_id: str | None = None) -> str | None:
+        """Idempotency keys are scoped to a tenant: two tenants may use the same key."""
+        ...
 
 
 class InMemoryStore:
@@ -24,7 +26,7 @@ class InMemoryStore:
 
     def __init__(self) -> None:
         self._records: dict[str, str] = {}
-        self._idempotency: dict[str, str] = {}
+        self._idempotency: dict[tuple[str | None, str], str] = {}
         self.saves = 0
 
     def load(self, execution_id: str) -> ExecutionRecord | None:
@@ -34,8 +36,10 @@ class InMemoryStore:
     def save(self, record: ExecutionRecord) -> None:
         self._records[record.execution_id] = record.to_json()
         if record.idempotency_key is not None:
-            self._idempotency.setdefault(record.idempotency_key, record.execution_id)
+            self._idempotency.setdefault(
+                (record.tenant_id, record.idempotency_key), record.execution_id
+            )
         self.saves += 1
 
-    def find_by_idempotency_key(self, key: str) -> str | None:
-        return self._idempotency.get(key)
+    def find_by_idempotency_key(self, key: str, tenant_id: str | None = None) -> str | None:
+        return self._idempotency.get((tenant_id, key))

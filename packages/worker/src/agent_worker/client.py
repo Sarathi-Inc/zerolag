@@ -23,12 +23,18 @@ from temporalio.client import (
     WorkflowHandle,
     WorkflowUpdateFailedError,
 )
-from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+from temporalio.common import (
+    SearchAttributeKey,
+    SearchAttributePair,
+    TypedSearchAttributes,
+    WorkflowIDConflictPolicy,
+    WorkflowIDReusePolicy,
+)
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError
 
-from agent_engine import ExecutionRecord, RunStatus
-from agent_engine.errors import InputNotValid, SignalRejected, SpecNotValid
+from agent_engine import ExecutionRecord, RunContext, RunStatus
+from agent_engine.errors import ExecutionNotFound, InputNotValid, SignalRejected, SpecNotValid
 from agent_spec import AgentSpec, CanonicalError
 from agent_spec.validation import validate
 
@@ -41,6 +47,28 @@ from .workflow import (
 )
 
 DEFAULT_TASK_QUEUE = "agents-standard"  # one queue per runtime class (ADR 0005)
+
+# The only identity Temporal sees in the clear (ADR 0005 rule 6): the tenant ID, so
+# operators can filter runs by tenant. Principals and data stay in encrypted payloads.
+# Register it once per namespace (deploy/compose does this for `dev`).
+TENANT_ID = SearchAttributeKey.for_keyword("AgentTenantId")
+
+
+async def register_search_attributes(client: Client, namespace: str | None = None) -> None:
+    """Register `AgentTenantId` in a namespace (idempotent). Needs operator access."""
+    from temporalio.api.enums.v1 import IndexedValueType
+    from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
+
+    try:
+        await client.operator_service.add_search_attributes(
+            AddSearchAttributesRequest(
+                namespace=namespace or client.namespace,
+                search_attributes={TENANT_ID.name: IndexedValueType.INDEXED_VALUE_TYPE_KEYWORD},
+            )
+        )
+    except RPCError as exc:
+        if "already" not in str(exc).lower():
+            raise
 
 
 def _record(data: dict[str, Any] | None) -> ExecutionRecord | None:
@@ -55,7 +83,11 @@ class TemporalEngine:
         *,
         task_queue: str = DEFAULT_TASK_QUEUE,
         new_id: Callable[[], str] | None = None,
+        context: RunContext | None = None,
     ) -> None:
+        """`context` is the trusted envelope (#76): runs this engine starts belong to its
+        tenant and principal, and other tenants' runs are invisible to it.
+        """
         report = validate(spec)
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
@@ -63,14 +95,19 @@ class TemporalEngine:
         self.client = client
         self.spec = spec
         self.task_queue = task_queue
+        self.context = context
         self._new_id = new_id or (lambda: f"exec_{uuid.uuid4().hex}")
         self._spec_doc = json.loads(spec.model_dump_json(exclude_none=True))
         self._input_validator = Draft202012Validator(spec.contract.input)
 
     def execution_id_for(self, idempotency_key: str) -> str:
-        """A stable execution ID per agent version and idempotency key (#14)."""
+        """A stable execution ID per tenant, agent version and idempotency key (#14).
+
+        The tenant is part of it, so two tenants using the same key get two runs.
+        """
+        scope = f"{self._tenant}:" if self._tenant else ""
         digest = hashlib.sha256(
-            f"{self.spec.id}@{self.spec.version}:{idempotency_key}".encode()
+            f"{scope}{self.spec.id}@{self.spec.version}:{idempotency_key}".encode()
         ).hexdigest()
         return f"exec_{digest[:32]}"
 
@@ -89,8 +126,17 @@ class TemporalEngine:
         with contextlib.suppress(WorkflowAlreadyStartedError):
             await self.client.start_workflow(
                 AgentRunWorkflow.run,
-                RunInput(self._spec_doc, input, execution_id, idempotency_key),
+                RunInput(
+                    self._spec_doc,
+                    input,
+                    execution_id,
+                    idempotency_key,
+                    self.context.as_dict() if self.context else None,
+                ),
                 id=execution_id,
+                search_attributes=TypedSearchAttributes(
+                    [SearchAttributePair(TENANT_ID, self._tenant)] if self._tenant else []
+                ),
                 task_queue=self.task_queue,
                 # A duplicate admission joins the existing run instead of starting another.
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
@@ -99,10 +145,22 @@ class TemporalEngine:
         return await self.settled(execution_id)
 
     async def get(self, execution_id: str) -> ExecutionRecord:
-        record = _record(await self._handle(execution_id).query(AgentRunWorkflow.get_record))
+        try:
+            data = await self._handle(execution_id).query(AgentRunWorkflow.get_record)
+        except RPCError as exc:
+            if "not found" in str(exc).lower():
+                raise ExecutionNotFound(execution_id) from None
+            raise
+        record = _record(data)
         if record is None:
             raise SignalRejected(f"run {execution_id} has not started yet")
+        if record.tenant_id != self._tenant:  # another tenant's run looks like a missing one
+            raise ExecutionNotFound(execution_id)
         return record
+
+    @property
+    def _tenant(self) -> str | None:
+        return None if self.context is None else self.context.tenant_id
 
     async def approve(
         self,
@@ -176,6 +234,7 @@ class TemporalEngine:
         return self.client.get_workflow_handle(execution_id)
 
     async def _update(self, execution_id: str, update: Any, req: Any) -> None:
+        await self.get(execution_id)  # only runs of this engine's tenant
         try:
             await self._handle(execution_id).execute_update(update, req)
         except WorkflowUpdateFailedError as exc:

@@ -1,0 +1,53 @@
+"""The trusted execution envelope: who a run is for (technical guide §5, #76).
+
+A run's tenant and principal are set by the platform code that admits it (the
+caller of `start` today, the gateway's verified identity from phase 6). They
+never come from the spec, the run input, connector data or model output: the
+spec can't even reference them (ADR 0004), and the validator rejects identity
+fields in mappings.
+
+The context travels *beside* the agent's data: on the execution record, and on
+every model, connector and emit call. Executors and the operation journal take
+the tenant from there, so a run input with a `tenant_id` field has no effect.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+PRINCIPAL_KINDS = ("user", "service")
+
+
+class ContextNotValid(ValueError):
+    """The run context is missing a tenant or principal, or one is malformed."""
+
+
+@dataclass(frozen=True)
+class RunContext:
+    tenant_id: str
+    principal_id: str
+    principal_kind: str = "user"
+
+    def __post_init__(self) -> None:
+        try:
+            canonical = str(uuid.UUID(str(self.tenant_id)))
+        except ValueError:
+            raise ContextNotValid(f"tenant_id is not a UUID: {self.tenant_id!r}") from None
+        object.__setattr__(self, "tenant_id", canonical)
+        if not isinstance(self.principal_id, str) or not 0 < len(self.principal_id) <= 200:
+            raise ContextNotValid("principal_id must be a non-empty string of at most 200 chars")
+        if self.principal_kind not in PRINCIPAL_KINDS:
+            raise ContextNotValid(f"principal_kind must be one of {PRINCIPAL_KINDS}")
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "tenant_id": self.tenant_id,
+            "principal_id": self.principal_id,
+            "principal_kind": self.principal_kind,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> RunContext | None:
+        return None if data is None else cls(**data)

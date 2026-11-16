@@ -42,7 +42,7 @@ def find(data: dict[str, Any], node_id: str) -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def running(env, spec: AgentSpec, **executors: Any):
+async def running(env, spec: AgentSpec, *, context: Any = None, **executors: Any):
     """A worker on its own task queue, and an engine that talks to it.
 
     Runs still open when the test ends are terminated, so their timers can't
@@ -58,7 +58,7 @@ async def running(env, spec: AgentSpec, **executors: Any):
 
     try:
         async with build_worker(env.client, task_queue=queue, max_cached_workflows=0, **executors):
-            yield TemporalEngine(env.client, spec, task_queue=queue, new_id=new_id)
+            yield TemporalEngine(env.client, spec, task_queue=queue, new_id=new_id, context=context)
     finally:
         await terminate_open(env, started)
 
