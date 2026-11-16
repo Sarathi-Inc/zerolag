@@ -62,6 +62,31 @@ async with build_worker(client, models=my_models, connectors=my_connectors):
 - retries with backoff, and non-retryable errors;
 - idempotent admission, survival across a worker restart (#13, #17), reconciliation of an unknown side effect (#15), cancellation, and node timeouts.
 
+## Large payloads
+
+Workflow history should hold compact metadata only (§9). `data_converter(store, threshold=...)` adds a payload codec that moves any payload over the threshold (64 KiB by default) to S3-API object storage. History keeps only `{ref, digest, size}`. This covers activity inputs and outputs, the workflow's input and result, and update arguments, with no change to workflow code.
+
+```python
+from temporalio.client import Client
+from agent_worker import S3ObjectStore, data_converter
+
+store = S3ObjectStore(
+    "agent-payloads",
+    endpoint_url="http://127.0.0.1:8333",
+    access_key="local-access-key",
+    secret_key="local-secret-key-only",
+)
+client = await Client.connect(
+    "127.0.0.1:7233", namespace="dev", data_converter=data_converter(store)
+)
+```
+
+Clients and workers **must use the same converter**: a worker built from this client does so automatically.
+
+- **Integrity:** objects are stored under their SHA-256 (`payloads/sha256/<hex>`). On read the digest and size are checked, and a mismatch or a missing object raises `PayloadIntegrityError`. Wrong data never reaches a run.
+- **Deduplication:** identical payloads are stored once.
+- **Not yet:** per-tenant key prefixes, retention and deletion arrive with the tenant model in phase 3 (#68).
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
@@ -77,5 +102,5 @@ Changes to activities, executors, the CLI or the client don't affect replay. Cha
 ## Not yet
 
 - Credit reservations use a cost estimate of 0 until the model proxy supplies real estimates (phase 7). Connector-call and token limits are reserved strictly now.
-- Large payloads are still kept in history (#55), and payloads are not yet encrypted (#57).
+- Payloads are not yet encrypted (#57).
 - There are no real model or connector executors yet: phases 4 and 7.
