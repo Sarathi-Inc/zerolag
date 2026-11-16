@@ -119,34 +119,6 @@ class InMemoryOperationJournal:
         return self.operations.get(operation_id)
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS connector_operations (
-    operation_id       text PRIMARY KEY,
-    tenant_id          text,
-    execution_id       text        NOT NULL,
-    instance           text        NOT NULL,
-    node_id            text        NOT NULL,
-    connection_id      text,
-    connector          text        NOT NULL,
-    action             text        NOT NULL,
-    idempotency_key    text        NOT NULL,
-    request_hash       text        NOT NULL,
-    status             text        NOT NULL CHECK (status IN (
-                           'prepared', 'submitted', 'confirmed', 'uncertain',
-                           'reconciling', 'failed', 'manual_review')),
-    provider_reference text,
-    response           jsonb,
-    error              jsonb,
-    attempts           integer     NOT NULL DEFAULT 0,
-    created_at         timestamptz NOT NULL DEFAULT now(),
-    updated_at         timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS connector_operations_execution
-    ON connector_operations (execution_id);
-CREATE INDEX IF NOT EXISTS connector_operations_attention
-    ON connector_operations (status) WHERE status IN ('uncertain', 'manual_review');
-"""
-
 _COLUMNS = (
     "operation_id, tenant_id, execution_id, instance, node_id, connection_id, connector, "
     "action, idempotency_key, request_hash, status, provider_reference, response, error, "
@@ -165,29 +137,34 @@ class PostgresOperationJournal:
     async def connect(
         cls, dsn: str, *, schema: str | None = None, min_size: int = 1, max_size: int = 10
     ) -> PostgresOperationJournal:
-        """Connect and create the table if needed. `schema` isolates it (tests, environments)."""
+        """Connect to a migrated database (`platform-db migrate`, #74).
+
+        The journal never creates its table: migrations run separately, as the
+        owner role (ADR 0007). `schema` selects an isolated schema (tests).
+        """
         import asyncpg
 
-        settings = {"search_path": schema} if schema else None
-        if schema:
-            conn = await asyncpg.connect(dsn)
-            try:
-                await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
-            finally:
-                await conn.close()
+        settings = {"search_path": f'"{schema}"'} if schema else None
         pool = await asyncpg.create_pool(
             dsn, min_size=min_size, max_size=max_size, server_settings=settings
         )
-        journal = cls(pool)
-        await journal.migrate()
-        return journal
+        try:
+            async with pool.acquire() as conn:
+                exists = await conn.fetchval(
+                    "SELECT to_regclass('connector_operations') IS NOT NULL"
+                )
+        except BaseException:
+            await pool.close()
+            raise
+        if not exists:
+            await pool.close()
+            raise RuntimeError(
+                "connector_operations doesn't exist: run `platform-db migrate` first"
+            )
+        return cls(pool)
 
     async def close(self) -> None:
         await self.pool.close()
-
-    async def migrate(self) -> None:
-        async with self.pool.acquire() as conn:
-            await conn.execute(SCHEMA)
 
     async def begin(self, op: Operation) -> Operation:
         async with self.pool.acquire() as conn:

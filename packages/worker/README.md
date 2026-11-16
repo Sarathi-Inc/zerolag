@@ -153,7 +153,7 @@ async with build_worker(client, connectors=my_connectors, journal=journal):
     ...
 ```
 
-The table (`connector_operations`) is created on first connect, in the platform database, which is separate from Temporal's (ADR 0005). Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
+The table (`connector_operations`) lives in the platform database, which is separate from Temporal's (ADR 0005). It comes from a migration ([`platform-db`](../platform-db/), #74), so run `uv run platform-db migrate` first; the journal refuses to connect to a database that hasn't been migrated. Tenant and connection IDs are columns already, filled from trusted context once phases 3 and 4 exist.
 
 ## Replay tests: keeping in-flight runs safe
 

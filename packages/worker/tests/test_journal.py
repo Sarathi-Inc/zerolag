@@ -23,6 +23,7 @@ from agent_worker.journal import (
     OperationStatus,
     PostgresOperationJournal,
 )
+from platform_db import connect, migrate
 
 S = OperationStatus
 DATABASE_URL = os.environ.get("AGENT_BUILDER_DATABASE_URL")
@@ -36,6 +37,7 @@ async def journal(request):
     if not DATABASE_URL:
         pytest.skip("set AGENT_BUILDER_DATABASE_URL to test the PostgreSQL journal")
     schema = f"test_{uuid.uuid4().hex[:12]}"  # dropped afterwards: no rows left behind
+    await migrate(DATABASE_URL, schema=schema)
     store = await PostgresOperationJournal.connect(DATABASE_URL, schema=schema)
     try:
         yield store
@@ -59,6 +61,19 @@ def new_op(**overrides):
         "request_hash": req,
     }
     return Operation(**(fields | overrides))
+
+
+async def test_postgres_journal_needs_a_migrated_database():
+    if not DATABASE_URL:
+        pytest.skip("set AGENT_BUILDER_DATABASE_URL to test the PostgreSQL journal")
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    conn = await connect(DATABASE_URL, schema=schema)  # an empty schema
+    try:
+        with pytest.raises(RuntimeError, match="platform-db migrate"):
+            await PostgresOperationJournal.connect(DATABASE_URL, schema=schema)
+    finally:
+        await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await conn.close()
 
 
 # --- the journal contract -------------------------------------------------------------
