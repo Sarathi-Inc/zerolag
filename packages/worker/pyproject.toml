@@ -10,6 +10,7 @@ dependencies = [
   "agent-spec",
   "asyncpg>=0.32,<0.33",
   "boto3>=1.43.121,<1.44",
+  "cryptography>=50.0.2,<51",
   "temporalio>=1.35.0,<1.36",
 ]
 

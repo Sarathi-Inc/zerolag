@@ -40,7 +40,8 @@ These defaults are for a laptop only. Override any of them in a `.env` file next
 
 ## Things to know
 
-- **OpenBao runs in dev mode:** in memory, unsealed, with a fixed root token. Its data, **including the `payload-codec` key**, is lost when the container restarts, and `openbao-setup` creates a new key. Payloads encrypted before the restart can't be decrypted afterwards. That's acceptable on a laptop. Issue #57 decides whether the local stack needs persistent OpenBao storage. Never use dev mode anywhere else.
+- **OpenBao runs in dev mode:** in memory, unsealed, with a fixed root token. Its data, **including the `payload-codec` key**, is lost when the container restarts, and `openbao-setup` creates a new key. Runs encrypted before the restart can't be read afterwards. **Decision (#57): the local stack stays in dev mode.** Local runs are disposable, and a persistent, sealed OpenBao would need an unseal step on every start. Never use dev mode anywhere else: production OpenBao uses persistent storage and auto-unseal.
+- **Decrypted payloads in the UI:** run `uv run agent-worker codec-server --allow-anonymous`, and start the UI with `TEMPORAL_CODEC_ENDPOINT=http://127.0.0.1:8081` (put it in `deploy/compose/.env`).
 - **History shards are fixed when the cluster is created** (ADR 0005). Changing `NUM_HISTORY_SHARDS` needs `down -v` locally, and a new cluster in production.
 - **Startup noise:** for a few seconds after start, the Temporal server logs `shard status unknown` while it claims its shards. That's expected and stops on its own.
 - **Upgrading Temporal:** bump `temporalio/server` and `temporalio/admin-tools` together, and replace `temporal/config.yaml` with `config/docker.yaml` from the matching Temporal release. Then run `up -d`: `temporal-schema` applies any new schema versions.

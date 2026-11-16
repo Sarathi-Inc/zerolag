@@ -2,6 +2,8 @@
 
     agent-worker demo [--address 127.0.0.1:7233] [--namespace dev] [--ui http://127.0.0.1:8080]
                       [--s3-endpoint http://127.0.0.1:8333 | --no-offload]
+                      [--openbao-addr http://127.0.0.1:8200 | --no-encrypt]
+    agent-worker codec-server --token TOKEN [--port 8081] [--ui-origin URL ...]
 
 Starts a worker with scripted fake executors, runs each example spec through a
 realistic scenario (including an approval and a signal), and prints a link to
@@ -23,7 +25,13 @@ from agent_engine import FakeConnectors, FakeModels, RecordingEmitter
 from agent_spec import load_spec
 
 from .client import TemporalEngine
-from .payloads import S3ObjectStore, data_converter, is_reference, iter_payloads
+from .payloads import (
+    OffloadingCodec,
+    S3ObjectStore,
+    data_converter,
+    is_reference,
+    iter_payloads,
+)
 from .worker import build_worker
 
 EXAMPLES = Path(__file__).resolve().parents[4] / "examples"
@@ -59,17 +67,49 @@ def _fakes() -> dict[str, Any]:
     }
 
 
-async def _demo(address: str, namespace: str, ui: str, s3_endpoint: str | None) -> int:
-    store = None
-    if s3_endpoint:
-        store = S3ObjectStore(
-            os.environ.get("PAYLOAD_BUCKET", "agent-payloads"),
-            endpoint_url=s3_endpoint,
-            access_key=os.environ.get("S3_ACCESS_KEY", "local-access-key"),
-            secret_key=os.environ.get("S3_SECRET_KEY", "local-secret-key-only"),
-        )
+def _store(s3_endpoint: str | None) -> S3ObjectStore | None:
+    if not s3_endpoint:
+        return None
+    return S3ObjectStore(
+        os.environ.get("PAYLOAD_BUCKET", "agent-payloads"),
+        endpoint_url=s3_endpoint,
+        access_key=os.environ.get("S3_ACCESS_KEY", "local-access-key"),
+        secret_key=os.environ.get("S3_SECRET_KEY", "local-secret-key-only"),
+    )
+
+
+def openbao_token(explicit: str | None = None) -> str:
+    """The OpenBao token: the flag, then OPENBAO_TOKEN, then the compose stack's
+    OPENBAO_DEV_TOKEN, then the local stack's default."""
+    return (
+        explicit
+        or os.environ.get("OPENBAO_TOKEN")
+        or os.environ.get("OPENBAO_DEV_TOKEN")
+        or "dev-root-token-local-only"
+    )
+
+
+def _keys(openbao_addr: str | None, token: str | None = None) -> Any:
+    if not openbao_addr:
+        return None
+    from .encryption import OpenBaoTransit
+
+    return OpenBaoTransit(
+        openbao_addr, openbao_token(token), key=os.environ.get("CODEC_KEY", "payload-codec")
+    )
+
+
+async def _demo(
+    address: str,
+    namespace: str,
+    ui: str,
+    s3_endpoint: str | None,
+    openbao_addr: str | None,
+    openbao_token_flag: str | None = None,
+) -> int:
+    store, keys = _store(s3_endpoint), _keys(openbao_addr, openbao_token_flag)
     # 4 KiB so the demo's drafts and records are big enough to be offloaded.
-    converter = data_converter(store, threshold=4096)
+    converter = data_converter(store, threshold=4096, keys=keys)
     client = await Client.connect(address, namespace=namespace, data_converter=converter)
     queue = f"agents-demo-{uuid.uuid4().hex[:6]}"
     tag = uuid.uuid4().hex[:6]
@@ -120,7 +160,8 @@ async def _demo(address: str, namespace: str, ui: str, s3_endpoint: str | None) 
 
     where = f"objects in {s3_endpoint}" if store else "inline (offloading off)"
     print(f"Ran {len(results)} agents on {address}, namespace '{namespace}'.")
-    print(f"Large payloads: {where}\n")
+    print(f"Large payloads: {where}")
+    print(f"Payloads encrypted: {'yes, keys from ' + openbao_addr if keys else 'no'}\n")
     ok = True
     for name, run in results:
         ok &= run.status.value == "succeeded"
@@ -144,9 +185,60 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--ui", default="http://127.0.0.1:8080")
     demo.add_argument("--s3-endpoint", default="http://127.0.0.1:8333")
     demo.add_argument("--no-offload", action="store_true", help="keep large payloads in history")
+    demo.add_argument("--openbao-addr", default="http://127.0.0.1:8200")
+    demo.add_argument("--openbao-token", help="default: $OPENBAO_TOKEN or $OPENBAO_DEV_TOKEN")
+    demo.add_argument("--no-encrypt", action="store_true", help="store payloads unencrypted")
+
+    codec = sub.add_parser("codec-server", help="decode payloads for the Temporal web UI")
+    codec.add_argument("--token", default=os.environ.get("CODEC_TOKEN"), help="bearer token")
+    codec.add_argument("--allow-anonymous", action="store_true", help="localhost only, no token")
+    codec.add_argument("--port", type=int, default=8081)
+    codec.add_argument(
+        "--ui-origin",
+        action="append",
+        dest="ui_origins",
+        help="allowed UI origin; repeat for several (default: both local spellings)",
+    )
+    codec.add_argument("--openbao-addr", default="http://127.0.0.1:8200")
+    codec.add_argument("--openbao-token", help="default: $OPENBAO_TOKEN or $OPENBAO_DEV_TOKEN")
+    codec.add_argument("--s3-endpoint", default="http://127.0.0.1:8333")
+    codec.add_argument("--no-offload", action="store_true")
+
     args = parser.parse_args(argv)
+    if args.command == "codec-server":
+        return _codec_server(args)
     endpoint = None if args.no_offload else args.s3_endpoint
-    return asyncio.run(_demo(args.address, args.namespace, args.ui, endpoint))
+    bao = None if args.no_encrypt else args.openbao_addr
+    return asyncio.run(
+        _demo(args.address, args.namespace, args.ui, endpoint, bao, args.openbao_token)
+    )
+
+
+def _codec_server(args: argparse.Namespace) -> int:
+    import logging
+
+    from .codec_server import LOCAL_UI_ORIGINS, CodecServer
+    from .encryption import CompositeCodec, EncryptionCodec
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    codecs: list[Any] = [EncryptionCodec(_keys(args.openbao_addr, args.openbao_token))]
+    store = None if args.no_offload else _store(args.s3_endpoint)
+    if store is not None:
+        codecs.append(OffloadingCodec(store, threshold=4096))
+    server = CodecServer(
+        CompositeCodec(codecs),
+        token=args.token,
+        ui_origins=args.ui_origins or LOCAL_UI_ORIGINS,
+        port=args.port,
+        allow_anonymous=args.allow_anonymous,
+    )
+    origins = ", ".join(server.ui_origins)
+    print(f"codec server on {server.address} for {origins}; audit log on stdout")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.stop()
+    return 0
 
 
 if __name__ == "__main__":
