@@ -20,7 +20,7 @@ Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in
 | Temporal's PostgreSQL 18.7 | internal only | Temporal persistence and visibility (`temporal`, `temporal_visibility`) |
 | Platform PostgreSQL 18 + pgvector 0.8.7 | `127.0.0.1:5432`, database `platform` | Platform data: tenants, the operation journal, memory and knowledge. Apply the schema with `uv run platform-db migrate`. |
 | SeaweedFS 4.53 (S3 API) | `http://127.0.0.1:8333`, bucket `agent-payloads` | Large payloads kept out of workflow history (#55) |
-| OpenBao 2.7.2 (dev mode) | `http://127.0.0.1:8200` | Secrets, and the `payload-codec` transit key (#57) |
+| OpenBao 2.7.2 (dev mode) | `http://127.0.0.1:8200` | Secrets: the `payload-codec` transit key (#57), and connection secrets in the `connections` KV v2 mount under the `connections-worker` policy (#99, [`deploy/openbao`](../openbao/)) |
 | Apache Tika 4.2.0 | `http://127.0.0.1:9998` | Parses uploaded documents for knowledge ingestion (#78). Read-only filesystem, CPU and memory limits. |
 | ClamAV 1.5.4 (`clamd`) | `127.0.0.1:3310` | Scans every upload before it's parsed (#78). The first start downloads signatures, which takes a minute or two; wait for it to be healthy. |
 | Ollama 0.40.15 | `http://127.0.0.1:11435` (not 11434, so a native Ollama can keep its port) | Embeddings for knowledge (#79), through the OpenAI-compatible `/v1/embeddings` API. `ollama-models` downloads `nomic-embed-text:v1.5` (about 270 MB) once. |

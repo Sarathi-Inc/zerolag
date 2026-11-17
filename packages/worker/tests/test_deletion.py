@@ -15,6 +15,8 @@ import pytest_asyncio
 from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
 
+from agent_connections import ConnectionService, InMemorySecretStore
+from agent_spec.catalog import Catalog, CatalogEntry
 from agent_worker.deletion import (
     DeletionActivities,
     RetentionInput,
@@ -32,6 +34,16 @@ from agent_worker.payloads import InMemoryObjectStore
 DATABASE_URL = os.environ.get("AGENT_BUILDER_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="set AGENT_BUILDER_DATABASE_URL")
 DOC = b"# Policy\nRefunds within 30 days.\n"
+WEATHER = CatalogEntry.model_validate(
+    {
+        "connector_id": "weather",
+        "version": "1.0.0",
+        "kind": "fake",
+        "title": "Weather",
+        "auth": "api_key",
+        "actions": {"forecast.get": {"description": "Forecast.", "writes": False}},
+    }
+)
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -55,13 +67,18 @@ async def stack(env):
     await migrate(DATABASE_URL, schema=schema)
     db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
     knowledge, memory, objects = KnowledgeStore(db), MemoryStore(db), InMemoryObjectStore()
+    connections = ConnectionService(db, InMemorySecretStore(), Catalog([WEATHER]))
     queue = f"dq-{uuid.uuid4().hex[:8]}"  # deletion
     kqueue = f"kq-{uuid.uuid4().hex[:8]}"  # ingestion
     ingest_acts = KnowledgeActivities(
         store=knowledge, objects=objects, scanner=FakeScanner(), parser=FakeParser()
     )
     delete_acts = DeletionActivities(
-        deletion=Deletion(db, batch_size=2), objects=objects, memory=memory, client=env.client
+        deletion=Deletion(db, batch_size=2),
+        objects=objects,
+        memory=memory,
+        client=env.client,
+        connections=connections,
     )
     try:
         async with (
@@ -77,6 +94,7 @@ async def stack(env):
                 "knowledge": knowledge,
                 "memory": memory,
                 "objects": objects,
+                "connections": connections,
                 "ingestion": Ingestion(env.client, knowledge, objects, task_queue=kqueue),
                 "queue": queue,
             }
@@ -105,6 +123,13 @@ async def tenant_with_data(env, s, name, *, uploader="admin", readers=("*",)):
         allowed_categories=["prefs"],
         retention_days=30,
     )
+    await s["connections"].create_with_secret(
+        tenant,
+        "alice",
+        connector_id="weather",
+        display_name="Alice's weather",
+        credential={"api_key": f"key-{name}"},
+    )
     return tenant, src
 
 
@@ -128,6 +153,9 @@ async def test_deleting_a_tenant_empties_every_store_and_spares_the_others(env):
         handle = await delete_tenant(env.client, acme, task_queue=s["queue"])
         summary = await handle.result()
         assert summary["objects"] == 1 and summary["temporal_runs"] >= 1
+        assert summary["connection_secrets"] == 1
+        assert await s["connections"].remaining_secrets(acme) == []
+        assert len(await s["connections"].remaining_secrets(globex)) == 1
 
         from platform_db.deletion import Deletion
 
@@ -156,6 +184,8 @@ async def test_forgetting_a_user_removes_their_private_documents_and_memories(en
         summary = await handle.result()
         assert summary["private_documents"] == 1 and summary["files"] == 1
         assert summary["memories"] == 1 and summary["access_lists"] == 1
+        assert summary["connections.deleted"] == 1
+        assert await s["connections"].remaining_secrets(acme) == []
         assert "alice" not in handle.id  # the workflow ID doesn't reveal who
 
         assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{private.id}/") == []

@@ -47,6 +47,13 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             principal,
             f"op_{uuid.uuid4().hex}",
         )
+        # A tenant-shared connection (personal ones are agent_connections' to delete).
+        await conn.execute(
+            "INSERT INTO connections (tenant_id, connector_id, auth_type, display_name,"
+            " created_by, status) VALUES ($1, 'weather', 'api_key', 'Weather', $2, 'active')",
+            tenant,
+            created_by,
+        )
         await conn.execute(
             "INSERT INTO memories (tenant_id, principal_id, agent_id, category, content, source,"
             " expires_at) VALUES ($1, $2, 'a', 'preferences', 'likes tea', 'agent',"
@@ -108,6 +115,7 @@ async def test_tenant_tables_are_found_and_ordered_children_first(db):
     assert set(tables) >= {
         "principals",
         "connector_operations",
+        "connections",
         "memories",
         "knowledge_sources",
         "knowledge_versions",

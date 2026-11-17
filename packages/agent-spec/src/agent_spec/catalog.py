@@ -118,6 +118,31 @@ class CatalogAction(SpecModel):
         return self
 
 
+class TokenAuth(StrEnum):
+    """How the platform authenticates to the provider's token endpoint."""
+
+    CLIENT_SECRET_POST = "client_secret_post"  # noqa: S105 - a method name (RFC 7591)
+    CLIENT_SECRET_BASIC = "client_secret_basic"  # noqa: S105
+    NONE = "none"  # a public client: PKCE only
+
+
+class OAuth2Config(SpecModel):
+    """The provider's OAuth2 endpoints, from the piece's auth metadata (ADR 0009 §5).
+
+    The deployment's client ID and secret are configuration, kept in OpenBao, never here.
+    """
+
+    authorization_url: str = Field(pattern=r"^https?://")
+    token_url: str = Field(pattern=r"^https?://")
+    revocation_url: str | None = Field(default=None, pattern=r"^https?://")
+    pkce: bool = True
+    token_auth: TokenAuth = TokenAuth.CLIENT_SECRET_POST
+    scope_separator: str = " "
+    authorize_params: dict[str, str] = Field(
+        default_factory=dict, description="Extra query parameters, e.g. access_type=offline."
+    )
+
+
 class CatalogEntry(SpecModel):
     connector_id: Identifier
     version: SemVer
@@ -131,6 +156,7 @@ class CatalogEntry(SpecModel):
     source: str | None = Field(
         default=None, description="The piece package or MCP server that implements it."
     )
+    oauth2: OAuth2Config | None = None
     actions: dict[str, CatalogAction] = Field(min_length=1)
 
     @model_validator(mode="before")
@@ -150,6 +176,11 @@ class CatalogEntry(SpecModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> CatalogEntry:
+        if self.oauth2 is not None and self.auth is not AuthType.OAUTH2:
+            raise ValueError("oauth2 settings are only for auth: oauth2")
+        real = self.kind in (ConnectorKind.PIECE, ConnectorKind.MCP)
+        if real and self.auth is AuthType.OAUTH2 and self.oauth2 is None:
+            raise ValueError("an oauth2 connector needs its oauth2 settings")
         if self.kind in (ConnectorKind.PIECE, ConnectorKind.MCP):
             if not self.source:
                 raise ValueError(f"a {self.kind.value} connector needs a source")
@@ -165,6 +196,12 @@ class CatalogEntry(SpecModel):
     @property
     def key(self) -> tuple[str, str]:
         return (self.connector_id, self.version)
+
+
+def _semver_key(version: str) -> tuple[Any, ...]:
+    core, _, pre = version.partition("+")[0].partition("-")
+    numbers = tuple(int(n) for n in core.split("."))
+    return (*numbers, pre == "", pre)  # a pre-release sorts before its release
 
 
 class CatalogError(ValueError):
@@ -190,7 +227,12 @@ class Catalog:
         return self._entries.get((connector_id, version))
 
     def versions(self, connector_id: str) -> list[str]:
-        return sorted(v for c, v in self._entries if c == connector_id)
+        return sorted((v for c, v in self._entries if c == connector_id), key=_semver_key)
+
+    def latest(self, connector_id: str) -> CatalogEntry | None:
+        """The newest version of a connector. Connections aren't tied to a version."""
+        versions = self.versions(connector_id)
+        return self._entries[(connector_id, versions[-1])] if versions else None
 
     def __iter__(self) -> Iterator[CatalogEntry]:
         return iter(sorted(self._entries.values(), key=lambda e: e.key))
