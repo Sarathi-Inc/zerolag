@@ -104,3 +104,28 @@ def test_a_refusal_takes_the_nodes_failure_path():
     assert record.status is RunStatus.SUCCEEDED  # support-triage handles a failed filing
     assert record.output["ticket_filed"] is False
     assert record.output["error_code"] == "not_authorized"
+
+
+def test_connection_bindings_are_validated_and_round_trip():
+    cid = str(uuid.uuid4())
+    ctx = RunContext(TENANT, "u", connections={"mail": cid.upper()})
+    assert ctx.connections == {"mail": cid}
+    assert RunContext.from_dict(ctx.as_dict()) == ctx
+    for bad in [{"Mail": cid}, {"mail": "not-an-id"}]:
+        with pytest.raises(ContextNotValid):
+            RunContext(TENANT, "u", connections=bad)
+
+
+def test_calls_carry_the_catalog_entry_and_the_bound_connection():
+    cid = str(uuid.uuid4())
+    connectors = FakeConnectors({"file_ticket": TICKET})
+    models = FakeModels({"classify": {"category": "billing", "urgent": True}})
+    ctx = RunContext(TENANT, "u", connections={"helpdesk": cid})
+    engine = Engine(parse_spec(triage()), models=models, connectors=connectors, context=ctx)
+    engine.start({"customer_email": "a@example.com", "message": "My invoice is wrong"})
+    [ticket] = connectors.calls_for("file_ticket")
+    assert (ticket.connector_id, ticket.connector_version, ticket.connection_id) == (
+        "helpdesk",
+        "1.0.0",
+        cid,
+    )

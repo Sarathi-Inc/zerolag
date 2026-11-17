@@ -50,6 +50,12 @@ class ConnectorCall:
     # and knowledge policy, taken from the spec (#81). Like identity, it rides
     # beside the data and can't be set by it.
     platform: Mapping[str, Any] | None = None
+    # For catalog connectors (ADR 0009): which catalog entry, from the spec, and
+    # which connection, from the run's trusted bindings (acceptance #22). Never
+    # from the agent's data.
+    connector_id: str | None = None
+    connector_version: str | None = None
+    connection_id: str | None = None
 
 
 @dataclass(frozen=True)

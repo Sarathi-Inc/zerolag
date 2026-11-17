@@ -13,9 +13,13 @@ class NodeError(Exception):
     be resumed from its last checkpoint.
     """
 
-    def __init__(self, code: CanonicalError | str, message: str = "") -> None:
+    def __init__(
+        self, code: CanonicalError | str, message: str = "", *, retry_after: float | None = None
+    ) -> None:
         self.code = CanonicalError(code)
         self.message = message or self.code.value
+        # The provider's Retry-After, in seconds: a retry waits at least this long.
+        self.retry_after = retry_after
         super().__init__(f"{self.code.value}: {self.message}")
 
 
@@ -25,6 +29,10 @@ class EngineError(Exception):
 
 class SpecNotValid(EngineError):
     """The spec failed validation; the engine refuses to run it."""
+
+
+class ConnectionRequired(EngineError):
+    """A connector the spec uses has no usable connection bound in the run's context."""
 
 
 class InputNotValid(EngineError):

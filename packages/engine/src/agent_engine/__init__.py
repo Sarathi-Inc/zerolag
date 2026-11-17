@@ -4,6 +4,7 @@ from .clock import Clock, FakeClock, SystemClock
 from .context import ContextNotValid, RunContext
 from .engine import Engine, InMemoryRuntime
 from .errors import (
+    ConnectionRequired,
     EngineError,
     ExecutionNotFound,
     InputNotValid,
@@ -29,6 +30,7 @@ from .store import CheckpointStore, InMemoryStore
 __all__ = [
     "CheckpointStore",
     "Clock",
+    "ConnectionRequired",
     "ConnectorCall",
     "ContextNotValid",
     "EmitCall",

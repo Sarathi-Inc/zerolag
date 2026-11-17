@@ -160,8 +160,10 @@ class TemporalRuntime:
             if isinstance(cause, ApplicationError) and cause.type == UNCERTAIN:
                 raise Uncertain(call.instance) from None  # the journal says: don't guess
             if isinstance(cause, ApplicationError) and cause.type == NODE_ERROR:
-                code = cause.details[0] if cause.details else CanonicalError.INTERNAL_ERROR.value
-                raise NodeError(code, cause.message) from None
+                details = list(cause.details or ())
+                code = details[0] if details else CanonicalError.INTERNAL_ERROR.value
+                retry_after = details[1] if len(details) > 1 else None
+                raise NodeError(code, cause.message, retry_after=retry_after) from None
             if side_effects:
                 # The provider may or may not have acted (§10): never guess.
                 raise Uncertain(call.instance) from None

@@ -33,6 +33,7 @@ export function runInWorker(bundle, job, { timeoutMs = 60_000, memoryMb = 256 } 
             code: 'execution_timed_out',
             message: `the action took longer than ${timeoutMs} ms`,
             retryable: true,
+            sent: null, // unknown: it may have reached the provider
           },
         }),
       timeoutMs,

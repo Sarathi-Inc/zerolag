@@ -248,6 +248,40 @@ async with build_worker(client, models=my_models, platform=platform):
 - **Search** is limited to the spec's sources and permission-filtered twice (#80), so a document the caller can't read never reaches the model (acceptance #28). Results and citations become the node's output, so the sources a run used are recorded on it.
 - **Memory writes** carry the call's operation ID, so a retried write is stored once. They aren't external side effects, so they don't go through the operation journal.
 
+## Real connectors
+
+Catalog piece connectors run through the piece runtime ([`runtime/piece-runtime`](../../runtime/piece-runtime/)) with `PieceConnectors` as the connector executor (ADR 0009 §5-6, #101):
+
+```python
+from agent_connections import ConnectionService, OpenBaoKV
+from agent_spec.catalog import load_catalog
+from agent_worker.connectors import PieceConnectors, PieceRuntimeClient
+
+catalog = load_catalog("connectors/catalog")
+connections = ConnectionService(db, OpenBaoKV(bao_addr, bao_token), catalog)
+connectors = PieceConnectors(
+    catalog=catalog,
+    connections=connections,
+    runtime=PieceRuntimeClient("http://piece-runtime:8484", runtime_token),
+    pieces=PieceConnectors.pieces_from_lock("connectors/pieces.lock"),
+    objects=object_store,  # files pieces write land under tenants/<tenant>/connector-files/
+)
+worker = build_worker(client, connectors=connectors, journal=journal, ...)
+
+# Admission: the run's trusted context binds each spec connector to a connection,
+# checked before the run starts (same tenant, active, right connector, usable by the principal).
+engine = TemporalEngine(client, spec, catalog=catalog, connections=connections,
+                        context=RunContext(tenant, principal, connections={"mail": connection_id}))
+```
+
+- **Bindings come from trusted context only** (acceptance #22). The spec can't name a connection, the validator rejects `connection_id` in node mappings, and a `connection_id` in the run input has no effect. Each call carries the bound connection beside its data.
+- **The credential is fetched inside the activity**, just in time, and sent to the runtime for that call only. It's never part of the activity's input or result, an error, a log line or the trace, so it never reaches workflow history (acceptance #23). Outputs and messages are scrubbed of it anyway, in case a provider echoes it back.
+- **Errors:**
+  - A 401, or a connector's catalog override such as Resend's 400 for a bad key, is `not_authenticated`, and the connection moves to `needs_reauth`.
+  - A 429 is `rate_limited`. The retry waits at least the provider's `Retry-After`, up to an hour.
+  - Permanent errors (`invalid_input`, `not_authenticated`, `not_authorized`, `connection_required`, …) can't be listed as retryable: the validator refuses them (`permanent_error_retried`).
+- **Writes:** our idempotency key goes to pieces that have a prop for it (`idempotency_prop` in the catalog). A write that may have reached the provider (a timeout, a 5xx, a dropped connection) is an **unknown outcome**: the operation journal marks it uncertain, and it isn't retried until it's reconciled. A failure the runtime knows was never sent, or a 4xx, is a plain failure.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.
