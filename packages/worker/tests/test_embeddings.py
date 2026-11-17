@@ -19,6 +19,7 @@ from agent_worker.knowledge.activities import (
     Ingestion,
     KnowledgeActivities,
     build_knowledge_worker,
+    reindex_id,
     start_reindex,
 )
 from agent_worker.knowledge.chunker import CHUNKER_VERSION
@@ -234,7 +235,8 @@ async def test_a_new_model_is_built_beside_the_old_one_then_switched_and_rolled_
             activate=False,
             task_queue=p["queue"],
         )
-        assert await env.client.get_workflow_handle(f"reindex_{new.id}").result() == "complete"
+        handle = env.client.get_workflow_handle(reindex_id(tenant, new.id))
+        assert await handle.result() == "complete"
         assert await index.coverage(tenant, await index.get(tenant, new.id)) == (2, 2)
         assert (await index.active(tenant)).id == old.id  # built beside it; not switched yet
 
@@ -265,7 +267,8 @@ async def test_reindex_can_switch_when_complete(env):
             dimensions=1024,
             task_queue=p["queue"],
         )
-        assert await env.client.get_workflow_handle(f"reindex_{new.id}").result() == "active"
+        handle = env.client.get_workflow_handle(reindex_id(p["tenant"], new.id))
+        assert await handle.result() == "active"
         assert (await p["index"].active(p["tenant"])).id == new.id
 
 

@@ -17,7 +17,7 @@ summary = await handle.result()  # counts per store
 | --- | --- |
 | 1. Stop | The tenant is marked `deleting`. From that moment the platform refuses its work (`TenantUnavailable`): no runs, uploads, searches or memory writes start. |
 | 2. Temporal | Its open runs and ingestions are terminated, and every run with its `AgentTenantId` is deleted. |
-| 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals and quarantined files. |
+| 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals, quarantined files, and offloaded workflow payloads (#68). |
 | 4. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
 | 5. Verify | The workflow checks that no rows, objects or runs remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
 | 6. Tombstone | The tenant row stays, with status `deleted`, its name scrubbed and `deleted_at` set, so the ID is never reused and the deletion can be audited. |
@@ -51,6 +51,7 @@ The `Retention` workflow (schedule it, for example hourly) deletes data no longe
 | Failed document versions | 30 days | |
 | Quarantined (malware) versions | 90 days | Kept longer, for review |
 | Settled connector write records | 90 days | Confirmed or failed only; uncertain ones and those in manual review are never expired |
+| Offloaded workflow payloads | 35 days after they were written | **Must exceed the longest a run can last plus Temporal's history retention**, or replaying a long-running run (one waiting days for an approval) would fail. Raise it if your plans allow longer runs. |
 
 The periods are `RetentionInput` fields. Tenants being deleted are skipped: their deletion removes everything.
 
@@ -59,7 +60,7 @@ The periods are `RetentionInput` fields. Tenants being deleted are skipped: thei
 | Where | How long | Why |
 | --- | --- | --- |
 | Temporal history | Until Temporal finishes the asynchronous delete (seconds to minutes). Closed runs not yet deleted expire with the namespace retention (72 hours locally; set per deployment). | Deletion asks Temporal to delete each run, then waits until none are listed. |
-| Offloaded workflow payloads | Until #68 | Large payloads are content-addressed and not yet under a tenant prefix. Until #68 lands, they're removed only by the object store's lifecycle rules. |
+| Offloaded workflow payloads of runs without a tenant | The payload retention period | Runs started without a `RunContext` (local development), and those from before #68, use the shared `payloads/` prefix. Tenant runs never do. |
 | Database backups | The backup retention period (recommended: 35 days at most) | Backups are immutable. A restore must re-run pending deletions; the tombstones record which tenants to delete again. |
 | Object-storage versioning | The bucket's non-current version expiry | If versioning is on, set a lifecycle rule that expires non-current versions within the backup window. |
 | Logs and traces | The log retention period | Logs don't contain payload contents (ADR 0005), but may contain IDs. |

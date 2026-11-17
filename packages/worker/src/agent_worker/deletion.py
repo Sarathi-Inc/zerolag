@@ -21,9 +21,10 @@ connector write records.
 **Retention** (`RetentionWorkflow`): expired memories, superseded and failed
 document versions (with their files), and settled connector write records.
 
-Not yet covered: offloaded workflow payloads, which aren't under a tenant
-prefix until #68. Temporal's namespace retention and backup expiry bound how
-long deleted data survives elsewhere: see docs/operations/data-deletion.md.
+Offloaded workflow payloads live under `tenants/<tenant>/payloads/` (#68), so
+tenant deletion removes them with the tenant's other files, and retention
+expires them. Temporal's namespace retention and backup expiry bound how long
+deleted data survives elsewhere: see docs/operations/data-deletion.md.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -44,6 +46,8 @@ with workflow.unsafe.imports_passed_through():
     from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
     from temporalio.exceptions import WorkflowAlreadyStartedError
     from temporalio.worker import Worker
+
+from .ids import scoped_id
 
 TASK_QUEUE = "platform-maintenance"
 _RETRY = RetryPolicy(
@@ -68,6 +72,9 @@ class RetentionInput:
     failed_versions: int = 30
     quarantined_versions: int = 90
     settled_operations: int = 90
+    # Offloaded workflow payloads (#68). Must be longer than the longest run can
+    # last plus Temporal's history retention, or replaying a long run would fail.
+    payloads: int = 35
 
 
 @dataclass
@@ -184,13 +191,16 @@ class DeletionActivities:
         from platform_db import TenantUnavailable
         from platform_db.deletion import RetentionPolicy
 
+        from .payloads import payload_prefix
+
         policy = RetentionPolicy(
             inp.superseded_versions,
             inp.failed_versions,
             inp.quarantined_versions,
             inp.settled_operations,
         )
-        counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0}
+        counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0, "payloads": 0}
+        cutoff = time.time() - inp.payloads * 86400
         if self.memory is not None:
             counts["memories"] = await self.memory.expire()
         for tenant in await self.deletion.tenants():
@@ -203,8 +213,15 @@ class DeletionActivities:
                     await self.deletion.delete_version_rows(tenant, source_id, version)
                     counts["versions"] += 1
                 counts["operations"] += await self.deletion.expire_operations(tenant, policy)
+                counts["payloads"] += await asyncio.to_thread(
+                    self.objects.delete_older_than, payload_prefix(tenant), cutoff
+                )
             except TenantUnavailable:
                 continue  # being deleted
+        # Payloads of runs without a tenant, and from before #68.
+        counts["payloads"] += await asyncio.to_thread(
+            self.objects.delete_older_than, "payloads/sha256/", cutoff
+        )
         return counts
 
     def all(self) -> list[Any]:
@@ -314,6 +331,6 @@ async def forget_principal(
         client,
         PrincipalDeletionWorkflow.run,
         PrincipalDeletionInput(tid, principal_id),
-        f"forget-{digest}",  # the ID doesn't reveal who
+        scoped_id("forget", tid, digest),  # the ID doesn't reveal who
         task_queue,
     )

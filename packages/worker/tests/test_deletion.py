@@ -181,7 +181,7 @@ async def test_retention_removes_expired_data_everywhere(env):
             id=f"retention-{uuid.uuid4().hex[:6]}",
             task_queue=s["queue"],
         )
-        assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0}
+        assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0}
         assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v1/") == []
         assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v2/")) == 1
 

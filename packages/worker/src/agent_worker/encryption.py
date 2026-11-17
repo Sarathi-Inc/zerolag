@@ -39,7 +39,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from google.protobuf.message import DecodeError
 from temporalio.api.common.v1 import Payload
-from temporalio.converter import PayloadCodec
+from temporalio.converter import PayloadCodec, SerializationContext, WithSerializationContext
 
 ENCRYPTED = b"binary/encrypted"
 CIPHER = b"AES-256-GCM"
@@ -278,11 +278,20 @@ class EncryptionCodec(PayloadCodec):
         return out
 
 
-class CompositeCodec(PayloadCodec):
+class CompositeCodec(PayloadCodec, WithSerializationContext):
     """Apply codecs in order on encode, and in reverse order on decode."""
 
     def __init__(self, codecs: Sequence[PayloadCodec]) -> None:
         self.codecs = list(codecs)
+
+    def with_context(self, context: SerializationContext) -> CompositeCodec:
+        """Pass Temporal's serialization context on to codecs that use it (#68)."""
+        return CompositeCodec(
+            [
+                c.with_context(context) if isinstance(c, WithSerializationContext) else c
+                for c in self.codecs
+            ]
+        )
 
     async def encode(self, payloads: Sequence[Payload]) -> list[Payload]:
         result = list(payloads)

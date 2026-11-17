@@ -38,6 +38,7 @@ from agent_engine.errors import ExecutionNotFound, InputNotValid, SignalRejected
 from agent_spec import AgentSpec, CanonicalError
 from agent_spec.validation import validate
 
+from .ids import scoped_id
 from .workflow import (
     AgentRunWorkflow,
     ApproveRequest,
@@ -96,7 +97,7 @@ class TemporalEngine:
         self.spec = spec
         self.task_queue = task_queue
         self.context = context
-        self._new_id = new_id or (lambda: f"exec_{uuid.uuid4().hex}")
+        self._new_id = new_id or self._default_id
         self._spec_doc = json.loads(spec.model_dump_json(exclude_none=True))
         self._input_validator = Draft202012Validator(spec.contract.input)
 
@@ -109,7 +110,14 @@ class TemporalEngine:
         digest = hashlib.sha256(
             f"{scope}{self.spec.id}@{self.spec.version}:{idempotency_key}".encode()
         ).hexdigest()
-        return f"exec_{digest[:32]}"
+        return self._id(digest[:32])
+
+    def _default_id(self) -> str:
+        return self._id(uuid.uuid4().hex)
+
+    def _id(self, unique: str) -> str:
+        """Tenant runs carry the tenant in their ID, so their payloads are filed under it (#68)."""
+        return scoped_id("exec", self._tenant, unique) if self._tenant else f"exec_{unique}"
 
     # --- the interface --------------------------------------------------------------
 
