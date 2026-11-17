@@ -217,9 +217,10 @@ table tenants owner agent_builder_owner (row level security, forced)
   column name text not null
   column status text not null default 'active'::text
   column created_at timestamp with time zone not null default now()
+  column deleted_at timestamp with time zone
   constraint tenants_name_check CHECK (((length(name) >= 1) AND (length(name) <= 200)))
   constraint tenants_pkey PRIMARY KEY (id)
-  constraint tenants_status_check CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text, 'deleted'::text])))
+  constraint tenants_status_check CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text, 'deleting'::text, 'deleted'::text])))
   index CREATE UNIQUE INDEX tenants_pkey ON tenants USING btree (id)
   policy tenant_directory permissive for select to agent_builder_owner
     using true
@@ -230,6 +231,19 @@ table tenants owner agent_builder_owner (row level security, forced)
 function app_tenant() returns uuid STABLE owner agent_builder_owner
   execute granted to PUBLIC
     SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid
+
+function begin_tenant_deletion() returns void VOLATILE security definer owner agent_builder_owner
+  set search_path
+  execute granted to agent_builder_app
+    BEGIN
+        UPDATE tenants SET status = 'deleting'
+        WHERE id = app_tenant() AND status IN ('active', 'suspended', 'deleting');
+        IF NOT FOUND AND NOT EXISTS (
+            SELECT 1 FROM tenants WHERE id = app_tenant() AND status = 'deleted'
+        ) THEN
+            RAISE EXCEPTION 'no tenant to delete in this transaction';
+        END IF;  -- already deleted: nothing to do
+    END
 
 function create_tenant(tenant_name text) returns uuid VOLATILE security definer owner agent_builder_owner
   set search_path
@@ -242,6 +256,17 @@ function create_tenant(tenant_name text) returns uuid VOLATILE security definer 
         INSERT INTO tenants (id, name) VALUES (new_id, tenant_name);
         PERFORM set_config('app.tenant_id', coalesce(previous, ''), true);
         RETURN new_id;
+    END
+
+function finish_tenant_deletion() returns void VOLATILE security definer owner agent_builder_owner
+  set search_path
+  execute granted to agent_builder_app
+    BEGIN
+        UPDATE tenants SET status = 'deleted', name = '[deleted]', deleted_at = now()
+        WHERE id = app_tenant() AND status IN ('deleting', 'deleted');
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'the tenant is not being deleted';
+        END IF;
     END
 
 function list_tenant_ids() returns SETOF uuid STABLE security definer owner agent_builder_owner

@@ -1,0 +1,67 @@
+# Data deletion and retention
+
+How tenant and user deletion reach every store, how long data that's no longer used is kept, and what survives deletion for a bounded time ([§12](../architecture/technical-guide-v2.1.md#memory-rules), [§17](../architecture/technical-guide-v2.1.md#17-security-privacy-and-observability), [#82](https://github.com/Sarathi-Inc/agent-builder/issues/82)).
+
+The code is in [`platform_db.deletion`](../../packages/platform-db/src/platform_db/deletion.py) (the database) and [`agent_worker.deletion`](../../packages/worker/src/agent_worker/deletion.py) (durable workflows on the `platform-maintenance` task queue).
+
+## Deleting a tenant
+
+```python
+from agent_worker.deletion import delete_tenant
+
+handle = await delete_tenant(client, tenant_id)
+summary = await handle.result()  # counts per store
+```
+
+| Step | What happens |
+| --- | --- |
+| 1. Stop | The tenant is marked `deleting`. From that moment the platform refuses its work (`TenantUnavailable`): no runs, uploads, searches or memory writes start. |
+| 2. Temporal | Its open runs and ingestions are terminated, and every run with its `AgentTenantId` is deleted. |
+| 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals and quarantined files. |
+| 4. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
+| 5. Verify | The workflow checks that no rows, objects or runs remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
+| 6. Tombstone | The tenant row stays, with status `deleted`, its name scrubbed and `deleted_at` set, so the ID is never reused and the deletion can be audited. |
+
+Every step is idempotent, and the workflow resumes where it stopped after a crash. Starting a deletion that has already finished joins it rather than running it again.
+
+## Deleting a user
+
+```python
+from agent_worker.deletion import forget_principal
+
+await (await forget_principal(client, tenant_id, principal_id)).result()
+```
+
+- **Their private documents** are deleted: rows, chunks, vectors and files. A private document is one they uploaded that only they can read; a document an administrator shared only with them stays with the tenant.
+- **Their memories** are deleted.
+- **They're removed from the access lists** of every other document.
+- **Their principal record** is deleted.
+- **Connector write records** stay, because they're the tenant's audit of external effects, but their principal ID is cleared.
+
+The workflow ID is a hash, so Temporal's UI doesn't show who was deleted.
+
+## Retention
+
+The `Retention` workflow (schedule it, for example hourly) deletes data no longer in use:
+
+| Data | Kept for | Notes |
+| --- | --- | --- |
+| Memories | The agent's `memory.retention_days` | Expired memories are never read even before deletion. Also `uv run platform-db expire-memories`. |
+| Superseded document versions | 30 days after a newer version is ready | The active version is never expired. |
+| Failed document versions | 30 days | |
+| Quarantined (malware) versions | 90 days | Kept longer, for review |
+| Settled connector write records | 90 days | Confirmed or failed only; uncertain ones and those in manual review are never expired |
+
+The periods are `RetentionInput` fields. Tenants being deleted are skipped: their deletion removes everything.
+
+## What survives deletion, and for how long
+
+| Where | How long | Why |
+| --- | --- | --- |
+| Temporal history | Until Temporal finishes the asynchronous delete (seconds to minutes). Closed runs not yet deleted expire with the namespace retention (72 hours locally; set per deployment). | Deletion asks Temporal to delete each run, then waits until none are listed. |
+| Offloaded workflow payloads | Until #68 | Large payloads are content-addressed and not yet under a tenant prefix. Until #68 lands, they're removed only by the object store's lifecycle rules. |
+| Database backups | The backup retention period (recommended: 35 days at most) | Backups are immutable. A restore must re-run pending deletions; the tombstones record which tenants to delete again. |
+| Object-storage versioning | The bucket's non-current version expiry | If versioning is on, set a lifecycle rule that expires non-current versions within the backup window. |
+| Logs and traces | The log retention period | Logs don't contain payload contents (ADR 0005), but may contain IDs. |
+
+Operators should publish these periods in the deployment's privacy policy.

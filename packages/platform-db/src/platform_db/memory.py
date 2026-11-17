@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from .database import Database
+from .database import Database, TenantUnavailable
 
 MAX_CONTENT = 2000  # a fact or a preference, not a transcript
 CATEGORY = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
@@ -273,21 +273,27 @@ class MemoryStore:
             ]
         total = 0
         for tenant in tenants:
-            while True:
-                async with self.db.tenant(tenant) as conn:
-                    status = await conn.execute(
-                        """
-                        DELETE FROM memories WHERE (tenant_id, id) IN (
-                            SELECT tenant_id, id FROM memories
-                            WHERE expires_at <= now() LIMIT $1)
-                        """,
-                        batch_size,
-                    )
-                deleted = int(status.split()[-1])
-                total += deleted
-                if deleted < batch_size:
-                    break
+            try:
+                total += await self._expire_tenant(tenant, batch_size)
+            except TenantUnavailable:
+                continue  # being deleted: tenant deletion removes everything
         return total
+
+    async def _expire_tenant(self, tenant: str, batch_size: int) -> int:
+        total = 0
+        while True:
+            async with self.db.tenant(tenant) as conn:
+                status = await conn.execute(
+                    """
+                    DELETE FROM memories WHERE (tenant_id, id) IN (
+                        SELECT tenant_id, id FROM memories WHERE expires_at <= now() LIMIT $1)
+                    """,
+                    batch_size,
+                )
+            deleted = int(status.split()[-1])
+            total += deleted
+            if deleted < batch_size:
+                return total
 
 
 def _uuid(value: str) -> str:

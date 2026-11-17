@@ -1,0 +1,319 @@
+"""Deleting tenants and users across every store, and retention (§12, §17, #82).
+
+Durable workflows on the `platform-maintenance` task queue, so a deletion that
+is interrupted resumes where it stopped. Every step is idempotent.
+
+**Tenant deletion** (`delete_tenant`):
+
+1. Mark the tenant `deleting`. From then on the platform refuses its work:
+   no runs, uploads or searches start.
+2. Temporal: terminate its open runs and ingestions, and delete their
+   histories (found by the `AgentTenantId` search attribute).
+3. Object storage: delete everything under `tenants/<tenant>/`.
+4. Database: delete its rows from every table with a `tenant_id`.
+5. Verify nothing is left in any of the three, then leave a tombstone.
+
+**User deletion** (`forget_principal`): the documents they uploaded that only
+they could read (rows, vectors and files), their memories, their place in
+other documents' access lists, their principal record, and their ID on
+connector write records.
+
+**Retention** (`RetentionWorkflow`): expired memories, superseded and failed
+document versions (with their files), and settled connector write records.
+
+Not yet covered: offloaded workflow payloads, which aren't under a tenant
+prefix until #68. Temporal's namespace retention and backup expiry bound how
+long deleted data survives elsewhere: see docs/operations/data-deletion.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+
+from temporalio import activity, workflow
+from temporalio.common import RetryPolicy
+from temporalio.exceptions import ApplicationError
+
+with workflow.unsafe.imports_passed_through():
+    from temporalio.client import Client, WorkflowExecutionStatus
+    from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+    from temporalio.exceptions import WorkflowAlreadyStartedError
+    from temporalio.worker import Worker
+
+TASK_QUEUE = "platform-maintenance"
+_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=2), maximum_interval=timedelta(minutes=5), maximum_attempts=0
+)
+
+
+@dataclass
+class TenantDeletionInput:
+    tenant_id: str
+
+
+@dataclass
+class PrincipalDeletionInput:
+    tenant_id: str
+    principal_id: str
+
+
+@dataclass
+class RetentionInput:
+    superseded_versions: int = 30
+    failed_versions: int = 30
+    quarantined_versions: int = 90
+    settled_operations: int = 90
+
+
+@dataclass
+class Summary:
+    counts: dict[str, int] = field(default_factory=dict)
+
+
+def tenant_prefix(tenant_id: str) -> str:
+    return f"tenants/{tenant_id}/"
+
+
+# --- workflows ---------------------------------------------------------------------------
+
+
+async def _step(name: str, arg: Any) -> Any:
+    return await workflow.execute_activity(
+        name, arg, start_to_close_timeout=timedelta(minutes=30), retry_policy=_RETRY
+    )
+
+
+@workflow.defn(name="TenantDeletion")
+class TenantDeletionWorkflow:
+    @workflow.run
+    async def run(self, inp: TenantDeletionInput) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        await _step("deletion.tenant_begin", inp)
+        counts["temporal_runs"] = await _step("deletion.tenant_runs", inp)
+        counts["objects"] = await _step("deletion.tenant_objects", inp)
+        for table, n in (await _step("deletion.tenant_rows", inp)).items():
+            counts[f"rows.{table}"] = n
+        await _step("deletion.tenant_verify", inp)  # retries until nothing is left
+        await _step("deletion.tenant_finish", inp)
+        return counts
+
+
+@workflow.defn(name="PrincipalDeletion")
+class PrincipalDeletionWorkflow:
+    @workflow.run
+    async def run(self, inp: PrincipalDeletionInput) -> dict[str, int]:
+        return await _step("deletion.principal_forget", inp)
+
+
+@workflow.defn(name="Retention")
+class RetentionWorkflow:
+    @workflow.run
+    async def run(self, inp: RetentionInput) -> dict[str, int]:
+        return await _step("deletion.retention", inp)
+
+
+# --- activities ---------------------------------------------------------------------------
+
+
+class DeletionActivities:
+    def __init__(
+        self,
+        *,
+        deletion: Any,  # platform_db.deletion.Deletion
+        objects: Any,  # an object store with list_prefix and delete_prefix
+        memory: Any = None,  # platform_db.memory.MemoryStore, for retention
+        client: Client | None = None,  # to delete Temporal runs
+    ) -> None:
+        self.deletion, self.objects, self.memory, self.client = deletion, objects, memory, client
+
+    @activity.defn(name="deletion.tenant_begin")
+    async def tenant_begin(self, inp: TenantDeletionInput) -> None:
+        await self.deletion.begin_tenant(inp.tenant_id)
+
+    @activity.defn(name="deletion.tenant_runs")
+    async def tenant_runs(self, inp: TenantDeletionInput) -> int:
+        return await self._delete_runs(inp.tenant_id)
+
+    @activity.defn(name="deletion.tenant_objects")
+    async def tenant_objects(self, inp: TenantDeletionInput) -> int:
+        return await asyncio.to_thread(self.objects.delete_prefix, tenant_prefix(inp.tenant_id))
+
+    @activity.defn(name="deletion.tenant_rows")
+    async def tenant_rows(self, inp: TenantDeletionInput) -> dict[str, int]:
+        return await self.deletion.delete_tenant_rows(inp.tenant_id)
+
+    @activity.defn(name="deletion.tenant_verify")
+    async def tenant_verify(self, inp: TenantDeletionInput) -> None:
+        rows = await self.deletion.remaining_rows(inp.tenant_id)
+        objects = await asyncio.to_thread(self.objects.list_prefix, tenant_prefix(inp.tenant_id))
+        runs = await self._runs(inp.tenant_id)
+        if any(r.status == WorkflowExecutionStatus.RUNNING for r in runs):
+            # A run that raced the start of deletion: terminate and delete it too.
+            # Closed runs are already being deleted; Temporal does that asynchronously
+            # (tens of seconds), and asking again would only restart the wait.
+            await self._delete_runs(inp.tenant_id, running_only=True)
+        if rows or objects or runs:
+            raise ApplicationError(
+                f"left behind: rows {rows}, {len(objects)} objects, {len(runs)} runs; retrying"
+            )
+
+    @activity.defn(name="deletion.tenant_finish")
+    async def tenant_finish(self, inp: TenantDeletionInput) -> None:
+        await self.deletion.finish_tenant(inp.tenant_id)
+
+    @activity.defn(name="deletion.principal_forget")
+    async def principal_forget(self, inp: PrincipalDeletionInput) -> dict[str, int]:
+        private = await self.deletion.private_sources(inp.tenant_id, inp.principal_id)
+        files = 0
+        for source_id in private:
+            files += await asyncio.to_thread(
+                self.objects.delete_prefix,
+                f"{tenant_prefix(inp.tenant_id)}knowledge/{source_id}/",
+            )
+            await self.deletion.delete_source_rows(inp.tenant_id, source_id)
+        counts = await self.deletion.forget_principal_rows(inp.tenant_id, inp.principal_id)
+        return {"private_documents": len(private), "files": files, **counts}
+
+    @activity.defn(name="deletion.retention")
+    async def retention(self, inp: RetentionInput) -> dict[str, int]:
+        from platform_db import TenantUnavailable
+        from platform_db.deletion import RetentionPolicy
+
+        policy = RetentionPolicy(
+            inp.superseded_versions,
+            inp.failed_versions,
+            inp.quarantined_versions,
+            inp.settled_operations,
+        )
+        counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0}
+        if self.memory is not None:
+            counts["memories"] = await self.memory.expire()
+        for tenant in await self.deletion.tenants():
+            try:
+                for source_id, version in await self.deletion.expired_versions(tenant, policy):
+                    counts["files"] += await asyncio.to_thread(
+                        self.objects.delete_prefix,
+                        f"{tenant_prefix(tenant)}knowledge/{source_id}/v{version}/",
+                    )
+                    await self.deletion.delete_version_rows(tenant, source_id, version)
+                    counts["versions"] += 1
+                counts["operations"] += await self.deletion.expire_operations(tenant, policy)
+            except TenantUnavailable:
+                continue  # being deleted
+        return counts
+
+    def all(self) -> list[Any]:
+        return [
+            self.tenant_begin,
+            self.tenant_runs,
+            self.tenant_objects,
+            self.tenant_rows,
+            self.tenant_verify,
+            self.tenant_finish,
+            self.principal_forget,
+            self.retention,
+        ]
+
+    # Temporal: the tenant's runs and ingestions carry its ID as AgentTenantId.
+
+    async def _runs(self, tenant_id: str) -> list[Any]:
+        if self.client is None:
+            return []
+        query = f"AgentTenantId = '{tenant_id}'"  # a canonical UUID: nothing to escape
+        return [w async for w in self.client.list_workflows(query)]
+
+    async def _delete_runs(self, tenant_id: str, *, running_only: bool = False) -> int:
+        from temporalio.api.common.v1 import WorkflowExecution
+        from temporalio.api.workflowservice.v1 import DeleteWorkflowExecutionRequest
+
+        if self.client is None:
+            return 0
+        deleted = 0
+        for run in await self._runs(tenant_id):
+            if running_only and run.status != WorkflowExecutionStatus.RUNNING:
+                continue
+            if run.status == WorkflowExecutionStatus.RUNNING:
+                with contextlib.suppress(Exception):  # it may finish meanwhile
+                    await self.client.get_workflow_handle(run.id, run_id=run.run_id).terminate(
+                        "tenant deleted"
+                    )
+            await self.client.workflow_service.delete_workflow_execution(
+                DeleteWorkflowExecutionRequest(
+                    namespace=self.client.namespace,
+                    workflow_execution=WorkflowExecution(workflow_id=run.id, run_id=run.run_id),
+                )
+            )
+            deleted += 1
+        return deleted
+
+
+# --- starting them -------------------------------------------------------------------------
+
+
+def build_deletion_worker(
+    client: Client,
+    activities: DeletionActivities,
+    *,
+    task_queue: str = TASK_QUEUE,
+    max_cached_workflows: int = 1000,
+) -> Worker:
+    from .worker import workflow_runner
+
+    return Worker(
+        client,
+        task_queue=task_queue,
+        workflows=[TenantDeletionWorkflow, PrincipalDeletionWorkflow, RetentionWorkflow],
+        activities=activities.all(),
+        workflow_runner=workflow_runner(),
+        max_cached_workflows=max_cached_workflows,
+    )
+
+
+async def _start(client: Client, wf: Any, arg: Any, wid: str, task_queue: str) -> Any:
+    with contextlib.suppress(WorkflowAlreadyStartedError):
+        await client.start_workflow(
+            wf,
+            arg,
+            id=wid,
+            task_queue=task_queue,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            # A finished deletion is joined, never run again.
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        )
+    return client.get_workflow_handle(wid)
+
+
+async def delete_tenant(client: Client, tenant_id: str, *, task_queue: str = TASK_QUEUE) -> Any:
+    """Start (or join) the deletion of a tenant. Returns the workflow handle."""
+    from platform_db import tenant_uuid
+
+    tid = tenant_uuid(tenant_id)
+    return await _start(
+        client,
+        TenantDeletionWorkflow.run,
+        TenantDeletionInput(tid),
+        f"delete-tenant-{tid}",
+        task_queue,
+    )
+
+
+async def forget_principal(
+    client: Client, tenant_id: str, principal_id: str, *, task_queue: str = TASK_QUEUE
+) -> Any:
+    """Start (or join) deleting a user's data in a tenant. Returns the workflow handle."""
+    from platform_db import tenant_uuid
+
+    tid = tenant_uuid(tenant_id)
+    digest = hashlib.sha256(f"{tid}:{principal_id}".encode()).hexdigest()[:32]
+    return await _start(
+        client,
+        PrincipalDeletionWorkflow.run,
+        PrincipalDeletionInput(tid, principal_id),
+        f"forget-{digest}",  # the ID doesn't reveal who
+        task_queue,
+    )
