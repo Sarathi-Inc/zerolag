@@ -26,6 +26,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonValidationError
 
 from agent_spec import AgentSpec, CanonicalError
+from agent_spec.catalog import Catalog
 from agent_spec.validation import validate
 
 from . import signals
@@ -149,11 +150,14 @@ class Engine:
         new_token: Callable[[], str] | None = None,
         estimate_cost: Callable[[Call], float] | None = None,
         context: RunContext | None = None,
+        catalog: Catalog | None = None,
     ) -> None:
         """`context` is the trusted envelope (#76): every run this engine starts belongs
         to its tenant and principal, and runs of any other tenant are invisible to it.
+        `catalog` is the connector catalog the spec is checked against (ADR 0009);
+        production engines always pass it.
         """
-        report = validate(spec)
+        report = validate(spec, catalog)
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
             raise SpecNotValid(f"spec {spec.id}@{spec.version} is not valid: {details}")

@@ -1,0 +1,38 @@
+connector_id: billing
+version: 1.2.0
+kind: fake
+title: Billing (example)
+description: A placeholder billing system for the example specs.
+auth: api_key
+scopes: [invoices.read]
+actions:
+  invoices.list:
+    description: List an account's invoices.
+    writes: false
+    scopes: [invoices.read]
+    input_schema:
+      type: object
+      required: [account_id]
+      properties:
+        account_id: { type: string }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [invoices]
+      properties:
+        invoices: { type: array }
+  invoices.list_overdue:
+    description: List a customer's overdue invoices.
+    writes: false
+    scopes: [invoices.read]
+    input_schema:
+      type: object
+      required: [customer_id]
+      properties:
+        customer_id: { type: string }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [invoices]
+      properties:
+        invoices: { type: array }

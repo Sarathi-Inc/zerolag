@@ -40,10 +40,10 @@ connectors:
     actions: [invoices.list_overdue]
     scopes: [invoices.read]
   gmail:
-    connector_id: gmail
+    connector_id: example_mail
     version: 2.0.0
     actions: [messages.send_batch]
-    scopes: [gmail.send]
+    scopes: [mail.send]
 
 permissions:
   connector_actions: [billing.invoices.list_overdue, gmail.messages.send_batch]

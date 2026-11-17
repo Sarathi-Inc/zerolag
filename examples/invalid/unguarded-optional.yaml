@@ -23,9 +23,10 @@ contract:
 
 connectors:
   gmail:
-    connector_id: gmail
+    connector_id: example_mail
     version: 2.0.0
     actions: [messages.send]
+    scopes: [mail.send]
 
 permissions:
   connector_actions: [gmail.messages.send]

@@ -13,11 +13,13 @@ the tenant from there, so a run input with a `tenant_id` field has no effect.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
 PRINCIPAL_KINDS = ("user", "service")
+_ACTION = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 
 
 class ContextNotValid(ValueError):
@@ -29,6 +31,11 @@ class RunContext:
     tenant_id: str
     principal_id: str
     principal_kind: str = "user"
+    # The connector actions the caller may use, as `<connector>.<action>` (acceptance
+    # #24). A run can only call an action the spec declares and grants *and* the
+    # caller holds. None means the caller isn't restricted beyond the spec; the
+    # gateway sets it from the caller's grants (phase 6).
+    connector_actions: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -40,14 +47,26 @@ class RunContext:
             raise ContextNotValid("principal_id must be a non-empty string of at most 200 chars")
         if self.principal_kind not in PRINCIPAL_KINDS:
             raise ContextNotValid(f"principal_kind must be one of {PRINCIPAL_KINDS}")
+        if self.connector_actions is not None:
+            actions = tuple(sorted(set(self.connector_actions)))
+            bad = [a for a in actions if not isinstance(a, str) or not _ACTION.match(a)]
+            if bad:
+                raise ContextNotValid(f"connector_actions must be '<connector>.<action>': {bad}")
+            object.__setattr__(self, "connector_actions", actions)
 
-    def as_dict(self) -> dict[str, str]:
-        return {
+    def as_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "tenant_id": self.tenant_id,
             "principal_id": self.principal_id,
             "principal_kind": self.principal_kind,
         }
+        if self.connector_actions is not None:
+            data["connector_actions"] = list(self.connector_actions)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> RunContext | None:
-        return None if data is None else cls(**data)
+        if data is None:
+            return None
+        actions = data.get("connector_actions")
+        return cls(**{**data, "connector_actions": None if actions is None else tuple(actions)})

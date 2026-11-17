@@ -73,7 +73,9 @@ jobs:
           uv run platform-db snapshot --check
       - run: uv run pytest
       - name: Validate example specs
-        run: uv run agent-spec validate --strict examples/*.yaml
+        run: |
+          uv run agent-spec catalog connectors/catalog examples/catalog
+          uv run agent-spec validate --strict --catalog connectors/catalog --catalog examples/catalog examples/*.yaml
 
   compose:
     runs-on: ubuntu-latest

@@ -362,6 +362,10 @@ class Interpreter:
         self, node: ModelNode | ConnectorNode | EmitNode, key: str, frame: Frame
     ) -> Outcome:
         """Run a model, connector or emit call with budgets, retries and journaling."""
+        if isinstance(node, ConnectorNode):
+            refused = self.unauthorized(node)
+            if refused:
+                return self.failed(key, CanonicalError.NOT_AUTHORIZED, refused, attempts=0)
         policy = self.spec.retry_policies.get(node.retry_policy) if node.retry_policy else None
         max_attempts = policy.max_attempts if policy else 1
         retryable_codes = set(policy.retryable_errors) if policy else set()
@@ -433,6 +437,24 @@ class Interpreter:
                 tokens=tokens,
                 connector_calls=calls,
             )
+
+    def unauthorized(self, node: ConnectorNode) -> str | None:
+        """Why this connector call is refused, or None (acceptance #24).
+
+        The validator already ties every connector node to the spec's declarations
+        and permissions; this is checked again here because the spec reaches the
+        workflow as data. The caller's own grants come from the trusted context.
+        """
+        action = f"{node.connector}.{node.action}"
+        use = self.spec.connectors.get(node.connector)
+        if use is None or node.action not in use.actions:
+            return f"'{action}' is not declared in the spec's connectors"
+        if action not in self.spec.permissions.connector_actions:
+            return f"'{action}' is not in the spec's permissions.connector_actions"
+        held = self.record.caller_actions
+        if held is not None and action not in held:
+            return f"the caller is not permitted to use '{action}'"
+        return None
 
     def build_call(
         self,

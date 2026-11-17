@@ -53,7 +53,7 @@ class ExecutionRecord:
     # Budget held by calls in flight, by node instance (§14). Released when the call ends.
     reservations: dict[str, dict[str, float]] = field(default_factory=dict)
     # The trusted execution envelope (RunContext.as_dict()), set at admission only (#76).
-    context: dict[str, str] | None = None
+    context: dict[str, Any] | None = None
 
     @property
     def tenant_id(self) -> str | None:
@@ -62,6 +62,12 @@ class ExecutionRecord:
     @property
     def principal_id(self) -> str | None:
         return None if self.context is None else self.context["principal_id"]
+
+    @property
+    def caller_actions(self) -> frozenset[str] | None:
+        """The connector actions the caller holds, or None if not restricted (#24)."""
+        actions = None if self.context is None else self.context.get("connector_actions")
+        return None if actions is None else frozenset(actions)
 
     @property
     def pending(self) -> list[dict[str, Any]]:

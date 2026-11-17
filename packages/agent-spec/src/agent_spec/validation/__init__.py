@@ -19,6 +19,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from ..catalog import Catalog
 from ..common import SCHEMA_VERSION
 from ..loader import SpecLoadError, parse_spec, read_document
 from ..migrations import migrate
@@ -31,12 +32,17 @@ from .references import References
 __all__ = ["Issue", "Report", "Severity", "Stage", "validate", "validate_data", "validate_file"]
 
 
-def validate(spec: AgentSpec) -> Report:
-    """Run the structural, semantic, security and operational stages."""
+def validate(spec: AgentSpec, catalog: Catalog | None = None) -> Report:
+    """Run the structural, semantic, security and operational stages.
+
+    With a `catalog`, connectors are checked against their reviewed entries (ADR 0009).
+    Publishing and running always pass one; without it only the built-in
+    `platform` connector is checked, which suits editing a spec offline.
+    """
     graph = build_graph(spec)
     issues = structural.check(spec, graph)
     issues += semantic.check(spec, graph, References(spec, graph))
-    issues += security.check(spec, graph)
+    issues += security.check(spec, graph, catalog)
     issues += operational.check(spec, graph)
     return Report(issues)
 
@@ -78,13 +84,13 @@ _UNION_TAGS = frozenset(
 )
 
 
-def validate_data(data: Mapping[str, Any]) -> Report:
+def validate_data(data: Mapping[str, Any], catalog: Catalog | None = None) -> Report:
     """Validate a parsed document: shape first, then the four stages."""
     try:
         spec = parse_spec(data)
     except ValidationError as exc:
         return Report(shape_issues(exc))
-    report = validate(spec)
+    report = validate(spec, catalog)
     report.issues[:0] = migration_warnings(data)
     return report
 
@@ -111,9 +117,9 @@ def migration_warnings(data: Mapping[str, Any]) -> list[Issue]:
     return issues
 
 
-def validate_file(path: str | Path) -> Report:
+def validate_file(path: str | Path, catalog: Catalog | None = None) -> Report:
     try:
         data = read_document(path)
     except SpecLoadError as exc:
         return Report([Issue(Stage.SHAPE, "unreadable", str(path), str(exc))])
-    return validate_data(data)
+    return validate_data(data, catalog)

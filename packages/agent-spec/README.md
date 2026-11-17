@@ -8,6 +8,8 @@ The agent spec models (Pydantic) and the generated JSON Schema. This is **phase 
 uv run agent-spec validate my-agent.yaml            # human-readable report, exit 1 on errors
 uv run agent-spec validate a.yaml b.yaml --strict   # warnings fail too
 uv run agent-spec validate my-agent.yaml --format json
+uv run agent-spec validate my-agent.yaml --catalog connectors/catalog   # check connectors (ADR 0009)
+uv run agent-spec catalog connectors/catalog        # check and list catalog entries
 uv run agent-spec schema                            # print the JSON Schema
 ```
 
@@ -22,9 +24,10 @@ Example output:
 From Python:
 
 ```python
+from agent_spec.catalog import load_catalog
 from agent_spec.validation import validate_file
 
-report = validate_file("my-agent.yaml")
+report = validate_file("my-agent.yaml", load_catalog("connectors/catalog"))
 if not report.ok:
     for issue in report.errors:
         print(issue)
