@@ -8,7 +8,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from ..catalog import PLATFORM_ACTIONS, PLATFORM_CONNECTOR, PLATFORM_VERSION
+from ..catalog import PLATFORM_ACTIONS, PLATFORM_CONNECTOR, PLATFORM_VERSION, Catalog
 from ..nodes import ApprovalNode, ConnectorNode, Const
 from ..spec import Access, AgentSpec
 from .graph import Graph, ScopeInfo
@@ -59,7 +59,9 @@ def _strings(value: Any, path: str) -> Iterator[tuple[str, str]]:
             yield from _strings(v, f"{path}[{i}]")
 
 
-def check(spec: AgentSpec, graph: Graph) -> list[Issue]:
+def check(spec: AgentSpec, graph: Graph, catalog: Catalog | None = None) -> list[Issue]:
+    """`catalog`: check non-platform connectors against it. Without one, only the
+    built-in platform connector is checked; publishing always passes the catalog."""
     c = Collector(Stage.SECURITY)
     granted = set(spec.permissions.connector_actions)
 
@@ -190,7 +192,101 @@ def check(spec: AgentSpec, graph: Graph) -> list[Issue]:
 
     # 9. Platform actions (memory and knowledge) match the catalog and the policy.
     _check_platform(spec, graph, c)
+
+    # 10. Every other connector matches its reviewed catalog entry (ADR 0009 §1).
+    if catalog is not None:
+        _check_catalog(spec, graph, catalog, c)
     return c.issues
+
+
+def _check_catalog(spec: AgentSpec, graph: Graph, catalog: Catalog, c: Collector) -> None:
+    entries = {}
+    for name, use in spec.connectors.items():
+        if use.connector_id == PLATFORM_CONNECTOR:
+            continue
+        path = f"connectors.{name}"
+        entry = catalog.get(use.connector_id, use.version)
+        if entry is None:
+            known = catalog.versions(use.connector_id)
+            if known:
+                c.error(
+                    "unknown_catalog_version",
+                    f"{path}.version",
+                    f"'{use.connector_id}' has no version {use.version} in the catalog "
+                    f"(it has {', '.join(known)})",
+                )
+            else:
+                c.error(
+                    "unknown_connector",
+                    f"{path}.connector_id",
+                    f"'{use.connector_id}' is not in the connector catalog",
+                )
+            continue
+        entries[name] = entry
+        for action in use.actions:
+            if action not in entry.actions:
+                c.error(
+                    "unknown_catalog_action",
+                    f"{path}.actions",
+                    f"'{action}' is not an action of {entry.connector_id}@{entry.version} "
+                    f"({', '.join(sorted(entry.actions))})",
+                )
+        for scope in use.scopes:
+            if scope not in entry.scopes:
+                c.error(
+                    "unknown_scope",
+                    f"{path}.scopes",
+                    f"'{scope}' is not a scope of {entry.connector_id} "
+                    f"({', '.join(entry.scopes) or 'it has none'})",
+                )
+        needed = {s for a in use.actions if a in entry.actions for s in entry.actions[a].scopes}
+        for scope in sorted(needed - set(use.scopes)):
+            c.error(
+                "scope_missing",
+                f"{path}.scopes",
+                f"the declared actions need scope '{scope}'",
+            )
+        for action in use.actions:
+            meta = entry.actions.get(action)
+            if meta is not None and meta.requires_approval:
+                rule = f"{name}.{action}"
+                if not any(r.connector_action == rule for r in spec.approvals):
+                    c.error(
+                        "approval_rule_missing",
+                        "approvals",
+                        f"the catalog requires human approval for '{rule}'; "
+                        "add an approvals rule for it",
+                    )
+
+    for scope in graph.scopes:
+        for nid, node in scope.nodes.items():
+            if not isinstance(node, ConnectorNode) or node.connector not in entries:
+                continue
+            path = f"{scope.name}.{nid}"
+            meta = entries[node.connector].actions.get(node.action)
+            if meta is None:
+                continue  # reported above, or by the structural stage
+            _check_action_input(c, path, node, meta.input_schema, "invalid_connector_input")
+            if meta.writes and not node.side_effects:
+                c.error(
+                    "side_effects_undeclared",
+                    f"{path}.side_effects",
+                    f"'{node.connector}.{node.action}' writes; the node needs side_effects: true",
+                )
+            if not meta.writes and node.side_effects:
+                c.warning(
+                    "side_effects_on_read",
+                    f"{path}.side_effects",
+                    f"'{node.connector}.{node.action}' only reads",
+                )
+            policy = spec.retry_policies.get(node.retry_policy) if node.retry_policy else None
+            if meta.writes and not meta.idempotent and policy and policy.max_attempts > 1:
+                c.warning(
+                    "retried_write_not_idempotent",
+                    f"{path}.retry_policy",
+                    f"'{node.connector}.{node.action}' has no provider idempotency key, so a "
+                    "retry after a timeout could repeat the write",
+                )
 
 
 def _check_platform(spec: AgentSpec, graph: Graph, c: Collector) -> None:
@@ -220,7 +316,7 @@ def _check_platform(spec: AgentSpec, graph: Graph, c: Collector) -> None:
             action = PLATFORM_ACTIONS.get(node.action)
             if action is None:
                 continue  # reported above, or by the structural stage
-            _check_platform_input(c, path, node, action.input_schema)
+            _check_action_input(c, path, node, action.input_schema, "invalid_platform_input")
             if node.action == "knowledge.search":
                 if spec.knowledge is None:
                     c.error(
@@ -263,27 +359,28 @@ def _check_platform(spec: AgentSpec, graph: Graph, c: Collector) -> None:
                 )
 
 
-def _check_platform_input(
-    c: Collector, path: str, node: ConnectorNode, schema: dict[str, Any]
+def _check_action_input(
+    c: Collector, path: str, node: ConnectorNode, schema: dict[str, Any], code: str
 ) -> None:
+    """Node input against the action's input schema: keys, required keys, constants."""
     properties = schema.get("properties", {})
+    closed = schema.get("additionalProperties") is False
     for key in node.input:
-        if key not in properties:
+        if closed and key not in properties:
             c.error(
-                "invalid_platform_input",
+                code,
                 f"{path}.input.{key}",
-                f"'{node.action}' takes no input '{key}' (it takes {', '.join(properties)})",
+                f"'{node.action}' takes no input '{key}' "
+                f"(it takes {', '.join(properties) or 'none'})",
             )
     for key in schema.get("required", []):
         if key not in node.input:
-            c.error(
-                "invalid_platform_input", f"{path}.input", f"'{node.action}' needs input '{key}'"
-            )
+            c.error(code, f"{path}.input", f"'{node.action}' needs input '{key}'")
     for key, value in node.input.items():
         if isinstance(value, Const) and key in properties:
             errors = list(Draft202012Validator(properties[key]).iter_errors(value.const))
             if errors:
-                c.error("invalid_platform_input", f"{path}.input.{key}", errors[0].message)
+                c.error(code, f"{path}.input.{key}", errors[0].message)
 
 
 def _approved_before(scope: ScopeInfo, node_id: str) -> bool:

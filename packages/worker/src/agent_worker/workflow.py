@@ -71,7 +71,7 @@ class RunInput:
     execution_id: str
     idempotency_key: str | None = None
     # The trusted envelope (RunContext.as_dict()), set by TemporalEngine.start (#76).
-    context: dict[str, str] | None = None
+    context: dict[str, Any] | None = None
 
 
 @dataclass

@@ -1,0 +1,46 @@
+connector_id: example_mail
+version: 2.0.0
+kind: fake
+title: Mail (example)
+description: A placeholder mail provider for the example specs. Batch sends need approval.
+auth: oauth2
+scopes: [mail.send]
+actions:
+  messages.send:
+    description: Send one message.
+    writes: true
+    scopes: [mail.send]
+    input_schema:
+      type: object
+      required: [to, body]
+      properties:
+        to: { type: string }
+        subject: { type: string, maxLength: 998 }
+        body: { type: string }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [message_id]
+      properties:
+        message_id: { type: string }
+  messages.send_batch:
+    description: Send a batch of messages to one customer.
+    writes: true
+    requires_approval: true
+    scopes: [mail.send]
+    input_schema:
+      type: object
+      required: [customer_id, messages]
+      properties:
+        customer_id: { type: string }
+        messages:
+          type: array
+          maxItems: 25
+          items:
+            type: object
+            required: [subject, body]
+            properties:
+              subject: { type: string }
+              body: { type: string }
+      additionalProperties: false
+    output_schema: { type: object }

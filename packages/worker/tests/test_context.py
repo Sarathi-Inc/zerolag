@@ -149,3 +149,18 @@ async def test_a_run_is_journaled_inside_its_tenant_under_row_level_security(env
             await conn.execute("RESET ROLE")
             await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await journal.close()
+
+
+async def test_a_caller_without_an_action_cant_reach_the_connector(env):
+    """Acceptance #24 on Temporal: the caller's grants travel in the trusted context."""
+    ctx = RunContext(
+        str(uuid.uuid4()), "user_alice", connector_actions=["billing.invoices.list_overdue"]
+    )
+    ex = executors()
+    async with running(env, spec_of("invoice-reminders"), context=ctx, **ex) as engine:
+        run = await approve(engine, await engine.start({"customer_id": "c_1"}))
+    assert run.context["connector_actions"] == ["billing.invoices.list_overdue"]
+    assert len(ex["connectors"].calls_for("list_overdue")) == 1
+    assert ex["connectors"].calls_for("send") == []
+    assert run.status is RunStatus.FAILED
+    assert run.journal["send"]["error"]["code"] == "not_authorized"

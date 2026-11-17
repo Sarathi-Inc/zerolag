@@ -36,6 +36,7 @@ from temporalio.service import RPCError
 from agent_engine import ExecutionRecord, RunContext, RunStatus
 from agent_engine.errors import ExecutionNotFound, InputNotValid, SignalRejected, SpecNotValid
 from agent_spec import AgentSpec, CanonicalError
+from agent_spec.catalog import Catalog
 from agent_spec.validation import validate
 
 from .ids import scoped_id
@@ -85,11 +86,14 @@ class TemporalEngine:
         task_queue: str = DEFAULT_TASK_QUEUE,
         new_id: Callable[[], str] | None = None,
         context: RunContext | None = None,
+        catalog: Catalog | None = None,
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
+        `catalog` is the connector catalog the spec is checked against (ADR 0009);
+        production engines always pass it.
         """
-        report = validate(spec)
+        report = validate(spec, catalog)
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
             raise SpecNotValid(f"spec {spec.id}@{spec.version} is not valid: {details}")

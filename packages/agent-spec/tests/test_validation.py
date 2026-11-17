@@ -355,7 +355,7 @@ def test_expression_limits(data):
 
 
 def test_cli_valid(capsys):
-    assert main(["validate", str(FIXTURE)]) == 0
+    assert main(["validate", "--no-catalog", str(FIXTURE)]) == 0
     assert "valid" in capsys.readouterr().out
 
 
@@ -363,7 +363,7 @@ def test_cli_invalid_and_json(tmp_path, data, capsys):
     node(data, "notify")["on_success"] = "route"
     path = tmp_path / "broken.yaml"
     path.write_text(yaml.safe_dump(data))
-    assert main(["validate", str(path), "--format", "json"]) == 1
+    assert main(["validate", "--no-catalog", str(path), "--format", "json"]) == 1
     out = json.loads(capsys.readouterr().out)
     assert out[0]["ok"] is False
     assert "cycle" in {i["code"] for i in out[0]["issues"]}
@@ -374,14 +374,14 @@ def test_cli_strict_fails_on_warnings(tmp_path, data):
     data["permissions"]["connector_actions"].append("gmail.drafts.create")
     path = tmp_path / "warn.yaml"
     path.write_text(yaml.safe_dump(data))
-    assert main(["validate", str(path)]) == 0
-    assert main(["validate", str(path), "--strict"]) == 1
+    assert main(["validate", "--no-catalog", str(path)]) == 0
+    assert main(["validate", "--no-catalog", str(path), "--strict"]) == 1
 
 
 def test_cli_unreadable_file(tmp_path):
     path = tmp_path / "spec.txt"
     path.write_text("x")
-    assert main(["validate", str(path)]) == 1
+    assert main(["validate", "--no-catalog", str(path)]) == 1
 
 
 def test_required_field_without_properties_entry_is_present(data):

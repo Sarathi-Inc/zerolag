@@ -3,8 +3,8 @@
 Hand-written specs that show how to use the [agent spec](../packages/agent-spec/). Every file here is checked in CI: the valid examples must pass `agent-spec validate --strict`, and each invalid example must fail with the errors it declares.
 
 ```bash
-uv run agent-spec validate --strict examples/*.yaml
-uv run agent-spec validate examples/invalid/cycle.yaml
+uv run agent-spec validate --strict --catalog connectors/catalog --catalog examples/catalog examples/*.yaml
+uv run agent-spec validate --catalog examples/catalog examples/invalid/cycle.yaml
 ```
 
 ## Valid examples
@@ -16,7 +16,7 @@ uv run agent-spec validate examples/invalid/cycle.yaml
 | [`account-brief.yaml`](account-brief.yaml) | `parallel` branches with `all_success` and `fail_fast` (ADR 0002), reading branch outputs through the parallel node, and a mapping-only `transform` |
 | [`order-status-follow-up.yaml`](order-status-follow-up.yaml) | Durable `wait` nodes with deadlines and timeout paths, `emit`, and an optional input guarded with `has()` |
 
-The model and connector names are placeholders. Connector actions will come from the connector catalog (phase 4).
+The model names are placeholders. The connectors (`billing`, `crm`, `helpdesk`, `example_mail`) are placeholders too: their catalog entries are in [`catalog/`](catalog/), with `kind: fake`, so the examples are checked against action schemas, scopes and approval rules like real specs.
 
 ## Invalid examples
 

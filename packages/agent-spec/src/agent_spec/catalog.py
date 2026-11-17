@@ -1,7 +1,20 @@
-"""The built-in `platform` connector: memory and knowledge actions (ADR 0008 §1, #81).
+"""The connector catalog (ADR 0009 §1, #98) and the built-in `platform` connector (ADR 0008).
 
-Specs use them through ordinary connector nodes, so they get the permissions,
-budgets, retries, approvals and traces every connector call has:
+Every connector an agent can use is a reviewed **catalog entry**: an ID, a
+version, a kind, an auth type, and its actions. Each action declares its input
+and output JSON Schemas, whether it writes, whether the provider honours an
+idempotency key, whether a human must approve it, its scopes and its rate-limit
+class. Entries are YAML files checked into the repo, one per version:
+
+    connectors/catalog/<connector_id>/<version>.yaml
+
+The validator checks a spec's `connectors` against the catalog, and the engine
+refuses, at run time, any connector action that isn't declared in the spec,
+granted by its permissions, and allowed for the caller (acceptance #24).
+
+The `platform` connector is built in. Its memory and knowledge actions run
+inside the platform against the run's tenant (ADR 0007), never in the
+connector runtime:
 
 ```yaml
 connectors:
@@ -13,16 +26,21 @@ permissions:
   connector_actions: [kb.knowledge.search]
   knowledge: read
 ```
-
-They run inside the platform, against the run's tenant (ADR 0007), never in
-the connector runtime. The validator ties each one to the spec's `memory`,
-`knowledge` and `permissions` sections.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator
+from enum import StrEnum
+from pathlib import Path
 from typing import Any
+
+import yaml
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+from pydantic import Field, ValidationError, field_validator, model_validator
+
+from .common import Identifier, JsonSchema, SemVer, SpecModel
 
 PLATFORM_CONNECTOR = "platform"
 PLATFORM_VERSION = "1.0.0"
@@ -41,21 +59,186 @@ _CITATION = {
 }
 
 
-@dataclass(frozen=True)
-class CatalogAction:
-    name: str
-    description: str
+ActionName = Field(pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$", max_length=127)
+
+
+class ConnectorKind(StrEnum):
+    PLATFORM = "platform"  # built in: runs inside the platform
+    PIECE = "piece"  # an Activepieces piece in our piece runtime (ADR 0009 §2)
+    MCP = "mcp"  # a tool on an MCP server (ADR 0009 §4)
+    FAKE = "fake"  # examples and tests only: never runs against a provider
+
+
+class AuthType(StrEnum):
+    NONE = "none"
+    OAUTH2 = "oauth2"
+    API_KEY = "api_key"
+    BASIC = "basic"
+
+
+class RateLimitClass(StrEnum):
+    """How hard the provider throttles, per connection. The worker paces calls by it."""
+
+    STRICT = "strict"  # a few calls a minute (e.g. X's free tier)
+    STANDARD = "standard"
+    RELAXED = "relaxed"
+
+
+class CatalogAction(SpecModel):
+    name: str = ActionName
+    description: str = Field(min_length=1)
     writes: bool
-    input_schema: dict[str, Any] = field(default_factory=dict)
-    output_schema: dict[str, Any] = field(default_factory=dict)
+    idempotent: bool = Field(
+        default=False, description="The provider honours our idempotency key on retries."
+    )
+    requires_approval: bool = Field(
+        default=False, description="Specs must have an `approvals` rule for this action."
+    )
+    scopes: tuple[str, ...] = ()
+    rate_limit: RateLimitClass = RateLimitClass.STANDARD
+    binding: str | None = Field(
+        default=None, description="The piece action or MCP tool this action runs."
+    )
+    input_schema: JsonSchema = Field(default_factory=dict)
+    output_schema: JsonSchema = Field(default_factory=dict)
+
+    @field_validator("input_schema", "output_schema")
+    @classmethod
+    def _valid_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            Draft202012Validator.check_schema(value)
+        except SchemaError as exc:
+            raise ValueError(f"not a valid JSON Schema: {exc.message}") from None
+        return value
+
+    @model_validator(mode="after")
+    def _approval_is_for_writes(self) -> CatalogAction:
+        if self.requires_approval and not self.writes:
+            raise ValueError(f"{self.name}: only write actions can require approval")
+        return self
+
+
+class CatalogEntry(SpecModel):
+    connector_id: Identifier
+    version: SemVer
+    kind: ConnectorKind
+    title: str = Field(min_length=1)
+    description: str = ""
+    auth: AuthType
+    scopes: tuple[str, ...] = Field(
+        default=(), description="Every scope the connector can ask for."
+    )
+    source: str | None = Field(
+        default=None, description="The piece package or MCP server that implements it."
+    )
+    actions: dict[str, CatalogAction] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_actions(cls, data: Any) -> Any:
+        """In YAML, actions are keyed by name; the name is filled in from the key."""
+        if isinstance(data, dict) and isinstance(data.get("actions"), dict):
+            actions = {}
+            for name, action in data["actions"].items():
+                if isinstance(action, dict):
+                    if action.get("name", name) != name:
+                        raise ValueError(f"action '{name}' is named '{action['name']}'")
+                    action = {**action, "name": name}
+                actions[name] = action
+            data = {**data, "actions": actions}
+        return data
+
+    @model_validator(mode="after")
+    def _consistent(self) -> CatalogEntry:
+        if self.kind in (ConnectorKind.PIECE, ConnectorKind.MCP):
+            if not self.source:
+                raise ValueError(f"a {self.kind.value} connector needs a source")
+            unbound = [n for n, a in self.actions.items() if not a.binding]
+            if unbound:
+                raise ValueError(f"actions without a binding: {', '.join(unbound)}")
+        for name, action in self.actions.items():
+            extra = set(action.scopes) - set(self.scopes)
+            if extra:
+                raise ValueError(f"{name}: scopes not declared by the connector: {sorted(extra)}")
+        return self
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.connector_id, self.version)
+
+
+class CatalogError(ValueError):
+    """A catalog file is unreadable, invalid, or conflicts with another entry."""
+
+
+class Catalog:
+    """The reviewed connector entries a spec may use, by ID and version."""
+
+    def __init__(self, entries: Iterable[CatalogEntry] = ()) -> None:
+        self._entries: dict[tuple[str, str], CatalogEntry] = {}
+        for entry in (PLATFORM_ENTRY, *entries):
+            if entry.key in self._entries and self._entries[entry.key] != entry:
+                raise CatalogError(f"{entry.connector_id}@{entry.version} is defined twice")
+            self._entries[entry.key] = entry
+
+    @classmethod
+    def builtin(cls) -> Catalog:
+        """Only the `platform` connector."""
+        return cls()
+
+    def get(self, connector_id: str, version: str) -> CatalogEntry | None:
+        return self._entries.get((connector_id, version))
+
+    def versions(self, connector_id: str) -> list[str]:
+        return sorted(v for c, v in self._entries if c == connector_id)
+
+    def __iter__(self) -> Iterator[CatalogEntry]:
+        return iter(sorted(self._entries.values(), key=lambda e: e.key))
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+def load_entry(path: str | Path) -> CatalogEntry:
+    path = Path(path)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        entry = CatalogEntry.model_validate(data)
+    except (OSError, yaml.YAMLError) as exc:
+        raise CatalogError(f"{path}: {exc}") from None
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(p) for p in first["loc"]) or "entry"
+        raise CatalogError(f"{path}: {where}: {first['msg']}") from None
+    expected = (path.parent.name, path.stem)
+    if entry.key != expected:
+        raise CatalogError(
+            f"{path}: defines {entry.connector_id}@{entry.version}; "
+            f"the file must be {entry.connector_id}/{entry.version}.yaml"
+        )
+    if entry.kind is ConnectorKind.PLATFORM:
+        raise CatalogError(f"{path}: the platform connector is built in")
+    return entry
+
+
+def load_catalog(*directories: str | Path) -> Catalog:
+    """Load every `<connector_id>/<version>.yaml` under the given directories."""
+    entries = []
+    for directory in directories:
+        root = Path(directory)
+        if not root.is_dir():
+            raise CatalogError(f"{root}: not a catalog directory")
+        for path in sorted(root.glob("*/*.yaml")):
+            entries.append(load_entry(path))
+    return Catalog(entries)
 
 
 PLATFORM_ACTIONS: dict[str, CatalogAction] = {
     a.name: a
     for a in (
         CatalogAction(
-            "knowledge.search",
-            "Search the agent's knowledge sources, filtered by the caller's access.",
+            name="knowledge.search",
+            description="Search the agent's knowledge sources, filtered by the caller's access.",
             writes=False,
             input_schema={
                 "type": "object",
@@ -90,8 +273,10 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
             },
         ),
         CatalogAction(
-            "memory.read",
-            "Recall what the agent remembers about the caller, in permitted categories.",
+            name="memory.read",
+            description=(
+                "Recall what the agent remembers about the caller, in permitted categories."
+            ),
             writes=False,
             input_schema={
                 "type": "object",
@@ -124,8 +309,8 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
             },
         ),
         CatalogAction(
-            "memory.write",
-            "Remember a fact or preference about the caller, in a permitted category.",
+            name="memory.write",
+            description="Remember a fact or preference about the caller, in a permitted category.",
             writes=True,
             input_schema={
                 "type": "object",
@@ -149,3 +334,13 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
         ),
     )
 }
+
+PLATFORM_ENTRY = CatalogEntry(
+    connector_id=PLATFORM_CONNECTOR,
+    version=PLATFORM_VERSION,
+    kind=ConnectorKind.PLATFORM,
+    title="Platform",
+    description="Memory and knowledge, run inside the platform against the run's tenant.",
+    auth=AuthType.NONE,
+    actions=PLATFORM_ACTIONS,
+)
