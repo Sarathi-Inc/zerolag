@@ -88,6 +88,16 @@ Clients and workers **must use the same converter**: a worker built from this cl
 - **Deduplication:** identical payloads are stored once, but only when encryption is off. Encryption uses a fresh nonce every time, so with it on, every copy is stored.
 - **Not yet:** per-tenant key prefixes, retention and deletion arrive with the tenant model in phase 3 (#68).
 
+### Per-tenant payload storage (#68)
+
+A tenant's runs carry its ID in their workflow ID (`exec_t<tenant>_…`, `ingest_t<tenant>_…`; see `agent_worker.ids`). Temporal hands the workflow ID to the codec on every path (client, workflow and activity) as its *serialization context*, so the offloading codec:
+
+- stores a tenant's large payloads under `tenants/<tenant>/payloads/sha256/<hex>`, deduplicated within that tenant only;
+- **refuses a reference to another tenant's payload**, or to anything outside payload storage, so a forged reference in history can't read across tenants;
+- still reads payloads under the shared `payloads/` prefix: runs without a tenant use it, and runs from before #68 keep working.
+
+The tenant always comes from the workflow ID, which platform code sets from trusted context, never from payload content. Tenant deletion removes a tenant's payloads with the rest of `tenants/<tenant>/`, and the `Retention` workflow expires old ones (see [data deletion](../../docs/operations/data-deletion.md)). The codec server decodes every tenant's payloads (`any_tenant`), because the Temporal UI doesn't say which run a payload is from; it's operator-only, behind its token, and audited.
+
 ## Encryption
 
 Temporal and the object store hold **only ciphertext** (ADR 0005, rule 5). Pass a key service to `data_converter`:

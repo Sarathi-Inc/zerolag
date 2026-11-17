@@ -224,7 +224,9 @@ def _codec_server(args: argparse.Namespace) -> int:
     codecs: list[Any] = [EncryptionCodec(_keys(args.openbao_addr, args.openbao_token))]
     store = None if args.no_offload else _store(args.s3_endpoint)
     if store is not None:
-        codecs.append(OffloadingCodec(store, threshold=4096))
+        # The UI doesn't say which run a payload is from, so the codec server can't
+        # check the tenant; it's for operators, behind its token, and audited.
+        codecs.append(OffloadingCodec(store, threshold=4096, any_tenant=True))
     server = CodecServer(
         CompositeCodec(codecs),
         token=args.token,

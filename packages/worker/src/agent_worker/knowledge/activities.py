@@ -23,6 +23,7 @@ from platform_db.index import Generation, IndexStore
 from platform_db.knowledge import PIPELINE, Chunk, KnowledgeStore, StatusConflict, Version
 
 from ..client import TENANT_ID
+from ..ids import scoped_id
 from ..payloads import ObjectStore
 from ..worker import workflow_runner
 from .chunker import CHUNKER_VERSION, chunk
@@ -263,7 +264,11 @@ class Ingestion:
             f"{version.tenant_id}:{version.source_id}:{version.version}:"
             f"{version.pipeline_version}".encode()
         ).hexdigest()
-        return f"ingest_{digest[:32]}"
+        return scoped_id("ingest", version.tenant_id, digest[:32])
+
+
+def reindex_id(tenant_id: str, generation_id: str) -> str:
+    return scoped_id("reindex", tenant_id, generation_id.replace("-", ""))
 
 
 async def start_reindex(
@@ -285,7 +290,7 @@ async def start_reindex(
         await client.start_workflow(
             ReindexWorkflow.run,
             ReindexInput(tenant_id, generation.id, activate),
-            id=f"reindex_{generation.id}",
+            id=reindex_id(tenant_id, generation.id),
             task_queue=task_queue,
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             search_attributes=TypedSearchAttributes([SearchAttributePair(TENANT_ID, tenant_id)]),
