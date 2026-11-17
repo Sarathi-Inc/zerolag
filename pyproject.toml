@@ -3,7 +3,7 @@ name = "agent-builder-workspace"
 version = "0.0.0"
 description = "Workspace root for Agent Builder"
 requires-python = ">=3.12"
-dependencies = ["agent-engine", "agent-spec", "agent-worker", "platform-db"]
+dependencies = ["agent-connections", "agent-engine", "agent-spec", "agent-worker", "platform-db"]
 
 [tool.uv]
 package = false
@@ -12,6 +12,7 @@ package = false
 members = ["packages/*"]
 
 [tool.uv.sources]
+agent-connections = { workspace = true }
 agent-engine = { workspace = true }
 agent-spec = { workspace = true }
 agent-worker = { workspace = true }
@@ -34,7 +35,7 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
 ignore = ["SIM102", "SIM108"]  # nested ifs and if/else often read better than the merged form
 
 [tool.ruff.lint.isort]
-known-first-party = ["agent_engine", "agent_spec", "agent_worker", "platform_db"]
+known-first-party = ["agent_connections", "agent_engine", "agent_spec", "agent_worker", "platform_db"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101", "S105", "S106", "S310"]  # asserts, fake tokens and local HTTP in tests
@@ -42,7 +43,7 @@ known-first-party = ["agent_engine", "agent_spec", "agent_worker", "platform_db"
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "scripts"]
-pythonpath = ["packages/engine/tests", "packages/worker/tests", "scripts"]
+pythonpath = ["packages/engine/tests", "packages/worker/tests", "scripts", "packages/connections/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"

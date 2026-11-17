@@ -18,9 +18,10 @@ summary = await handle.result()  # counts per store
 | 1. Stop | The tenant is marked `deleting`. From that moment the platform refuses its work (`TenantUnavailable`): no runs, uploads, searches or memory writes start. |
 | 2. Temporal | Its open runs and ingestions are terminated, and every run with its `AgentTenantId` is deleted. |
 | 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals, quarantined files, and offloaded workflow payloads (#68). |
-| 4. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
-| 5. Verify | The workflow checks that no rows, objects or runs remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
-| 6. Tombstone | The tenant row stays, with status `deleted`, its name scrubbed and `deleted_at` set, so the ID is never reused and the deletion can be audited. |
+| 4. Connections | Tokens are revoked at providers that support revocation, then every secret under the tenant's path in OpenBao (`connections/<tenant>/`) is deleted, with all its versions. Listing the path also catches a secret left by a failed write. |
+| 5. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
+| 6. Verify | The workflow checks that no rows, objects, runs or connection secrets remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
+| 7. Tombstone | The tenant row stays, with status `deleted`, its name scrubbed and `deleted_at` set, so the ID is never reused and the deletion can be audited. |
 
 Every step is idempotent, and the workflow resumes where it stopped after a crash. Starting a deletion that has already finished joins it rather than running it again.
 
@@ -33,6 +34,8 @@ await (await forget_principal(client, tenant_id, principal_id)).result()
 ```
 
 - **Their private documents** are deleted: rows, chunks, vectors and files. A private document is one they uploaded that only they can read; a document an administrator shared only with them stays with the tenant.
+- **Their own connections** are revoked at the provider where it supports revocation, and deleted with their secrets.
+- **They're removed from the sharing lists** of tenant connections. Shared connections they set up stay with the tenant, with their ID replaced by `deleted-principal`.
 - **Their memories** are deleted.
 - **They're removed from the access lists** of every other document.
 - **Their principal record** is deleted.
@@ -63,6 +66,7 @@ The periods are `RetentionInput` fields. Tenants being deleted are skipped: thei
 | Offloaded workflow payloads of runs without a tenant | The payload retention period | Runs started without a `RunContext` (local development), and those from before #68, use the shared `payloads/` prefix. Tenant runs never do. |
 | Database backups | The backup retention period (recommended: 35 days at most) | Backups are immutable. A restore must re-run pending deletions; the tombstones record which tenants to delete again. |
 | Object-storage versioning | The bucket's non-current version expiry | If versioning is on, set a lifecycle rule that expires non-current versions within the backup window. |
+| Revoked connections' tokens at the provider | Until the provider expires them | Providers without a revocation endpoint can't be told. The secret is deleted either way, so the platform can't use the token again. |
 | Logs and traces | The log retention period | Logs don't contain payload contents (ADR 0005), but may contain IDs. |
 
 Operators should publish these periods in the deployment's privacy policy.

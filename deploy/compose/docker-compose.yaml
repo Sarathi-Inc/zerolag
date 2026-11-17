@@ -186,11 +186,14 @@ services:
     ports:
       - "127.0.0.1:8200:8200"
 
-  # One-off job: enable the transit engine and create the payload-codec key.
+  # One-off job: enable the transit engine and create the payload-codec key,
+  # and the KV v2 mount for connection secrets with the worker's policy.
   openbao-setup:
     image: openbao/openbao:2.7.2
     depends_on:
       - openbao
+    volumes:
+      - ../openbao:/policies:ro
     environment:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
@@ -202,6 +205,11 @@ services:
         bao read transit/keys/payload-codec >/dev/null 2>&1 \
           || bao write -f transit/keys/payload-codec type=aes256-gcm96
         echo "transit key payload-codec is ready"
+        # Connection secrets (ADR 0009 §5, issue #99), and the worker's policy.
+        bao secrets list | grep -q '^connections/' \
+          || bao secrets enable -path=connections -version=2 kv
+        bao policy write connections-worker /policies/connections-worker.hcl
+        echo "connections mount and connections-worker policy are ready"
     restart: "no"
 
   # --- Knowledge ingestion (ADR 0008, issue #78) ---------------------------------

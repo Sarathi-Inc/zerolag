@@ -10,11 +10,14 @@ is interrupted resumes where it stopped. Every step is idempotent.
 2. Temporal: terminate its open runs and ingestions, and delete their
    histories (found by the `AgentTenantId` search attribute).
 3. Object storage: delete everything under `tenants/<tenant>/`.
-4. Database: delete its rows from every table with a `tenant_id`.
-5. Verify nothing is left in any of the three, then leave a tombstone.
+4. Connections (#99): revoke tokens at providers that support it, and delete
+   every secret under the tenant's path in OpenBao.
+5. Database: delete its rows from every table with a `tenant_id`.
+6. Verify nothing is left in any of them, then leave a tombstone.
 
 **User deletion** (`forget_principal`): the documents they uploaded that only
-they could read (rows, vectors and files), their memories, their place in
+they could read (rows, vectors and files), their own connections (revoked at
+the provider, secrets deleted) and their place in shared ones, their memories, their place in
 other documents' access lists, their principal record, and their ID on
 connector write records.
 
@@ -50,6 +53,7 @@ with workflow.unsafe.imports_passed_through():
 from .ids import scoped_id
 
 TASK_QUEUE = "platform-maintenance"
+CONNECTIONS_PATCH = "deletion-connections-v1"
 _RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=2), maximum_interval=timedelta(minutes=5), maximum_attempts=0
 )
@@ -103,6 +107,8 @@ class TenantDeletionWorkflow:
         await _step("deletion.tenant_begin", inp)
         counts["temporal_runs"] = await _step("deletion.tenant_runs", inp)
         counts["objects"] = await _step("deletion.tenant_objects", inp)
+        if workflow.patched(CONNECTIONS_PATCH):
+            counts["connection_secrets"] = await _step("deletion.tenant_connections", inp)
         for table, n in (await _step("deletion.tenant_rows", inp)).items():
             counts[f"rows.{table}"] = n
         await _step("deletion.tenant_verify", inp)  # retries until nothing is left
@@ -135,8 +141,10 @@ class DeletionActivities:
         objects: Any,  # an object store with list_prefix and delete_prefix
         memory: Any = None,  # platform_db.memory.MemoryStore, for retention
         client: Client | None = None,  # to delete Temporal runs
+        connections: Any = None,  # agent_connections.ConnectionService, for their secrets
     ) -> None:
         self.deletion, self.objects, self.memory, self.client = deletion, objects, memory, client
+        self.connections = connections
 
     @activity.defn(name="deletion.tenant_begin")
     async def tenant_begin(self, inp: TenantDeletionInput) -> None:
@@ -150,6 +158,12 @@ class DeletionActivities:
     async def tenant_objects(self, inp: TenantDeletionInput) -> int:
         return await asyncio.to_thread(self.objects.delete_prefix, tenant_prefix(inp.tenant_id))
 
+    @activity.defn(name="deletion.tenant_connections")
+    async def tenant_connections(self, inp: TenantDeletionInput) -> int:
+        if self.connections is None:
+            return 0
+        return await self.connections.delete_tenant_secrets(inp.tenant_id)
+
     @activity.defn(name="deletion.tenant_rows")
     async def tenant_rows(self, inp: TenantDeletionInput) -> dict[str, int]:
         return await self.deletion.delete_tenant_rows(inp.tenant_id)
@@ -159,14 +173,21 @@ class DeletionActivities:
         rows = await self.deletion.remaining_rows(inp.tenant_id)
         objects = await asyncio.to_thread(self.objects.list_prefix, tenant_prefix(inp.tenant_id))
         runs = await self._runs(inp.tenant_id)
+        secrets = (
+            await self.connections.remaining_secrets(inp.tenant_id) if self.connections else []
+        )
+        if secrets:
+            # A connection created as deletion began: delete again before checking.
+            await self.connections.delete_tenant_secrets(inp.tenant_id)
         if any(r.status == WorkflowExecutionStatus.RUNNING for r in runs):
             # A run that raced the start of deletion: terminate and delete it too.
             # Closed runs are already being deleted; Temporal does that asynchronously
             # (tens of seconds), and asking again would only restart the wait.
             await self._delete_runs(inp.tenant_id, running_only=True)
-        if rows or objects or runs:
+        if rows or objects or runs or secrets:
             raise ApplicationError(
-                f"left behind: rows {rows}, {len(objects)} objects, {len(runs)} runs; retrying"
+                f"left behind: rows {rows}, {len(objects)} objects, {len(runs)} runs, "
+                f"{len(secrets)} connection secrets; retrying"
             )
 
     @activity.defn(name="deletion.tenant_finish")
@@ -183,8 +204,16 @@ class DeletionActivities:
                 f"{tenant_prefix(inp.tenant_id)}knowledge/{source_id}/",
             )
             await self.deletion.delete_source_rows(inp.tenant_id, source_id)
+        connections = {}
+        if self.connections is not None:
+            connections = await self.connections.forget_principal(inp.tenant_id, inp.principal_id)
         counts = await self.deletion.forget_principal_rows(inp.tenant_id, inp.principal_id)
-        return {"private_documents": len(private), "files": files, **counts}
+        return {
+            "private_documents": len(private),
+            "files": files,
+            **{f"connections.{k}": v for k, v in connections.items()},
+            **counts,
+        }
 
     @activity.defn(name="deletion.retention")
     async def retention(self, inp: RetentionInput) -> dict[str, int]:
@@ -229,6 +258,7 @@ class DeletionActivities:
             self.tenant_begin,
             self.tenant_runs,
             self.tenant_objects,
+            self.tenant_connections,
             self.tenant_rows,
             self.tenant_verify,
             self.tenant_finish,
