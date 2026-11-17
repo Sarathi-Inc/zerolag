@@ -1,6 +1,6 @@
 # 0009. Connectors: catalog, piece runtime, MCP connectors and connections
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-17
 - Issue: [#97](https://github.com/Sarathi-Inc/agent-builder/issues/97)
 
@@ -111,13 +111,15 @@ An MCP connector is an MCP server, reached over stdio (in the sandbox) or stream
 
 Each comes with a conformance test, fixture-based action tests, and an opt-in live canary test.
 
-## Open questions for review
+## Resolved review questions
 
-1. **Piece runtime:** our small Node.js host (proposed), or running the Activepieces server?
-2. **Supply chain:** build pieces from source at pinned commits with an SBOM (proposed), or use the npm bundles with a licence override?
-3. **Secrets:** OpenBao KV v2 (proposed), or transit-encrypted columns in PostgreSQL?
-4. **Connection ownership:** per-user connections plus tenant-shared ones (proposed), or tenant-wide only?
-5. **First connectors:** Gmail, Slack, X, one API-key piece, and one MCP example (proposed), or another set?
+Accepted by the maintainer on 2026-11-17, with the proposed answers:
+
+1. **Piece runtime:** our own Node.js host. The Activepieces server is not run.
+2. **Supply chain:** pieces are built from source at pinned commits, with a lockfile, an SBOM, a licence report and a SHA-256 verified at load. The npm bundles are not used directly.
+3. **Secrets:** OpenBao KV v2. Encrypted database columns may be added later as an option for small single-tenant installs.
+4. **Connection ownership:** both per-user and tenant-shared connections, from the start.
+5. **First connectors:** Gmail, Slack, X, one API-key piece and one MCP example. If X's API access or cost blocks it, GitHub replaces it as the rate-limit test.
 
 ## Consequences
 
