@@ -23,6 +23,7 @@ Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in
 | OpenBao 2.7.2 (dev mode) | `http://127.0.0.1:8200` | Secrets: the `payload-codec` transit key (#57), and connection secrets in the `connections` KV v2 mount under the `connections-worker` policy (#99, [`deploy/openbao`](../openbao/)) |
 | Apache Tika 4.2.0 | `http://127.0.0.1:9998` | Parses uploaded documents for knowledge ingestion (#78). Read-only filesystem, CPU and memory limits. |
 | ClamAV 1.5.4 (`clamd`) | `127.0.0.1:3310` | Scans every upload before it's parsed (#78). The first start downloads signatures, which takes a minute or two; wait for it to be healthy. |
+| Piece runtime (Node 22.23.4) | `http://127.0.0.1:8484` | Runs vetted Activepieces piece actions for connectors (#100, [`runtime/piece-runtime`](../../runtime/piece-runtime/)). Built from source by compose: the build fails unless every bundle matches `connectors/pieces.lock`. Read-only, no capabilities. Apache-2.0; the pieces are MIT. |
 | Ollama 0.40.15 | `http://127.0.0.1:11435` (not 11434, so a native Ollama can keep its port) | Embeddings for knowledge (#79), through the OpenAI-compatible `/v1/embeddings` API. `ollama-models` downloads `nomic-embed-text:v1.5` (about 270 MB) once. |
 
 The one-off jobs `temporal-schema`, `temporal-namespace`, `seaweedfs-bucket` and `openbao-setup` prepare the services and then exit with code 0. They're safe to run again.
@@ -39,6 +40,7 @@ These defaults are for a laptop only. Override any of them in a `.env` file next
 | `PLATFORM_DB_USER` / `PLATFORM_DB_PASSWORD` | `platform` / `platform-local-only` |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | `local-access-key` / `local-secret-key-only` |
 | `OPENBAO_DEV_TOKEN` | `dev-root-token-local-only` |
+| `PIECE_RUNTIME_TOKEN` | `piece-runtime-local-only-token` |
 | `PAYLOAD_BUCKET` | `agent-payloads` |
 
 ## Things to know

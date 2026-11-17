@@ -40,3 +40,7 @@ out/
 # Local tool config
 .vincent/
 .claude/settings.local.json
+
+# Adopted connector pieces, built by scripts/build_pieces.py
+.cache/
+runtime/piece-runtime/pieces/

@@ -1,0 +1,233 @@
+// The piece runtime's guarantees, with a small test piece (no Activepieces code needed).
+
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import https from 'node:https';
+import { createRuntime } from '../src/server.js';
+import { loadBundles } from '../src/bundles.js';
+import { runInWorker } from '../src/host.js';
+
+// A piece in the shape createPiece() produces, with actions that probe the runtime.
+const PIECE = `
+const http = require('node:http');
+const actions = {
+  echo: { name: 'echo', requireAuth: true, classification: 'READ',
+    props: { text: { type: 'SHORT_TEXT', required: true }, mode: { type: 'SHORT_TEXT', defaultValue: 'plain' } },
+    async run(ctx) { return { text: ctx.propsValue.text, mode: ctx.propsValue.mode, key: ctx.auth.secret_text.length }; } },
+  server: { name: 'server', props: {}, async run(ctx) { return ctx.server.apiUrl; } },
+  flows: { name: 'flows', props: {}, async run(ctx) { return ctx.flows.list(); } },
+  pause: { name: 'pause', props: {}, async run(ctx) { ctx.run.pause({}); } },
+  store: { name: 'store', props: {}, async run(ctx) { await ctx.store.put('k', 1); return { got: await ctx.store.get('k'), type: ctx.executionType }; } },
+  file: { name: 'file', props: {}, async run(ctx) { return ctx.files.write({ fileName: 'a.txt', data: Buffer.from('hi') }); } },
+  env: { name: 'env', props: {}, async run() { return Object.keys(process.env); } },
+  spawn: { name: 'spawn', props: {}, async run() { return require('node:child_process').execSync('id').toString(); } },
+  fetch: { name: 'fetch', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); return r.status; } },
+  http: { name: 'http', props: {}, async run() { return new Promise((res, rej) => { try { http.get('http://169.254.169.254/latest/meta-data', () => res('reached')).on('error', rej); } catch (e) { rej(e); } }); } },
+  tls: { name: 'tls', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'; const r = await fetch(ctx.propsValue.url); return r.status; } },
+  slow: { name: 'slow', props: {}, async run() { await new Promise((r) => setTimeout(r, 10000)); } },
+  spin: { name: 'spin', props: {}, async run() { for (;;) {} } },
+  provider401: { name: 'provider401', props: {}, async run() { const e = new Error('x'); Object.defineProperty(e, 'response', { value: { status: 401, body: { message: 'bad key' } } }); throw e; } },
+};
+exports.testPiece = { displayName: 'Test', auth: { type: 'SECRET_TEXT' }, _actions: actions, _triggers: {}, actions: () => actions };
+`;
+
+const TOKEN = 'test-runtime-token-0123456789';
+let dir, lockPath, runtime, url;
+
+function sha(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'pieces-'));
+  writeFileSync(join(dir, 'test-1.0.0.cjs'), PIECE);
+  writeFileSync(join(dir, 'tampered-1.0.0.cjs'), PIECE + '\n// changed after the build');
+  lockPath = join(dir, 'pieces.lock');
+  writeFileSync(
+    lockPath,
+    JSON.stringify({
+      pieces: {
+        test: { package: 'test', version: '1.0.0', bundle: 'test-1.0.0.cjs', sha256: sha(PIECE) },
+        tampered: { package: 'tampered', version: '1.0.0', bundle: 'tampered-1.0.0.cjs', sha256: sha(PIECE) },
+        missing: { package: 'missing', version: '1.0.0', bundle: 'missing.cjs', sha256: sha(PIECE) },
+      },
+    }),
+  );
+  runtime = await createRuntime({ token: TOKEN, lockPath, dir, timeoutMs: 1500, concurrency: 2, log: () => {} });
+  await new Promise((r) => runtime.server.listen(0, '127.0.0.1', r));
+  url = `http://127.0.0.1:${runtime.server.address().port}`;
+});
+
+after(() => runtime.server.close());
+
+const KEY = { type: 'api_key', api_key: 'secret-key-value' };
+
+async function call(body, token = TOKEN) {
+  const res = await fetch(`${url}/v1/run`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ piece: 'test', egress: [], credential: KEY, ...body }),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+// --- bundles ------------------------------------------------------------------------------
+
+test('only bundles whose hash matches the lock are loaded', async () => {
+  const health = await (await fetch(`${url}/healthz`)).json();
+  assert.deepEqual(health.pieces, ['test']);
+  const reasons = Object.fromEntries(health.refused.map((r) => [r.name, r.reason]));
+  assert.match(reasons.tampered, /does not match the lock/);
+  assert.match(reasons.missing, /missing bundle/);
+  assert.equal((await call({ piece: 'tampered', action: 'echo' })).status, 404);
+});
+
+test('the verified bytes are what runs, even if the file changes later', async () => {
+  const { bundles } = loadBundles({ lockPath, dir });
+  writeFileSync(join(dir, 'test-1.0.0.cjs'), 'exports.x = 1');
+  try {
+    const result = await runInWorker(bundles.get('test'), { mode: 'run', action: 'echo', credential: KEY, props: { text: 'a' }, egress: [] });
+    assert.equal(result.ok, true);
+  } finally {
+    writeFileSync(join(dir, 'test-1.0.0.cjs'), PIECE);
+  }
+});
+
+// --- the API ---------------------------------------------------------------------------
+
+test('callers need the token', async () => {
+  assert.equal((await call({ action: 'echo' }, 'wrong-token-wrong-token')).status, 401);
+  const res = await fetch(`${url}/v1/pieces`);
+  assert.equal(res.status, 401);
+  const pieces = await (await fetch(`${url}/v1/pieces`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  assert.equal(pieces.pieces.test.sha256, sha(PIECE));
+  assert.ok(pieces.pieces.test.actions.some((a) => a.name === 'echo'));
+});
+
+test('requests are checked before anything runs', async () => {
+  assert.equal((await call({ action: 'nope' })).status, 404);
+  assert.equal((await call({ piece: 'other', action: 'echo' })).status, 404);
+  assert.equal((await call({ action: 'echo', egress: undefined })).status, 400);
+  assert.equal((await call({ action: 'echo', props: [1] })).status, 400);
+});
+
+test('an action gets its auth, props with defaults, a store, and BEGIN', async () => {
+  const echo = await call({ action: 'echo', props: { text: 'hi' } });
+  assert.deepEqual(echo.body, { ok: true, output: { text: 'hi', mode: 'plain', key: 16 }, files: [] });
+  const store = await call({ action: 'store' });
+  assert.deepEqual(store.body.output, { got: 1, type: 'BEGIN' });
+});
+
+test('files come back to the caller, to be stored under the tenant prefix', async () => {
+  const { body } = await call({ action: 'file' });
+  assert.equal(body.output, 'agent-builder-file://0/a.txt');
+  assert.deepEqual(body.files, [{ name: 'a.txt', data: Buffer.from('hi').toString('base64') }]);
+});
+
+test('a credential of the wrong kind is refused', async () => {
+  const { body } = await call({ action: 'echo', props: { text: 'x' }, credential: { type: 'oauth2', access_token: 't' } });
+  assert.equal(body.error.code, 'not_authenticated');
+});
+
+// --- what pieces can't do --------------------------------------------------------------
+
+test('unsupported context is refused, not faked', async () => {
+  for (const action of ['server', 'flows']) {
+    const { body } = await call({ action });
+    assert.equal(body.ok, false);
+    assert.match(body.error.message, new RegExp(`context.${action}`));
+  }
+  const pause = await call({ action: 'pause' });
+  assert.match(pause.body.error.message, /workflow/);
+});
+
+test('the piece sees no environment', async () => {
+  const { body } = await call({ action: 'env' });
+  assert.deepEqual(body.output, []);
+});
+
+test('child processes are refused', async () => {
+  const { body } = await call({ action: 'spawn' });
+  assert.match(body.error.message, /may not use 'node:child_process'/);
+});
+
+test('the network is limited to the connector’s hosts, over https', async () => {
+  const other = await call({ action: 'fetch', props: { url: 'https://evil.example/x' }, egress: ['api.example.com'] });
+  assert.match(other.body.error.message, /evil\.example is not allowed/);
+  const plain = await call({ action: 'fetch', props: { url: 'http://api.example.com/x' }, egress: ['api.example.com'] });
+  assert.match(plain.body.error.message, /https only/);
+  const metadata = await call({ action: 'http', egress: ['api.example.com'] });
+  assert.match(metadata.body.error.message, /169\.254\.169\.254 is not allowed/);
+  const wildcard = await call({ action: 'fetch', props: { url: 'https://example.com/x' }, egress: ['*.example.com'] });
+  assert.match(wildcard.body.error.message, /example\.com is not allowed/); // *.x doesn't cover x
+});
+
+test('a piece cannot turn off TLS certificate checks', async (t) => {
+  let cert, key;
+  try {
+    const d = mkdtempSync(join(tmpdir(), 'tls-'));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(d, 'k'), '-out', join(d, 'c'), '-days', '1', '-subj', '/CN=localhost'], { stdio: 'ignore' });
+    [cert, key] = [readFileSync(join(d, 'c')), readFileSync(join(d, 'k'))];
+  } catch {
+    t.skip('needs openssl to make a self-signed certificate');
+    return;
+  }
+  const server = https.createServer({ cert, key }, (_, res) => res.end('ok'));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const target = `https://localhost:${server.address().port}/`;
+    // The piece sets NODE_TLS_REJECT_UNAUTHORIZED=0, as Activepieces' HTTP client does,
+    // then calls a server with a self-signed certificate: the check still applies.
+    const result = await runInWorker(runtime.bundles.get('test'), { mode: 'run', action: 'tls', credential: KEY, props: { url: target }, egress: ['localhost'] });
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /DEPTH_ZERO_SELF_SIGNED_CERT/);
+  } finally {
+    server.close();
+  }
+});
+
+// --- failures -------------------------------------------------------------------------
+
+test('provider errors are normalised without the request', async () => {
+  const { body } = await call({ action: 'provider401' });
+  assert.deepEqual(body.error, { code: 'not_authenticated', message: 'the provider returned 401: bad key', retryable: false, status: 401 });
+});
+
+test('a slow or spinning action is stopped at the timeout', async () => {
+  for (const action of ['slow', 'spin']) {
+    const started = Date.now();
+    const { body } = await call({ action });
+    assert.equal(body.error.code, 'execution_timed_out');
+    assert.ok(Date.now() - started < 4000);
+  }
+});
+
+test('beyond the concurrency limit, callers get a retryable 503', async () => {
+  const running = [call({ action: 'slow' }), call({ action: 'slow' })];
+  await new Promise((r) => setTimeout(r, 200));
+  const third = await call({ action: 'echo', props: { text: 'x' } });
+  assert.equal(third.status, 503);
+  assert.equal(third.body.retryable, true);
+  await Promise.all(running);
+});
+
+test('the credential never appears in what the runtime logs', async () => {
+  const events = [];
+  const r = await createRuntime({ token: TOKEN, lockPath, dir, log: (e) => events.push(e) });
+  await new Promise((res) => r.server.listen(0, '127.0.0.1', res));
+  const port = r.server.address().port;
+  await fetch(`http://127.0.0.1:${port}/v1/run`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}` },
+    body: JSON.stringify({ piece: 'test', action: 'echo', egress: [], credential: KEY, props: { text: 'private words' }, call: { tenant_id: 't1' } }),
+  });
+  r.server.close();
+  const logged = JSON.stringify(events);
+  assert.ok(logged.includes('"tenant_id":"t1"'));
+  assert.ok(!logged.includes('secret-key-value') && !logged.includes('private words'));
+});

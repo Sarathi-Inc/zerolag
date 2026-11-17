@@ -94,12 +94,26 @@ def test_invalid_actions_are_rejected(change, message):
 
 def test_pieces_and_mcp_tools_name_what_runs_them():
     with pytest.raises(ValueError, match="needs a source"):
-        CatalogEntry.model_validate(entry_data(kind="piece"))
+        CatalogEntry.model_validate(entry_data(kind="piece", egress=["api.tickets.example"]))
     with pytest.raises(ValueError, match="without a binding"):
         CatalogEntry.model_validate(entry_data(kind="mcp", source="tickets-mcp"))
-    data = entry_data(kind="piece", source="@activepieces/piece-tickets")
+    data = entry_data(
+        kind="piece", source="@activepieces/piece-tickets", egress=["api.tickets.example"]
+    )
     data["actions"]["tickets.create"]["binding"] = "create_ticket"
     assert CatalogEntry.model_validate(data).kind is ConnectorKind.PIECE
+
+
+def test_pieces_declare_the_hosts_they_reach():
+    data = entry_data(kind="piece", source="@activepieces/piece-tickets")
+    data["actions"]["tickets.create"]["binding"] = "create_ticket"
+    with pytest.raises(ValueError, match="needs its egress hosts"):
+        CatalogEntry.model_validate(data)
+    for bad in ["https://api.example.com", "api.example.com/x", "*", "10.0.0.1", "localhost"]:
+        with pytest.raises(ValueError, match="isn't a host name"):
+            CatalogEntry.model_validate({**data, "egress": [bad]})
+    ok = CatalogEntry.model_validate({**data, "egress": ["api.example.com", "*.slack.com"]})
+    assert ok.egress == ("api.example.com", "*.slack.com")
 
 
 def test_files_are_named_after_their_entry(tmp_path):

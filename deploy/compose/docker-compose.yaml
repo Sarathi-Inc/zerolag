@@ -269,6 +269,30 @@ services:
         echo "embedding model nomic-embed-text:v1.5 is ready"
     restart: "no"
 
+  # --- Connectors (ADR 0009, issue #100) ---------------------------------------------
+
+  # Runs vetted Activepieces piece actions, one per request. Built here from
+  # source: the build fails unless every bundle matches connectors/pieces.lock.
+  # Licences: the runtime is Apache-2.0, the pieces MIT (SBOMs in /app/provenance).
+  piece-runtime:
+    build:
+      context: ../..
+      dockerfile: runtime/piece-runtime/Dockerfile
+    image: agent-builder-piece-runtime:local
+    environment:
+      PIECE_RUNTIME_TOKEN: ${PIECE_RUNTIME_TOKEN:-piece-runtime-local-only-token}
+    ports:
+      - "127.0.0.1:8484:8484"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1g
+
 configs:
   seaweedfs-s3:
     content: |
