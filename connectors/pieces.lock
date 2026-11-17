@@ -1,0 +1,17 @@
+{
+  "pieces": {
+    "resend": {
+      "package": "@activepieces/piece-resend",
+      "version": "0.6.2",
+      "repository": "https://github.com/activepieces/activepieces",
+      "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+      "path": "packages/pieces/community/resend",
+      "bundle": "resend-0.6.2.cjs",
+      "sha256": "b3fd10e7369caaa11227ff21c220b33a8f600b0933142ff4643040ab8cec03f9",
+      "size": 1042975,
+      "esbuild": "0.28.2",
+      "target": "node22",
+      "components": 29
+    }
+  }
+}

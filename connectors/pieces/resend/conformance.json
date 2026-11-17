@@ -1,0 +1,91 @@
+{
+  "connector": "resend",
+  "cases": [
+    {
+      "name": "send a plain-text email",
+      "action": "emails.send",
+      "credential": { "type": "api_key", "api_key": "re_conformance_key_0123456789" },
+      "input": {
+        "from": "billing@example.com",
+        "from_name": "Example Billing",
+        "to": ["customer@example.net"],
+        "subject": "Your invoice",
+        "content_type": "text",
+        "content": "Invoice INV-1 is due."
+      },
+      "network": [
+        { "method": "POST", "url": "https://api.resend.com/emails", "status": 200, "body": { "id": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" } }
+      ],
+      "expect": {
+        "ok": true,
+        "requests": [
+          {
+            "method": "POST",
+            "url": "https://api.resend.com/emails",
+            "headers": { "authorization": "<Bearer>" },
+            "body": {
+              "from": "Example Billing <billing@example.com>",
+              "to": ["customer@example.net"],
+              "reply_to": "billing@example.com",
+              "subject": "Your invoice",
+              "text": "Invoice INV-1 is due."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a revoked API key is not_authenticated",
+      "action": "emails.send",
+      "credential": { "type": "api_key", "api_key": "re_conformance_key_0123456789" },
+      "input": { "from": "a@example.com", "to": ["b@example.net"], "subject": "s", "content_type": "html", "content": "<p>x</p>" },
+      "network": [
+        { "method": "POST", "url": "https://api.resend.com/emails", "status": 401, "body": { "name": "validation_error", "message": "API key is invalid" } }
+      ],
+      "expect": { "ok": false, "code": "not_authenticated", "retryable": false }
+    },
+    {
+      "name": "throttling is rate_limited and retryable",
+      "action": "emails.send",
+      "credential": { "type": "api_key", "api_key": "re_conformance_key_0123456789" },
+      "input": { "from": "a@example.com", "to": ["b@example.net"], "subject": "s", "content_type": "html", "content": "<p>x</p>" },
+      "network": [
+        { "method": "POST", "url": "https://api.resend.com/emails", "status": 429, "body": { "name": "rate_limit_exceeded", "message": "Too many requests" } }
+      ],
+      "expect": { "ok": false, "code": "rate_limited", "retryable": true }
+    },
+    {
+      "name": "a rejected sender is invalid_input",
+      "action": "emails.send",
+      "credential": { "type": "api_key", "api_key": "re_conformance_key_0123456789" },
+      "input": { "from": "a@unverified.example", "to": ["b@example.net"], "subject": "s", "content_type": "text", "content": "x" },
+      "network": [
+        { "method": "POST", "url": "https://api.resend.com/emails", "status": 422, "body": { "name": "validation_error", "message": "The domain is not verified" } }
+      ],
+      "expect": { "ok": false, "code": "invalid_input", "retryable": false }
+    },
+    {
+      "name": "get an email's status",
+      "action": "emails.get",
+      "credential": { "type": "api_key", "api_key": "re_conformance_key_0123456789" },
+      "input": { "email_id": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" },
+      "network": [
+        {
+          "method": "GET",
+          "url": "https://api.resend.com/emails/49a3999c-0ce1-4ea6-ab68-afcd6dc2e794",
+          "status": 200,
+          "body": {
+            "object": "email",
+            "id": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794",
+            "to": ["customer@example.net"],
+            "from": "billing@example.com",
+            "subject": "Your invoice",
+            "last_event": "delivered",
+            "created_at": "2026-11-17 10:00:00.000000+00"
+          }
+        }
+      ],
+      "expect": { "ok": true, "requests": [{ "method": "GET", "url": "https://api.resend.com/emails/49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" }] }
+    }
+  ]
+}

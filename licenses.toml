@@ -24,3 +24,8 @@ allowed = [
 
 # Packages allowed despite the policy. Each entry must cite its ADR.
 [exceptions]
+
+# npm packages bundled into adopted connector pieces (scripts/build_pieces.py, #100)
+# whose lockfile entry doesn't state a licence, verified by hand.
+# Format: "name@version" = { license = "SPDX-ID", source = "URL", verified = "YYYY-MM-DD" }
+[npm-overrides]

@@ -1,0 +1,63 @@
+# Resend: transactional email with an API key (issue #100, the first adopted piece).
+# Built from the Activepieces repository: connectors/pieces/resend/piece.json.
+connector_id: resend
+version: 1.0.0
+kind: piece
+title: Resend
+description: Send transactional email through Resend, and check what happened to it.
+auth: api_key
+source: "@activepieces/piece-resend"
+egress: [api.resend.com]
+actions:
+  emails.send:
+    description: Send one email from an address on a domain verified in Resend.
+    binding: send_email
+    writes: true
+    requires_approval: true
+    idempotent: false
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [from, to, subject, content_type, content]
+      properties:
+        from: { type: string, format: email, maxLength: 320 }
+        from_name: { type: string, maxLength: 200 }
+        to: { type: array, minItems: 1, maxItems: 50, items: { type: string, format: email } }
+        cc: { type: array, maxItems: 50, items: { type: string, format: email } }
+        bcc: { type: array, maxItems: 50, items: { type: string, format: email } }
+        reply_to: { type: string, format: email, maxLength: 320 }
+        subject: { type: string, minLength: 1, maxLength: 998 }
+        content_type: { type: string, enum: [text, html] }
+        content: { type: string, minLength: 1, maxLength: 200000 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [status, body]
+      properties:
+        status: { type: integer }
+        body:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string }
+  emails.get:
+    description: Get a sent email's details and delivery status.
+    binding: get_email_status
+    writes: false
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [email_id]
+      properties:
+        email_id: { type: string, minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9-]+$" }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        to: { type: array, items: { type: string } }
+        from: { type: string }
+        subject: { type: string }
+        last_event: { type: string }
+        created_at: { type: string }

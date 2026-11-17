@@ -8,7 +8,7 @@ connectors/catalog/<connector_id>/<version>.yaml
 
 The validator checks each spec's `connectors` against these entries, and publishing always passes the catalog. The built-in `platform` connector (memory and knowledge, [ADR 0008](../../docs/adr/0008-memory-and-knowledge.md)) is part of every catalog and isn't defined here.
 
-The first real connectors (Gmail, Slack, X, an API-key piece and an MCP example) arrive with [#103](https://github.com/Sarathi-Inc/agent-builder/issues/103). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
+The first piece connector is [`resend`](resend/1.0.0.yaml) (#100). Gmail, Slack, X and an MCP example arrive with [#103](https://github.com/Sarathi-Inc/agent-builder/issues/103). Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
 
 ```bash
 uv run agent-spec catalog connectors/catalog                 # check and list the entries
@@ -26,7 +26,8 @@ kind: piece                  # piece | mcp | fake (examples and tests only)
 title: Gmail
 auth: oauth2                 # oauth2 | api_key | basic | none
 scopes: [gmail.send, gmail.read]
-source: "@activepieces/piece-gmail"   # pieces and MCP: what implements it (pinned in issue 100)
+source: "@activepieces/piece-gmail"   # pieces and MCP: what implements it (connectors/pieces.lock)
+egress: [gmail.googleapis.com]        # pieces: the only hosts the runtime lets it reach
 actions:
   messages.send:
     description: Send one email from the connected account.

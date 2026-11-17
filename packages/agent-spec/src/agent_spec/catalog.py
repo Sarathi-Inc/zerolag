@@ -30,6 +30,7 @@ permissions:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator
 from enum import StrEnum
 from pathlib import Path
@@ -157,6 +158,10 @@ class CatalogEntry(SpecModel):
         default=None, description="The piece package or MCP server that implements it."
     )
     oauth2: OAuth2Config | None = None
+    egress: tuple[str, ...] = Field(
+        default=(),
+        description="Hosts the connector may reach, e.g. api.resend.com or *.slack.com.",
+    )
     actions: dict[str, CatalogAction] = Field(min_length=1)
 
     @model_validator(mode="before")
@@ -178,6 +183,11 @@ class CatalogEntry(SpecModel):
     def _consistent(self) -> CatalogEntry:
         if self.oauth2 is not None and self.auth is not AuthType.OAUTH2:
             raise ValueError("oauth2 settings are only for auth: oauth2")
+        for host in self.egress:
+            if not _EGRESS.match(host):
+                raise ValueError(f"egress '{host}' isn't a host name (or *.domain)")
+        if self.kind is ConnectorKind.PIECE and not self.egress:
+            raise ValueError("a piece needs its egress hosts: the runtime allows no others")
         real = self.kind in (ConnectorKind.PIECE, ConnectorKind.MCP)
         if real and self.auth is AuthType.OAUTH2 and self.oauth2 is None:
             raise ValueError("an oauth2 connector needs its oauth2 settings")
@@ -196,6 +206,9 @@ class CatalogEntry(SpecModel):
     @property
     def key(self) -> tuple[str, str]:
         return (self.connector_id, self.version)
+
+
+_EGRESS = re.compile(r"^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 
 def _semver_key(version: str) -> tuple[Any, ...]:
