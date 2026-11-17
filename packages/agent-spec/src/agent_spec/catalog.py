@@ -41,7 +41,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import Field, ValidationError, field_validator, model_validator
 
-from .common import Identifier, JsonSchema, SemVer, SpecModel
+from .common import CanonicalError, Identifier, JsonSchema, SemVer, SpecModel
 
 PLATFORM_CONNECTOR = "platform"
 PLATFORM_VERSION = "1.0.0"
@@ -100,6 +100,10 @@ class CatalogAction(SpecModel):
     binding: str | None = Field(
         default=None, description="The piece action or MCP tool this action runs."
     )
+    idempotency_prop: str | None = Field(
+        default=None,
+        description="The piece prop that carries our idempotency key to the provider.",
+    )
     input_schema: JsonSchema = Field(default_factory=dict)
     output_schema: JsonSchema = Field(default_factory=dict)
 
@@ -144,6 +148,14 @@ class OAuth2Config(SpecModel):
     )
 
 
+class ErrorOverride(SpecModel):
+    """A provider that reports an error with the wrong status (e.g. 400 for a bad key)."""
+
+    status: int = Field(ge=400, le=599)
+    contains: str = Field(min_length=1, description="Text the provider's message contains.")
+    code: CanonicalError
+
+
 class CatalogEntry(SpecModel):
     connector_id: Identifier
     version: SemVer
@@ -162,6 +174,7 @@ class CatalogEntry(SpecModel):
         default=(),
         description="Hosts the connector may reach, e.g. api.resend.com or *.slack.com.",
     )
+    errors: tuple[ErrorOverride, ...] = ()
     actions: dict[str, CatalogAction] = Field(min_length=1)
 
     @model_validator(mode="before")

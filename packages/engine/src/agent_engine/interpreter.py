@@ -125,6 +125,9 @@ def find_node(spec: AgentSpec, node_id: str) -> AnyNode | None:
     return search(spec.workflow.nodes)
 
 
+MAX_RETRY_AFTER = 3600.0  # seconds: a longer Retry-After is capped
+
+
 class Interpreter:
     """Walks the workflow graph for one execution, replaying the journal.
 
@@ -409,6 +412,9 @@ class Interpreter:
                 can_retry = err.code in retryable_codes
                 if can_retry and attempt < max_attempts:
                     delay = self.backoff(policy, key, attempt)  # type: ignore[arg-type]
+                    if err.retry_after:
+                        # The provider said when to come back (429 Retry-After), up to an hour.
+                        delay = max(delay, min(float(err.retry_after), MAX_RETRY_AFTER))
                     self.event(key, "retrying", attempt=attempt, code=err.code.value, delay=delay)
                     await self.runtime.sleep(delay)
                     continue
@@ -488,8 +494,13 @@ class Interpreter:
         if isinstance(node, ConnectorNode):
             data = resolve_mapping(node.input, frame, self.ctx)
             req = request_hash(node.connector, node.action, data)
+            use = self.spec.connectors[node.connector]
+            platform = self.platform_policy(node)
             return ConnectorCall(
-                platform=self.platform_policy(node),
+                platform=platform,
+                connector_id=None if platform is not None else use.connector_id,
+                connector_version=None if platform is not None else use.version,
+                connection_id=None if platform is not None else self.record.binding(node.connector),
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,

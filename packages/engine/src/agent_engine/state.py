@@ -63,6 +63,11 @@ class ExecutionRecord:
     def principal_id(self) -> str | None:
         return None if self.context is None else self.context["principal_id"]
 
+    def binding(self, connector: str) -> str | None:
+        """The connection bound to a spec connector for this run, from trusted context."""
+        bindings = None if self.context is None else self.context.get("connections")
+        return None if not bindings else bindings.get(connector)
+
     @property
     def caller_actions(self) -> frozenset[str] | None:
         """The connector actions the caller holds, or None if not restricted (#24)."""

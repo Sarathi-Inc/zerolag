@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 PRINCIPAL_KINDS = ("user", "service")
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _ACTION = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 
 
@@ -36,6 +37,10 @@ class RunContext:
     # caller holds. None means the caller isn't restricted beyond the spec; the
     # gateway sets it from the caller's grants (phase 6).
     connector_actions: tuple[str, ...] | None = None
+    # Which connection each of the spec's connectors uses, by spec connector name
+    # (ADR 0009 §5, acceptance #22). Chosen and checked at admission; nothing in the
+    # spec or the run input can name a connection.
+    connections: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -53,6 +58,16 @@ class RunContext:
             if bad:
                 raise ContextNotValid(f"connector_actions must be '<connector>.<action>': {bad}")
             object.__setattr__(self, "connector_actions", actions)
+        if self.connections is not None:
+            bindings = {}
+            for name, connection in dict(self.connections).items():
+                if not isinstance(name, str) or not _NAME.match(name):
+                    raise ContextNotValid(f"not a connector name: {name!r}")
+                try:
+                    bindings[name] = str(uuid.UUID(str(connection)))
+                except ValueError:
+                    raise ContextNotValid(f"connection for {name!r} is not an ID") from None
+            object.__setattr__(self, "connections", dict(sorted(bindings.items())))
 
     def as_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -62,6 +77,8 @@ class RunContext:
         }
         if self.connector_actions is not None:
             data["connector_actions"] = list(self.connector_actions)
+        if self.connections is not None:
+            data["connections"] = dict(self.connections)
         return data
 
     @classmethod

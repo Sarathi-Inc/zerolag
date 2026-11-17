@@ -76,6 +76,20 @@ function hostOfOptions(args) {
   return options.hostname ?? options.host ?? 'localhost';
 }
 
+// What the network guard saw: whether anything left the process (so the caller can
+// tell "the provider never heard of it" from "it may have acted"), and the last
+// Retry-After a provider sent.
+const traffic = { sent: 0, retryAfter: null };
+
+function retryAfterOf(headers) {
+  const value = headers?.get?.('retry-after');
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds);
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, (date - Date.now()) / 1000);
+}
+
 function guardNetwork({ egress, fake }) {
   const denied = (what) => {
     throw new RunnerError('egress_denied', `network access to ${what} is not allowed`);
@@ -89,6 +103,7 @@ function guardNetwork({ egress, fake }) {
       const original = mod[fn];
       mod[fn] = function guardedRequest(...args) {
         check(hostOfOptions(args));
+        traffic.sent += 1;
         return original.apply(this, args);
       };
     }
@@ -101,6 +116,7 @@ function guardNetwork({ egress, fake }) {
         const host = typeof first === 'object' && first !== null ? first.host : second;
         if (typeof first === 'object' && first?.path) denied('a local socket');
         check(host ?? 'localhost');
+        traffic.sent += 1;
         return original.apply(this, args);
       };
     }
@@ -109,10 +125,17 @@ function guardNetwork({ egress, fake }) {
   const requests = [];
   globalThis.fetch = async function guardedFetch(input, init = {}) {
     const url = urlOf(input);
-    if (fake) return fakeResponse(fake, requests, url, input, init);
-    if (url.protocol !== 'https:') denied(`${url.protocol}//${url.hostname} (https only)`);
-    if (!hostAllowed(url.hostname, egress)) denied(url.hostname);
-    return realFetch(input, init);
+    let response;
+    if (fake) {
+      response = await fakeResponse(fake, requests, url, input, init);
+    } else {
+      if (url.protocol !== 'https:') denied(`${url.protocol}//${url.hostname} (https only)`);
+      if (!hostAllowed(url.hostname, egress)) denied(url.hostname);
+      traffic.sent += 1;
+      response = await realFetch(input, init);
+    }
+    if (response.status === 429 || response.status === 503) traffic.retryAfter = retryAfterOf(response.headers);
+    return response;
   };
   return requests;
 }
@@ -137,6 +160,7 @@ async function fakeResponse(script, requests, url, input, init) {
   }
   const request = { method, url: url.toString(), headers, body };
   requests.push(request);
+  traffic.sent += 1;
   const next = script.shift();
   if (!next) throw new RunnerError('egress_denied', `unexpected request ${method} ${url}`);
   if (next.method.toUpperCase() !== method || next.url !== url.toString()) {
@@ -314,12 +338,14 @@ function normalise(error) {
     const message = `the provider returned ${status}${detail ? `: ${detail}` : ''}`;
     if (status === 401) return { code: 'not_authenticated', message, retryable: false, status };
     if (status === 403) return { code: 'not_authorized', message, retryable: false, status };
-    if (status === 429) return { code: 'rate_limited', message, retryable: true, status };
+    if (status === 429) {
+      return { code: 'rate_limited', message, retryable: true, status, retry_after: traffic.retryAfter };
+    }
     if (status === 408) return { code: 'connector_error', message, retryable: true, status };
     if (status >= 400 && status < 500) {
       return { code: 'invalid_input', message, retryable: false, status };
     }
-    return { code: 'connector_error', message, retryable: true, status };
+    return { code: 'connector_error', message, retryable: true, status, retry_after: traffic.retryAfter };
   }
   const cause = error?.cause?.code ?? error?.code;
   if (['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET'].includes(cause)) {
@@ -366,7 +392,7 @@ async function main() {
     if (fake) Object.assign(result, { requests, unused: fake.length });
     return result;
   } catch (error) {
-    const result = { ok: false, error: normalise(error), files: [] };
+    const result = { ok: false, error: { ...normalise(error), sent: traffic.sent > 0 }, files: [] };
     if (fake) Object.assign(result, { requests, unused: fake.length });
     return result;
   }

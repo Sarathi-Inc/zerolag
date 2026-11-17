@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..common import CanonicalError
 from ..nodes import ApprovalNode, ConditionNode, ForeachNode, ModelNode, ParallelNode, WaitNode
 from ..spec import AgentSpec
 from .cel import CelSyntaxError, depth, parse
@@ -109,4 +110,25 @@ def check(spec: AgentSpec, graph: Graph) -> list[Issue]:
                 f"retry_policies.{name}.max_backoff_ms",
                 "a single backoff is longer than limits.max_duration_seconds",
             )
+        # Retrying can't fix these: the same request fails the same way (ADR 0009 §6).
+        permanent = sorted(e.value for e in policy.retryable_errors if e in PERMANENT_ERRORS)
+        if permanent:
+            c.error(
+                "permanent_error_retried",
+                f"retry_policies.{name}.retryable_errors",
+                f"{', '.join(permanent)} never succeed on a retry; handle them with on_failure",
+            )
     return c.issues
+
+
+PERMANENT_ERRORS = frozenset(
+    {
+        CanonicalError.INVALID_INPUT,
+        CanonicalError.NOT_AUTHENTICATED,
+        CanonicalError.NOT_AUTHORIZED,
+        CanonicalError.CONNECTION_REQUIRED,
+        CanonicalError.APPROVAL_REQUIRED,
+        CanonicalError.BUDGET_EXCEEDED,
+        CanonicalError.LIMIT_REACHED,
+    }
+)

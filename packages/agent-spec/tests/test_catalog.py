@@ -275,3 +275,21 @@ def test_cli_lists_the_catalog(capsys):
     assert main(["catalog", str(EXAMPLES / "catalog")]) == 0
     out = capsys.readouterr().out
     assert "example_mail@2.0.0" in out and "platform@1.0.0" in out
+
+
+def test_retrying_errors_that_never_succeed_is_refused():
+    data = example("support-triage")
+    data["retry_policies"]["transient"]["retryable_errors"] = ["rate_limited", "not_authenticated"]
+    report = validate_data(data, CATALOG)
+    assert "permanent_error_retried" in {i.code for i in report.errors}
+
+
+def test_connector_error_overrides_are_validated():
+    data = entry_data(errors=[{"status": 400, "contains": "API key", "code": "not_authenticated"}])
+    assert CatalogEntry.model_validate(data).errors[0].code.value == "not_authenticated"
+    for bad in [
+        {"status": 200, "contains": "x", "code": "invalid_input"},
+        {"status": 400, "contains": "x", "code": "nope"},
+    ]:
+        with pytest.raises(ValueError):
+            CatalogEntry.model_validate(entry_data(errors=[bad]))

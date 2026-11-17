@@ -34,11 +34,18 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError
 
 from agent_engine import ExecutionRecord, RunContext, RunStatus
-from agent_engine.errors import ExecutionNotFound, InputNotValid, SignalRejected, SpecNotValid
+from agent_engine.errors import (
+    ConnectionRequired,
+    ExecutionNotFound,
+    InputNotValid,
+    SignalRejected,
+    SpecNotValid,
+)
 from agent_spec import AgentSpec, CanonicalError
 from agent_spec.catalog import Catalog
 from agent_spec.validation import validate
 
+from .connectors import check_bindings
 from .ids import scoped_id
 from .workflow import (
     AgentRunWorkflow,
@@ -87,11 +94,13 @@ class TemporalEngine:
         new_id: Callable[[], str] | None = None,
         context: RunContext | None = None,
         catalog: Catalog | None = None,
+        connections: Any = None,
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
         `catalog` is the connector catalog the spec is checked against (ADR 0009);
-        production engines always pass it.
+        production engines always pass it. With `connections` (a ConnectionService),
+        each run's connection bindings are checked at admission (acceptance #22).
         """
         report = validate(spec, catalog)
         if not report.ok:
@@ -101,6 +110,7 @@ class TemporalEngine:
         self.spec = spec
         self.task_queue = task_queue
         self.context = context
+        self.connections = connections
         self._new_id = new_id or self._default_id
         self._spec_doc = json.loads(spec.model_dump_json(exclude_none=True))
         self._input_validator = Draft202012Validator(spec.contract.input)
@@ -133,6 +143,10 @@ class TemporalEngine:
             self._input_validator.validate(input)
         except JsonValidationError as exc:
             raise InputNotValid(f"input does not match contract.input: {exc.message}") from None
+        if self.connections is not None:
+            if self.context is None:
+                raise ConnectionRequired("runs with connections need a trusted run context")
+            await check_bindings(self.spec, self.context, self.connections)
         execution_id = self.execution_id_for(idempotency_key) if idempotency_key else self._new_id()
         # If the run already finished, its ID can't be reused: return the existing run.
         with contextlib.suppress(WorkflowAlreadyStartedError):

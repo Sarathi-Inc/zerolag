@@ -15,6 +15,7 @@ recorded its outcome is reported as `UncertainOutcome`, never retried blindly.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import dataclass
 from typing import Any
 
@@ -69,9 +70,13 @@ class AgentActivities:
         if call.platform is not None:  # built-in memory and knowledge actions
             return await self._platform(call)
         if self.journal is None or not call.side_effects:
-            return await asyncio.to_thread(
-                _run, self.connectors, call, CanonicalError.CONNECTOR_ERROR, "connector"
-            )
+            try:
+                if self.connectors is None:
+                    missing = "no connector executor on this worker"
+                    raise NodeError(CanonicalError.CONNECTOR_ERROR, missing)
+                return await _call(self.connectors, call)
+            except NodeError as err:
+                raise _node_error(err) from None
         return await self._journaled(call)
 
     async def _platform(self, call: ConnectorCall) -> StepResult:
@@ -82,9 +87,7 @@ class AgentActivities:
                 )
             return await self.platform.run(call)
         except NodeError as err:
-            raise ApplicationError(
-                err.message, err.code.value, type=NODE_ERROR, non_retryable=True
-            ) from None
+            raise _node_error(err) from None
 
     async def _journaled(self, call: ConnectorCall) -> StepResult:
         assert self.journal is not None  # noqa: S101 - checked by the caller
@@ -129,7 +132,7 @@ class AgentActivities:
             attempts=op.attempts + 1,
         )
         try:
-            result = await asyncio.to_thread(self.connectors.run, call)
+            result = await _call(self.connectors, call)
         except NodeError as err:  # the provider definitively said no
             await self.journal.transition(
                 op.operation_id,
@@ -138,9 +141,7 @@ class AgentActivities:
                 tenant_id=tenant,
                 error={"code": err.code.value, "message": err.message},
             )
-            raise ApplicationError(
-                err.message, err.code.value, type=NODE_ERROR, non_retryable=True
-            ) from None
+            raise _node_error(err) from None
         except Exception:
             # The provider may or may not have acted. Record that, and stop.
             await self.journal.transition(
@@ -199,6 +200,14 @@ class AgentActivities:
         return [self.run_model, self.run_connector, self.run_emit, self.settle_operation]
 
 
+def _node_error(err: NodeError) -> ApplicationError:
+    """A definitive failure, across the activity boundary: its code and any Retry-After."""
+    details: list[Any] = [err.code.value]
+    if err.retry_after is not None:
+        details.append(float(err.retry_after))
+    return ApplicationError(err.message, *details, type=NODE_ERROR, non_retryable=True)
+
+
 def _uncertain(operation: str) -> ApplicationError:
     return ApplicationError(
         f"the outcome of operation {operation} is unknown; reconcile it before continuing",
@@ -208,12 +217,17 @@ def _uncertain(operation: str) -> ApplicationError:
     )
 
 
+async def _call(executor: Any, call: Any) -> StepResult:
+    """Executors may be plain (run in a thread) or async (awaited)."""
+    if inspect.iscoroutinefunction(executor.run):
+        return await executor.run(call)
+    return await asyncio.to_thread(executor.run, call)
+
+
 def _run(executor: Any, call: Any, missing: CanonicalError, kind: str) -> StepResult:
     try:
         if executor is None:
             raise NodeError(missing, f"no {kind} executor configured on this worker")
         return executor.run(call)
     except NodeError as err:
-        raise ApplicationError(
-            err.message, err.code.value, type=NODE_ERROR, non_retryable=True
-        ) from None
+        raise _node_error(err) from None

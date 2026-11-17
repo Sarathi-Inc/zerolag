@@ -29,6 +29,7 @@ const actions = {
   fetch: { name: 'fetch', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); return r.status; } },
   http: { name: 'http', props: {}, async run() { return new Promise((res, rej) => { try { http.get('http://169.254.169.254/latest/meta-data', () => res('reached')).on('error', rej); } catch (e) { rej(e); } }); } },
   tls: { name: 'tls', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'; const r = await fetch(ctx.propsValue.url); return r.status; } },
+  strict: { name: 'strict', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); if (!r.ok) { const e = new Error('http'); Object.defineProperty(e, 'response', { value: { status: r.status, body: { message: 'slow down' } } }); throw e; } return r.status; } },
   slow: { name: 'slow', props: {}, async run() { await new Promise((r) => setTimeout(r, 10000)); } },
   spin: { name: 'spin', props: {}, async run() { for (;;) {} } },
   provider401: { name: 'provider401', props: {}, async run() { const e = new Error('x'); Object.defineProperty(e, 'response', { value: { status: 401, body: { message: 'bad key' } } }); throw e; } },
@@ -195,7 +196,25 @@ test('a piece cannot turn off TLS certificate checks', async (t) => {
 
 test('provider errors are normalised without the request', async () => {
   const { body } = await call({ action: 'provider401' });
-  assert.deepEqual(body.error, { code: 'not_authenticated', message: 'the provider returned 401: bad key', retryable: false, status: 401 });
+  assert.deepEqual(body.error, { code: 'not_authenticated', message: 'the provider returned 401: bad key', retryable: false, status: 401, sent: false });
+});
+
+test('a 429 carries the provider’s Retry-After, and says the request was sent', async () => {
+  const result = await runInWorker(runtime.bundles.get('test'), {
+    mode: 'run',
+    action: 'strict',
+    credential: KEY,
+    props: { url: 'https://api.example.com/x' },
+    egress: [],
+    network: [{ method: 'GET', url: 'https://api.example.com/x', status: 429, headers: { 'retry-after': '30' } }],
+  });
+  assert.deepEqual(result.error, {
+    code: 'rate_limited', message: 'the provider returned 429: slow down', retryable: true, status: 429, retry_after: 30, sent: true,
+  });
+  const refused = await runInWorker(runtime.bundles.get('test'), {
+    mode: 'run', action: 'server', credential: KEY, props: {}, egress: [],
+  });
+  assert.equal(refused.error.sent, false); // nothing left the process
 });
 
 test('a slow or spinning action is stopped at the timeout', async () => {
