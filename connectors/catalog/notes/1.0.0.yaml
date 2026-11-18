@@ -1,0 +1,53 @@
+# Notes: an example custom connector, as an MCP server (issue #102).
+# The server is connectors/mcp/notes/server.py; a deployment says how to reach it
+# (agent_worker.mcp_connectors.McpServer), over streamable HTTP or stdio.
+connector_id: notes
+version: 1.0.0
+kind: mcp
+title: Notes (example MCP connector)
+description: A notebook per API key. Shows how to build a custom connector as an MCP server.
+auth: api_key
+source: notes
+actions:
+  notes.add:
+    description: Add a note. Repeating the same idempotency key adds it once.
+    binding: add_note
+    writes: true
+    idempotent: true
+    idempotency_prop: idempotency_key
+    input_schema:
+      type: object
+      required: [title, body]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        body: { type: string, minLength: 1, maxLength: 20000 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+  notes.search:
+    description: Find notes whose title or body contains the text.
+    binding: search_notes
+    writes: false
+    input_schema:
+      type: object
+      required: [query]
+      properties:
+        query: { type: string, minLength: 1, maxLength: 200 }
+        limit: { type: integer, minimum: 1, maximum: 50 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [notes]
+      properties:
+        notes:
+          type: array
+          items:
+            type: object
+            required: [id, title, body]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              body: { type: string }

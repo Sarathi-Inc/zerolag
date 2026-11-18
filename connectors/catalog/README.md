@@ -8,7 +8,7 @@ connectors/catalog/<connector_id>/<version>.yaml
 
 The validator checks each spec's `connectors` against these entries, and publishing always passes the catalog. The built-in `platform` connector (memory and knowledge, [ADR 0008](../../docs/adr/0008-memory-and-knowledge.md)) is part of every catalog and isn't defined here.
 
-The first piece connector is [`resend`](resend/1.0.0.yaml) (#100). Gmail, Slack, X and an MCP example arrive with [#103](https://github.com/Sarathi-Inc/agent-builder/issues/103). Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
+The first piece connector is [`resend`](resend/1.0.0.yaml) (#100). The first MCP connector is the example [`notes`](notes/1.0.0.yaml) (#102, see [`../mcp/`](../mcp/)). Gmail, Slack and X arrive with [#103](https://github.com/Sarathi-Inc/agent-builder/issues/103). Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
 
 ```bash
 uv run agent-spec catalog connectors/catalog                 # check and list the entries
