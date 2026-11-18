@@ -100,6 +100,8 @@ An MCP connector is an MCP server, reached over stdio (in the sandbox) or stream
   - Validation errors become `invalid_input`.
   - Others become `connector_error`.
 - Retries follow the spec's retry policy. Permanent authorisation and validation failures are never retried.
+- **Retries are the workflow's, not a client library's** (added with #103). A 429, or a 403 that is a rate limit, ends the call with the provider's Retry-After. A 5xx on a write's changing request ends it at once. Nothing more leaves the call after that, so a library can't sleep out a rate limit past the timeout or resend a write.
+- A catalog entry's `errors` map provider answers that don't fit HTTP statuses, such as Slack's `ok: false` over HTTP 200, and may match on the message alone. A match is the provider's own answer, so a write's outcome is definite.
 - **Writes go through the operation journal (#56).** The idempotency key is passed to providers that support it. Every other write is journaled, and an unknown outcome is never retried blindly.
 
 ### 7. Phase 4 connectors
@@ -110,6 +112,8 @@ An MCP connector is an MCP server, reached over stdio (in the sandbox) or stream
 4. **One example custom MCP connector.**
 
 Each comes with a conformance test, fixture-based action tests, and an opt-in live canary test.
+
+As delivered (#103): Gmail, Slack, Resend (the API-key piece) and the Notes MCP example. **GitHub replaced X**, as question 5 allowed. X's piece authenticates with four OAuth 1.0a keys from each user's own X developer app, not a sign-in, so every user would need a developer account. It can be added later as a connector that needs per-user keys.
 
 ## Resolved review questions
 

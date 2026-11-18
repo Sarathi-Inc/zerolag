@@ -20,7 +20,7 @@ class Provider:
         self.access_tokens: set[str] = set()
         self.revoked: list[tuple[str, str]] = []
         self.refresh_calls = 0
-        self.mode = "ok"  # ok | refuse | down
+        self.mode = "ok"  # ok | refuse | refuse_200 (Slack, GitHub) | down
         self.expires_in = 3600
         self.gate: threading.Event | None = None  # when set, refreshes wait for it
         self.counter = 0
@@ -102,6 +102,8 @@ class Provider:
                     if provider.mode == "down":
                         return self.reply(503, {"error": "temporarily_unavailable"})
                     token = form.get("refresh_token")
+                    if provider.mode == "refuse_200":
+                        return self.reply(200, {"ok": False, "error": "invalid_refresh_token"})
                     if provider.mode == "refuse" or token not in provider.refresh_tokens:
                         return self.reply(400, {"error": "invalid_grant"})
                     provider.refresh_tokens.discard(token)  # rotating refresh tokens

@@ -8,7 +8,15 @@ connectors/catalog/<connector_id>/<version>.yaml
 
 The validator checks each spec's `connectors` against these entries, and publishing always passes the catalog. The built-in `platform` connector (memory and knowledge, [ADR 0008](../../docs/adr/0008-memory-and-knowledge.md)) is part of every catalog and isn't defined here.
 
-The first piece connector is [`resend`](resend/1.0.0.yaml) (#100). The first MCP connector is the example [`notes`](notes/1.0.0.yaml) (#102, see [`../mcp/`](../mcp/)). Gmail, Slack and X arrive with [#103](https://github.com/Sarathi-Inc/agent-builder/issues/103). Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
+| Connector | Auth | Actions |
+| --- | --- | --- |
+| [`resend`](resend/1.0.0.yaml) (#100) | API key | `emails.send` (approval), `emails.get` |
+| [`gmail`](gmail/1.0.0.yaml) (#103) | OAuth2 | `messages.send` (approval), `messages.search`, `messages.get` |
+| [`slack`](slack/1.0.0.yaml) (#103) | OAuth2, bot token | `messages.post` (approval), `channels.history`, `channels.find` |
+| [`github`](github/1.0.0.yaml) (#103) | OAuth2 | `issues.create`, `issues.comment`, `issues.get`, `issues.list` |
+| [`notes`](notes/1.0.0.yaml) (#102) | API key | An example MCP connector, see [`../mcp/`](../mcp/) |
+
+GitHub stands in for X, as the ADR allowed: X's piece needs each user's own developer-app keys (OAuth 1.0a), not a sign-in. Each entry asks for fewer scopes than the piece's own default, only what its actions need. Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
 
 ```bash
 uv run agent-spec catalog connectors/catalog                 # check and list the entries
@@ -39,7 +47,12 @@ actions:
     binding: send_email        # the piece action or MCP tool
     input_schema: { ... }      # JSON Schema 2020-12
     output_schema: { ... }
+errors:                        # how this provider's errors map, where the defaults don't
+  - { status: 400, contains: "API key is invalid", code: not_authenticated }
+  - { contains: "An API error occurred: token_revoked", code: not_authenticated }
 ```
+
+The runtime maps HTTP statuses on its own (401, 403, 429, 4xx, 5xx). `errors` is for providers that don't fit: Resend answers a bad key with 400, Slack answers with 200 and `ok: false`, and some pieces rethrow the provider's error without its status. A rule without `status` matches on the message alone, and the first matching rule wins. A match is the provider's own answer, recognised in review, so a write's outcome is known, not uncertain: list only messages that mean the provider refused the request.
 
 ## What the validator checks
 
@@ -66,3 +79,5 @@ An entry is a security boundary, so review it like code:
 - **Scopes:** each scope is the narrowest the provider offers for that action.
 - **Schemas:** inputs are closed (`additionalProperties: false`) and bounded (`maxLength`, `maxItems`). They never include identity or credential fields: those come from the connection.
 - **Idempotency:** set `idempotent: true` only if the provider really deduplicates on our key.
+- **Unbounded reads:** a piece that pages through everything it finds (Slack's channel history, GitHub's issue list) needs a required input that bounds it, like `oldest` or `since`.
+- **Inputs in paths and queries:** constrain anything the piece puts into a URL path or a search query unencoded (`owner`, `repo`, a message ID, a Gmail search term) with a `pattern`.

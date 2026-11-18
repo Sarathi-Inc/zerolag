@@ -320,6 +320,17 @@ async def test_a_refused_refresh_needs_reauthorisation(env):
     await use(env, c.id)
 
 
+async def test_a_refusal_with_200_and_an_error_field_needs_reauthorisation(env):
+    # Slack (ok: false) and GitHub answer token errors with 200 and an error field.
+    c = await oauth_connection(env)
+    env.clock.now += 3600
+    env.provider.mode = "refuse_200"
+    with pytest.raises(NeedsReauth):
+        await use(env, c.id)
+    current = await env.get(env.acme, "alice", c.id)
+    assert current.status == "needs_reauth"
+
+
 async def test_a_provider_outage_is_retryable_and_leaves_the_connection_active(env):
     c = await oauth_connection(env)
     env.clock.now += 3600

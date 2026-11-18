@@ -18,6 +18,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
+import { Readable, Writable } from 'node:stream';
 
 const UNSUPPORTED_CONTEXT = [
   'server', 'flows', 'connections', 'project', 'tags', 'agent', 'step', 'generateResumeUrl',
@@ -79,7 +80,78 @@ function hostOfOptions(args) {
 // What the network guard saw: whether anything left the process (so the caller can
 // tell "the provider never heard of it" from "it may have acted"), and the last
 // Retry-After a provider sent.
-const traffic = { sent: 0, retryAfter: null };
+const traffic = { sent: 0, retryAfter: null, closed: false };
+
+// The provider's first answer is final when retrying it isn't the library's call to
+// make (ADR 0009 §6): the workflow retries, durably, honouring Retry-After.
+//   * 429 (or a 403 that says it's a rate limit), on any request: the call ends as
+//     rate_limited, with the Retry-After. Client
+//     libraries would otherwise sleep and retry inside the call (Slack's for up to
+//     half an hour), past the runtime's timeout, losing the answer.
+//   * 5xx on a request that changes something, in a write action: the call ends, so
+//     a library never sends the write again (Slack's client retries chat.postMessage).
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+let finishEarly = null;
+
+// A 403 that is a rate limit (GitHub's primary limit: no requests left until a reset
+// time; its secondary limits: a Retry-After).
+function limitedBy403(headers) {
+  if (headers?.get?.('retry-after')) return retryAfterOf(headers);
+  if (headers?.get?.('x-ratelimit-remaining') !== '0') return undefined;
+  const reset = Number(headers.get('x-ratelimit-reset'));
+  return Number.isFinite(reset) ? Math.max(0, reset - Date.now() / 1000) : null;
+}
+
+function answered(method, status, headers, writes, readBody) {
+  if (status === 429 || status === 503) traffic.retryAfter = retryAfterOf(headers);
+  if (!finishEarly) return;
+  let error;
+  if (status === 403) {
+    const wait = limitedBy403(headers);
+    if (wait === undefined) return;
+    traffic.retryAfter = wait;
+    error = { code: 'rate_limited', message: 'the provider returned 403 (rate limited)' };
+  } else if (status === 429) {
+    error = { code: 'rate_limited', message: 'the provider returned 429' };
+  } else if (status >= 500 && writes && !SAFE_METHODS.has(method)) {
+    error = { code: 'connector_error', message: `the provider returned ${status}` };
+  } else {
+    return;
+  }
+  traffic.closed = true; // nothing more leaves: not a retry, not anything else
+  const retryAfter = traffic.retryAfter;
+  let resolveFinal;
+  traffic.final = new Promise((resolve) => (resolveFinal = resolve));
+  const end = (text) => {
+    let detail = '';
+    try {
+      detail = summary(JSON.parse(text));
+    } catch {
+      detail = summary(text);
+    }
+    if (detail) error.message += `: ${detail}`;
+    const final = { ...error, retryable: true, status, retry_after: retryAfter };
+    resolveFinal(final);
+    finishEarly(final); // without waiting for the action, which may be sleeping
+  };
+  // The provider's message, if it arrives soon; the answer stands either way.
+  const timer = setTimeout(() => end(''), 2000);
+  Promise.resolve()
+    .then(readBody)
+    .then(
+      (text) => (clearTimeout(timer), end(String(text ?? ''))),
+      () => (clearTimeout(timer), end('')),
+    );
+}
+
+function readStream(res) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    res.on('data', (c) => chunks.push(Buffer.from(c)));
+    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').slice(0, 4000)));
+    res.on('error', reject);
+  });
+}
 
 function retryAfterOf(headers) {
   const value = headers?.get?.('retry-after');
@@ -90,21 +162,40 @@ function retryAfterOf(headers) {
   return Number.isNaN(date) ? null : Math.max(0, (date - Date.now()) / 1000);
 }
 
-function guardNetwork({ egress, fake }) {
+function guardNetwork({ egress, fake, writes }) {
   const denied = (what) => {
     throw new RunnerError('egress_denied', `network access to ${what} is not allowed`);
   };
   const check = (host) => {
+    if (traffic.closed) denied(`${host}: the call already has the provider's answer`);
     if (fake) denied(`${host} outside the conformance script`);
     if (!hostAllowed(host, egress)) denied(host);
   };
+  const requests = [];
   for (const mod of [http, https]) {
     for (const fn of ['request', 'get']) {
       const original = mod[fn];
       mod[fn] = function guardedRequest(...args) {
+        if (traffic.closed) denied("the provider again: the call already has its answer");
+        if (fake) {
+          const req = fakeHttpRequest(fake, requests, mod === https ? 'https:' : 'http:', args, writes);
+          if (fn === 'get') req.end();
+          return req;
+        }
         check(hostOfOptions(args));
         traffic.sent += 1;
-        return original.apply(this, args);
+        const req = original.apply(this, args);
+        const method = String((args.find((a) => a && typeof a === 'object' && !(a instanceof URL)) ?? {}).method ?? 'GET').toUpperCase();
+        req.prependListener('response', (res) =>
+          answered(
+            method,
+            res.statusCode,
+            new Headers(Object.entries(res.headers).filter(([, v]) => typeof v === 'string')),
+            writes,
+            () => readStream(res),
+          ),
+        );
+        return req;
       };
     }
   }
@@ -122,9 +213,9 @@ function guardNetwork({ egress, fake }) {
     }
   }
   const realFetch = globalThis.fetch;
-  const requests = [];
   globalThis.fetch = async function guardedFetch(input, init = {}) {
     const url = urlOf(input);
+    if (traffic.closed) denied(`${url.hostname} again: the call already has its answer`);
     let response;
     if (fake) {
       response = await fakeResponse(fake, requests, url, input, init);
@@ -134,57 +225,149 @@ function guardNetwork({ egress, fake }) {
       traffic.sent += 1;
       response = await realFetch(input, init);
     }
-    if (response.status === 429 || response.status === 503) traffic.retryAfter = retryAfterOf(response.headers);
+    answered((init.method ?? input?.method ?? 'GET').toUpperCase(), response.status, response.headers, writes, () =>
+      response.clone().text(),
+    );
     return response;
   };
   return requests;
 }
 
-async function fakeResponse(script, requests, url, input, init) {
-  const method = (init.method ?? input?.method ?? 'GET').toUpperCase();
-  const headers = Object.fromEntries(
-    [...new Headers(init.headers ?? input?.headers ?? {}).entries()].map(([k, v]) => [
-      k,
-      k === 'authorization' ? `<${v.split(' ')[0]}>` : v,
-    ]),
+// Conformance: the next scripted response, for the request the piece sent (recorded,
+// with the credential masked).
+function scripted(script, requests, { method, url, headers, body }) {
+  const masked = Object.fromEntries(
+    Object.entries(headers).map(([k, v]) => [k, k === 'authorization' ? `<${v.split(' ')[0]}>` : v]),
   );
-  let body = init.body;
-  if (typeof body === 'string') {
+  if (typeof body === 'string' && /x-www-form-urlencoded/.test(headers['content-type'] ?? '')) {
+    body = Object.fromEntries(new URLSearchParams(body));
+  } else if (typeof body === 'string') {
     try {
       body = JSON.parse(body);
     } catch {
       // keep the text
     }
-  } else if (body !== undefined && body !== null) {
-    body = `<${body.constructor?.name ?? typeof body}>`;
   }
-  const request = { method, url: url.toString(), headers, body };
-  requests.push(request);
+  requests.push({ method, url, headers: masked, body });
   traffic.sent += 1;
   const next = script.shift();
   if (!next) throw new RunnerError('egress_denied', `unexpected request ${method} ${url}`);
-  if (next.method.toUpperCase() !== method || next.url !== url.toString()) {
-    throw new RunnerError(
-      'egress_denied',
-      `expected ${next.method} ${next.url}, the piece sent ${method} ${url}`,
-    );
+  if (next.method.toUpperCase() !== method || next.url !== url) {
+    throw new RunnerError('egress_denied', `expected ${next.method} ${next.url}, the piece sent ${method} ${url}`);
   }
   const status = next.status ?? 200;
-  const payload = next.body === undefined ? '' : JSON.stringify(next.body);
-  return new Response(status === 204 ? null : payload, {
+  return {
     status,
     headers: { 'content-type': 'application/json', ...(next.headers ?? {}) },
+    payload: status === 204 || next.body === undefined ? '' : JSON.stringify(next.body),
+  };
+}
+
+async function fakeResponse(script, requests, url, input, init) {
+  const headers = Object.fromEntries(new Headers(init.headers ?? input?.headers ?? {}).entries());
+  let body = init.body;
+  if (body !== undefined && body !== null && typeof body !== 'string') {
+    body = `<${body.constructor?.name ?? typeof body}>`;
+  }
+  const method = (init.method ?? input?.method ?? 'GET').toUpperCase();
+  const reply = scripted(script, requests, { method, url: url.toString(), headers, body });
+  return new Response(reply.status === 204 ? null : reply.payload, { status: reply.status, headers: reply.headers });
+}
+
+// The same, for libraries that use http(s).request (node-fetch, under gaxios): a
+// request that collects the body and answers from the script, without a socket.
+function fakeHttpRequest(script, requests, protocol, args, writes) {
+  let url;
+  let options = {};
+  let callback;
+  for (const arg of args) {
+    if (typeof arg === 'function') callback = arg;
+    else if (typeof arg === 'string' || arg instanceof URL) url = new URL(arg);
+    else if (arg && typeof arg === 'object') options = arg;
+  }
+  if (!url) {
+    const host = options.hostname ?? options.host ?? 'localhost';
+    const port = options.port ? `:${options.port}` : '';
+    url = new URL(`${options.protocol ?? protocol}//${host}${port}${options.path ?? '/'}`);
+  }
+  const headers = {};
+  for (const [k, v] of Object.entries(options.headers ?? {})) {
+    headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
+  }
+  const chunks = [];
+  const req = new Writable({
+    autoDestroy: false, // a real request stays open for its response (axios checks)
+    write(chunk, encoding, done) {
+      chunks.push(Buffer.from(chunk, encoding));
+      done();
+    },
+    final(done) {
+      let reply;
+      try {
+        reply = scripted(script, requests, {
+          method: (options.method ?? 'GET').toUpperCase(),
+          url: url.toString(),
+          headers,
+          body: chunks.length ? Buffer.concat(chunks).toString('utf8') : undefined,
+        });
+      } catch (error) {
+        done();
+        process.nextTick(() => req.emit('error', error));
+        return;
+      }
+      const res = Readable.from(reply.payload ? [Buffer.from(reply.payload)] : []);
+      res.statusCode = reply.status;
+      res.statusMessage = http.STATUS_CODES[reply.status] ?? '';
+      res.headers = Object.fromEntries(Object.entries(reply.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      res.rawHeaders = Object.entries(res.headers).flat();
+      res.httpVersion = '1.1';
+      done();
+      answered((options.method ?? 'GET').toUpperCase(), reply.status, new Headers(res.headers), writes, () => reply.payload);
+      process.nextTick(() => {
+        if (callback) callback(res);
+        req.emit('response', res);
+      });
+    },
   });
+  Object.assign(req, {
+    setHeader: (k, v) => (headers[k.toLowerCase()] = String(v)),
+    getHeader: (k) => headers[k.toLowerCase()],
+    removeHeader: (k) => delete headers[k.toLowerCase()],
+    setTimeout: () => req,
+    setNoDelay: () => {},
+    setSocketKeepAlive: () => {},
+    abort: () => req.destroy(),
+    flushHeaders: () => {},
+  });
+  return req;
 }
 
 // --- 3. The bundle ---------------------------------------------------------------------
+
+function deniedModule(id) {
+  const refuse = () => {
+    throw new RunnerError('connector_error', `the piece may not use '${id}'`);
+  };
+  return new Proxy(function denied() {}, {
+    get(_, key) {
+      if (key === '__esModule' || typeof key === 'symbol') return undefined;
+      return refuse;
+    },
+    apply: refuse,
+    construct: refuse,
+    set: () => true,
+  });
+}
 
 function load(source, filename) {
   const realRequire = createRequire(filename);
   const require = (id) => {
     const bare = id.replace(/^node:/, '');
     if (DENIED_MODULES.has(bare) || DENIED_MODULES.has(bare.split('/')[0])) {
-      throw new RunnerError('connector_error', `the piece may not use '${id}'`);
+      // Libraries import some of these for code paths a piece never takes (e.g.
+      // google-auth-library and child_process, for gcloud). The import succeeds;
+      // any use throws. The Node permission model refuses them as well.
+      return deniedModule(id);
     }
     if (!builtinModules.includes(bare)) {
       throw new RunnerError('connector_error', `the bundle requires '${id}', which isn't bundled`);
@@ -334,7 +517,7 @@ function normalise(error) {
   }
   const status = error?.response?.status;
   if (typeof status === 'number') {
-    const detail = summary(error.response.body);
+    const detail = summary(error.response.data ?? error.response.body); // gaxios: data, axios: body
     const message = `the provider returned ${status}${detail ? `: ${detail}` : ''}`;
     if (status === 401) return { code: 'not_authenticated', message, retryable: false, status };
     if (status === 403) return { code: 'not_authorized', message, retryable: false, status };
@@ -369,11 +552,24 @@ function summary(body) {
 
 // --- main -----------------------------------------------------------------------------
 
+// One answer per call: the action's result, or the provider's final answer (above).
+let settled = false;
+let recorded = null; // conformance: the requests sent, and the script left
+
+function settle(result) {
+  if (settled) return;
+  settled = true;
+  if (recorded) Object.assign(result, { requests: recorded.requests, unused: recorded.fake.length });
+  parentPort.postMessage(result);
+}
+
 async function main() {
   const job = workerData;
   keepTlsVerified();
   const fake = job.network ? [...job.network] : null;
-  const requests = guardNetwork({ egress: job.egress ?? [], fake });
+  const requests = guardNetwork({ egress: job.egress ?? [], fake, writes: job.writes === true });
+  if (fake) recorded = { requests, fake };
+  finishEarly = (error) => settle({ ok: false, error: { ...error, sent: true }, files: [] });
   const files = [];
   try {
     const piece = load(job.source, job.filename);
@@ -388,17 +584,14 @@ async function main() {
     const auth = action.requireAuth === false ? undefined : pieceAuth(piece, job.credential);
     const ctx = context({ auth, props: withDefaults(action, job.props), call: job.call }, files);
     const output = await action.run(ctx);
-    const result = { ok: true, output: output === undefined ? null : JSON.parse(JSON.stringify(output)), files };
-    if (fake) Object.assign(result, { requests, unused: fake.length });
-    return result;
+    return { ok: true, output: output === undefined ? null : JSON.parse(JSON.stringify(output)), files };
   } catch (error) {
-    const result = { ok: false, error: { ...normalise(error), sent: traffic.sent > 0 }, files: [] };
-    if (fake) Object.assign(result, { requests, unused: fake.length });
-    return result;
+    return { ok: false, error: { ...normalise(error), sent: traffic.sent > 0 }, files: [] };
   }
 }
 
-main().then(
-  (result) => parentPort.postMessage(result),
-  (error) => parentPort.postMessage({ ok: false, error: normalise(error) }),
-);
+// If the provider's answer was final, it's the call's answer, whatever the action
+// made of it afterwards.
+const finalOr = (result) =>
+  traffic.final ? traffic.final.then((error) => settle({ ok: false, error: { ...error, sent: true }, files: [] })) : settle(result);
+main().then(finalOr, (error) => finalOr({ ok: false, error: normalise(error) }));

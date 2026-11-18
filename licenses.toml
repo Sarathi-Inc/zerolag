@@ -29,3 +29,4 @@ allowed = [
 # whose lockfile entry doesn't state a licence, verified by hand.
 # Format: "name@version" = { license = "SPDX-ID", source = "URL", verified = "YYYY-MM-DD" }
 [npm-overrides]
+"url-template@2.0.8" = { license = "BSD-3-Clause", source = "https://github.com/bramstein/url-template/blob/v2.0.8/LICENSE", verified = "2026-11-18" }
