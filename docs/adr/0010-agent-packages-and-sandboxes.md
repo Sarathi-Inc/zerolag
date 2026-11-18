@@ -1,6 +1,6 @@
 # 0010. Agent packages, sandboxes and the isolation tier
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-18
 - Issue: [#111](https://github.com/Sarathi-Inc/agent-builder/issues/111)
 
@@ -150,9 +150,9 @@ Before the release gate records the tier, measure hardened `runc` against `runsc
 
 The results and the decision go in `docs/operations/isolation-tier.md` with the residual risks. If gVisor fails compatibility or its overhead is unacceptable, the fallback is the hardened tier for single-tenant installs only, while microVMs are evaluated. It is never a silent downgrade.
 
-## Review questions
+## Resolved review questions
 
-Proposed answers, for the maintainer to accept or change:
+Accepted by the maintainer on 2026-11-18, with the proposed answers:
 
 1. **What a sandbox runs:** untrusted code only (pieces, stdio MCP servers, later skill code), with the engine in the trusted worker. *Alternative:* run each execution's activities inside the sandbox. That would put platform credentials in it, so not proposed.
 2. **Default tier:** gVisor for multi-tenant deployments, subject to §9. Hardened containers for development and single-tenant installs, or with a recorded risk acceptance. MicroVMs later.
