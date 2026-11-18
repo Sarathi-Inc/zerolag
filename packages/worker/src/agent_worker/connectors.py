@@ -96,23 +96,26 @@ def _error_of(raw: bytes) -> str:
         return ""
 
 
-class PieceConnectors:
-    """Runs catalog piece actions through the piece runtime, with the run's connections."""
+class CatalogConnectors:
+    """Runs catalog connector actions with the run's connections: pieces through the piece
+    runtime, MCP tools on their MCP servers (#102)."""
 
     def __init__(
         self,
         *,
         catalog: Catalog,
         connections: Any,  # agent_connections.ConnectionService
-        runtime: Any,  # PieceRuntimeClient, or anything with `async run(body) -> dict`
-        pieces: dict[str, str],  # piece package -> name in connectors/pieces.lock
+        runtime: Any = None,  # PieceRuntimeClient, or anything with `async run(body) -> dict`
+        pieces: dict[str, str] | None = None,  # piece package -> name in connectors/pieces.lock
         objects: Any = None,  # an object store, for files the piece writes
+        mcp_servers: dict[str, Any] | None = None,  # catalog `source` -> McpServer
     ) -> None:
         self.catalog = catalog
         self.connections = connections
         self.runtime = runtime
-        self.pieces = pieces
+        self.pieces = pieces or {}
         self.objects = objects
+        self.mcp_servers = mcp_servers or {}
 
     @classmethod
     def pieces_from_lock(cls, lock_path: str) -> dict[str, str]:
@@ -123,6 +126,16 @@ class PieceConnectors:
     async def run(self, call: ConnectorCall) -> StepResult:
         entry, action = self._resolve(call)
         credential = await self._credential(call, entry)
+        if entry.kind is ConnectorKind.MCP:
+            from .mcp_connectors import call_tool
+
+            outcome = await call_tool(
+                self.mcp_servers[entry.source], entry, action, call, credential
+            )  # type: ignore[index]
+            secrets = [v for v in credential.secret.values() if isinstance(v, str) and len(v) >= 6]
+            if outcome.get("ok"):
+                return StepResult(_scrub(outcome["output"], secrets))
+            await self._failed(call, entry, outcome["error"], secrets)
         props = dict(call.input)
         if action.idempotency_prop:
             props[action.idempotency_prop] = call.idempotency_key
@@ -165,11 +178,20 @@ class PieceConnectors:
         action = entry.actions.get(call.action)
         if action is None:
             raise NodeError(CanonicalError.INVALID_INPUT, f"no action '{call.action}'")
+        if entry.kind is ConnectorKind.MCP:
+            if entry.source not in self.mcp_servers:
+                raise NodeError(
+                    CanonicalError.CONNECTOR_ERROR,
+                    f"{entry.connector_id}'s MCP server '{entry.source}' isn't configured here",
+                )
+            return entry, action
         if entry.kind is not ConnectorKind.PIECE or entry.source not in self.pieces:
             raise NodeError(
                 CanonicalError.CONNECTOR_ERROR,
                 f"{entry.connector_id} isn't a piece this worker's runtime has",
             )
+        if self.runtime is None:
+            raise NodeError(CanonicalError.CONNECTOR_ERROR, "no piece runtime configured here")
         return entry, action
 
     async def _credential(self, call: ConnectorCall, entry: CatalogEntry) -> Any:
@@ -254,6 +276,9 @@ class PieceConnectors:
             return value
 
         return swap(output)
+
+
+PieceConnectors = CatalogConnectors  # the name it had in #101
 
 
 def _code(value: Any) -> CanonicalError:

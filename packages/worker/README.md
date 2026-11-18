@@ -250,21 +250,23 @@ async with build_worker(client, models=my_models, platform=platform):
 
 ## Real connectors
 
-Catalog piece connectors run through the piece runtime ([`runtime/piece-runtime`](../../runtime/piece-runtime/)) with `PieceConnectors` as the connector executor (ADR 0009 §5-6, #101):
+Catalog connectors run through `CatalogConnectors` (also available as `PieceConnectors`), the connector executor (ADR 0009 §4-6, #101, #102). Pieces go through the piece runtime ([`runtime/piece-runtime`](../../runtime/piece-runtime/)). MCP connectors go to their MCP servers, over streamable HTTP or stdio, as described in [`connectors/mcp`](../../connectors/mcp/):
 
 ```python
 from agent_connections import ConnectionService, OpenBaoKV
 from agent_spec.catalog import load_catalog
-from agent_worker.connectors import PieceConnectors, PieceRuntimeClient
+from agent_worker.connectors import CatalogConnectors, PieceRuntimeClient
+from agent_worker.mcp_connectors import McpServer
 
 catalog = load_catalog("connectors/catalog")
 connections = ConnectionService(db, OpenBaoKV(bao_addr, bao_token), catalog)
-connectors = PieceConnectors(
+connectors = CatalogConnectors(
     catalog=catalog,
     connections=connections,
     runtime=PieceRuntimeClient("http://piece-runtime:8484", runtime_token),
-    pieces=PieceConnectors.pieces_from_lock("connectors/pieces.lock"),
+    pieces=CatalogConnectors.pieces_from_lock("connectors/pieces.lock"),
     objects=object_store,  # files pieces write land under tenants/<tenant>/connector-files/
+    mcp_servers={"notes": McpServer(transport="http", url="https://notes.internal/mcp")},
 )
 worker = build_worker(client, connectors=connectors, journal=journal, ...)
 
