@@ -1,7 +1,9 @@
 // Conformance runner (ADR 0009 §2): runs scripted cases against vetted bundles, with
 // the network replaced by each case's scripted responses. Reads JSON from stdin:
-//   { lock, dir, jobs: [{ piece, action, credential, props, network: [...] }] }
+//   { lock, dir, jobs: [{ piece, action, credential, props, writes, network: [...] }] }
 // and prints one result per job: the action's result plus the requests it sent.
+// A job with `live: true` and `egress: [hosts]` reaches the real provider instead
+// (scripts/test_canary.py, opt-in).
 // The Python conformance test checks those against the catalog.
 
 import { loadBundles } from './bundles.js';
@@ -29,8 +31,10 @@ for (const job of jobs) {
       action: job.action,
       credential: job.credential,
       props: job.props ?? {},
-      egress: [],
-      network: job.network ?? [],
+      writes: job.writes === true,
+      // Live (the opt-in canaries): the real provider, limited to the catalog's hosts.
+      egress: job.live ? job.egress : [],
+      network: job.live ? undefined : job.network ?? [],
       call: { tenant_id: 'conformance', execution_id: 'conformance' },
     }),
   );

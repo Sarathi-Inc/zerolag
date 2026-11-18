@@ -146,6 +146,7 @@ class CatalogConnectors:
                 "credential": _runtime_credential(credential),
                 "props": props,
                 "egress": list(entry.egress),
+                "writes": action.writes,
                 "call": {
                     "tenant_id": call.tenant_id,
                     "execution_id": call.execution_id,
@@ -225,11 +226,8 @@ class CatalogConnectors:
     ) -> None:
         status = error.get("status")
         message = _scrub(str(error.get("message") or "the connector failed"), secrets)[:500]
-        code = _code(error.get("code"))
-        for rule in entry.errors:
-            if status == rule.status and rule.contains in message:
-                code = rule.code
-                break
+        rule = entry.error_rule(status, message)
+        code = rule.code if rule else _code(error.get("code"))
         if code is CanonicalError.NOT_AUTHENTICATED and call.connection_id:
             await self.connections.mark_needs_reauth(
                 call.tenant_id,
@@ -239,6 +237,7 @@ class CatalogConnectors:
         definitive = (
             error.get("sent") is False  # nothing left the runtime
             or (isinstance(status, int) and 400 <= status < 500)  # the provider said no
+            or rule is not None  # a reviewed provider answer (e.g. Slack's ok: false)
         )
         if call.side_effects and not definitive:
             raise OutcomeUnknown(f"{call.connector}.{call.action}: {message}")

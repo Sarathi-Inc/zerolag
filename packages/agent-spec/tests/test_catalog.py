@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from agent_spec import CanonicalError
 from agent_spec.catalog import (
     PLATFORM_CONNECTOR,
     Catalog,
@@ -293,3 +294,23 @@ def test_connector_error_overrides_are_validated():
     ]:
         with pytest.raises(ValueError):
             CatalogEntry.model_validate(entry_data(errors=[bad]))
+
+
+def test_an_override_without_a_status_matches_on_the_message_alone():
+    entry = CatalogEntry.model_validate(
+        entry_data(
+            errors=[
+                {"status": 400, "contains": "API key is invalid", "code": "not_authenticated"},
+                {"contains": "An API error occurred: missing_scope", "code": "not_authorized"},
+                {"contains": "An API error occurred: ", "code": "connector_error"},
+            ]
+        )
+    )
+    default = CanonicalError.INVALID_INPUT
+    assert entry.error_code(400, "API key is invalid", default).value == "not_authenticated"
+    assert entry.error_code(401, "API key is invalid", default) is default  # status differs
+    # Without a status: the first rule whose text matches, in order.
+    missing = "An API error occurred: missing_scope"
+    assert entry.error_code(None, missing, default).value == "not_authorized"
+    assert entry.error_code(None, "An API error occurred: x", default).value == "connector_error"
+    assert entry.error_rule(None, "socket hang up") is None

@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/activepieces/activepieces",
+  "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+  "path": "packages/pieces/community/slack",
+  "workspace": {
+    "@activepieces/core-piece-types": "packages/core/piece-types",
+    "@activepieces/core-utils": "packages/core/utils",
+    "@activepieces/pieces-common": "packages/pieces/common",
+    "@activepieces/pieces-framework": "packages/pieces/framework"
+  }
+}

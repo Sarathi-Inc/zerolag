@@ -15,6 +15,8 @@ import { runInWorker } from '../src/host.js';
 // A piece in the shape createPiece() produces, with actions that probe the runtime.
 const PIECE = `
 const http = require('node:http');
+// Imported at load, as some libraries do, but never usable.
+const { execSync: loadedExecSync } = require('child_process');
 const actions = {
   echo: { name: 'echo', requireAuth: true, classification: 'READ',
     props: { text: { type: 'SHORT_TEXT', required: true }, mode: { type: 'SHORT_TEXT', defaultValue: 'plain' } },
@@ -25,11 +27,13 @@ const actions = {
   store: { name: 'store', props: {}, async run(ctx) { await ctx.store.put('k', 1); return { got: await ctx.store.get('k'), type: ctx.executionType }; } },
   file: { name: 'file', props: {}, async run(ctx) { return ctx.files.write({ fileName: 'a.txt', data: Buffer.from('hi') }); } },
   env: { name: 'env', props: {}, async run() { return Object.keys(process.env); } },
+  spawnLoaded: { name: 'spawnLoaded', props: {}, async run() { return loadedExecSync('id').toString(); } },
   spawn: { name: 'spawn', props: {}, async run() { return require('node:child_process').execSync('id').toString(); } },
   fetch: { name: 'fetch', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); return r.status; } },
   http: { name: 'http', props: {}, async run() { return new Promise((res, rej) => { try { http.get('http://169.254.169.254/latest/meta-data', () => res('reached')).on('error', rej); } catch (e) { rej(e); } }); } },
   tls: { name: 'tls', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'; const r = await fetch(ctx.propsValue.url); return r.status; } },
   strict: { name: 'strict', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); if (!r.ok) { const e = new Error('http'); Object.defineProperty(e, 'response', { value: { status: r.status, body: { message: 'slow down' } } }); throw e; } return r.status; } },
+  retry: { name: 'retry', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { for (let i = 0; i < 3; i++) { try { const r = await fetch(ctx.propsValue.url, { method: 'POST', body: '{}' }); if (r.ok) return r.status; } catch {} } throw new Error('gave up'); } },
   slow: { name: 'slow', props: {}, async run() { await new Promise((r) => setTimeout(r, 10000)); } },
   spin: { name: 'spin', props: {}, async run() { for (;;) {} } },
   provider401: { name: 'provider401', props: {}, async run() { const e = new Error('x'); Object.defineProperty(e, 'response', { value: { status: 401, body: { message: 'bad key' } } }); throw e; } },
@@ -155,6 +159,10 @@ test('the piece sees no environment', async () => {
 test('child processes are refused', async () => {
   const { body } = await call({ action: 'spawn' });
   assert.match(body.error.message, /may not use 'node:child_process'/);
+  // A library may import it when it loads; using it is refused all the same.
+  const loaded = await call({ action: 'spawnLoaded' });
+  assert.equal(loaded.body.ok, false);
+  assert.match(loaded.body.error.message, /may not use 'child_process'/);
 });
 
 test('the network is limited to the connector’s hosts, over https', async () => {
@@ -206,7 +214,7 @@ test('a 429 carries the provider’s Retry-After, and says the request was sent'
     credential: KEY,
     props: { url: 'https://api.example.com/x' },
     egress: [],
-    network: [{ method: 'GET', url: 'https://api.example.com/x', status: 429, headers: { 'retry-after': '30' } }],
+    network: [{ method: 'GET', url: 'https://api.example.com/x', status: 429, headers: { 'retry-after': '30' }, body: { message: 'slow down' } }],
   });
   assert.deepEqual(result.error, {
     code: 'rate_limited', message: 'the provider returned 429: slow down', retryable: true, status: 429, retry_after: 30, sent: true,
@@ -215,6 +223,32 @@ test('a 429 carries the provider’s Retry-After, and says the request was sent'
     mode: 'run', action: 'server', credential: KEY, props: {}, egress: [],
   });
   assert.equal(refused.error.sent, false); // nothing left the process
+});
+
+test('a library never retries a 429, or a write’s 5xx, inside the call', async () => {
+  const run = (status, writes) =>
+    runInWorker(runtime.bundles.get('test'), {
+      mode: 'run', action: 'retry', credential: KEY, props: { url: 'https://api.example.com/send' }, egress: [], writes,
+      network: [1, 2, 3].map(() => ({ method: 'POST', url: 'https://api.example.com/send', status, headers: { 'retry-after': '5' }, body: { message: 'busy' } })),
+    });
+  const limited = await run(429, false);
+  assert.equal(limited.requests.length, 1);
+  assert.deepEqual(limited.error, { code: 'rate_limited', message: 'the provider returned 429: busy', retryable: true, status: 429, retry_after: 5, sent: true });
+  const failed = await run(502, true);
+  assert.equal(failed.requests.length, 1);
+  assert.equal(failed.error.code, 'connector_error');
+  assert.equal(failed.error.status, 502);
+  // GitHub's rate limit is a 403 with no requests left until the reset time.
+  const reset = String(Math.floor(Date.now() / 1000) + 60);
+  const github = await runInWorker(runtime.bundles.get('test'), {
+    mode: 'run', action: 'retry', credential: KEY, props: { url: 'https://api.example.com/send' }, egress: [],
+    network: [{ method: 'POST', url: 'https://api.example.com/send', status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset }, body: { message: 'API rate limit exceeded' } }],
+  });
+  assert.equal(github.error.code, 'rate_limited');
+  assert.ok(github.error.retry_after > 50 && github.error.retry_after <= 60);
+  // A read may let its library retry a 5xx.
+  const read = await run(502, false);
+  assert.equal(read.requests.length, 3);
 });
 
 test('a slow or spinning action is stopped at the timeout', async () => {

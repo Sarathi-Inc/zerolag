@@ -1,0 +1,20 @@
+{
+  "name": "agent-builder-piece-slack",
+  "private": true,
+  "description": "Build dependencies of the slack piece (generated)",
+  "dependencies": {
+    "@slack/web-api": "7.9.0",
+    "ai": "^6.0.0",
+    "deepmerge-ts": "8.0.2",
+    "form-data": "4.0.6",
+    "ipaddr.js": "2.3.0",
+    "nanoid": "3.3.18",
+    "semver": "7.6.0",
+    "slackify-markdown": "4.4.0",
+    "tslib": "2.6.2",
+    "zod": "4.3.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

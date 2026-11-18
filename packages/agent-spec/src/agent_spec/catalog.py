@@ -149,9 +149,11 @@ class OAuth2Config(SpecModel):
 
 
 class ErrorOverride(SpecModel):
-    """A provider that reports an error with the wrong status (e.g. 400 for a bad key)."""
+    """A provider that reports an error with the wrong status (e.g. 400 for a bad key), or
+    a piece that rethrows the provider's error without its status (no `status`: the
+    rule matches on the message alone)."""
 
-    status: int = Field(ge=400, le=599)
+    status: int | None = Field(default=None, ge=400, le=599)
     contains: str = Field(min_length=1, description="Text the provider's message contains.")
     code: CanonicalError
 
@@ -176,6 +178,21 @@ class CatalogEntry(SpecModel):
     )
     errors: tuple[ErrorOverride, ...] = ()
     actions: dict[str, CatalogAction] = Field(min_length=1)
+
+    def error_rule(self, status: int | None, message: str) -> ErrorOverride | None:
+        """The override that matches a connector's error: the provider's own answer,
+        recognised by the review, so the outcome is definite."""
+        for rule in self.errors:
+            if rule.status in (None, status) and rule.contains in message:
+                return rule
+        return None
+
+    def error_code(
+        self, status: int | None, message: str, default: CanonicalError
+    ) -> CanonicalError:
+        """The canonical code for a connector's error, after this entry's overrides."""
+        rule = self.error_rule(status, message)
+        return rule.code if rule else default
 
     @model_validator(mode="before")
     @classmethod

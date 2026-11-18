@@ -239,10 +239,28 @@ class OAuthClient:
             raise OAuthUnavailable(f"{host} returned a non-JSON reply") from None
         if not isinstance(body, dict):
             raise OAuthUnavailable(f"{host} returned an unexpected reply")
+        # Slack and GitHub answer errors with 200 and an error field (Slack: ok: false).
+        error = body.get("error")
+        if isinstance(error, str) and error and not body.get("access_token"):
+            if error in _REFUSED:
+                raise OAuthUnauthorized(f"{host} refused the grant ({error})")
+            raise OAuthError(f"{host} rejected the request ({error})")
         return body
 
 
-_REFUSED = ("invalid_grant", "unauthorized_client", "access_denied", "invalid_token")
+_REFUSED = (
+    "invalid_grant",
+    "unauthorized_client",
+    "access_denied",
+    "invalid_token",
+    # Provider-specific names for a code or refresh token that is no longer good.
+    "bad_verification_code",  # GitHub
+    "bad_refresh_token",  # GitHub
+    "invalid_code",  # Slack
+    "invalid_refresh_token",  # Slack
+    "token_revoked",  # Slack
+    "token_expired",  # Slack
+)
 
 
 def _error_code(raw: bytes) -> str | None:

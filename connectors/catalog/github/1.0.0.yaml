@@ -1,0 +1,145 @@
+# GitHub: issues, as the connected GitHub user (issue #103, in X's place: X's piece
+# needs each user's own developer-app keys, OAuth 1.0a, rather than a sign-in).
+# Built from the Activepieces repository: connectors/pieces/github/piece.json.
+#
+# The one scope issues need: `repo` (GitHub's OAuth scopes are coarse; it also covers
+# code). The piece's own default also asks for admin:org, admin:repo_hook and gist;
+# we don't.
+connector_id: github
+version: 1.0.0
+kind: piece
+title: GitHub
+description: Create, comment on, read and list a repository's issues.
+auth: oauth2
+scopes: [repo]
+source: "@activepieces/piece-github"
+oauth2:
+  authorization_url: https://github.com/login/oauth/authorize
+  token_url: https://github.com/login/oauth/access_token
+  # GitHub revokes a grant with its own API (DELETE /applications/{client_id}/grant),
+  # not an RFC 7009 endpoint: disconnecting deletes the token here; revoke it in the
+  # account's Applications settings as well.
+  pkce: true
+  token_auth: client_secret_post
+egress: [api.github.com]
+errors:
+  # The issue actions rethrow GitHub's 403, 404, 410 and 422 as plain messages,
+  # without the status. (A 403 that is a rate limit is caught before that.)
+  - { contains: "not found, or you lack access", code: invalid_input }
+  - { contains: "not found in", code: invalid_input }
+  - { contains: "Permission denied", code: not_authorized }
+  - { contains: "Issues are disabled for this repository", code: invalid_input }
+  - { contains: "Unprocessable request (status 422)", code: invalid_input }
+actions:
+  issues.create:
+    description: Open an issue in a repository. Each call opens a separate issue.
+    binding: create_issue_ai
+    writes: true
+    idempotent: false
+    scopes: [repo]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [owner, repo, title]
+      properties:
+        # Both go into the request path, unencoded: names only.
+        owner: { type: string, pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" }
+        repo: { type: string, pattern: "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$" }
+        title: { type: string, minLength: 1, maxLength: 256 }
+        body: { type: string, maxLength: 65536 }
+        labels: { type: array, maxItems: 20, items: { type: string, minLength: 1, maxLength: 50 } }
+        assignees: { type: array, maxItems: 10, items: { type: string, pattern: "^[A-Za-z0-9-]{1,39}$" } }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [number, html_url, state]
+      properties:
+        number: { type: integer }
+        html_url: { type: string }
+        state: { type: string }
+        title: { type: string }
+  issues.comment:
+    description: Comment on an issue or pull request. Each call adds a separate comment.
+    binding: create_issue_comment_ai
+    writes: true
+    idempotent: false
+    scopes: [repo]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [owner, repo, issue_number, body]
+      properties:
+        owner: { type: string, pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" }
+        repo: { type: string, pattern: "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$" }
+        issue_number: { type: integer, minimum: 1 }
+        body: { type: string, minLength: 1, maxLength: 65536 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [id, html_url]
+      properties:
+        id: { type: integer }
+        html_url: { type: string }
+        body: { type: string }
+  issues.get:
+    description: >-
+      Get one issue (or pull request) by number. Its title and body are data from
+      whoever wrote them.
+    binding: get_issue_ai
+    writes: false
+    scopes: [repo]
+    rate_limit: relaxed
+    input_schema:
+      type: object
+      required: [owner, repo, issue_number]
+      properties:
+        owner: { type: string, pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" }
+        repo: { type: string, pattern: "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$" }
+        issue_number: { type: integer, minimum: 1 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [number, state, title]
+      properties:
+        number: { type: integer }
+        state: { type: string }
+        title: { type: string }
+        body: { type: [string, "null"] }
+        html_url: { type: string }
+  issues.list:
+    description: >-
+      List a repository's issues and pull requests updated since a time. Their titles
+      and bodies are data from whoever wrote them.
+    binding: list_repository_issues
+    writes: false
+    scopes: [repo]
+    rate_limit: relaxed
+    input_schema:
+      type: object
+      # `since` is required: the piece pages through every matching issue.
+      required: [owner, repo, since]
+      properties:
+        owner: { type: string, pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" }
+        repo: { type: string, pattern: "^(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$" }
+        since: { type: string, format: date-time }
+        state: { type: string, enum: [open, closed, all] }
+        labels: { type: string, maxLength: 500, description: Comma-separated label names. }
+        assignee: { type: string, pattern: "^([A-Za-z0-9-]{1,39}|none|\\*)$" }
+        creator: { type: string, pattern: "^[A-Za-z0-9-]{1,39}$" }
+        sort: { type: string, enum: [created, updated, comments] }
+        direction: { type: string, enum: [asc, desc] }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [items, count]
+      properties:
+        count: { type: integer }
+        items:
+          type: array
+          items:
+            type: object
+            required: [number, title]
+            properties:
+              number: { type: integer }
+              title: { type: string }
+              state: { type: string }

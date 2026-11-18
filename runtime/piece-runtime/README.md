@@ -8,7 +8,7 @@ Only the worker's connector activity calls it, with a bearer token, over a local
 | --- | --- |
 | `GET /healthz` | Loaded pieces, and any bundle refused at start |
 | `GET /v1/pieces` | Each piece's version, SHA-256 and actions |
-| `POST /v1/run` | `{piece, action, credential, props, egress, call}` returns `{ok, output, files}` or `{ok: false, error: {code, message, retryable}}` |
+| `POST /v1/run` | `{piece, action, credential, props, egress, writes, call}` returns `{ok, output, files}` or `{ok: false, error: {code, message, retryable}}` |
 
 ## What it guarantees
 
@@ -17,9 +17,10 @@ Only the worker's connector activity calls it, with a bearer token, over a local
 - **Only the context we support.** The piece gets `auth` (the connection's credential, converted to the piece's auth shape), `propsValue` (with the piece's defaults), an in-memory `store` for that call, and `files`, which come back to the caller to store under the tenant's prefix. `executionType` is always `BEGIN`, and `run.stop` and `run.respond` do nothing. Using `server`, `flows`, `connections`, `project`, `tags`, `agent` or `step` fails the call; it isn't faked. Pausing and waitpoints are refused, because waiting is the workflow's job.
 - **Network only to the connector's hosts, over HTTPS.** The caller passes the catalog entry's `egress`. Requests anywhere else (cloud metadata addresses, other hosts, plain HTTP) are refused, through `fetch`, `http`, `https`, `net` and `tls`.
 - **TLS checks stay on.** Activepieces' HTTP client sets `NODE_TLS_REJECT_UNAUTHORIZED=0` on every request, which would turn off certificate checks for the whole process. The runtime ignores that setting, and a test proves a self-signed server is still refused.
-- **No child processes, workers or inspector** from a piece. The image also runs under Node's permission model, which forbids child processes and writing files.
+- **No child processes, workers or inspector** from a piece. A library may import them when it loads (google-auth-library imports `child_process`, for gcloud), but using them fails the call. The image also runs under Node's permission model, which forbids child processes and writing files.
 - **No secrets in logs.** A piece sees an empty environment, so not the runtime's token. Its stdout and stderr are dropped. The runtime logs IDs and outcomes only, never credentials, props or outputs.
-- **Errors normalised** (ADR 0009 §6): 401 becomes `not_authenticated`, 403 `not_authorized`, 429 `rate_limited` (retryable), other 4xx `invalid_input`, and 5xx or network failures `connector_error` (retryable). Messages carry the provider's short error, never the request.
+- **Errors normalised** (ADR 0009 §6): 401 becomes `not_authenticated`, 403 `not_authorized`, 429 `rate_limited` (retryable), other 4xx `invalid_input`, and 5xx or network failures `connector_error` (retryable). Messages carry the provider's short error, never the request. A catalog entry's `errors` refine this in the worker.
+- **Retries are the workflow's, not the library's.** Client libraries retry on their own: Slack's client sleeps out a 429 and retries for up to half an hour, and retries `chat.postMessage` after a 5xx; Google's retries reads. So the provider's first answer ends the call when retrying it isn't safe or isn't ours to do: a 429 (or a 403 that says it's a rate limit, as GitHub's does), on any request, ends it as `rate_limited` with the provider's Retry-After; a 5xx on a request that changes something, in an action the catalog marks `writes`, ends it at once. After that, nothing more leaves the call. The workflow retries durably, honouring Retry-After, and never resends a write whose outcome is unknown.
 
 ## Running it
 

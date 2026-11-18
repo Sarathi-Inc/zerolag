@@ -279,6 +279,54 @@ async def test_a_write_that_may_have_happened_is_an_unknown_outcome(stack, error
             await executor(stack, runtime).run(send)
 
 
+@pytest.mark.parametrize(
+    "message, outcome",
+    [
+        ("An API error occurred: token_revoked", CanonicalError.NOT_AUTHENTICATED),
+        ("An API error occurred: channel_not_found", CanonicalError.INVALID_INPUT),
+        ("socket hang up", None),  # no rule matches: it may have acted
+    ],
+)
+async def test_an_override_without_a_status_is_the_providers_definite_answer(
+    stack, message, outcome
+):
+    """Slack answers with HTTP 200 and ok: false; the piece throws without a status. A
+    reviewed rule recognises the answer, so a write's outcome is known, not uncertain."""
+    from agent_spec.catalog import ErrorOverride
+
+    resend = CATALOG.get("resend", "1.0.0")
+    rules = (
+        ErrorOverride(contains="An API error occurred: token_revoked", code="not_authenticated"),
+        ErrorOverride(contains="An API error occurred: ", code="invalid_input"),
+    )
+    catalog = Catalog([resend.model_copy(update={"errors": rules})])
+    c = await stack["connection"]()
+    error = {"code": "connector_error", "message": message, "retryable": False, "sent": True}
+    send = call(
+        stack,
+        c.id,
+        action="emails.send",
+        side_effects=True,
+        data={
+            "from": "a@example.com",
+            "to": ["b@example.net"],
+            "subject": "s",
+            "content_type": "text",
+            "content": "c",
+        },
+    )
+    runtime = FakeRuntime({"ok": False, "error": error})
+    if outcome is None:
+        with pytest.raises(OutcomeUnknown):
+            await executor(stack, runtime, catalog=catalog).run(send)
+        return
+    with pytest.raises(NodeError) as exc:
+        await executor(stack, runtime, catalog=catalog).run(send)
+    assert exc.value.code is outcome
+    status = (await stack["service"].get(stack["tenant"], "alice", c.id)).status
+    assert status == ("needs_reauth" if outcome is CanonicalError.NOT_AUTHENTICATED else "active")
+
+
 async def test_an_unknown_write_outcome_is_journaled_as_uncertain_not_failed(stack):
     from temporalio.exceptions import ApplicationError
 

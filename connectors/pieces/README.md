@@ -23,6 +23,8 @@ Builds are reproducible: the same commit and lockfile give the same bytes on mac
 - conflicting dependency versions;
 - a bundled component whose licence is outside the policy.
 
+Adopted so far: `resend`, `gmail`, `slack` and `github`, all from the same commit.
+
 ## Adopting a piece
 
 1. Read the piece's source at the commit you pin, especially its HTTP calls (hosts, paths built from input) and what it does with `context`.
@@ -34,3 +36,6 @@ Builds are reproducible: the same commit and lockfile give the same bytes on mac
    - the catalog takes no input the piece doesn't;
    - the requests sent match what's expected;
    - the credential never appears in a result.
+
+   A case can check the output with JSON Pointers (`"output": {"/results/count": 2}`), a `retry_after`, and, for Gmail's `raw` messages, the MIME headers and text (`"mime": {...}`). The expected `code` is the one the worker reports, after the entry's `errors`.
+5. Optionally, run the live canaries ([`scripts/test_canary.py`](../../scripts/test_canary.py)) with test accounts: the same actions against the real API, checked against the catalog's output schemas.

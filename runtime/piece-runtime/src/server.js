@@ -4,7 +4,8 @@
 //   GET  /healthz        loaded pieces, and any bundle refused at start
 //   GET  /v1/pieces      each piece's version, SHA-256 and actions
 //   POST /v1/run         run one action:
-//        { piece, action, credential, props, egress: [hosts], call: { tenant_id, execution_id, ... } }
+//        { piece, action, credential, props, egress: [hosts], writes, call: { tenant_id, execution_id, ... } }
+//     `writes`: the catalog says the action changes something (a 5xx then ends it, unretried).
 //     `credential` is the connection's: { type: api_key | oauth2 | basic | custom, ... }.
 //     -> { ok: true, output, files } | { ok: false, error: { code, message, retryable } }
 //
@@ -88,6 +89,7 @@ export async function createRuntime({
             credential: body.credential,
             props: body.props ?? {},
             egress: body.egress,
+            writes: body.writes === true,
             call: body.call ?? {},
           },
           { timeoutMs },

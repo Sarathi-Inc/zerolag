@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
+from agent_spec import CanonicalError
 from agent_spec.catalog import ConnectorKind, load_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,6 +133,7 @@ def test_conformance_cases_pass(entry):
                 "action": action.binding,
                 "credential": case["credential"],
                 "props": case["input"],
+                "writes": action.writes,
                 "network": case["network"],
             }
         )
@@ -148,16 +150,58 @@ def test_conformance_cases_pass(entry):
             output_schema = entry.actions[case["action"]].output_schema
             errors = list(Draft202012Validator(output_schema).iter_errors(result["output"]))
             assert not errors, f"{name}: output doesn't match the catalog: {errors[0].message}"
+            for pointer, value in expect.get("output", {}).items():
+                assert resolve(result["output"], pointer) == value, f"{name}: {pointer}"
         else:
-            assert result["error"]["code"] == expect["code"], f"{name}: {result['error']}"
-            assert result["error"]["retryable"] is expect["retryable"], name
-        for sent, wanted in zip(result["requests"], expect.get("requests", []), strict=False):
+            error = result["error"]
+            # The code the worker reports: the runtime's, after the entry's overrides.
+            code = entry.error_code(
+                error.get("status"), error["message"], CanonicalError(error["code"])
+            )
+            assert code.value == expect["code"], f"{name}: {error}"
+            assert error["retryable"] is expect["retryable"], name
+            if "retry_after" in expect:
+                assert error.get("retry_after") == expect["retry_after"], f"{name}: {error}"
+        wanted_requests = expect.get("requests", [])
+        assert len(result["requests"]) >= len(wanted_requests), f"{name}: {result['requests']}"
+        for sent, wanted in zip(result["requests"], wanted_requests, strict=False):
             for key, value in wanted.items():
                 if key == "headers":
                     for h, v in value.items():
                         assert sent["headers"].get(h) == v, f"{name}: header {h}"
+                elif key == "mime":
+                    check_mime(name, sent["body"]["raw"], value)
                 else:
                     assert sent[key] == value, f"{name}: {key} is {sent[key]!r}"
+
+
+def resolve(document, pointer: str):
+    """A JSON Pointer (RFC 6901) into the output, e.g. /results/messages/0/subject."""
+    for token in pointer.lstrip("/").split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        document = document[int(token)] if isinstance(document, list) else document[token]
+    return document
+
+
+def check_mime(name: str, raw: str, wanted: dict) -> None:
+    """An RFC 822 message sent base64url-encoded (Gmail's `raw`): its headers and text."""
+    import base64
+    import email
+    from email import policy
+
+    message = email.message_from_bytes(
+        base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=policy.default
+    )
+    for header, value in wanted.get("headers", {}).items():
+        assert str(message[header]) == value, f"{name}: {header} is {message[header]!r}"
+    for header in wanted.get("absent", []):
+        assert message[header] is None, f"{name}: {header} is set"
+    if "text" in wanted:
+        part = message.get_body(("plain",))
+        assert part is not None and part.get_content().strip() == wanted["text"], name
+    if "html" in wanted:
+        part = message.get_body(("html",))
+        assert part is not None and part.get_content().strip() == wanted["html"], name
 
 
 def test_a_tampered_bundle_is_refused(tmp_path):
