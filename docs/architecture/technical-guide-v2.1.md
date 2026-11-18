@@ -723,7 +723,7 @@ Seventeen product and operations choices are still open. Each has a V1 default s
 | Exact model IDs | Pin supported IDs and record provider limitations | Agent publish |
 | Orchestrator | **Decided:** self-hosted open-source Temporal, PostgreSQL persistence ([ADR 0005](../adr/0005-temporal-deployment.md)) | — |
 | Hosting platform | Managed container platform with isolated jobs, autoscaling, image registry | Runtime implementation |
-| Worker isolation tier | Evaluate gVisor-backed sandboxes; hardened containers only where the threat model accepts a shared kernel | Later option: Firecracker or microVM for higher-risk workloads |
+| Worker isolation tier | **Decided:** per-run sandboxes for untrusted code; gVisor for multi-tenant deployments once benchmarked, hardened containers only with a recorded risk acceptance ([ADR 0010](../adr/0010-agent-packages-and-sandboxes.md)) | Later option: Kata with Firecracker for higher-risk workloads |
 | Workflow scheduling | Temporal task queues are authoritative; sandbox launcher provisions environments | Later option: separate dispatch queue only for a demonstrated need |
 | Workflow payload storage | Small control metadata in Temporal history; large payloads in object storage | Later option: dedicated payload service if scale or policy requires |
 | Database topology | Managed PostgreSQL, one primary deployment, tested backups | First production tenant |
