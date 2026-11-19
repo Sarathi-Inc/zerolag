@@ -259,6 +259,16 @@ services:
         print("the package signing key's public key is in /keys/package.pub")
     restart: "no"
 
+  # Builds the egress proxy image (#114). The launcher starts one from it next to
+  # each sandbox; this service only checks it runs.
+  egress-image:
+    build:
+      context: ../..
+      dockerfile: deploy/egress/Dockerfile
+    image: agent-builder-egress:local
+    command: ["--version"]
+    restart: "no"
+
   # Forwards worker calls to sandboxes. No socket, no secrets, not root. It listens
   # only on this network's address, which sandboxes never share.
   sandbox-gateway:
@@ -277,7 +287,8 @@ services:
   # The only service with the Docker socket, which is root on the host: it gets
   # nothing else. Host networking, so a package reference such as 127.0.0.1:5050/...
   # means the same to it as to the Docker daemon that pulls it. The tier is runc with
-  # a shared-kernel risk acceptance, because a laptop has no gVisor.
+  # a shared-kernel risk acceptance, because a laptop has no gVisor. Each sandbox
+  # gets an egress proxy that allows only its package's hosts (#114).
   sandbox-launcher:
     image: agent-builder-sandbox:local
     depends_on:
@@ -285,6 +296,8 @@ services:
         condition: service_completed_successfully
       sandbox-gateway:
         condition: service_started
+      egress-image:
+        condition: service_completed_successfully
       package-registry:
         condition: service_started
     command: ["agent-sandbox-launcher"]
@@ -299,6 +312,9 @@ services:
       SANDBOX_ACCEPT_SHARED_KERNEL: "1"
       SANDBOX_GATEWAY_CONTAINER: agent-builder-sandbox-gateway
       SANDBOX_GATEWAY_URL: http://127.0.0.1:8486
+      # Each sandbox's own allow-listing proxy; the launcher creates this network.
+      SANDBOX_EGRESS_IMAGE: agent-builder-egress:local
+      SANDBOX_EGRESS_NETWORK: agent-builder-egress
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - sandbox-keys:/keys:ro

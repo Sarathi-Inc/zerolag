@@ -110,8 +110,8 @@ The launcher **refuses a shared-kernel tier in multi-tenant mode** unless the de
 
 ### 6. Network egress through one allow-listing proxy
 
-- **Smokescreen** runs as a separate service. Sandboxes sit on an internal network whose only reachable host is the proxy, so a piece that ignores the in-process guard still can't get out.
-- **The allow-list is the run's.** Each sandbox may reach exactly the egress hosts of its agent's catalog entries, which the launcher registers when it creates the sandbox and removes when it destroys it. The proxy identifies the sandbox by its credential (§10, question 3), never by anything the sandbox's code chooses.
+- **Smokescreen** runs as a separate container. Sandboxes sit on an internal network whose only route out is the proxy, so a piece that ignores the in-process guard still can't get out.
+- **The allow-list is the run's.** Each sandbox may reach exactly the egress hosts of its agent's catalog entries, which the launcher sets when it creates the sandbox. The proxy identifies the sandbox by where the connection comes from (question 3, as settled in #114), never by anything the sandbox's code chooses.
 - **Always refused:** private ranges, loopback, link-local, cloud metadata addresses (169.254.169.254, fd00:ec2::254), and the platform's own services. The check runs **after DNS resolution**, and the connection goes to the address that was checked, so DNS rebinding can't swap it.
 - **HTTPS only**, via CONNECT. The proxy doesn't intercept TLS, so it never sees credentials or payloads.
 - **Denials are logged** with sandbox, tenant and execution IDs and the host, never the request.
@@ -157,6 +157,15 @@ Accepted by the maintainer on 2026-11-18, with the proposed answers:
 1. **What a sandbox runs:** untrusted code only (pieces, stdio MCP servers, later skill code), with the engine in the trusted worker. *Alternative:* run each execution's activities inside the sandbox. That would put platform credentials in it, so not proposed.
 2. **Default tier:** gVisor for multi-tenant deployments, subject to §9. Hardened containers for development and single-tenant installs, or with a recorded risk acceptance. MicroVMs later.
 3. **Egress proxy:** Smokescreen, unmodified. Per-sandbox identity is a short-lived TLS client certificate or a proxy credential the launcher issues; which one gets settled in #114. *Alternative:* a small proxy of our own. That means less configuration, but security-critical code we'd maintain.
+   - **Settled in #114: neither. Each sandbox gets its own proxy.** Unmodified Smokescreen identifies clients only by a client certificate's common name, and can't reload its ACL. One shared proxy would need a restart for every sandbox created, which drops every open tunnel, or our own code to reload it.
+   - Instead the launcher starts **one Smokescreen per sandbox** (`ab-egr-<id>`, about 13 MB on disk and a few MB of memory). It joins only that sandbox's network and the egress network, the one network with a route out, which has inter-container traffic off. It listens only on the sandbox's network.
+   - So **the sandbox is identified by where its connection comes from**: there's no certificate or credential that code in the sandbox could leak, and nothing that's shared between tenants. The proxy's ACL is fixed for its life and removed with it.
+   - Smokescreen is used **as a library, the way its README describes, not forked** (`deploy/egress`, about 200 lines of Go, with tests). The wrapper:
+     - writes the sandbox's ACL;
+     - turns off the `open` and `report` policies;
+     - adds **HTTPS only**: a CONNECT to port 443, which Smokescreen can't express;
+     - refuses client-chosen upstream proxies;
+     - puts the sandbox, tenant and execution IDs on every log line.
 4. **Registry:** Zot in the reference setup, any OCI 1.1 registry supported.
 5. **Backends:** Docker Engine first, Kubernetes later in phase 5 or 8.
 6. **Sandbox granularity:** one per execution, created lazily, with an idle timeout. *Alternatives:* one per call is slower, and one per tenant shares a sandbox across runs.

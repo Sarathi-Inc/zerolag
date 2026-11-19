@@ -18,6 +18,9 @@ Settings (environment):
     SANDBOX_GATEWAY_CONTAINER      the gateway's container name
     SANDBOX_GATEWAY_URL            how callers reach the gateway
     SANDBOX_IDLE_SECONDS           600;  SANDBOX_MAX_LIFETIME_SECONDS 21600
+    SANDBOX_EGRESS_IMAGE           the egress proxy's image (deploy/egress)
+    SANDBOX_EGRESS_NETWORK         the network proxies reach out on (agent-builder-egress)
+    SANDBOX_EGRESS_DENY_RANGES     CIDRs to refuse beyond the private ranges, comma-separated
 """
 
 from __future__ import annotations
@@ -134,6 +137,13 @@ def config_from_env() -> LauncherConfig:
         max_lifetime=float(os.environ.get("SANDBOX_MAX_LIFETIME_SECONDS", "21600")),
         registry_user=os.environ.get("AGENT_BUILDER_REGISTRY_USER"),
         registry_password=os.environ.get("AGENT_BUILDER_REGISTRY_PASSWORD"),
+        egress_image=os.environ.get("SANDBOX_EGRESS_IMAGE", "agent-builder-egress:dev"),
+        egress_network=os.environ.get("SANDBOX_EGRESS_NETWORK", "agent-builder-egress"),
+        egress_deny_ranges=tuple(
+            r.strip()
+            for r in os.environ.get("SANDBOX_EGRESS_DENY_RANGES", "").split(",")
+            if r.strip()
+        ),
     )
 
 

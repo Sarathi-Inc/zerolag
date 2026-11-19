@@ -8,9 +8,12 @@ it's been idle too long, or at its maximum lifetime:
   key) and its contents (every file against its index) are checked by digest before
   anything is created. The image is then pulled by that same digest.
 * **Its own network.** Each sandbox gets an internal network: no route out, no
-  published ports, and no other sandbox on it. Only the gateway joins it (and, with
-  #114, the egress proxy). The egress allow-list comes from the package's own catalog
-  entries, never from the caller.
+  published ports, and no other sandbox on it. Only the gateway and the sandbox's own
+  egress proxy join it.
+* **Its own egress proxy** (§6, #114): Smokescreen, allowing exactly the package's
+  catalog egress hosts (never the caller's), over HTTPS, and refusing private, loopback,
+  link-local and metadata addresses after DNS resolution. It's the only container on
+  both the sandbox's network and the egress network, the one network with a route out.
 * **The baseline** (§5): non-root, read-only root filesystem, no capabilities,
   no-new-privileges, the runtime's default seccomp profile (never unconfined), CPU,
   memory (no swap), PID and open-file limits, a size-limited noexec tmpfs, no mounts,
@@ -44,7 +47,9 @@ log = logging.getLogger("agent_sandbox.launcher")
 
 LABEL = "dev.agent-builder.sandbox"
 PREFIX = "ab-sbx-"
+EGRESS_PREFIX = "ab-egr-"
 PORT = 8484
+EGRESS_PORT = 4750
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 _SANDBOX_ID = re.compile(r"^[0-9a-f]{24}$")
 
@@ -89,6 +94,11 @@ class LauncherConfig:
     user: str = "1000:1000"
     registry_user: str | None = None
     registry_password: str | None = None
+    # The egress proxy (#114): its image, the shared network it reaches out on, and
+    # address ranges to refuse beyond the private ones (the platform's public IPs).
+    egress_image: str = "agent-builder-egress:dev"
+    egress_network: str = "agent-builder-egress"
+    egress_deny_ranges: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +152,7 @@ class Launcher:
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
         self._check_tier()
+        self._ensure_egress_network()
 
     # --- the tier ---------------------------------------------------------------------
 
@@ -184,7 +195,7 @@ class Launcher:
                     raise SandboxConflict(
                         f"execution {execution_id} has a sandbox for another package"
                     )
-                if existing["State"].get("Running"):
+                if existing["State"].get("Running") and self._egress_running(sid):
                     self._last_used[sid] = self.clock()
                     return self._sandbox(existing)
                 self._remove(sid)  # stopped or crashed: it owns no state, so start again
@@ -196,6 +207,8 @@ class Launcher:
             return None
         container = self.docker.inspect_container(PREFIX + sid)
         if container is None or not container["State"].get("Running"):
+            return None
+        if not self._egress_running(sid):
             return None
         self._last_used[sid] = self.clock()
         return self._sandbox(container)
@@ -214,10 +227,16 @@ class Launcher:
             sid = labels.get(f"{LABEL}.id", "")
             if not _SANDBOX_ID.match(sid):
                 continue
+            if labels.get(f"{LABEL}.role") == "egress":
+                # A proxy whose sandbox is gone. (A sandbox whose proxy stopped is
+                # collected as stopped, below: it can't reach anything.)
+                if self.docker.inspect_container(PREFIX + sid) is None:
+                    self.destroy(sid)
+                continue
             last = self._last_used.setdefault(sid, now)  # unknown (a restart): from now
             expired = now >= float(labels.get(f"{LABEL}.expires", "0"))
             idle = now - last >= self.config.idle_timeout
-            stopped = container.get("State") != "running"
+            stopped = container.get("State") != "running" or not self._egress_running(sid)
             if expired or idle or stopped:
                 why = "lifetime" if expired else "idle" if idle else "stopped"
                 log.info("collecting sandbox %s (%s)", sid, why)
@@ -272,6 +291,7 @@ class Launcher:
             f"{LABEL}.created": f"{now:.3f}",
             f"{LABEL}.expires": f"{now + self.config.max_lifetime:.3f}",
         }
+        sandbox_labels = {**labels, f"{LABEL}.role": "sandbox"}
         auth = None
         if self.config.registry_user:
             auth = {
@@ -283,10 +303,13 @@ class Launcher:
             network = PREFIX + sid
             self.docker.create_network(network, labels)
             self.docker.connect(network, self.config.gateway_container)
+            self._start_egress(sid, network, egress, labels)
             token = secrets.token_urlsafe(32)
-            self.docker.create_container(network, self._spec(ref, network, token, labels))
+            self.docker.create_container(network, self._spec(ref, network, token, sandbox_labels))
             self.docker.start(network)
             self._wait_healthy(network)
+            if not self._egress_running(sid):
+                raise LaunchRefused("the sandbox's egress proxy stopped as it started")
         except BaseException:
             self._remove(sid)  # nothing half-made is left behind
             raise
@@ -308,7 +331,11 @@ class Launcher:
         return {
             "Image": str(ref),
             "User": self.config.user,
-            "Env": [f"PIECE_RUNTIME_TOKEN={token}", "PIECE_RUNTIME_CONCURRENCY=4"],
+            "Env": [
+                f"PIECE_RUNTIME_TOKEN={token}",
+                "PIECE_RUNTIME_CONCURRENCY=4",
+                f"EGRESS_PROXY=http://egress:{EGRESS_PORT}",
+            ],
             "Labels": labels,
             "Healthcheck": {
                 "Test": ["CMD", "node", "-e", health],
@@ -343,6 +370,78 @@ class Launcher:
             },
         }
 
+    # --- the egress proxy ----------------------------------------------------------------
+
+    def _ensure_egress_network(self) -> None:
+        name = self.config.egress_network
+        network = self.docker.inspect_network(name)
+        if network is None:
+            self.docker.create_egress_network(name, {LABEL + ".egress-network": "1"})
+        elif (
+            network.get("Internal")
+            or (network.get("Options") or {}).get("com.docker.network.bridge.enable_icc") != "false"
+        ):
+            raise TierRefused(
+                f"the egress network '{name}' must be a bridge with inter-container traffic "
+                "off, and a route out"
+            )
+
+    def _start_egress(
+        self, sid: str, network: str, egress: tuple[str, ...], labels: dict[str, str]
+    ) -> None:
+        if self.docker.inspect_network(self.config.egress_network) is None:
+            self._ensure_egress_network()  # removed since we started
+        image = self.config.egress_image
+        if not self.docker.image_exists(image):
+            self.docker.pull(image)
+        name = EGRESS_PREFIX + sid
+        self.docker.create_container(name, self._egress_spec(network, egress, labels))
+        # The route out, joined before it starts: the proxy listens only on the
+        # sandbox's network (its "egress" alias), never on this one.
+        self.docker.connect(self.config.egress_network, name)
+        self.docker.start(name)
+
+    def _egress_spec(
+        self, network: str, egress: tuple[str, ...], labels: dict[str, str]
+    ) -> dict[str, Any]:
+        return {
+            "Image": self.config.egress_image,
+            "User": "65532:65532",
+            "Env": [
+                f"EGRESS_ALLOW={','.join(egress)}",
+                f"EGRESS_DENY_RANGES={','.join(self.config.egress_deny_ranges)}",
+                f"EGRESS_SANDBOX_ID={labels[f'{LABEL}.id']}",
+                f"EGRESS_TENANT_ID={labels[f'{LABEL}.tenant']}",
+                f"EGRESS_EXECUTION_ID={labels[f'{LABEL}.execution']}",
+            ],
+            "Labels": {**labels, f"{LABEL}.role": "egress"},
+            "NetworkingConfig": {"EndpointsConfig": {network: {"Aliases": ["egress"]}}},
+            "HostConfig": {
+                "NetworkMode": network,
+                "Runtime": self.config.runtime,
+                "ReadonlyRootfs": True,
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "Privileged": False,
+                "Memory": 64 * 2**20,
+                "MemorySwap": 64 * 2**20,
+                "NanoCpus": 250_000_000,
+                "PidsLimit": 64,
+                "Ulimits": [{"Name": "nofile", "Soft": 1024, "Hard": 1024}],
+                "Tmpfs": {"/tmp": "rw,noexec,nosuid,nodev,size=1m"},  # noqa: S108 - its own
+                "IpcMode": "private",
+                "RestartPolicy": {"Name": "no"},
+                # Its log is the egress record: hosts and decisions, never contents.
+                "LogConfig": {"Type": "json-file", "Config": {"max-size": "1m", "max-file": "2"}},
+                "Binds": [],
+                "Mounts": [],
+            },
+        }
+
+    def _egress_running(self, sid: str) -> bool:
+        proxy = self.docker.inspect_container(EGRESS_PREFIX + sid)
+        return bool(proxy and proxy["State"].get("Running"))
+
     def _wait_healthy(self, name: str) -> None:
         deadline = time.monotonic() + self.config.start_timeout
         while time.monotonic() < deadline:
@@ -372,9 +471,10 @@ class Launcher:
         )
 
     def _remove(self, sid: str) -> None:
-        name = PREFIX + sid
+        name, proxy = PREFIX + sid, EGRESS_PREFIX + sid
         try:
             self.docker.remove_container(name)
+            self.docker.remove_container(proxy)
             network = self.docker.inspect_network(name)
             if network is not None:
                 members = {c.get("Name") for c in (network.get("Containers") or {}).values()}
@@ -384,7 +484,11 @@ class Launcher:
         except DockerError as exc:
             raise CleanupFailed(f"sandbox {sid}: {exc}") from None
         # Verified: nothing of it is left.
-        if self.docker.inspect_container(name) is not None or self.docker.inspect_network(name):
+        if (
+            self.docker.inspect_container(name) is not None
+            or self.docker.inspect_container(proxy) is not None
+            or self.docker.inspect_network(name)
+        ):
             raise CleanupFailed(f"sandbox {sid} is still there after removal")
         self._last_used.pop(sid, None)
         log.info("removed sandbox %s", sid)

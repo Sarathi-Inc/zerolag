@@ -144,6 +144,28 @@ class Docker:
         }
         return self.call("POST", "/networks/create", body)["Id"]
 
+    def create_egress_network(self, name: str, labels: dict[str, str]) -> str:
+        """The one network with a route out, for the egress proxies alone (#114)."""
+        body = {
+            "Name": name,
+            "Driver": "bridge",
+            "Internal": False,
+            "Attachable": False,
+            "Labels": labels,
+            # Proxies on it can't reach each other, only the outside.
+            "Options": {"com.docker.network.bridge.enable_icc": "false"},
+        }
+        return self.call("POST", "/networks/create", body)["Id"]
+
+    def image_exists(self, image: str) -> bool:
+        try:
+            self.call("GET", f"/images/{image}/json")
+        except DockerError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        return True
+
     def connect(self, network: str, container: str) -> None:
         try:
             self.call("POST", f"/networks/{network}/connect", {"Container": container})

@@ -6,7 +6,8 @@
 //      NODE_TLS_REJECT_UNAUTHORIZED=0 on every request, which would turn off
 //      certificate checks for the whole process;
 //   2. limits the network to the connector's declared hosts (or, for conformance
-//      tests, to scripted responses);
+//      tests, to scripted responses), and in a sandbox sends every TLS connection
+//      through the sandbox's egress proxy;
 //   3. refuses dangerous built-ins (child processes, workers, the inspector);
 //   4. gives the action only the context we support, and refuses the rest.
 // A fresh thread per call means no module state is shared between calls or tenants.
@@ -18,7 +19,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
-import { Readable, Writable } from 'node:stream';
+import { Duplex, Readable, Writable } from 'node:stream';
 
 const UNSUPPORTED_CONTEXT = [
   'server', 'flows', 'connections', 'project', 'tags', 'agent', 'step', 'generateResumeUrl',
@@ -162,7 +163,73 @@ function retryAfterOf(headers) {
   return Number.isNaN(date) ? null : Math.max(0, (date - Date.now()) / 1000);
 }
 
-function guardNetwork({ egress, fake, writes }) {
+// In a sandbox, a TLS connection goes through the egress proxy: a CONNECT, then TLS
+// over the tunnel, end to end with the provider. It's done here, under every HTTP
+// library, because libraries differ: axios with `proxy: false` (Slack's client)
+// deliberately skips Node's own proxy support. The proxy checks the destination again.
+const connectDirect = net.connect;
+
+function tunnel(proxy, host, port) {
+  const raw = connectDirect({ host: proxy.host, port: proxy.port });
+  let open = false;
+  let head = Buffer.alloc(0);
+  const queued = [];
+  const stream = new Duplex({
+    write(chunk, encoding, callback) {
+      if (open) raw.write(chunk, encoding, callback);
+      else queued.push([chunk, encoding, callback]);
+    },
+    read() {
+      raw.resume();
+    },
+    final(callback) {
+      raw.end();
+      callback();
+    },
+    destroy(error, callback) {
+      raw.destroy();
+      callback(error);
+    },
+  });
+  raw.setNoDelay(true);
+  raw.once('connect', () => raw.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`));
+  raw.on('data', (data) => {
+    if (open) {
+      if (!stream.push(data)) raw.pause();
+      return;
+    }
+    head = Buffer.concat([head, data]);
+    const end = head.indexOf('\r\n\r\n');
+    if (end < 0) {
+      if (head.length > 16_384) stream.destroy(new RunnerError('egress_denied', 'the egress proxy sent no answer'));
+      return;
+    }
+    const status = head.subarray(0, head.indexOf('\r\n')).toString('latin1').split(' ')[1];
+    if (status !== '200') {
+      stream.destroy(new RunnerError('egress_denied', `the sandbox's egress proxy refused ${host} (${status})`));
+      return;
+    }
+    open = true;
+    const rest = head.subarray(end + 4);
+    if (rest.length) stream.push(rest);
+    for (const [chunk, encoding, callback] of queued.splice(0)) raw.write(chunk, encoding, callback);
+  });
+  raw.on('end', () => stream.push(null));
+  raw.on('error', (error) => stream.destroy(error));
+  return stream;
+}
+
+// tls.connect(options[, cb]) or tls.connect(port[, host][, options][, cb])
+function tlsArguments(args) {
+  const callback = typeof args.at(-1) === 'function' ? args.at(-1) : undefined;
+  const rest = callback ? args.slice(0, -1) : args;
+  if (typeof rest[0] === 'object' && rest[0] !== null) return [{ ...rest[0] }, callback];
+  const [port, host, options] = rest;
+  const extra = typeof host === 'object' && host !== null ? host : options ?? {};
+  return [{ ...extra, port, host: typeof host === 'string' ? host : extra.host }, callback];
+}
+
+function guardNetwork({ egress, fake, writes, proxy = null }) {
   const denied = (what) => {
     throw new RunnerError('egress_denied', `network access to ${what} is not allowed`);
   };
@@ -206,8 +273,21 @@ function guardNetwork({ egress, fake, writes }) {
         const [first, second] = args;
         const host = typeof first === 'object' && first !== null ? first.host : second;
         if (typeof first === 'object' && first?.path) denied('a local socket');
+        if (proxy && mod === net) denied(`${host}: a sandbox connects over TLS only, through its proxy`);
         check(host ?? 'localhost');
         traffic.sent += 1;
+        if (proxy) {
+          const [options, callback] = tlsArguments(args);
+          if (!options.socket) {
+            const port = Number(options.port ?? 443);
+            if (port !== 443) denied(`${host}:${port} (https on port 443 only)`);
+            // Only a hostname goes in the CONNECT line: nothing else can be written there.
+            if (!/^[a-z0-9.-]{1,253}$/i.test(host)) denied('that host name');
+            if (!options.servername && !net.isIP(host)) options.servername = host;
+            options.socket = tunnel(proxy, host, port);
+          }
+          return original.call(this, options, callback);
+        }
         return original.apply(this, args);
       };
     }
@@ -567,7 +647,12 @@ async function main() {
   const job = workerData;
   keepTlsVerified();
   const fake = job.network ? [...job.network] : null;
-  const requests = guardNetwork({ egress: job.egress ?? [], fake, writes: job.writes === true });
+  const requests = guardNetwork({
+    egress: job.egress ?? [],
+    fake,
+    writes: job.writes === true,
+    proxy: job.proxy ?? null,
+  });
   if (fake) recorded = { requests, fake };
   finishEarly = (error) => settle({ ok: false, error: { ...error, sent: true }, files: [] });
   const files = [];

@@ -5,15 +5,17 @@ The sandbox launcher and gateway ([ADR 0010](../../docs/adr/0010-agent-packages-
 ```
 worker ──▶ launcher (Docker socket)      create / get / destroy a run's sandbox
 worker ──▶ gateway ──▶ sandbox network ──▶ ab-sbx-<id>:8484   /v1/run, /healthz
+                       sandbox network ──▶ ab-egr-<id>:4750 ──▶ egress network ──▶ its hosts, :443
 ```
 
 ## The launcher
 
 The only component with the container runtime's socket. For `create(tenant, execution, package@digest)`, it:
 1. **Verifies the package:** checks the cosign signature against the configured public key, then opens the package and checks every file against its index. Anything unverified is refused before it's created.
-2. **Takes the egress allow-list from the package's own catalog entries**, never from the caller (for the egress proxy, #114).
+2. **Takes the egress allow-list from the package's own catalog entries**, never from the caller.
 3. **Pulls by digest** and creates an **internal network for this sandbox alone**: no route out, no published ports, no other sandbox on it. The gateway joins it.
-4. **Starts the container with the baseline**, then waits for it to be healthy. The baseline:
+4. **Starts the sandbox's egress proxy** (below) on that network, as `egress`, and on the egress network.
+5. **Starts the container with the baseline**, then waits for it to be healthy. The baseline:
    - non-root (`1000:1000`), a read-only root filesystem, every capability dropped, and `no-new-privileges`;
    - the runtime's default seccomp profile, never unconfined;
    - memory with no swap, CPU, PIDs and open files limited;
@@ -21,11 +23,11 @@ The only component with the container runtime's socket. For `create(tenant, exec
 
 **Creation is idempotent per execution.** The same tenant and execution always get the same sandbox, while it runs. It's refused if the package differs. A stopped or crashed sandbox is replaced: it owns no state.
 
-**Destroying removes the container, the network and the gateway's link to it**, then checks all three are gone. `collect()`, every 30 s in the service, destroys:
+**Destroying removes the container, its proxy, the network and the gateway's link to it**, then checks they're all gone. `collect()`, every 30 s in the service, destroys:
 - sandboxes idle for 10 minutes (so a run waiting days for an approval holds nothing);
 - sandboxes past their maximum lifetime (6 hours);
-- stopped sandboxes;
-- networks left without a sandbox.
+- stopped sandboxes, and sandboxes whose proxy stopped;
+- networks and proxies left without a sandbox.
 
 All state is in labels, so a restarted launcher carries on.
 
@@ -37,6 +39,18 @@ All state is in labels, so a restarted launcher carries on.
 | `runc` | A shared kernel, hardened | Refused in multi-tenant mode unless `SANDBOX_ACCEPT_SHARED_KERNEL=1`, a recorded risk acceptance the launcher logs at start. Development (macOS has no gVisor) and single-tenant installs. |
 
 A runtime that isn't installed is refused at start: the launcher never falls back silently.
+
+## The egress proxy
+
+Each sandbox's only way out is **its own Smokescreen** ([`deploy/egress`](../../deploy/egress/), ADR 0010 §6):
+- **Exactly the package's hosts**, from its catalog entries. Nothing else, whatever the caller or the code in the sandbox asks for.
+- **HTTPS only:** a CONNECT to port 443. Plain HTTP, other ports and chained proxies are refused.
+- **Never private, loopback, link-local (so cloud metadata), CGNAT or IPv4-embedding IPv6 addresses**, checked after DNS resolution, and the connection goes to the address that was checked, so an allowed name that resolves (or rebinds) to an internal address is refused. `SANDBOX_EGRESS_DENY_RANGES` adds the platform's own public ranges.
+- **It knows which sandbox is asking by where the connection comes from.** It's on that sandbox's network alone (listening only there) and the egress network, where inter-container traffic is off, so there's no credential to leak and nothing shared between tenants.
+- **Its log is the egress record:** each decision with the host and the sandbox, tenant and execution IDs, never request contents. It doesn't intercept TLS, so it never sees them.
+- **The same baseline:** non-root, read-only, no capabilities, 64 MB of memory, 64 PIDs.
+
+Inside the sandbox, the piece runtime tunnels every TLS connection through it, whatever HTTP library a piece uses.
 
 ## The gateway
 
