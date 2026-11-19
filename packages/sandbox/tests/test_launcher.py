@@ -1,13 +1,15 @@
 """The sandbox launcher and gateway, against a real Docker daemon (ADR 0010, #113).
 
 Needs AGENT_BUILDER_SANDBOX_TESTS=1, Docker, an OCI registry (AGENT_BUILDER_REGISTRY),
-OpenBao (AGENT_BUILDER_OPENBAO_ADDR / _TOKEN), cosign, the built pieces, and two
-images: the piece runtime (AGENT_BUILDER_SANDBOX_BASE, default
-agent-builder-piece-runtime:dev), the sandbox image (AGENT_BUILDER_SANDBOX_IMAGE,
-default agent-builder-sandbox:dev) and the egress proxy (AGENT_BUILDER_EGRESS_IMAGE,
-default agent-builder-egress:dev). The egress tests reach api.github.com, so they need
-the internet. The tier is runc with a recorded shared-kernel acceptance, which is what
-a laptop and a CI runner have.
+OpenBao (AGENT_BUILDER_OPENBAO_ADDR / _TOKEN), cosign, the built pieces, and three
+images:
+- the piece runtime's package base (AGENT_BUILDER_SANDBOX_BASE, default
+  agent-builder-piece-runtime-base:dev, from `docker build --target base`);
+- the sandbox image (AGENT_BUILDER_SANDBOX_IMAGE, default agent-builder-sandbox:dev);
+- the egress proxy (AGENT_BUILDER_EGRESS_IMAGE, default agent-builder-egress:dev).
+
+The egress tests reach api.github.com, so they need the internet. The tier is runc
+with a recorded shared-kernel acceptance, which is what a laptop and a CI runner have.
 """
 
 import json
@@ -40,7 +42,7 @@ pytestmark = pytest.mark.skipif(not ENABLED, reason="set AGENT_BUILDER_SANDBOX_T
 REGISTRY = os.environ.get("AGENT_BUILDER_REGISTRY", "")
 OPENBAO = os.environ.get("AGENT_BUILDER_OPENBAO_ADDR", "")
 OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
-BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime:dev")
+BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime-base:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
 EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
 SPEC = yaml.safe_load((ROOT / "examples" / "issue-escalation.yaml").read_text())
@@ -431,6 +433,23 @@ def test_idle_expired_and_orphaned_sandboxes_are_collected(world, launcher):
     assert launcher.get(broken.sandbox_id) is None
     assert broken.sandbox_id in launcher.collect()
     assert Docker().inspect_container(PREFIX + broken.sandbox_id) is None
+
+    # A proxy without its sandbox may be one another launcher is starting right now: it's
+    # left alone while it's young enough to be starting, then collected as an orphan.
+    half = launcher.create(tenant(world), "exec-12", str(world["signed"]))
+    sh("docker", "rm", "-f", PREFIX + half.sandbox_id)
+    created = float(
+        Docker().inspect_container(EGRESS_PREFIX + half.sandbox_id)["Config"]["Labels"][
+            f"{LABEL}.created"
+        ]
+    )
+    launcher.test_clock.now = created + 5
+    launcher.collect()
+    assert Docker().inspect_container(EGRESS_PREFIX + half.sandbox_id) is not None
+    launcher.test_clock.now = created + launcher.config.start_timeout + 121
+    launcher.collect()
+    assert Docker().inspect_container(EGRESS_PREFIX + half.sandbox_id) is None
+    assert Docker().inspect_network(PREFIX + half.sandbox_id) is None
 
     # A network left behind (a launcher that crashed mid-create) is collected too.
     orphan = sandbox_id(tenant(world), "orphan")

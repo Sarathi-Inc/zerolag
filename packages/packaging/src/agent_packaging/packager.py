@@ -238,6 +238,16 @@ def open_package(registry: Registry, ref: ImageRef) -> Opened:
     )
 
 
+def verified_package(registry: Registry, ref: ImageRef, cosign: Any, public_key: str) -> Opened:
+    """The one way to trust a package: its signature by `public_key` (cosign), then its
+    contents. The launcher and the run's admission both use it (ADR 0010 §2, #115).
+    Raises SignatureError, PackagingError or RegistryError."""
+    if ref.digest is None:
+        raise PackagingError(f"a package is trusted by digest only, not {ref}")
+    cosign.verify(ref, public_key)
+    return open_package(registry, ref)
+
+
 # --- helpers ------------------------------------------------------------------------------
 
 

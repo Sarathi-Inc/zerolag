@@ -56,6 +56,9 @@ class ConnectorCall:
     connector_id: str | None = None
     connector_version: str | None = None
     connection_id: str | None = None
+    # The run's verified package (ADR 0010, #115), from the record: the connector
+    # runs this package's code, in the run's sandbox.
+    package: str | None = None
 
 
 @dataclass(frozen=True)

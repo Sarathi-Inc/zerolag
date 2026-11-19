@@ -57,6 +57,7 @@ def test_the_gateway_forwards_two_routes_and_nothing_else(gateway, method, path)
 def test_a_sandbox_the_gateway_cant_reach_is_unavailable(gateway):
     status, body = call("POST", f"{gateway}/sandboxes/{SID}/v1/run", body={})
     assert status == 503 and body["retryable"] is True
+    assert body["sent"] is False  # nothing reached a sandbox: safe to retry (#115)
 
 
 class FakeLauncher:

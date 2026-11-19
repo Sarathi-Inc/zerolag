@@ -34,6 +34,10 @@ uv run pytest scripts/test_pieces.py         # each adopted piece's conformance 
 
 The local stack builds and runs it as `piece-runtime` on `127.0.0.1:8484`, read-only and with no capabilities. The image build rebuilds every piece from source and fails if a hash differs from the lock.
 
+The Dockerfile builds two images:
+- **The shared runtime**, the default target: the runtime with every adopted piece, for development and tests.
+- **The base for agent packages**, `--target base`: the runtime and no pieces. An agent package adds only its own pieces and lock under `/agent` ([`packages/packaging`](../../packages/packaging/)), so a run's sandbox holds only the code its agent uses (#115).
+
 | Setting | Default |
 | --- | --- |
 | `PIECE_RUNTIME_TOKEN` | required, at least 16 characters |
@@ -41,3 +45,4 @@ The local stack builds and runs it as `piece-runtime` on `127.0.0.1:8484`, read-
 | `PIECES_LOCK`, `PIECES_DIR` | `connectors/pieces.lock`, `./pieces` |
 | `PIECE_RUNTIME_TIMEOUT_MS` | `60000` per action |
 | `PIECE_RUNTIME_CONCURRENCY` | `8` actions at once; beyond that a retryable 503 |
+| `EGRESS_PROXY` | unset; in a sandbox, `http://egress:4750`, its egress proxy |

@@ -39,7 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent_packaging import Cosign, ImageRef, Registry, open_package
+from agent_packaging import Cosign, ImageRef, Registry, verified_package
 
 from .docker import Docker, DockerError
 
@@ -222,6 +222,14 @@ class Launcher:
     def collect(self) -> list[str]:
         """Destroy sandboxes past their idle timeout or lifetime, and orphaned networks."""
         now, removed = self.clock(), []
+        # A sandbox is made in steps (network, proxy, container), and another launcher on
+        # the same host may be making one right now: what's younger than a start can
+        # take is never orphaned or stopped yet.
+        grace = self.config.start_timeout + 120.0
+
+        def starting(labels: dict[str, str]) -> bool:
+            return now - float(labels.get(f"{LABEL}.created", "0")) < grace
+
         for container in self.docker.containers(LABEL):
             labels = container.get("Labels", {})
             sid = labels.get(f"{LABEL}.id", "")
@@ -230,20 +238,26 @@ class Launcher:
             if labels.get(f"{LABEL}.role") == "egress":
                 # A proxy whose sandbox is gone. (A sandbox whose proxy stopped is
                 # collected as stopped, below: it can't reach anything.)
-                if self.docker.inspect_container(PREFIX + sid) is None:
+                if not starting(labels) and self.docker.inspect_container(PREFIX + sid) is None:
                     self.destroy(sid)
                 continue
             last = self._last_used.setdefault(sid, now)  # unknown (a restart): from now
             expired = now >= float(labels.get(f"{LABEL}.expires", "0"))
             idle = now - last >= self.config.idle_timeout
-            stopped = container.get("State") != "running" or not self._egress_running(sid)
+            running = container.get("State") == "running"
+            if not running and starting(labels):
+                continue  # being started
+            stopped = not running or not self._egress_running(sid)
             if expired or idle or stopped:
                 why = "lifetime" if expired else "idle" if idle else "stopped"
                 log.info("collecting sandbox %s (%s)", sid, why)
                 self.destroy(sid)
                 removed.append(sid)
         for network in self.docker.networks(LABEL):
-            sid = network.get("Labels", {}).get(f"{LABEL}.id", "")
+            labels = network.get("Labels", {})
+            sid = labels.get(f"{LABEL}.id", "")
+            if starting(labels):
+                continue
             if _SANDBOX_ID.match(sid) and self.docker.inspect_container(PREFIX + sid) is None:
                 with self._lock(sid):
                     self._remove(sid)
@@ -265,8 +279,9 @@ class Launcher:
         from agent_packaging import PackagingError, RegistryError, SignatureError
 
         try:
-            self.cosign.verify(ref, self.config.public_key)
-            opened = open_package(self._registry(ref.host), ref)
+            opened = verified_package(
+                self._registry(ref.host), ref, self.cosign, self.config.public_key
+            )
         except (SignatureError, PackagingError, RegistryError) as exc:
             log.warning("refused package %s: %s", ref, exc)
             raise LaunchRefused(f"the package isn't verified: {exc}") from None
@@ -309,7 +324,13 @@ class Launcher:
             self.docker.start(network)
             self._wait_healthy(network)
             if not self._egress_running(sid):
-                raise LaunchRefused("the sandbox's egress proxy stopped as it started")
+                proxy = self.docker.inspect_container(EGRESS_PREFIX + sid) or {}
+                state = proxy.get("State", {})
+                tail = self.docker.logs(EGRESS_PREFIX + sid)[-600:]
+                raise LaunchRefused(
+                    f"the sandbox's egress proxy stopped as it started "
+                    f"(exit {state.get('ExitCode')}, oom {state.get('OOMKilled')}): {tail}"
+                )
         except BaseException:
             self._remove(sid)  # nothing half-made is left behind
             raise

@@ -7,7 +7,9 @@ sandbox's network; the gateway forwards
     POST /sandboxes/<id>/v1/run   ->  http://ab-sbx-<id>:8484/v1/run
     GET  /sandboxes/<id>/healthz  ->  http://ab-sbx-<id>:8484/healthz
 
-and nothing else. It holds no secrets and no runtime socket: the caller's bearer
+and nothing else. A sandbox it can't connect to is 503 (nothing was sent); one that
+goes away after it had the request is 502 (it may have acted). It holds no secrets
+and no runtime socket: the caller's bearer
 token (the sandbox's own) passes through, and the sandbox checks it.
 
 It listens only on its control address (GATEWAY_BIND, by default the address it has
@@ -61,12 +63,23 @@ class Handler(BaseHTTPRequestHandler):
             PREFIX + match["sid"], PORT, timeout=self.timeout_seconds
         )
         try:
-            target.request(method, match["rest"], body=body, headers=headers)
-            response = target.getresponse()
-            data = response.read()
-        except OSError:
-            # Unknown, gone, or not joined to us: the same answer for all three.
-            return self._reply(503, b'{"error":"sandbox unavailable","retryable":true}')
+            try:
+                target.connect()
+            except OSError:
+                # Unknown, gone, or not joined to us (the same answer for all three).
+                # Nothing reached the sandbox, so the call is safe to retry.
+                return self._reply(
+                    503, b'{"error":"sandbox unavailable","retryable":true,"sent":false}'
+                )
+            try:
+                target.request(method, match["rest"], body=body, headers=headers)
+                response = target.getresponse()
+                data = response.read()
+            except OSError:
+                # The sandbox had the request and went away: it may have acted (#115).
+                return self._reply(
+                    502, b'{"error":"the sandbox went away mid-call","retryable":true,"sent":null}'
+                )
         finally:
             target.close()
         log.info("%s %s -> %s", method, match["sid"], response.status)

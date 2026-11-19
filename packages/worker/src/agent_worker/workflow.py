@@ -12,6 +12,8 @@
   worker died) moves the run to `needs_reconciliation`. It is never retried
   blindly (§10). The `reconcile` update settles it and the walk continues.
 * Cancelling the workflow cancels the run and records why.
+* A run from a verified package (#115) records the package's digest, and releases
+  its sandbox in a final activity when it ends.
 """
 
 from __future__ import annotations
@@ -52,13 +54,14 @@ with workflow.unsafe.imports_passed_through():
     )
     from agent_spec import AgentSpec, CanonicalError, parse_spec
 
-    from .activities import NODE_ERROR, UNCERTAIN, SettleRequest
+    from .activities import NODE_ERROR, UNCERTAIN, ReleaseRequest, SettleRequest
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
 # workflow.patched IDs. Never rename or remove one while a run that used it may be open.
 CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
 OPERATION_JOURNAL_PATCH = "operation-journal-v1"
+SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
 
 
 # --- inputs ------------------------------------------------------------------------
@@ -72,6 +75,8 @@ class RunInput:
     idempotency_key: str | None = None
     # The trusted envelope (RunContext.as_dict()), set by TemporalEngine.start (#76).
     context: dict[str, Any] | None = None
+    # The verified package `spec` came from, by digest (ADR 0010, #115).
+    package: str | None = None
 
 
 @dataclass
@@ -226,8 +231,12 @@ class AgentRunWorkflow:
             started_at=now,
             deadline_at=now + spec.limits.max_duration_seconds,
             context=inp.context,
+            package=inp.package,
         )
-        record_event(record, now, "", "admitted")
+        if inp.package:
+            record_event(record, now, "", "admitted", package=inp.package)
+        else:
+            record_event(record, now, "", "admitted")
         interpreter = Interpreter(
             spec, record, TemporalRuntime(spec), Draft202012Validator(spec.contract.output)
         )
@@ -265,7 +274,25 @@ class AgentRunWorkflow:
                     record_event(record, workflow.now().timestamp(), "", "timed_out")
         except asyncio.CancelledError:
             rules.apply_cancel(record, workflow.now().timestamp())
+        await self._release_sandbox(record)
         return _as_dict(record)
+
+    async def _release_sandbox(self, record: ExecutionRecord) -> None:
+        """The run is over: its sandbox can go (ADR 0010 §7, #115). Best effort, since the
+        launcher's idle timeout collects it anyway."""
+        if not record.package or record.tenant_id is None:
+            return
+        if not workflow.patched(SANDBOX_RELEASE_PATCH):
+            return
+        try:
+            await workflow.execute_activity(
+                "agent.release_sandbox",
+                ReleaseRequest(record.tenant_id, record.execution_id),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=RetryPolicy(maximum_attempts=5),  # idempotent
+            )
+        except ActivityError:
+            workflow.logger.warning("couldn't release the run's sandbox; it will be collected")
 
     async def _settle(self) -> None:
         """Bring the operation journal in line with an operator's reconciliation (§10)."""

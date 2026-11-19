@@ -135,6 +135,8 @@ source = { editable = "packages/worker" }
 dependencies = [
     { name = "agent-connections" },
     { name = "agent-engine" },
+    { name = "agent-packaging" },
+    { name = "agent-sandbox" },
     { name = "agent-spec" },
     { name = "asyncpg" },
     { name = "boto3" },
@@ -148,6 +150,8 @@ dependencies = [
 requires-dist = [
     { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
+    { name = "agent-packaging", editable = "packages/packaging" },
+    { name = "agent-sandbox", editable = "packages/sandbox" },
     { name = "agent-spec", editable = "packages/agent-spec" },
     { name = "asyncpg", specifier = ">=0.32,<0.33" },
     { name = "boto3", specifier = ">=1.43.121,<1.44" },

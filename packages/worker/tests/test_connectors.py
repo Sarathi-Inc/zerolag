@@ -559,3 +559,121 @@ async def test_against_the_real_runtime(stack, tmp_path):
         server.terminate()
         logs = server.communicate(timeout=5)[0].decode()
     assert API_KEY not in logs and '"tenant_id"' in logs
+
+
+# --- in the run's sandbox (ADR 0010 §7, #115) -----------------------------------------
+
+PACKAGE = "registry.example/acme/email-status@sha256:" + "a" * 64
+
+
+class FakeSandboxes:
+    """The launcher's client: one runtime per run, and a record of what was asked."""
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.asked: list[tuple] = []
+        self.released: list[tuple] = []
+
+    async def runtime_for(self, tenant_id, execution_id, package):
+        self.asked.append((tenant_id, execution_id, package))
+        return self.runtime
+
+    async def release(self, tenant_id, execution_id):
+        self.released.append((tenant_id, execution_id))
+
+
+async def test_with_sandboxes_a_piece_runs_in_the_runs_sandbox(stack):
+    c = await stack["connection"]()
+    shared, inside = FakeRuntime(), FakeRuntime()
+    sandboxes = FakeSandboxes(inside)
+    result = await executor(stack, shared, sandboxes=sandboxes).run(
+        call(stack, c.id, package=PACKAGE)
+    )
+    assert result.output == STATUS
+    assert sandboxes.asked == [(stack["tenant"], "exec_1", PACKAGE)]
+    assert shared.requests == [] and len(inside.requests) == 1
+    assert inside.requests[0]["credential"] == {"type": "api_key", "api_key": API_KEY}
+
+
+async def test_with_sandboxes_a_run_without_a_package_runs_no_piece(stack):
+    c = await stack["connection"]()
+    shared, sandboxes = FakeRuntime(), FakeSandboxes(FakeRuntime())
+    with pytest.raises(NodeError, match="no package") as err:
+        await executor(stack, shared, sandboxes=sandboxes).run(call(stack, c.id))
+    assert err.value.code is CanonicalError.INTERNAL_ERROR
+    assert shared.requests == [] and sandboxes.asked == []
+
+
+def gateway_answering(status, body):
+    """A stand-in for the sandbox gateway that answers every call the same way."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/sandboxes/{'0' * 24}"
+
+
+SEND = {
+    "from": "a@example.com",
+    "to": ["b@example.net"],
+    "subject": "s",
+    "content_type": "text",
+    "content": "c",
+}
+
+
+async def test_a_sandbox_lost_mid_write_is_an_unknown_outcome(stack):
+    c = await stack["connection"]()
+    server, url = gateway_answering(502, {"error": "the sandbox went away mid-call"})
+    try:
+        send = call(stack, c.id, action="emails.send", side_effects=True, data=SEND)
+        with pytest.raises(OutcomeUnknown):
+            await executor(stack, PieceRuntimeClient(url, "t" * 20)).run(send)
+    finally:
+        server.shutdown()
+
+
+async def test_a_sandbox_never_reached_is_a_definite_failure(stack):
+    c = await stack["connection"]()
+    server, url = gateway_answering(503, {"error": "sandbox unavailable", "sent": False})
+    try:
+        send = call(stack, c.id, action="emails.send", side_effects=True, data=SEND)
+        with pytest.raises(NodeError, match="unavailable") as err:
+            await executor(stack, PieceRuntimeClient(url, "t" * 20)).run(send)
+        assert err.value.code is CanonicalError.CONNECTOR_ERROR  # retryable: nothing was sent
+    finally:
+        server.shutdown()
+
+
+async def test_a_run_from_a_package_records_it_and_releases_its_sandbox(env, stack):
+    c = await stack["connection"]()
+    sandboxes = FakeSandboxes(FakeRuntime())
+    context = RunContext(stack["tenant"], "alice", connections={"mail": c.id})
+    async with running(
+        env,
+        parse_spec(SPEC),
+        context=context,
+        connectors=executor(stack, FakeRuntime(), sandboxes=sandboxes),
+        sandboxes=sandboxes,
+    ) as engine:
+        engine.package = PACKAGE
+        run = await engine.start({"email_id": EMAIL_ID})
+    assert run.status is RunStatus.SUCCEEDED
+    assert run.package == PACKAGE
+    admitted = next(e for e in run.trace if e["event"] == "admitted")
+    assert admitted["package"] == PACKAGE
+    assert sandboxes.asked == [(stack["tenant"], run.execution_id, PACKAGE)]
+    assert sandboxes.released == [(stack["tenant"], run.execution_id)]  # once, at the end

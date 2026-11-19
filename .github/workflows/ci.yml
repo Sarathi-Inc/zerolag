@@ -109,8 +109,21 @@ jobs:
         options: >-
           --health-cmd "wget -qO- http://127.0.0.1:8200/v1/sys/health || exit 1"
           --health-interval 2s --health-timeout 3s --health-retries 30
+      # For a whole run in a sandbox: connections live in the platform database (#115).
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_USER: platform
+          POSTGRES_PASSWORD: platform-ci-only
+          POSTGRES_DB: platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U platform -d platform"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     env:
       AGENT_BUILDER_REGISTRY: localhost:5050
+      AGENT_BUILDER_DATABASE_URL: postgresql://platform:platform-ci-only@localhost:5432/platform
       AGENT_BUILDER_OPENBAO_ADDR: http://localhost:8200
       AGENT_BUILDER_OPENBAO_TOKEN: openbao-ci-only
       TRIVY_VERSION: 0.76.2
@@ -127,7 +140,10 @@ jobs:
         working-directory: runtime/piece-runtime
         run: npm test
       - name: Build the image (rebuilds every piece and checks its hash)
-        run: docker build -f runtime/piece-runtime/Dockerfile -t agent-builder-piece-runtime:ci .
+        run: |
+          docker build -f runtime/piece-runtime/Dockerfile -t agent-builder-piece-runtime:ci .
+          # The base for packages: the runtime without pieces (#115).
+          docker build -f runtime/piece-runtime/Dockerfile --target base -t agent-builder-piece-runtime-base:ci .
       - name: Build the egress proxy image (runs its Go tests) (ADR 0010, #114)
         run: docker build -f deploy/egress/Dockerfile -t agent-builder-egress:ci .
       - name: Scan the image with Trivy (pinned); a fixable critical vulnerability fails
@@ -144,16 +160,18 @@ jobs:
           uv sync --locked
           uv run python scripts/build_pieces.py
           uv run agent-package tools fetch
-          uv run python scripts/package_smoke.py agent-builder-piece-runtime:ci
-      - name: The sandbox launcher, gateway and egress proxy against Docker (ADR 0010, #113-114)
+          uv run python scripts/package_smoke.py agent-builder-piece-runtime-base:ci
+      - name: Sandboxes against Docker, and a whole run in one (ADR 0010, #113-115)
         env:
           AGENT_BUILDER_SANDBOX_TESTS: "1"
-          AGENT_BUILDER_SANDBOX_BASE: agent-builder-piece-runtime:ci
+          AGENT_BUILDER_SANDBOX_BASE: agent-builder-piece-runtime-base:ci
           AGENT_BUILDER_SANDBOX_IMAGE: agent-builder-sandbox:ci
           AGENT_BUILDER_EGRESS_IMAGE: agent-builder-egress:ci
+          AGENT_BUILDER_REQUIRE_PIECES: "1"
         run: |
           docker build -f deploy/sandbox/Dockerfile -t agent-builder-sandbox:ci .
-          uv run pytest packages/sandbox -v
+          uv run platform-db migrate
+          uv run pytest packages/sandbox packages/worker/tests/test_sandboxed_run.py -v
 
   compose:
     runs-on: ubuntu-latest

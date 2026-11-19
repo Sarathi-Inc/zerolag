@@ -87,6 +87,25 @@ class Docker:
                 raise DockerError(response.status, failed[-1]) from None
             return lines
 
+    def logs(self, container: str, tail: int = 5) -> str:
+        """A container's last log lines (only ever for our own egress proxies)."""
+        query = urllib.parse.urlencode({"stdout": 1, "stderr": 1, "tail": tail})
+        connection = _UnixConnection(self.path, self.timeout)
+        try:
+            connection.request("GET", f"{API}/containers/{container}/logs?{query}")
+            response = connection.getresponse()
+            raw = response.read()
+        finally:
+            connection.close()
+        if response.status != 200:
+            return ""
+        out, i = [], 0
+        while i + 8 <= len(raw):  # the multiplexed stream: an 8-byte header per frame
+            size = int.from_bytes(raw[i + 4 : i + 8], "big")
+            out.append(raw[i + 8 : i + 8 + size])
+            i += 8 + size
+        return b"".join(out).decode(errors="replace")
+
     # --- the calls ----------------------------------------------------------------------
 
     def info(self) -> dict[str, Any]:
