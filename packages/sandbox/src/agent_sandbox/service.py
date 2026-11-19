@@ -1,0 +1,170 @@
+"""The launcher's HTTP API, for the worker (ADR 0010 §4, #113).
+
+    POST   /v1/sandboxes        {tenant_id, execution_id, package}  -> the sandbox
+    GET    /v1/sandboxes/<id>   the sandbox, if it's running (and marks it in use)
+    DELETE /v1/sandboxes/<id>   destroy it
+    GET    /healthz
+
+Every call needs `Authorization: Bearer $LAUNCHER_TOKEN`. A background thread collects
+idle, expired and orphaned sandboxes every SANDBOX_COLLECT_SECONDS.
+
+Settings (environment):
+    LAUNCHER_TOKEN                 required
+    LAUNCHER_HOST / LAUNCHER_PORT  default 0.0.0.0:8485
+    SANDBOX_PUBLIC_KEY             the package signing key's public key (PEM), or a file path
+    SANDBOX_RUNTIME                runsc (default) | runc
+    SANDBOX_MULTI_TENANT           1 (default) | 0
+    SANDBOX_ACCEPT_SHARED_KERNEL   1 to allow runc in multi-tenant mode (a risk acceptance)
+    SANDBOX_GATEWAY_CONTAINER      the gateway's container name
+    SANDBOX_GATEWAY_URL            how callers reach the gateway
+    SANDBOX_IDLE_SECONDS           600;  SANDBOX_MAX_LIFETIME_SECONDS 21600
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .docker import DockerError
+from .launcher import (
+    CleanupFailed,
+    Launcher,
+    LauncherConfig,
+    LaunchRefused,
+    SandboxConflict,
+    TierRefused,
+)
+
+log = logging.getLogger("agent_sandbox.service")
+_ONE = re.compile(r"^/v1/sandboxes/(?P<sid>[0-9a-f]{24})$")
+
+
+def make_handler(launcher: Launcher, token: str) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "agent-builder-sandbox-launcher"
+        sys_version = ""
+
+        def log_message(self, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/healthz":
+                return self._json(200, {"ok": True})
+            if not self._authorised():
+                return
+            match = _ONE.match(self.path)
+            sandbox = launcher.get(match["sid"]) if match else None
+            if sandbox is None:
+                return self._json(404, {"error": "no such sandbox"})
+            self._json(200, sandbox.public())
+
+        def do_POST(self) -> None:
+            if not self._authorised():
+                return
+            if self.path != "/v1/sandboxes":
+                return self._json(404, {"error": "not found"})
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                sandbox = launcher.create(
+                    str(body["tenant_id"]), str(body["execution_id"]), str(body["package"])
+                )
+            except (ValueError, KeyError, TypeError):
+                return self._json(400, {"error": "expected {tenant_id, execution_id, package}"})
+            except LaunchRefused as exc:
+                return self._json(422, {"error": str(exc), "retryable": False})
+            except SandboxConflict as exc:
+                return self._json(409, {"error": str(exc), "retryable": False})
+            except (DockerError, CleanupFailed) as exc:
+                log.error("create failed: %s", exc)
+                return self._json(
+                    503, {"error": "the sandbox couldn't be started", "retryable": True}
+                )
+            self._json(200, sandbox.public())
+
+        def do_DELETE(self) -> None:
+            if not self._authorised():
+                return
+            match = _ONE.match(self.path)
+            if not match:
+                return self._json(404, {"error": "not found"})
+            try:
+                launcher.destroy(match["sid"])
+            except (DockerError, CleanupFailed) as exc:
+                log.error("destroy failed: %s", exc)
+                return self._json(503, {"error": "cleanup failed", "retryable": True})
+            self._json(200, {"ok": True})
+
+        def _authorised(self) -> bool:
+            given = self.headers.get("Authorization", "")
+            if hmac.compare_digest(given.encode(), f"Bearer {token}".encode()):
+                return True
+            self._json(401, {"error": "unauthorised"})
+            return False
+
+        def _json(self, status: int, body: dict) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return Handler
+
+
+def config_from_env() -> LauncherConfig:
+    key = os.environ["SANDBOX_PUBLIC_KEY"]
+    if not key.startswith("-----BEGIN"):
+        key = Path(key).read_text()
+    return LauncherConfig(
+        public_key=key,
+        gateway_container=os.environ["SANDBOX_GATEWAY_CONTAINER"],
+        gateway_url=os.environ["SANDBOX_GATEWAY_URL"],
+        runtime=os.environ.get("SANDBOX_RUNTIME", "runsc"),
+        multi_tenant=os.environ.get("SANDBOX_MULTI_TENANT", "1") == "1",
+        accept_shared_kernel=os.environ.get("SANDBOX_ACCEPT_SHARED_KERNEL") == "1",
+        idle_timeout=float(os.environ.get("SANDBOX_IDLE_SECONDS", "600")),
+        max_lifetime=float(os.environ.get("SANDBOX_MAX_LIFETIME_SECONDS", "21600")),
+        registry_user=os.environ.get("AGENT_BUILDER_REGISTRY_USER"),
+        registry_password=os.environ.get("AGENT_BUILDER_REGISTRY_PASSWORD"),
+    )
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    token = os.environ["LAUNCHER_TOKEN"]
+    if len(token) < 16:
+        raise SystemExit("LAUNCHER_TOKEN must be at least 16 characters")
+    try:
+        launcher = Launcher(config_from_env())
+    except TierRefused as exc:
+        raise SystemExit(f"refusing to start: {exc}") from None
+    interval = float(os.environ.get("SANDBOX_COLLECT_SECONDS", "30"))
+
+    def collect() -> None:
+        while True:
+            try:
+                launcher.collect()
+            except Exception:  # keep collecting; the next round retries
+                log.exception("collection failed")
+            time.sleep(interval)
+
+    threading.Thread(target=collect, daemon=True).start()
+    host, port = (
+        os.environ.get("LAUNCHER_HOST", "0.0.0.0"),  # noqa: S104 - in its own container
+        int(os.environ.get("LAUNCHER_PORT", "8485")),
+    )
+    server = ThreadingHTTPServer((host, port), make_handler(launcher, token))
+    log.info("launcher on %s:%s, runtime %s", host, port, launcher.config.runtime)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

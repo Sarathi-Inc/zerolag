@@ -1,0 +1,106 @@
+"""The gateway's routes and the launcher API's authentication, without Docker (#113)."""
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from agent_sandbox import LaunchRefused, Sandbox, SandboxConflict
+from agent_sandbox.gateway import Handler as GatewayHandler
+from agent_sandbox.service import make_handler
+
+SID = "0123456789abcdef01234567"
+
+
+def serve(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def call(method, url, body=None, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+@pytest.fixture
+def gateway():
+    server, url = serve(GatewayHandler)
+    yield url
+    server.shutdown()
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", f"/sandboxes/{SID}/v1/run"),  # run is POST only
+        ("POST", f"/sandboxes/{SID}/healthz"),
+        ("POST", f"/sandboxes/{SID}/v1/pieces"),  # not forwarded
+        ("POST", "/sandboxes/not-an-id/v1/run"),
+        ("POST", f"/sandboxes/{SID}/v1/run/../../admin"),
+        ("GET", "/"),
+    ],
+)
+def test_the_gateway_forwards_two_routes_and_nothing_else(gateway, method, path):
+    assert call(method, gateway + path, body={} if method == "POST" else None)[0] == 404
+
+
+def test_a_sandbox_the_gateway_cant_reach_is_unavailable(gateway):
+    status, body = call("POST", f"{gateway}/sandboxes/{SID}/v1/run", body={})
+    assert status == 503 and body["retryable"] is True
+
+
+class FakeLauncher:
+    def __init__(self):
+        self.created = []
+
+    def create(self, tenant_id, execution_id, package):
+        if "@" not in package:
+            raise LaunchRefused("a package is started by digest only")
+        if execution_id == "taken":
+            raise SandboxConflict("another package")
+        self.created.append((tenant_id, execution_id, package))
+        return Sandbox(
+            SID, tenant_id, execution_id, package, "t" * 43, ("api.github.com",), "http://g", 1, 2
+        )
+
+    def get(self, sid):
+        return None
+
+    def destroy(self, sid):
+        pass
+
+
+def test_the_launcher_api_needs_its_token():
+    launcher = FakeLauncher()
+    server, url = serve(make_handler(launcher, "launcher-test-token-0123"))
+    try:
+        body = {
+            "tenant_id": "acme",
+            "execution_id": "e1",
+            "package": "r.example/x@sha256:" + "a" * 64,
+        }
+        for token in (None, "wrong-token-000000000"):
+            assert call("POST", f"{url}/v1/sandboxes", body, token)[0] == 401
+            assert call("DELETE", f"{url}/v1/sandboxes/{SID}", token=token)[0] == 401
+        assert launcher.created == []
+        status, made = call("POST", f"{url}/v1/sandboxes", body, "launcher-test-token-0123")
+        assert status == 200 and made["sandbox_id"] == SID
+        tag = {**body, "package": "r.example/x:1"}
+        assert call("POST", f"{url}/v1/sandboxes", tag, "launcher-test-token-0123")[0] == 422
+        taken = {**body, "execution_id": "taken"}
+        assert call("POST", f"{url}/v1/sandboxes", taken, "launcher-test-token-0123")[0] == 409
+        assert call("POST", f"{url}/v1/sandboxes", {"x": 1}, "launcher-test-token-0123")[0] == 400
+        assert call("GET", f"{url}/v1/sandboxes/{SID}", token="launcher-test-token-0123")[0] == 404
+        assert call("GET", f"{url}/healthz")[0] == 200
+    finally:
+        server.shutdown()
