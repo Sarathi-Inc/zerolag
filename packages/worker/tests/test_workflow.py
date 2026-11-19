@@ -334,5 +334,6 @@ async def test_a_cancelled_run_from_a_package_releases_its_sandbox(env):
         engine.package = "registry.example/acme/reminders@sha256:" + "b" * 64
         run = await engine.start({"customer_id": "c_1"})
         run = await engine.cancel(run.execution_id)
+        await env.client.get_workflow_handle(run.execution_id).result()  # released, ended
     assert run.status is RunStatus.CANCELLED
     assert sandboxes.released == [(tenant, run.execution_id)]

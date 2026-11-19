@@ -671,6 +671,9 @@ async def test_a_run_from_a_package_records_it_and_releases_its_sandbox(env, sta
     ) as engine:
         engine.package = PACKAGE
         run = await engine.start({"email_id": EMAIL_ID})
+        # The record settles first; let the final release activity finish before the
+        # worker stops, or the test server holds time skipping until it times out.
+        await env.client.get_workflow_handle(run.execution_id).result()
     assert run.status is RunStatus.SUCCEEDED
     assert run.package == PACKAGE
     admitted = next(e for e in run.trace if e["event"] == "admitted")
