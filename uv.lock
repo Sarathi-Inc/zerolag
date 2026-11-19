@@ -12,6 +12,7 @@ members = [
     "agent-connections",
     "agent-engine",
     "agent-packaging",
+    "agent-sandbox",
     "agent-spec",
     "agent-worker",
     "platform-db",
@@ -25,6 +26,7 @@ dependencies = [
     { name = "agent-connections" },
     { name = "agent-engine" },
     { name = "agent-packaging" },
+    { name = "agent-sandbox" },
     { name = "agent-spec" },
     { name = "agent-worker" },
     { name = "platform-db" },
@@ -43,6 +45,7 @@ requires-dist = [
     { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
     { name = "agent-packaging", editable = "packages/packaging" },
+    { name = "agent-sandbox", editable = "packages/sandbox" },
     { name = "agent-spec", editable = "packages/agent-spec" },
     { name = "agent-worker", editable = "packages/worker" },
     { name = "platform-db", editable = "packages/platform-db" },
@@ -96,6 +99,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "agent-spec", editable = "packages/agent-spec" }]
+
+[[package]]
+name = "agent-sandbox"
+version = "0.0.1"
+source = { editable = "packages/sandbox" }
+dependencies = [
+    { name = "agent-packaging" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "agent-packaging", editable = "packages/packaging" }]
 
 [[package]]
 name = "agent-spec"

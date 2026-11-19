@@ -229,6 +229,86 @@ services:
     volumes:
       - package-registry:/var/lib/registry
 
+  # --- Sandboxes (ADR 0010 §3-5, issue #113) -------------------------------------
+
+  # One-off job: export the package signing key's public key for the launcher.
+  sandbox-keys:
+    build:
+      context: ../..
+      dockerfile: deploy/sandbox/Dockerfile
+    image: agent-builder-sandbox:local
+    depends_on:
+      openbao-setup:
+        condition: service_completed_successfully
+    user: "0"
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+    volumes:
+      - sandbox-keys:/keys
+    command:
+      - python
+      - -c
+      - |
+        import json, os, urllib.request
+        request = urllib.request.Request(
+            os.environ["BAO_ADDR"] + "/v1/transit/keys/agent-packages",
+            headers={"X-Vault-Token": os.environ["BAO_TOKEN"]})
+        keys = json.load(urllib.request.urlopen(request))["data"]["keys"]
+        open("/keys/package.pub", "w").write(keys[str(max(map(int, keys)))]["public_key"])
+        print("the package signing key's public key is in /keys/package.pub")
+    restart: "no"
+
+  # Forwards worker calls to sandboxes. No socket, no secrets, not root. It listens
+  # only on this network's address, which sandboxes never share.
+  sandbox-gateway:
+    image: agent-builder-sandbox:local
+    container_name: agent-builder-sandbox-gateway # the launcher joins it to sandboxes
+    depends_on:
+      - sandbox-keys # built there
+    command: ["agent-sandbox-gateway"]
+    ports:
+      - "127.0.0.1:8486:8486"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # The only service with the Docker socket, which is root on the host: it gets
+  # nothing else. Host networking, so a package reference such as 127.0.0.1:5050/...
+  # means the same to it as to the Docker daemon that pulls it. The tier is runc with
+  # a shared-kernel risk acceptance, because a laptop has no gVisor.
+  sandbox-launcher:
+    image: agent-builder-sandbox:local
+    depends_on:
+      sandbox-keys:
+        condition: service_completed_successfully
+      sandbox-gateway:
+        condition: service_started
+      package-registry:
+        condition: service_started
+    command: ["agent-sandbox-launcher"]
+    network_mode: host
+    user: "0"
+    environment:
+      LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:-launcher-local-only-token}
+      LAUNCHER_HOST: 127.0.0.1
+      LAUNCHER_PORT: "8485"
+      SANDBOX_PUBLIC_KEY: /keys/package.pub
+      SANDBOX_RUNTIME: runc
+      SANDBOX_ACCEPT_SHARED_KERNEL: "1"
+      SANDBOX_GATEWAY_CONTAINER: agent-builder-sandbox-gateway
+      SANDBOX_GATEWAY_URL: http://127.0.0.1:8486
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - sandbox-keys:/keys:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   # --- Knowledge ingestion (ADR 0008, issue #78) ---------------------------------
 
   # Parses untrusted documents, so it runs apart from platform processes, with
@@ -335,3 +415,4 @@ volumes:
   platform-postgres:
   seaweedfs:
   package-registry:
+  sandbox-keys:

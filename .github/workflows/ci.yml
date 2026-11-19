@@ -141,6 +141,14 @@ jobs:
           uv run python scripts/build_pieces.py
           uv run agent-package tools fetch
           uv run python scripts/package_smoke.py agent-builder-piece-runtime:ci
+      - name: The sandbox launcher and gateway against Docker (ADR 0010, #113)
+        env:
+          AGENT_BUILDER_SANDBOX_TESTS: "1"
+          AGENT_BUILDER_SANDBOX_BASE: agent-builder-piece-runtime:ci
+          AGENT_BUILDER_SANDBOX_IMAGE: agent-builder-sandbox:ci
+        run: |
+          docker build -f deploy/sandbox/Dockerfile -t agent-builder-sandbox:ci .
+          uv run pytest packages/sandbox -v
 
   compose:
     runs-on: ubuntu-latest

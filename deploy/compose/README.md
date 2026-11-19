@@ -25,6 +25,8 @@ Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in
 | ClamAV 1.5.4 (`clamd`) | `127.0.0.1:3310` | Scans every upload before it's parsed (#78). The first start downloads signatures, which takes a minute or two; wait for it to be healthy. |
 | Piece runtime (Node 22.23.4) | `http://127.0.0.1:8484` | Runs vetted Activepieces piece actions for connectors (#100, [`runtime/piece-runtime`](../../runtime/piece-runtime/)). Built from source by compose: the build fails unless every bundle matches `connectors/pieces.lock`. Read-only, no capabilities. Apache-2.0; the pieces are MIT. |
 | Zot 2.1.23 (OCI registry) | `127.0.0.1:5050` (not 5000, which macOS uses) | Signed agent packages and the sandbox runtime image (ADR 0010, #112, [`packages/packaging`](../../packages/packaging/)). No authentication: local only. Apache-2.0. |
+| Sandbox launcher | `http://127.0.0.1:8485` (bearer `LAUNCHER_TOKEN`) | Creates one sandbox per execution from a verified package, and destroys it (ADR 0010, #113, [`packages/sandbox`](../../packages/sandbox/)). The only service with the Docker socket. Tier: `runc` with a recorded shared-kernel acceptance, since laptops have no gVisor. |
+| Sandbox gateway | `http://127.0.0.1:8486` | How the worker reaches a sandbox: `/sandboxes/<id>/v1/run` and `/healthz` only. No socket, no secrets, not root. |
 | Ollama 0.40.15 | `http://127.0.0.1:11435` (not 11434, so a native Ollama can keep its port) | Embeddings for knowledge (#79), through the OpenAI-compatible `/v1/embeddings` API. `ollama-models` downloads `nomic-embed-text:v1.5` (about 270 MB) once. |
 
 The one-off jobs `temporal-schema`, `temporal-namespace`, `seaweedfs-bucket` and `openbao-setup` prepare the services and then exit with code 0. They're safe to run again.
@@ -42,6 +44,7 @@ These defaults are for a laptop only. Override any of them in a `.env` file next
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | `local-access-key` / `local-secret-key-only` |
 | `OPENBAO_DEV_TOKEN` | `dev-root-token-local-only` |
 | `PIECE_RUNTIME_TOKEN` | `piece-runtime-local-only-token` |
+| `LAUNCHER_TOKEN` | `launcher-local-only-token` |
 | `PAYLOAD_BUCKET` | `agent-payloads` |
 
 ## Things to know

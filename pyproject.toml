@@ -7,6 +7,7 @@ dependencies = [
   "agent-connections",
   "agent-engine",
   "agent-packaging",
+  "agent-sandbox",
   "agent-spec",
   "agent-worker",
   "platform-db",
@@ -22,6 +23,7 @@ members = ["packages/*"]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
 agent-packaging = { workspace = true }
+agent-sandbox = { workspace = true }
 agent-spec = { workspace = true }
 agent-worker = { workspace = true }
 platform-db = { workspace = true }
@@ -47,6 +49,7 @@ known-first-party = [
   "agent_connections",
   "agent_engine",
   "agent_packaging",
+  "agent_sandbox",
   "agent_spec",
   "agent_worker",
   "platform_db",
