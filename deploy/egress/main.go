@@ -23,6 +23,7 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"log"
@@ -80,6 +81,9 @@ func run() error {
 	}
 	logger := logrus.StandardLogger() // Smokescreen logs some lines to it directly
 	logger.Formatter = &logrus.JSONFormatter{}
+	if err := jsonStderr(logger); err != nil {
+		return err
+	}
 	logger.AddHook(fields{
 		"sandbox_id":   os.Getenv("EGRESS_SANDBOX_ID"),
 		"tenant_id":    os.Getenv("EGRESS_TENANT_ID"),
@@ -213,6 +217,39 @@ func (h httpsOnly) Decide(args acl.DecideArgs) (acl.Decision, error) {
 		return deny("no ACL is configured")
 	}
 	return h.inner.Decide(args)
+}
+
+// jsonStderr keeps the log one JSON object per line, each with the sandbox's IDs.
+// goproxy, inside Smokescreen, writes its own plain-text warnings to os.Stderr (a
+// client that hung up, a dial error: hosts and errors, never contents). os.Stderr
+// becomes a pipe before Smokescreen starts, and each plain line is logged as an entry.
+func jsonStderr(logger *logrus.Logger) error {
+	original := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	logger.Out = original
+	os.Stderr = w
+	go func() {
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 64*1024), 64*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line != "" {
+				logger.WithField("source", "goproxy").Warn(plainLine(line))
+			}
+		}
+	}()
+	return nil
+}
+
+// plainLine drops the standard logger's date and time: the entry has its own.
+func plainLine(line string) string {
+	if len(line) > 20 && line[4] == '/' && line[7] == '/' && line[10] == ' ' {
+		return line[20:]
+	}
+	return line
 }
 
 // fields adds the sandbox's IDs to every log line.

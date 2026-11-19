@@ -21,7 +21,7 @@ What it refuses:
 
   We add 0.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4 and 64:ff9b:1::/48. It connects to the address it checked, so a name that rebinds can't swap it.
 
-Each decision is logged as JSON: the requested host, the decision and its reason, and the sandbox's IDs. Request contents never appear: it doesn't intercept TLS, so it never sees them.
+Each decision is logged as JSON: the requested host, the decision and its reason, and the sandbox's IDs. Every line is a JSON object with those IDs. goproxy (inside Smokescreen) writes plain-text warnings, such as a client that hung up, and the wrapper logs each of them as an entry with `"source": "goproxy"`. Request contents never appear: it doesn't intercept TLS, so it never sees them.
 
 ```sh
 docker build -f deploy/egress/Dockerfile -t agent-builder-egress:dev .   # from the repository root; runs the tests
