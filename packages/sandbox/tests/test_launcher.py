@@ -3,9 +3,11 @@
 Needs AGENT_BUILDER_SANDBOX_TESTS=1, Docker, an OCI registry (AGENT_BUILDER_REGISTRY),
 OpenBao (AGENT_BUILDER_OPENBAO_ADDR / _TOKEN), cosign, the built pieces, and two
 images: the piece runtime (AGENT_BUILDER_SANDBOX_BASE, default
-agent-builder-piece-runtime:dev) and the sandbox image (AGENT_BUILDER_SANDBOX_IMAGE,
-default agent-builder-sandbox:dev). The tier is runc with a recorded shared-kernel
-acceptance, which is what a laptop and a CI runner have.
+agent-builder-piece-runtime:dev), the sandbox image (AGENT_BUILDER_SANDBOX_IMAGE,
+default agent-builder-sandbox:dev) and the egress proxy (AGENT_BUILDER_EGRESS_IMAGE,
+default agent-builder-egress:dev). The egress tests reach api.github.com, so they need
+the internet. The tier is runc with a recorded shared-kernel acceptance, which is what
+a laptop and a CI runner have.
 """
 
 import json
@@ -29,7 +31,7 @@ from agent_sandbox import (
     TierRefused,
     sandbox_id,
 )
-from agent_sandbox.launcher import LABEL, PREFIX
+from agent_sandbox.launcher import EGRESS_PREFIX, LABEL, PREFIX
 from agent_spec.catalog import load_catalog
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,6 +42,7 @@ OPENBAO = os.environ.get("AGENT_BUILDER_OPENBAO_ADDR", "")
 OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
 BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
+EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
 SPEC = yaml.safe_load((ROOT / "examples" / "issue-escalation.yaml").read_text())
 
 
@@ -123,12 +126,14 @@ def world():
         "gateway": gateway,
         "gateway_url": f"http://127.0.0.1:{port}",
         "scope": scope,
+        "egress_network": f"ab-test-egress-{scope}",
     }
     for container in Docker().containers(LABEL):
         if container["Labels"].get(f"{LABEL}.tenant", "").startswith(scope):
             sh("docker", "rm", "-f", container["Id"])
             sh("docker", "network", "rm", PREFIX + container["Labels"][f"{LABEL}.id"])
     sh("docker", "rm", "-f", gateway)
+    sh("docker", "network", "rm", f"ab-test-egress-{scope}")
 
 
 @pytest.fixture
@@ -142,6 +147,8 @@ def launcher(world):
         multi_tenant=True,
         accept_shared_kernel=True,
         idle_timeout=600,
+        egress_image=EGRESS,
+        egress_network=world["egress_network"],
     )
     instance = Launcher(config, clock=clock)
     instance.test_clock = clock
@@ -173,9 +180,31 @@ def tenant(world, name="acme"):
     return f"{world['scope']}-{name}"
 
 
-def exec_in(sandbox, script: str) -> str:
-    out = sh("docker", "exec", PREFIX + sandbox.sandbox_id, "node", "-e", script)
+def exec_in(sandbox, script: str, *args: str) -> str:
+    out = sh("docker", "exec", PREFIX + sandbox.sandbox_id, "node", "-e", script, *args)
     return (out.stdout + out.stderr).strip()
+
+
+# Asks the sandbox's egress proxy for something, from inside the sandbox, as any code
+# there could: the proxy's first answer line.
+ASK_PROXY = (
+    "const s = require('net').connect(4750, 'egress', () => s.write(process.argv[1]));"
+    "s.on('data', d => { console.log(d.toString().split('\\r\\n')[0]); s.destroy(); });"
+    "s.on('error', e => console.log('error', e.code));"
+)
+
+
+def ask_proxy(sandbox, request: str) -> str:
+    return exec_in(sandbox, ASK_PROXY, request)
+
+
+def connect(target: str) -> str:
+    return f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+
+
+def proxy_log(sandbox) -> list[dict]:
+    out = sh("docker", "logs", EGRESS_PREFIX + sandbox.sandbox_id)
+    return [json.loads(line) for line in (out.stdout + out.stderr).splitlines() if line]
 
 
 # --- verified first -----------------------------------------------------------------------
@@ -212,9 +241,15 @@ def test_a_sandbox_runs_its_package_through_the_gateway(world, launcher):
     assert http("POST", f"{sandbox.endpoint}/v1/run", run)[0] == 401  # its token only
     assert http("POST", f"{sandbox.endpoint}/v1/run", run, token="wrong-token-000000")[0] == 401
     status, result = http("POST", f"{sandbox.endpoint}/v1/run", run, token=sandbox.token)
-    # Allowed by the piece runtime's own guard, but the network has no route out.
+    # Through the sandbox's egress proxy to GitHub itself, which refuses the test token.
     assert status == 200 and result["ok"] is False
-    assert "network error" in result["error"]["message"], result
+    assert result["error"]["code"] == "not_authenticated", result
+    # The proxy saw a host and a decision, never the request: not the credential.
+    entries = proxy_log(sandbox)
+    decisions = [e for e in entries if e.get("msg") == "CANONICAL-PROXY-DECISION"]
+    assert [(d["requested_host"], d["allow"]) for d in decisions] == [("api.github.com:443", True)]
+    assert all(e["execution_id"] == "exec-1" for e in entries)
+    assert "gho_test_0000000000" not in json.dumps(entries)
 
 
 def test_one_sandbox_per_execution(world, launcher):
@@ -241,10 +276,26 @@ def test_the_baseline(world, launcher):
     assert not host.get("Binds") and not info["Mounts"]
     assert host["LogConfig"]["Type"] == "none"
     assert info["Config"]["User"] == "1000:1000"
+    assert set(info["NetworkSettings"]["Networks"]) == {PREFIX + sandbox.sandbox_id}  # no route
     network = Docker().inspect_network(PREFIX + sandbox.sandbox_id)
     assert network["Internal"] is True
     members = {c["Name"] for c in network["Containers"].values()}
-    assert members == {PREFIX + sandbox.sandbox_id, world["gateway"]}
+    proxy = EGRESS_PREFIX + sandbox.sandbox_id
+    assert members == {PREFIX + sandbox.sandbox_id, world["gateway"], proxy}
+    # The proxy: the only container with a route out, and as locked down.
+    info = Docker().inspect_container(proxy)
+    assert set(info["NetworkSettings"]["Networks"]) == {
+        PREFIX + sandbox.sandbox_id,
+        world["egress_network"],
+    }
+    host = info["HostConfig"]
+    assert host["ReadonlyRootfs"] is True and host["CapDrop"] == ["ALL"]
+    assert "no-new-privileges:true" in host["SecurityOpt"]
+    assert host["Memory"] == host["MemorySwap"] == 64 * 2**20 and host["PidsLimit"] == 64
+    assert info["Config"]["User"] == "65532:65532"
+    egress = Docker().inspect_network(world["egress_network"])
+    assert egress["Internal"] is False
+    assert egress["Options"]["com.docker.network.bridge.enable_icc"] == "false"
     # From inside: not root, no capabilities, nothing writable but a noexec /tmp.
     assert exec_in(sandbox, "console.log(process.getuid())") == "1000"
     caps = exec_in(
@@ -258,7 +309,72 @@ def test_the_baseline(world, launcher):
     assert "noexec" in tmp and "size=65536k" in tmp
 
 
-def test_a_sandbox_reaches_nothing(world, launcher):
+def test_a_sandbox_reaches_only_its_hosts_through_its_proxy(world, launcher):
+    sandbox = launcher.create(tenant(world), "exec-9", str(world["signed"]))
+    other = launcher.create(tenant(world, "globex"), "exec-9", str(world["signed"]))
+    for allowed in ("api.github.com:443", "slack.com:443"):
+        assert ask_proxy(sandbox, connect(allowed)).split()[1] == "200", allowed
+    for refused in [
+        connect("example.com:443"),  # not this package's
+        connect("github.com:443"),  # a sibling of an allowed host
+        connect("api.github.com:80"),  # https only
+        connect("api.github.com:22"),
+        connect("169.254.169.254:443"),  # cloud metadata
+        connect("[fd00:ec2::254]:443"),
+        connect("127.0.0.1:443"),
+        connect(f"{PREFIX}{other.sandbox_id}:8484"),  # another tenant's sandbox
+        "GET http://api.github.com/ HTTP/1.1\r\nHost: api.github.com\r\n\r\n",  # plain HTTP
+        "CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\n"
+        "X-Upstream-Https-Proxy: https://evil.example\r\n\r\n",  # a further proxy
+    ]:
+        assert ask_proxy(sandbox, refused).startswith("HTTP/1.1 407"), refused
+    # Every refusal is logged with the sandbox's IDs and the host, nothing more.
+    denied = [e for e in proxy_log(sandbox) if e.get("allow") is False]
+    assert len(denied) == 10
+    for entry in denied:
+        assert entry["sandbox_id"] == sandbox.sandbox_id and entry["execution_id"] == "exec-9"
+        assert entry["tenant_id"] == tenant(world)
+    # The other sandbox's proxy saw none of it.
+    assert not [e for e in proxy_log(other) if e.get("msg") == "CANONICAL-PROXY-DECISION"]
+
+
+def test_an_allowed_name_that_resolves_to_a_private_address_is_refused(world, launcher):
+    """DNS rebinding: the check is on the address the name resolves to, at connect time."""
+    launcher.create(tenant(world), "exec-10", str(world["signed"]))  # the egress network
+    scope, network = world["scope"], world["egress_network"]
+    internal, target = f"ab-test-rebind-{scope}", f"ab-test-target-{scope}"
+    try:
+        assert sh("docker", "network", "create", "--internal", internal).returncode == 0
+        made = sh(
+            "docker", "run", "-d", "--name", target, "--network", network,
+            "--network-alias", "api.rebind.test", IMAGE,
+        )  # fmt: skip
+        assert made.returncode == 0, made.stderr
+        proxy = sh(
+            "docker", "run", "-d", "--name", f"{target}-proxy", "--network", internal,
+            "--network-alias", "egress", "--read-only", "--tmpfs", "/tmp",  # noqa: S108
+            "-e", "EGRESS_ALLOW=api.rebind.test", EGRESS,
+        )  # fmt: skip
+        assert proxy.returncode == 0, proxy.stderr
+        assert sh("docker", "network", "connect", network, f"{target}-proxy").returncode == 0
+        probe = sh(
+            "docker", "run", "--rm", "--network", internal, IMAGE, "python", "-c",
+            "import socket, time\n"
+            "for _ in range(50):\n"
+            "    try: s = socket.create_connection(('egress', 4750), 2); break\n"
+            "    except OSError: time.sleep(0.1)\n"
+            "s.sendall(b'CONNECT api.rebind.test:443 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n')\n"
+            "print(s.recv(200).split(b'\\r\\n')[0].decode())",
+        )  # fmt: skip
+        assert probe.stdout.strip().startswith("HTTP/1.1 407"), probe.stdout + probe.stderr
+        logs = sh("docker", "logs", f"{target}-proxy")
+        assert "Private Range" in logs.stdout + logs.stderr
+    finally:
+        sh("docker", "rm", "-f", target, f"{target}-proxy")
+        sh("docker", "network", "rm", internal)
+
+
+def test_a_sandbox_reaches_nothing_directly(world, launcher):
     a = launcher.create(tenant(world), "exec-5", str(world["signed"]))
     b = launcher.create(tenant(world, "globex"), "exec-5", str(world["signed"]))
     probe = (
@@ -288,6 +404,7 @@ def test_destroying_leaves_nothing(world, launcher):
     sandbox = launcher.create(tenant(world), "exec-6", str(world["signed"]))
     launcher.destroy(sandbox.sandbox_id)
     assert Docker().inspect_container(PREFIX + sandbox.sandbox_id) is None
+    assert Docker().inspect_container(EGRESS_PREFIX + sandbox.sandbox_id) is None
     assert Docker().inspect_network(PREFIX + sandbox.sandbox_id) is None
     assert http("GET", f"{sandbox.endpoint}/healthz")[0] == 503
     assert launcher.get(sandbox.sandbox_id) is None
@@ -308,6 +425,13 @@ def test_idle_expired_and_orphaned_sandboxes_are_collected(world, launcher):
     launcher.get(busy.sandbox_id)
     assert busy.sandbox_id in launcher.collect()
 
+    # A sandbox whose proxy stopped can't reach anything: it's replaced, or collected.
+    broken = launcher.create(tenant(world), "exec-11", str(world["signed"]))
+    sh("docker", "rm", "-f", EGRESS_PREFIX + broken.sandbox_id)
+    assert launcher.get(broken.sandbox_id) is None
+    assert broken.sandbox_id in launcher.collect()
+    assert Docker().inspect_container(PREFIX + broken.sandbox_id) is None
+
     # A network left behind (a launcher that crashed mid-create) is collected too.
     orphan = sandbox_id(tenant(world), "orphan")
     Docker().create_network(PREFIX + orphan, {LABEL: "1", f"{LABEL}.id": orphan})
@@ -323,6 +447,8 @@ def test_a_shared_kernel_needs_a_recorded_risk_acceptance(world):
         public_key=world["public"],
         gateway_container=world["gateway"],
         gateway_url=world["gateway_url"],
+        egress_network=world["egress_network"],
+        egress_image=EGRESS,
     )
     with pytest.raises(TierRefused, match="shares the host kernel"):
         Launcher(LauncherConfig(**config, runtime="runc", multi_tenant=True))
@@ -330,3 +456,22 @@ def test_a_shared_kernel_needs_a_recorded_risk_acceptance(world):
     if "runsc" not in Docker().info().get("Runtimes", {}):
         with pytest.raises(TierRefused, match="isn't installed"):
             Launcher(LauncherConfig(**config, runtime="runsc"))
+
+
+def test_an_egress_network_without_isolation_is_refused(world):
+    name = f"ab-test-open-{world['scope']}"
+    assert sh("docker", "network", "create", name).returncode == 0  # inter-container traffic on
+    try:
+        with pytest.raises(TierRefused, match="inter-container traffic"):
+            Launcher(
+                LauncherConfig(
+                    public_key=world["public"],
+                    gateway_container=world["gateway"],
+                    gateway_url=world["gateway_url"],
+                    runtime="runc",
+                    multi_tenant=False,
+                    egress_network=name,
+                )
+            )
+    finally:
+        sh("docker", "network", "rm", name)

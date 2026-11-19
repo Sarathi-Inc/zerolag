@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import https from 'node:https';
+import net from 'node:net';
 import { createRuntime } from '../src/server.js';
 import { loadBundles } from '../src/bundles.js';
 import { runInWorker } from '../src/host.js';
@@ -34,6 +35,9 @@ const actions = {
   tls: { name: 'tls', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'; const r = await fetch(ctx.propsValue.url); return r.status; } },
   strict: { name: 'strict', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { const r = await fetch(ctx.propsValue.url); if (!r.ok) { const e = new Error('http'); Object.defineProperty(e, 'response', { value: { status: r.status, body: { message: 'slow down' } } }); throw e; } return r.status; } },
   retry: { name: 'retry', props: { url: { type: 'SHORT_TEXT' } }, async run(ctx) { for (let i = 0; i < 3; i++) { try { const r = await fetch(ctx.propsValue.url, { method: 'POST', body: '{}' }); if (r.ok) return r.status; } catch {} } throw new Error('gave up'); } },
+  agentGet: { name: 'agentGet', props: { url: { type: 'SHORT_TEXT' }, ca: { type: 'SHORT_TEXT' } }, async run(ctx) { const https = require('node:https'); return new Promise((res, rej) => { const req = https.get(ctx.propsValue.url, { agent: new https.Agent(), ca: ctx.propsValue.ca }, (r) => { let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => res(b)); }); req.on('error', rej); }); } },
+  tlsHost: { name: 'tlsHost', props: { host: { type: 'SHORT_TEXT' } }, async run(ctx) { return new Promise((res, rej) => { try { const s = require('node:tls').connect({ host: ctx.propsValue.host, port: 443 }); s.on('error', rej); s.on('secureConnect', () => res('connected')); } catch (e) { rej(e); } }); } },
+  rawTcp: { name: 'rawTcp', props: {}, async run() { return new Promise((res, rej) => { try { const s = require('node:net').connect({ host: 'localhost', port: 25 }); s.on('error', rej); s.on('connect', () => res('connected')); } catch (e) { rej(e); } }); } },
   slow: { name: 'slow', props: {}, async run() { await new Promise((r) => setTimeout(r, 10000)); } },
   spin: { name: 'spin', props: {}, async run() { for (;;) {} } },
   provider401: { name: 'provider401', props: {}, async run() { const e = new Error('x'); Object.defineProperty(e, 'response', { value: { status: 401, body: { message: 'bad key' } } }); throw e; } },
@@ -197,6 +201,80 @@ test('a piece cannot turn off TLS certificate checks', async (t) => {
     assert.match(result.error.message, /DEPTH_ZERO_SELF_SIGNED_CERT/);
   } finally {
     server.close();
+  }
+});
+
+function selfSigned(t) {
+  try {
+    const d = mkdtempSync(join(tmpdir(), 'tls-'));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(d, 'k'), '-out', join(d, 'c'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost'], { stdio: 'ignore' });
+    return [readFileSync(join(d, 'c')), readFileSync(join(d, 'k'))];
+  } catch {
+    t.skip('needs openssl to make a self-signed certificate');
+    return null;
+  }
+}
+
+// A stand-in for the sandbox's egress proxy: it records each CONNECT, refuses hosts
+// it doesn't allow (407, as Smokescreen does), and tunnels the rest to `target`.
+async function fakeProxy(allow, target) {
+  const seen = [];
+  const server = net.createServer((client) => {
+    client.once('data', (data) => {
+      const line = data.toString('latin1').split('\r\n')[0];
+      seen.push(line);
+      const [method, hostPort] = line.split(' ');
+      if (method !== 'CONNECT' || !allow.includes(hostPort)) {
+        client.end('HTTP/1.1 407 Request Rejected by Proxy\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      const upstream = net.connect(target, '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+        client.pipe(upstream).pipe(client);
+      });
+      upstream.on('error', () => client.destroy());
+    });
+    client.on('error', () => {});
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { seen, server, proxy: { host: '127.0.0.1', port: server.address().port } };
+}
+
+test('in a sandbox, every TLS connection goes through the egress proxy', async (t) => {
+  const pair = selfSigned(t);
+  if (!pair) return;
+  const [cert, key] = pair;
+  const site = https.createServer({ cert, key }, (_, res) => res.end('through the tunnel'));
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  const { seen, server, proxy } = await fakeProxy(['localhost:443'], site.address().port);
+  const run = (action, props, egress = ['localhost', 'refused.test']) =>
+    runInWorker(runtime.bundles.get('test'), { mode: 'run', action, credential: KEY, props, egress, proxy });
+  try {
+    // A library's own agent (as axios with `proxy: false` uses) still goes through it,
+    // with TLS end to end: the certificate is checked against the real host name.
+    const own = await run('agentGet', { url: 'https://localhost/', ca: cert.toString() });
+    assert.deepEqual([own.ok, own.output], [true, 'through the tunnel']);
+    assert.deepEqual(seen, ['CONNECT localhost:443 HTTP/1.1']);
+    const viaFetch = await run('fetch', { url: 'https://localhost/' });
+    assert.equal(viaFetch.ok, false); // the self-signed certificate, checked through the tunnel
+    assert.equal(seen.length, 2);
+    // The proxy's refusal is the answer, even for a host the runtime would allow.
+    const refused = await run('agentGet', { url: 'https://refused.test/' });
+    assert.match(refused.error.message, /egress proxy refused refused\.test/);
+    // Not port 443, or not TLS: refused before anything leaves.
+    const port = await run('agentGet', { url: 'https://localhost:8443/' });
+    assert.match(port.error.message, /port 443 only/);
+    // A raw host that would write more than a host into the CONNECT line.
+    const smuggled = await runInWorker(runtime.bundles.get('test'), {
+      mode: 'run', action: 'tlsHost', credential: KEY, props: { host: 'x\r\nX: y\r\n\r\n.refused.test' }, egress: ['*.refused.test'], proxy,
+    });
+    assert.match(smuggled.error.message, /that host name/);
+    const tcp = await run('rawTcp', {});
+    assert.match(tcp.error.message, /over TLS only/);
+    assert.equal(seen.length, 3);
+  } finally {
+    server.close();
+    site.close();
   }
 });
 
