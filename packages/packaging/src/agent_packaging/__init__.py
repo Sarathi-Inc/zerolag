@@ -1,7 +1,15 @@
 """Agent packages: one signed, reproducible OCI image per agent version (ADR 0010)."""
 
 from .cosign import Cosign, OpenBaoKey, SignatureError
-from .packager import Opened, Package, PackagingError, build, open_package, push
+from .packager import (
+    Opened,
+    Package,
+    PackagingError,
+    build,
+    open_package,
+    push,
+    verified_package,
+)
 from .registry import ImageRef, Registry, RegistryError
 
 __all__ = [
@@ -17,4 +25,5 @@ __all__ = [
     "build",
     "open_package",
     "push",
+    "verified_package",
 ]

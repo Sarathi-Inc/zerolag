@@ -23,6 +23,7 @@ def build_worker(
     emitter: Any = None,
     journal: OperationJournal | None = None,
     platform: Any = None,
+    sandboxes: Any = None,
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -34,7 +35,12 @@ def build_worker(
     step, and to make a worker restart behave like a fresh worker immediately.
     """
     activities = AgentActivities(
-        models=models, connectors=connectors, emitter=emitter, journal=journal, platform=platform
+        models=models,
+        connectors=connectors,
+        emitter=emitter,
+        journal=journal,
+        platform=platform,
+        sandboxes=sandboxes,  # releases a run's sandbox when it ends (#115)
     )
     return Worker(
         client,

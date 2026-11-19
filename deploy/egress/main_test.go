@@ -111,3 +111,13 @@ func TestArgumentsAlwaysDenyTheBaseRanges(t *testing.T) {
 		t.Fatalf("deny ranges in %v", args)
 	}
 }
+
+func TestPlainLinesLoseOnlyTheirTimestamp(t *testing.T) {
+	got := plainLine("2026/11/19 16:27:28 [001] WARN: Error copying to client: broken pipe")
+	if got != "[001] WARN: Error copying to client: broken pipe" {
+		t.Fatalf("got %q", got)
+	}
+	if plainLine("no timestamp") != "no timestamp" {
+		t.Fatal("changed a line without a timestamp")
+	}
+}

@@ -29,7 +29,9 @@ The only component with the container runtime's socket. For `create(tenant, exec
 - stopped sandboxes, and sandboxes whose proxy stopped;
 - networks and proxies left without a sandbox.
 
-All state is in labels, so a restarted launcher carries on.
+Anything younger than a start can take (the start timeout plus two minutes) is never treated as stopped or orphaned. A sandbox is made in steps (network, proxy, container), and another launcher on the same host may be in the middle of them.
+
+All state is in labels, so a restarted launcher carries on, and several launchers can share a host.
 
 ### The isolation tier
 

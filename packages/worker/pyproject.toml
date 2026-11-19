@@ -8,6 +8,8 @@ requires-python = ">=3.12"
 dependencies = [
   "agent-connections",
   "agent-engine",
+  "agent-packaging",
+  "agent-sandbox",
   "agent-spec",
   "asyncpg>=0.32,<0.33",
   "boto3>=1.43.121,<1.44",
@@ -30,5 +32,7 @@ packages = ["src/agent_worker"]
 [tool.uv.sources]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
+agent-packaging = { workspace = true }
+agent-sandbox = { workspace = true }
 agent-spec = { workspace = true }
 platform-db = { workspace = true }

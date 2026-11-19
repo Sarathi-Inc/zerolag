@@ -15,7 +15,10 @@ For each call it:
    - a **write** whose request may have reached the provider (a timeout, a 5xx, a
      dropped connection) is reported as an unknown outcome, so the operation journal
      marks it uncertain instead of failed, and it's never retried blindly (§10, #56).
-5. Stores files the piece wrote under the tenant's object-storage prefix, and puts
+5. Runs the piece in the run's sandbox, from its verified package, when the worker
+   has a sandbox launcher (ADR 0010 §7, #115); otherwise in the shared runtime, for
+   development. A sandbox lost mid-call is, for a write, an unknown outcome.
+6. Stores files the piece wrote under the tenant's object-storage prefix, and puts
    their keys in the output in place of the runtime's references.
 """
 
@@ -63,9 +66,20 @@ class PieceRuntimeClient:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
             detail = _error_of(exc.read())
-            if exc.code == 503:
+            if exc.code == 502:
+                # A sandbox's gateway: the sandbox had the call and went away (#115).
+                return {
+                    "ok": False,
+                    "error": {
+                        "code": "connector_error",
+                        "message": "the sandbox went away during the call",
+                        "retryable": True,
+                        "sent": None,
+                    },
+                }
+            if exc.code == 503:  # busy, or (a gateway) the sandbox wasn't reached
                 raise NodeError(
-                    CanonicalError.CONNECTOR_ERROR, "the piece runtime is busy"
+                    CanonicalError.CONNECTOR_ERROR, f"the piece runtime is unavailable ({detail})"
                 ) from None
             raise NodeError(
                 CanonicalError.INTERNAL_ERROR,
@@ -109,7 +123,12 @@ class CatalogConnectors:
         pieces: dict[str, str] | None = None,  # piece package -> name in connectors/pieces.lock
         objects: Any = None,  # an object store, for files the piece writes
         mcp_servers: dict[str, Any] | None = None,  # catalog `source` -> McpServer
+        sandboxes: Any = None,  # SandboxLauncher: pieces run in the run's sandbox (#115)
     ) -> None:
+        """With `sandboxes`, every piece call runs in its run's sandbox, from the run's
+        verified package, and a run without a package can't call pieces. Without it,
+        pieces run in the shared `runtime`: for development and tests only."""
+        self.sandboxes = sandboxes
         self.catalog = catalog
         self.connections = connections
         self.runtime = runtime
@@ -125,6 +144,7 @@ class CatalogConnectors:
 
     async def run(self, call: ConnectorCall) -> StepResult:
         entry, action = self._resolve(call)
+        runtime = await self._runtime(call) if entry.kind is ConnectorKind.PIECE else None
         credential = await self._credential(call, entry)
         if entry.kind is ConnectorKind.MCP:
             from .mcp_connectors import call_tool
@@ -139,7 +159,7 @@ class CatalogConnectors:
         props = dict(call.input)
         if action.idempotency_prop:
             props[action.idempotency_prop] = call.idempotency_key
-        result = await self.runtime.run(
+        result = await runtime.run(  # type: ignore[union-attr]
             {
                 "piece": self.pieces[entry.source],  # type: ignore[index]
                 "action": action.binding,
@@ -191,9 +211,21 @@ class CatalogConnectors:
                 CanonicalError.CONNECTOR_ERROR,
                 f"{entry.connector_id} isn't a piece this worker's runtime has",
             )
-        if self.runtime is None:
+        if self.runtime is None and self.sandboxes is None:
             raise NodeError(CanonicalError.CONNECTOR_ERROR, "no piece runtime configured here")
         return entry, action
+
+    async def _runtime(self, call: ConnectorCall) -> Any:
+        """The run's sandbox when this worker uses them, else the shared runtime."""
+        if self.sandboxes is None:
+            return self.runtime
+        if not call.package or not call.tenant_id:
+            raise NodeError(
+                CanonicalError.INTERNAL_ERROR,
+                "this worker runs pieces only in a run's sandbox, from its verified package, "
+                "and this run has no package",
+            )
+        return await self.sandboxes.runtime_for(call.tenant_id, call.execution_id, call.package)
 
     async def _credential(self, call: ConnectorCall, entry: CatalogEntry) -> Any:
         from agent_connections import (

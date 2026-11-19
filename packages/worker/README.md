@@ -284,6 +284,33 @@ engine = TemporalEngine(client, spec, catalog=catalog, connections=connections,
   - Permanent errors (`invalid_input`, `not_authenticated`, `not_authorized`, `connection_required`, …) can't be listed as retryable: the validator refuses them (`permanent_error_retried`).
 - **Writes:** our idempotency key goes to pieces that have a prop for it (`idempotency_prop` in the catalog). A write that may have reached the provider (a timeout, a 5xx, a dropped connection) is an **unknown outcome**: the operation journal marks it uncertain, and it isn't retried until it's reconciled. A failure the runtime knows was never sent, or a 4xx, is a plain failure.
 
+### Runs from a package, pieces in the run's sandbox (#115)
+
+In production a run executes a **verified agent package** ([`packages/packaging`](../packaging/)), and its pieces run in **the run's own sandbox** ([`packages/sandbox`](../sandbox/), ADR 0010 §7):
+
+```python
+from agent_worker.sandboxes import SandboxLauncher
+
+sandboxes = SandboxLauncher("http://127.0.0.1:8485", launcher_token)
+connectors = CatalogConnectors(catalog=catalog, connections=connections, pieces=pieces,
+                               sandboxes=sandboxes)
+worker = build_worker(client, connectors=connectors, sandboxes=sandboxes, ...)
+
+engine = await TemporalEngine.from_package(
+    client, "registry.internal/acme/issue-escalation@sha256:…",
+    public_key=package_public_key, catalog=catalog, connections=connections, context=context,
+)
+```
+
+- **The spec is the package's.** `from_package` checks the signature, by digest, and that the package is whole, then uses the spec inside it. An unsigned, tampered or tag-only package is `SpecNotValid`, and nothing runs.
+- **The package is recorded:** `record.package`, the `admitted` trace event, and every connector call carry its digest-pinned reference.
+- **Each piece call gets the run's sandbox** from the launcher (created on first use, idempotent per execution) and calls the piece host in it through the gateway. The credential still goes per call, as an access token only. A worker with `sandboxes` refuses piece calls from a run without a package, and without `sandboxes` pieces run in the shared runtime: that's for development and tests.
+- **A sandbox lost mid-call** (the gateway's 502) is, for a write, an unknown outcome, journaled as uncertain. One that was never reached (503) is a failure nothing was sent for, so it's retried as usual. A sandbox replaced between calls, say after the idle timeout while the run waited for an approval, loses nothing: it owns no state.
+- **When the run ends**, including by cancellation, the workflow releases its sandbox in a final activity (`agent.release_sandbox`, behind the `sandbox-release-v1` patch). The launcher's idle timeout collects it if that never happens.
+- **The package's base is slim:** `docker build --target base` builds the runtime without any pieces, and the package adds only its own pieces.
+
+stdio MCP servers still run as worker subprocesses. Moving them into the sandbox is the second part of #115.
+
 ## Replay tests: keeping in-flight runs safe
 
 A run can be in flight for days, for example waiting for an approval. When the workflow code changes, Temporal replays each run's history against the new code, and the new code must make **the same decisions in the same order**. `tests/test_replay.py` checks that for the recorded scenarios in `tests/histories/`. The `*_v1` files are runs recorded before concurrent scopes and schema 0.2.0. The rest are current: happy paths, a failure path, retries, approval approved, rejected and expired, reconciliation, cancellation, signals, and wait timeouts. A change that would break in-flight runs fails CI with a `NondeterminismError`.

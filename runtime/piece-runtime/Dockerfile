@@ -17,7 +17,10 @@ COPY connectors/pieces.lock connectors/
 COPY connectors/pieces connectors/pieces
 RUN python3 scripts/build_pieces.py
 
-FROM node:22.23.4-bookworm-slim
+# The base for agent packages (ADR 0010 §1, #115): the runtime and no pieces. A
+# package adds only its own pieces and lock under /agent, so a sandbox holds nothing
+# its agent doesn't use. Build it with --target base.
+FROM node:22.23.4-bookworm-slim AS base
 LABEL org.opencontainers.image.title="agent-builder-piece-runtime" \
       org.opencontainers.image.description="Runs vetted Activepieces piece actions for Agent Builder" \
       org.opencontainers.image.licenses="Apache-2.0 AND MIT" \
@@ -29,12 +32,9 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
 WORKDIR /app
 COPY runtime/piece-runtime/package.json ./
 COPY runtime/piece-runtime/src ./src
-COPY connectors/pieces.lock ./pieces.lock
-COPY --from=pieces /src/runtime/piece-runtime/pieces ./pieces
-# Each piece's SBOM and licence report travel with the image (acceptance #36).
-COPY connectors/pieces ./provenance
-ENV PIECES_LOCK=/app/pieces.lock \
-    PIECES_DIR=/app/pieces \
+# A package's layer sets these to its own /agent/pieces.lock and /agent/pieces.
+ENV PIECES_LOCK=/agent/pieces.lock \
+    PIECES_DIR=/agent/pieces \
     PIECE_RUNTIME_HOST=0.0.0.0 \
     PIECE_RUNTIME_PORT=8484 \
     NODE_ENV=production
@@ -42,6 +42,13 @@ USER node
 EXPOSE 8484
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:8484/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-# /agent: an agent package's layer (ADR 0010 §1), whose PIECES_LOCK and PIECES_DIR
-# point there, so a package runs only its own pieces.
 CMD ["node", "--permission", "--allow-worker", "--allow-fs-read=/app", "--allow-fs-read=/agent", "src/server.js"]
+
+# The shared runtime (development, tests): every adopted piece.
+FROM base
+COPY connectors/pieces.lock ./pieces.lock
+COPY --from=pieces /src/runtime/piece-runtime/pieces ./pieces
+# Each piece's SBOM and licence report travel with the image (acceptance #36).
+COPY connectors/pieces ./provenance
+ENV PIECES_LOCK=/app/pieces.lock \
+    PIECES_DIR=/app/pieces

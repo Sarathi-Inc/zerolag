@@ -309,3 +309,31 @@ async def test_node_timeout_on_a_read_only_call(env):
         run = await engine.start(TRIAGE_INPUT)
     assert run.status is RunStatus.FAILED
     assert run.error["code"] == "execution_timed_out"
+
+
+async def test_a_cancelled_run_from_a_package_releases_its_sandbox(env):
+    """The final activity runs after a cancellation too (ADR 0010 §7, #115)."""
+    from agent_engine import RunContext
+
+    class Sandboxes:
+        def __init__(self):
+            self.released = []
+
+        async def release(self, tenant_id, execution_id):
+            self.released.append((tenant_id, execution_id))
+
+    sandboxes = Sandboxes()
+    tenant = str(uuid.uuid4())
+    async with running(
+        env,
+        spec_of("invoice-reminders"),
+        context=RunContext(tenant, "alice"),
+        sandboxes=sandboxes,
+        **reminder_executors(),
+    ) as engine:
+        engine.package = "registry.example/acme/reminders@sha256:" + "b" * 64
+        run = await engine.start({"customer_id": "c_1"})
+        run = await engine.cancel(run.execution_id)
+        await env.client.get_workflow_handle(run.execution_id).result()  # released, ended
+    assert run.status is RunStatus.CANCELLED
+    assert sandboxes.released == [(tenant, run.execution_id)]

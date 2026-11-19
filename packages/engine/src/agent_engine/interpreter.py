@@ -501,6 +501,7 @@ class Interpreter:
                 connector_id=None if platform is not None else use.connector_id,
                 connector_version=None if platform is not None else use.version,
                 connection_id=None if platform is not None else self.record.binding(node.connector),
+                package=None if platform is not None else self.record.package,
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,

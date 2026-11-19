@@ -43,6 +43,14 @@ class SettleRequest:
     tenant_id: str | None = None  # the run's tenant (#76)
 
 
+@dataclass
+class ReleaseRequest:
+    """The run ended: its sandbox can go (ADR 0010 §7, #115)."""
+
+    tenant_id: str
+    execution_id: str
+
+
 class AgentActivities:
     """Binds executors to activities. Pass any objects with a `run(call) -> StepResult`."""
 
@@ -54,7 +62,9 @@ class AgentActivities:
         emitter: Any = None,
         journal: OperationJournal | None = None,
         platform: Any = None,
+        sandboxes: Any = None,
     ) -> None:
+        self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
         self.models = models
         self.connectors = connectors
         self.emitter = emitter
@@ -192,12 +202,28 @@ class AgentActivities:
                 error={"code": req.error_code, "message": "failed (reconciled by an operator)"},
             )
 
+    @activity.defn(name="agent.release_sandbox")
+    async def release_sandbox(self, req: ReleaseRequest) -> None:
+        """Destroy the run's sandbox. Idempotent; the launcher collects it anyway."""
+        if self.sandboxes is None:
+            return
+        try:
+            await self.sandboxes.release(req.tenant_id, req.execution_id)
+        except NodeError as err:
+            raise ApplicationError(err.message) from None  # retried by its policy
+
     @activity.defn(name="agent.emit")
     def run_emit(self, call: EmitCall) -> StepResult:
         return _run(self.emitter, call, CanonicalError.INTERNAL_ERROR, "emit")
 
     def all(self) -> list[Any]:
-        return [self.run_model, self.run_connector, self.run_emit, self.settle_operation]
+        return [
+            self.run_model,
+            self.run_connector,
+            self.run_emit,
+            self.settle_operation,
+            self.release_sandbox,
+        ]
 
 
 def _node_error(err: NodeError) -> ApplicationError:

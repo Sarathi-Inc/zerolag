@@ -95,12 +95,14 @@ class TemporalEngine:
         context: RunContext | None = None,
         catalog: Catalog | None = None,
         connections: Any = None,
+        package: str | None = None,
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
         `catalog` is the connector catalog the spec is checked against (ADR 0009);
         production engines always pass it. With `connections` (a ConnectionService),
         each run's connection bindings are checked at admission (acceptance #22).
+        `package` is set by `from_package`: the verified package `spec` came from.
         """
         report = validate(spec, catalog)
         if not report.ok:
@@ -111,9 +113,53 @@ class TemporalEngine:
         self.task_queue = task_queue
         self.context = context
         self.connections = connections
+        self.package = package
         self._new_id = new_id or self._default_id
         self._spec_doc = json.loads(spec.model_dump_json(exclude_none=True))
         self._input_validator = Draft202012Validator(spec.contract.input)
+
+    @classmethod
+    async def from_package(
+        cls,
+        client: Client,
+        package: str,
+        *,
+        public_key: str,
+        registry: Any = None,  # agent_packaging.Registry for the package's host
+        cosign: Any = None,  # agent_packaging.Cosign
+        **kwargs: Any,
+    ) -> TemporalEngine:
+        """An engine for a verified agent package (ADR 0010 §1-2, #115).
+
+        The package is checked first: signed by `public_key`, by digest, and whole. Its
+        runs execute the spec inside it, never a copy from elsewhere, and record its
+        digest. Raises SpecNotValid if the package isn't verified.
+        """
+        from agent_packaging import (
+            Cosign,
+            ImageRef,
+            PackagingError,
+            Registry,
+            RegistryError,
+            SignatureError,
+            tools,
+            verified_package,
+        )
+        from agent_spec import parse_spec
+
+        try:
+            ref = ImageRef.parse(package)
+        except ValueError as exc:
+            raise SpecNotValid(f"not a package reference: {exc}") from None
+        if ref.digest is None:
+            raise SpecNotValid("a package is run by digest only")
+        cosign = cosign or Cosign(tools.cosign())
+        registry = registry or Registry(ref.host)
+        try:
+            opened = await asyncio.to_thread(verified_package, registry, ref, cosign, public_key)
+        except (SignatureError, PackagingError, RegistryError) as exc:
+            raise SpecNotValid(f"the package isn't verified: {exc}") from None
+        return cls(client, parse_spec(opened.spec), package=str(ref), **kwargs)
 
     def execution_id_for(self, idempotency_key: str) -> str:
         """A stable execution ID per tenant, agent version and idempotency key (#14).
@@ -158,6 +204,7 @@ class TemporalEngine:
                     execution_id,
                     idempotency_key,
                     self.context.as_dict() if self.context else None,
+                    self.package,
                 ),
                 id=execution_id,
                 search_attributes=TypedSearchAttributes(
