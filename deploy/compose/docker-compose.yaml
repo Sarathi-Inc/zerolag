@@ -210,7 +210,24 @@ services:
           || bao secrets enable -path=connections -version=2 kv
         bao policy write connections-worker /policies/connections-worker.hcl
         echo "connections mount and connections-worker policy are ready"
+        # The agent package signing key (ADR 0010 §2, issue #112): not exportable.
+        bao read transit/keys/agent-packages >/dev/null 2>&1 \
+          || bao write transit/keys/agent-packages type=ecdsa-p256 exportable=false
+        bao policy write agent-packages-signer /policies/agent-packages-signer.hcl
+        echo "transit key agent-packages and agent-packages-signer policy are ready"
     restart: "no"
+
+  # --- Agent packages (ADR 0010, issue #112) --------------------------------------
+
+  # The OCI registry for agent packages and the sandbox runtime image. Local only,
+  # without authentication: put it behind TLS and htpasswd or a token service when
+  # it leaves a laptop. Port 5050, since macOS uses 5000.
+  package-registry:
+    image: ghcr.io/project-zot/zot:v2.1.23
+    ports:
+      - "127.0.0.1:5050:5000"
+    volumes:
+      - package-registry:/var/lib/registry
 
   # --- Knowledge ingestion (ADR 0008, issue #78) ---------------------------------
 
@@ -317,3 +334,4 @@ volumes:
   temporal-postgres:
   platform-postgres:
   seaweedfs:
+  package-registry:

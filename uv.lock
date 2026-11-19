@@ -11,6 +11,7 @@ members = [
     "agent-builder-workspace",
     "agent-connections",
     "agent-engine",
+    "agent-packaging",
     "agent-spec",
     "agent-worker",
     "platform-db",
@@ -23,6 +24,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "agent-connections" },
     { name = "agent-engine" },
+    { name = "agent-packaging" },
     { name = "agent-spec" },
     { name = "agent-worker" },
     { name = "platform-db" },
@@ -40,6 +42,7 @@ dev = [
 requires-dist = [
     { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
+    { name = "agent-packaging", editable = "packages/packaging" },
     { name = "agent-spec", editable = "packages/agent-spec" },
     { name = "agent-worker", editable = "packages/worker" },
     { name = "platform-db", editable = "packages/platform-db" },
@@ -82,6 +85,17 @@ requires-dist = [
     { name = "agent-spec", editable = "packages/agent-spec" },
     { name = "jsonschema", specifier = ">=4.23" },
 ]
+
+[[package]]
+name = "agent-packaging"
+version = "0.0.1"
+source = { editable = "packages/packaging" }
+dependencies = [
+    { name = "agent-spec" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "agent-spec", editable = "packages/agent-spec" }]
 
 [[package]]
 name = "agent-spec"
