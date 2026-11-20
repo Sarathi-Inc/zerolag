@@ -5,11 +5,34 @@
   "accessTokenLifespan": 900,
   "roles": {
     "realm": [
-      { "name": "owner", "description": "Agent Builder: everything in the tenant" },
-      { "name": "admin", "description": "Agent Builder: members, keys and webhooks" },
-      { "name": "publisher", "description": "Agent Builder: publish agent versions" },
-      { "name": "operator", "description": "Agent Builder: every run, approvals, cancellation" },
-      { "name": "member", "description": "Agent Builder: run agents, see your own runs" }
+      {
+        "name": "owner",
+        "description": "Agent Builder: everything in the tenant"
+      },
+      {
+        "name": "admin",
+        "description": "Agent Builder: members, keys and webhooks"
+      },
+      {
+        "name": "publisher",
+        "description": "Agent Builder: publish agent versions"
+      },
+      {
+        "name": "operator",
+        "description": "Agent Builder: every run, approvals, cancellation"
+      },
+      {
+        "name": "member",
+        "description": "Agent Builder: run agents, see your own runs"
+      },
+      {
+        "name": "support_lead",
+        "description": "Approver role: support replies (examples/reply-approval.yaml)"
+      },
+      {
+        "name": "finance_manager",
+        "description": "Approver role: payment reminders (examples/invoice-reminders.yaml)"
+      }
     ]
   },
   "clients": [
@@ -19,9 +42,20 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
-      "redirectUris": ["http://localhost:*", "http://127.0.0.1:*"],
-      "webOrigins": ["+"],
-      "defaultClientScopes": ["basic", "profile", "email", "roles", "organization"],
+      "redirectUris": [
+        "http://localhost:*",
+        "http://127.0.0.1:*"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "email",
+        "roles",
+        "organization"
+      ],
       "protocolMappers": [
         {
           "name": "audience",
@@ -44,8 +78,40 @@
       "emailVerified": true,
       "firstName": "Alice",
       "lastName": "Example",
-      "credentials": [{ "type": "password", "value": "alice-local-only", "temporary": false }],
-      "realmRoles": ["owner", "admin", "publisher", "operator", "member"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alice-local-only",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "owner",
+        "admin",
+        "publisher",
+        "operator",
+        "member",
+        "support_lead",
+        "finance_manager"
+      ]
+    },
+    {
+      "username": "sam",
+      "enabled": true,
+      "email": "sam@acme.example",
+      "emailVerified": true,
+      "firstName": "Sam",
+      "lastName": "Example",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "sam-local-only",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "member"
+      ]
     }
   ],
   "organizations": [
@@ -53,8 +119,19 @@
       "name": "Acme",
       "alias": "acme",
       "enabled": true,
-      "domains": [{ "name": "acme.example" }],
-      "members": [{ "username": "alice" }]
+      "domains": [
+        {
+          "name": "acme.example"
+        }
+      ],
+      "members": [
+        {
+          "username": "alice"
+        },
+        {
+          "username": "sam"
+        }
+      ]
     }
   ]
 }

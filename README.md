@@ -65,7 +65,7 @@ uv run ruff format .    # format
 uv run agent-spec validate path/to/agent.yaml   # check an agent spec
 ```
 
-To run the platform's services locally (Temporal, PostgreSQL, SeaweedFS, OpenBao), see [`deploy/compose`](deploy/compose/).
+To run the whole platform on a laptop (sign in, publish an agent, run it on a real local model, approve it, and see what it cost), follow the [walkthrough](docs/walkthrough.md). The services themselves are described in [`deploy/compose`](deploy/compose/).
 
 ## Contributing
 

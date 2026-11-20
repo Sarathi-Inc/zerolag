@@ -148,8 +148,8 @@ services:
   platform-migrate:
     build:
       context: ../..
-      dockerfile: deploy/gateway/Dockerfile
-    image: agent-builder-gateway:local
+      dockerfile: deploy/platform/Dockerfile
+    image: agent-builder:local
     depends_on:
       platform-postgres:
         condition: service_healthy
@@ -181,8 +181,8 @@ services:
   gateway:
     build:
       context: ../..
-      dockerfile: deploy/gateway/Dockerfile
-    image: agent-builder-gateway:local
+      dockerfile: deploy/platform/Dockerfile
+    image: agent-builder:local
     depends_on:
       platform-migrate:
         condition: service_completed_successfully
@@ -213,6 +213,53 @@ services:
       - ../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
     ports:
       - "127.0.0.1:8480:8480"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8480/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # The worker (ADR 0012 §8, #143): runs agents. Models go through the model proxy, every
+  # billable call through the ledger, and connection secrets come from OpenBao. Pieces
+  # run in the shared piece runtime (development only): the local gateway publishes
+  # without packages. Set SANDBOX_LAUNCHER_URL to run each run in its own sandbox.
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/platform/Dockerfile
+    image: agent-builder:local
+    command: ["agent-worker", "serve"]
+    depends_on:
+      gateway:
+        condition: service_started  # builds the image and migrates first
+      openbao-setup:
+        condition: service_completed_successfully
+      model-proxy:
+        condition: service_started
+      piece-runtime:
+        condition: service_started
+    environment:
+      AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: dev
+      S3_ENDPOINT: http://seaweedfs:8333
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+      MODEL_PROXY_URL: http://model-proxy:8487
+      MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
+      EMBEDDINGS_URL: http://ollama:11434/v1
+      PIECE_RUNTIME_URL: http://piece-runtime:8484
+      PIECE_RUNTIME_TOKEN: ${PIECE_RUNTIME_TOKEN:-piece-runtime-local-only-token}
+      CONNECTOR_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
+      PIECES_LOCK: /etc/agent-builder/pieces.lock
+    volumes:
+      - ../../connectors/catalog:/etc/agent-builder/catalog:ro
+      - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro
+      - ../../connectors/pieces.lock:/etc/agent-builder/pieces.lock:ro
     read_only: true
     cap_drop: [ALL]
     security_opt:

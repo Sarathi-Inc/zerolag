@@ -212,6 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--openbao-token", help="default: $OPENBAO_TOKEN or $OPENBAO_DEV_TOKEN")
     demo.add_argument("--no-encrypt", action="store_true", help="store payloads unencrypted")
 
+    sub.add_parser(
+        "serve", help="run a worker, configured from the environment (see agent_worker.serve)"
+    )
     codec = sub.add_parser("codec-server", help="decode payloads for the Temporal web UI")
     codec.add_argument("--token", default=os.environ.get("CODEC_TOKEN"), help="bearer token")
     codec.add_argument("--allow-anonymous", action="store_true", help="localhost only, no token")
@@ -228,6 +231,13 @@ def main(argv: list[str] | None = None) -> int:
     codec.add_argument("--no-offload", action="store_true")
 
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        import logging
+
+        from .serve import serve
+
+        logging.basicConfig(level=logging.INFO, format="%(message)s")
+        return asyncio.run(serve())
     if args.command == "codec-server":
         return _codec_server(args)
     endpoint = None if args.no_offload else args.s3_endpoint

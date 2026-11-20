@@ -1,0 +1,181 @@
+"""`agent-worker serve`: the deployable worker (ADR 0012 §8, #143).
+
+Everything comes from the environment:
+
+    TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE    default 127.0.0.1:7233, dev
+    AGENT_TASK_QUEUE                        default agent-runs
+    S3_ENDPOINT, OPENBAO_ADDR, OPENBAO_TOKEN    the payload store and keys (the gateway's too)
+    AGENT_BUILDER_DATABASE_URL              the platform database: the ledger, provider
+                                            limits, operation journal, runs index, memory
+                                            and knowledge
+    MODEL_PROXY_URL, MODEL_PROXY_TOKEN      every model call goes through the proxy
+    EMBEDDINGS_URL                          an OpenAI-compatible /v1 for knowledge search
+                                            (unset: no knowledge search)
+    CONNECTOR_CATALOG                       catalog directories, comma-separated
+    PIECES_LOCK                             default connectors/pieces.lock
+    SANDBOX_LAUNCHER_URL, LAUNCHER_TOKEN    pieces run in each run's own sandbox, from its
+                                            signed package (production)
+    PIECE_RUNTIME_URL, PIECE_RUNTIME_TOKEN  without a launcher: one shared piece runtime,
+                                            for development only
+    MAX_CONCURRENT_ACTIVITIES               default 16
+
+Connection secrets are read from OpenBao's KV engine (`connections`), only by workers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import signal
+from typing import Any
+
+from agent_engine.executors import StepResult
+
+log = logging.getLogger("agent_worker.serve")
+
+
+class LogEmitter:
+    """Emit nodes, until webhooks deliver them (#142): accepted and logged. The payload
+    isn't logged: it may hold customer data."""
+
+    def run(self, call: Any) -> StepResult:  # emit activities are synchronous
+        log.info(
+            json.dumps(
+                {
+                    "event": "emit",
+                    "tenant_id": call.tenant_id,
+                    "execution_id": call.execution_id,
+                    "node_id": call.node_id,
+                    "destination": call.destination,
+                    "payload_bytes": len(json.dumps(call.payload, default=str)),
+                }
+            )
+        )
+        return StepResult({"delivered": True})
+
+
+REQUIRED = ("AGENT_BUILDER_DATABASE_URL", "OPENBAO_ADDR", "MODEL_PROXY_URL", "MODEL_PROXY_TOKEN")
+
+
+def missing_settings(env: dict[str, str] | None = None) -> list[str]:
+    """Every setting `serve` needs and doesn't have: all reported at once, before
+    anything is connected."""
+    env = dict(os.environ if env is None else env)
+    missing = [name for name in REQUIRED if not env.get(name)]
+    if env.get("SANDBOX_LAUNCHER_URL"):
+        missing += [] if env.get("LAUNCHER_TOKEN") else ["LAUNCHER_TOKEN"]
+    elif not env.get("PIECE_RUNTIME_TOKEN"):
+        missing.append("PIECE_RUNTIME_TOKEN (or SANDBOX_LAUNCHER_URL and LAUNCHER_TOKEN)")
+    return missing
+
+
+def _env(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name, default)
+    if not value:
+        raise SystemExit(f"agent-worker serve: set {name}")
+    return value
+
+
+async def serve() -> int:
+    missing = missing_settings()
+    if missing:
+        raise SystemExit("agent-worker serve: set " + ", ".join(missing))
+    from agent_connections import ConnectionService
+    from agent_connections.secrets import OpenBaoKV
+    from agent_spec.catalog import load_catalog
+    from platform_db import Database
+    from platform_db.index import IndexStore
+    from platform_db.ledger import Ledger
+    from platform_db.limits import ProviderLimits
+    from platform_db.memory import MemoryStore
+    from platform_db.retrieval import KnowledgeRetriever
+    from platform_db.runs import RunIndex
+
+    from .cli import connect_client, openbao_token
+    from .client import DEFAULT_TASK_QUEUE
+    from .connectors import CatalogConnectors, PieceRuntimeClient
+    from .journal import PostgresOperationJournal
+    from .models import ProxyModels
+    from .platform_actions import PlatformActions
+    from .sandboxes import SandboxLauncher
+    from .worker import build_worker
+
+    openbao = _env("OPENBAO_ADDR")
+    client = await connect_client(
+        os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+        os.environ.get("TEMPORAL_NAMESPACE", "dev"),
+        s3_endpoint=os.environ.get("S3_ENDPOINT"),
+        openbao_addr=openbao,
+    )
+    db = await Database.connect(_env("AGENT_BUILDER_DATABASE_URL"), role="agent_builder_app")
+    catalog = load_catalog(*_env("CONNECTOR_CATALOG", "connectors/catalog").split(","))
+    connections = ConnectionService(db, OpenBaoKV(openbao, openbao_token()), catalog)
+
+    sandboxes = None
+    if os.environ.get("SANDBOX_LAUNCHER_URL"):
+        sandboxes = SandboxLauncher(os.environ["SANDBOX_LAUNCHER_URL"], _env("LAUNCHER_TOKEN"))
+        runtime = None
+        mode = "each run's own sandbox"
+    else:
+        runtime = PieceRuntimeClient(
+            _env("PIECE_RUNTIME_URL", "http://127.0.0.1:8484"), _env("PIECE_RUNTIME_TOKEN")
+        )
+        mode = "the shared piece runtime (development only)"
+    connectors = CatalogConnectors(
+        catalog=catalog,
+        connections=connections,
+        runtime=runtime,
+        pieces=CatalogConnectors.pieces_from_lock(_env("PIECES_LOCK", "connectors/pieces.lock")),
+        sandboxes=sandboxes,
+    )
+
+    memory = MemoryStore(db)
+    if os.environ.get("EMBEDDINGS_URL"):
+        from .knowledge.embeddings import NOMIC_EMBED_TEXT, OpenAIEmbeddings
+        from .knowledge.search import KnowledgeSearch
+
+        # By profile: a search embeds its query with the model its index was built with.
+        embeddings = OpenAIEmbeddings(os.environ["EMBEDDINGS_URL"], NOMIC_EMBED_TEXT)
+        search = KnowledgeSearch(
+            KnowledgeRetriever(db), IndexStore(db), {NOMIC_EMBED_TEXT.name: embeddings}
+        )
+        platform = PlatformActions(memory=memory, search=search)
+    else:
+        platform = PlatformActions(memory=memory, search=None)
+
+    queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)
+    worker = build_worker(
+        client,
+        task_queue=queue,
+        models=ProxyModels(_env("MODEL_PROXY_URL"), _env("MODEL_PROXY_TOKEN")),
+        connectors=connectors,
+        emitter=LogEmitter(),
+        journal=PostgresOperationJournal(db),
+        platform=platform,
+        sandboxes=sandboxes,
+        ledger=Ledger(db),
+        limits=ProviderLimits(db),
+        runs=RunIndex(db),
+        max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    async with worker:
+        log.info(
+            json.dumps(
+                {
+                    "event": "worker_ready",
+                    "task_queue": queue,
+                    "namespace": os.environ.get("TEMPORAL_NAMESPACE", "dev"),
+                    "pieces": mode,
+                }
+            )
+        )
+        await stop.wait()
+        log.info(json.dumps({"event": "worker_stopping"}))  # finishes in-flight tasks
+    await db.close()
+    return 0
