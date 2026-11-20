@@ -181,8 +181,8 @@ def test_a_fork_bomb_hits_the_pid_limit(sandboxes):
     code, r, _ = probe(launcher_, a, "forks")
     if RUNTIME == "runsc" and code != 0:
         # gVisor's kernel runs in the sandbox's cgroup: at the PID limit it can't make
-        # threads, and the whole sandbox ends (Go's exit 2). Contained either way.
-        assert code == 2, r
+        # threads, and the whole sandbox ends (Go's exit 2, or killed). Contained.
+        assert code in (2, 137), (code, r)
     else:
         assert code == 0, r
         assert int(r["forked"]) < launcher_.config.limits.pids
