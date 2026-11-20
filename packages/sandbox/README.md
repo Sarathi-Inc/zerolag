@@ -17,7 +17,7 @@ The only component with the container runtime's socket. For `create(tenant, exec
 4. **Starts the sandbox's egress proxy** (below) on that network, as `egress`, and on the egress network.
 5. **Starts the container with the baseline**, then waits for it to be healthy. The baseline:
    - non-root (`1000:1000`), a read-only root filesystem, every capability dropped, and `no-new-privileges`;
-   - the runtime's default seccomp profile, never unconfined;
+   - Docker's default seccomp profile, tightened (`seccomp.json`, from `scripts/seccomp_profile.py`): no `ptrace` or `process_vm_*`, nothing that needs a capability, no packet or key sockets; never unconfined;
    - memory with no swap, CPU, PIDs and open files limited;
    - a noexec, size-limited `/tmp`, no mounts, and no logs kept.
 
@@ -37,10 +37,12 @@ All state is in labels, so a restarted launcher carries on, and several launcher
 
 | `SANDBOX_RUNTIME` | | |
 | --- | --- | --- |
-| `runsc` (default) | gVisor | The multi-tenant default, Linux only. Benchmarked and threat-tested in #116 before we claim it. |
+| `runsc` (default) | gVisor | The multi-tenant default, Linux only. It must be registered with `--oci-seccomp` (`runsc install -- --oci-seccomp`), or gVisor ignores the seccomp profile; the launcher refuses it otherwise. Benchmarked and threat-tested in CI: [`docs/operations/isolation-tier.md`](../../docs/operations/isolation-tier.md). |
 | `runc` | A shared kernel, hardened | Refused in multi-tenant mode unless `SANDBOX_ACCEPT_SHARED_KERNEL=1`, a recorded risk acceptance the launcher logs at start. Development (macOS has no gVisor) and single-tenant installs. |
 
-A runtime that isn't installed is refused at start: the launcher never falls back silently.
+A runtime that isn't installed is refused at start: the launcher never falls back silently. The egress proxy runs on `runc` in both tiers (`SANDBOX_EGRESS_RUNTIME`): it's our platform code and must resolve DNS, which Docker's resolver can't serve inside gVisor, so sandboxes reach it by address.
+
+The escape and egress tests (`tests/test_escape.py`) run probes with a sandbox's exact baseline, on both tiers, against the [threat model](../../docs/security/sandbox-threat-model.md).
 
 ## stdio MCP servers
 

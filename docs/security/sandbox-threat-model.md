@@ -52,12 +52,12 @@ The working assumption for the sandbox is the worst one: **code in it is hostile
    - It drops every rule that needs a capability, so a capability added by mistake still can't reach `mount`, `unshare`, `bpf` and the like.
    - It removes packet and key-management sockets.
 4. **The runtime tier.**
-   - **gVisor (`runsc`)** puts a user-space kernel between the sandbox and the host kernel.
+   - **gVisor (`runsc`)** puts a user-space kernel between the sandbox and the host kernel. It is registered with `--oci-seccomp`, so the profile above applies inside it too. The launcher refuses runsc without the flag.
    - **Hardened runc** shares the host kernel. In multi-tenant mode it is refused unless a risk acceptance is recorded (ADR 0010 §5).
 5. **The network.**
    - Each sandbox's network is internal: it has no route out, and only the gateway and its own proxy are on it.
    - The gateway listens only on its control address.
-   - The sandbox's own Smokescreen allows only its package's catalog hosts, over HTTPS.
+   - The sandbox's own Smokescreen allows only its package's catalog hosts, over HTTPS. The proxy runs on hardened runc in both tiers, and sandboxes reach it by address.
    - Private, loopback, link-local (and so metadata), CGNAT and IPv4-embedding addresses are refused after DNS resolution.
 6. **Verification before anything runs.** The package's signature and contents are checked, and so is each MCP server image's own signature.
 7. **Lifecycle.** A sandbox is destroyed when its run ends, after 10 minutes idle, or after 6 hours. Orphaned containers, proxies and networks are collected.
