@@ -1,6 +1,6 @@
 # 0012. The gateway, identity, and the REST API
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-20
 - Issue: [#136](https://github.com/Sarathi-Inc/agent-builder/issues/136)
 
@@ -153,7 +153,9 @@ The local stack runs Keycloak, the gateway and the worker, so a person can sign 
 - **The identity provider stays swappable:** any OIDC provider, configured by issuer, audience and claims. Keycloak is the reference, not a dependency of the code.
 - **MCP and A2A, in phases 11 and 12, are adapters** over the same canonical layer. They add no new authorisation.
 
-## Review questions
+## Resolved review questions
+
+Accepted by the maintainer on 2026-11-20, with the proposed answers:
 
 1. **Identity provider:** Keycloak as the reference, behind standard OIDC so any provider works. *Alternatives:* Ory (two services to assemble), or Zitadel (now AGPL-3.0).
 2. **Tenant from the token:** an organisation claim mapped through a platform table. *Alternative:* a custom `tenant_id` claim, which is simpler but puts tenancy in the identity provider's hands.
