@@ -315,16 +315,22 @@ table reservations owner agent_builder_owner (row level security, forced)
   column attempt integer
   column created_at timestamp with time zone not null default now()
   column closed_at timestamp with time zone
+  column pending_since timestamp with time zone
+  column resolved_by text
+  column resolution text
   constraint reservations_amount_check CHECK ((amount >= 0))
   constraint reservations_check CHECK (((status = ANY (ARRAY['settled'::text, 'released'::text])) = (closed_at IS NOT NULL)))
   constraint reservations_kind_check CHECK ((kind = ANY (ARRAY['model'::text, 'connector'::text, 'other'::text])))
   constraint reservations_operation_id_check CHECK (((length(operation_id) >= 1) AND (length(operation_id) <= 200)))
   constraint reservations_pkey PRIMARY KEY (tenant_id, id)
+  constraint reservations_resolution_check CHECK ((length(resolution) <= 500))
+  constraint reservations_resolved_by_check CHECK ((length(resolved_by) <= 200))
   constraint reservations_status_check CHECK ((status = ANY (ARRAY['held'::text, 'pending'::text, 'settled'::text, 'released'::text])))
   constraint reservations_tenant_id_account_id_fkey FOREIGN KEY (tenant_id, account_id) REFERENCES credit_accounts(tenant_id, id)
   index CREATE INDEX reservations_execution ON reservations USING btree (tenant_id, execution_id)
   index CREATE INDEX reservations_open ON reservations USING btree (tenant_id, account_id) WHERE (status = ANY (ARRAY['held'::text, 'pending'::text]))
   index CREATE UNIQUE INDEX reservations_operation ON reservations USING btree (tenant_id, operation_id)
+  index CREATE INDEX reservations_pending ON reservations USING btree (tenant_id, pending_since) WHERE (status = 'pending'::text)
   index CREATE UNIQUE INDEX reservations_pkey ON reservations USING btree (tenant_id, id)
   policy tenant_isolation permissive for all to public
     using (tenant_id = app_tenant())

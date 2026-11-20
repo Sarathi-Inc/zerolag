@@ -5,6 +5,9 @@
     platform-db snapshot --check     # fail if schema.snapshot is out of date
     platform-db snapshot --write     # regenerate schema.snapshot
     platform-db expire-memories      # delete memories past their retention (schedule it)
+    platform-db settle-overdue       # charge unreconciled unknown charges in full (schedule it)
+    platform-db pending TENANT [--execution ID]           # unknown charges, and a run's exposure
+    platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT
 
 The database comes from `--dsn`, else `AGENT_BUILDER_DATABASE_URL`, else the
 local stack (`deploy/compose`). Migrations run as the owner role (ADR 0007).
@@ -33,6 +36,22 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="list applied and pending migrations")
     expire = commands.add_parser("expire-memories", help="delete expired memories")
     expire.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    overdue = commands.add_parser(
+        "settle-overdue", help="charge pending holds older than the settlement window"
+    )
+    overdue.add_argument("--hours", type=float, default=24.0)
+    overdue.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    pend = commands.add_parser("pending", help="a tenant's unknown charges, or a run's exposure")
+    pend.add_argument("tenant")
+    pend.add_argument("--execution", help="a run: its charges, holds and pending charges")
+    pend.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    rec = commands.add_parser("reconcile", help="settle one pending charge with its real cost")
+    rec.add_argument("tenant")
+    rec.add_argument("operation")
+    rec.add_argument("--charged", required=True, help="credits it really cost (0: nothing)")
+    rec.add_argument("--by", required=True, help="who decided")
+    rec.add_argument("--reason", required=True)
+    rec.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     snap = commands.add_parser("snapshot", help="compare or regenerate schema.snapshot")
     mode = snap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="fail if the snapshot is stale")
@@ -70,6 +89,8 @@ async def _run(args: argparse.Namespace) -> int:
         finally:
             await db.close()
         return 0
+    if args.command in ("settle-overdue", "pending", "reconcile"):
+        return await _ledger(args)
     current = await build(args.dsn)
     if args.write:
         SNAPSHOT.write_text(current, encoding="utf-8")
@@ -89,3 +110,47 @@ async def _run(args: argparse.Namespace) -> int:
     )
     print("\nschema.snapshot is out of date: run `uv run platform-db snapshot --write`")
     return 1
+
+
+async def _ledger(args: argparse.Namespace) -> int:
+    from datetime import timedelta
+
+    from .database import Database
+    from .ledger import Ledger, LedgerError
+
+    db = await Database.connect(args.dsn, schema=args.schema, role=args.role, max_size=2)
+    ledger = Ledger(db)
+    try:
+        if args.command == "settle-overdue":
+            done = await ledger.settle_overdue_everywhere(older_than=timedelta(hours=args.hours))
+            for tenant, operations in done.items():
+                for operation in operations:
+                    print(f"charged in full  {tenant}  {operation}")
+            print(f"settled {sum(len(v) for v in done.values())} overdue charges")
+        elif args.command == "pending":
+            if args.execution:
+                e = await ledger.exposure(args.tenant, args.execution)
+                print(
+                    f"charged {e.charged}  held {e.held}  pending {e.pending}  at most {e.at_most}"
+                )
+            for row in await ledger.pending(args.tenant, execution_id=args.execution):
+                print(
+                    f"{row['operation_id']}  {row['credits']} credits  "
+                    f"pending since {row['pending_since']:%Y-%m-%d %H:%M:%S}"
+                )
+        else:
+            try:
+                r = await ledger.reconcile(
+                    args.tenant,
+                    args.operation,
+                    charged=args.charged,
+                    by=args.by,
+                    reason=args.reason,
+                )
+            except LedgerError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            print(f"{r.operation_id} is {r.status}")
+    finally:
+        await db.close()
+    return 0

@@ -190,3 +190,91 @@ async def test_tenant_deletion_removes_the_ledger_too(ledger):
     await deletion.begin_tenant(ledger.acme)
     await deletion.delete_tenant_rows(ledger.acme)
     assert await deletion.remaining_rows(ledger.acme) == {}
+
+
+# --- uncertain charges (#128, acceptance #32) -------------------------------------------------
+
+
+async def pending_hold(ledger, n="p", credits=2):
+    await ledger.reserve(ledger.acme, op(n), credits)
+    await ledger.mark_pending(ledger.acme, f"op-{n}")
+
+
+async def age(ledger, operation_id, hours):
+    """Make a pending hold look older (the settlement window is in real time)."""
+    admin = await connect(DATABASE_URL)
+    try:
+        await admin.execute(f'SET search_path TO "{ledger.schema}"')
+        await admin.execute(
+            "UPDATE reservations SET pending_since = now() - make_interval(hours => $2)"
+            " WHERE operation_id = $1",
+            operation_id,
+            hours,
+        )
+    finally:
+        await admin.close()
+
+
+async def test_an_unknown_charge_is_never_zero_until_reconciled(ledger):
+    """Acceptance #32: a pending hold keeps its full amount; it's charged in full once
+    the settlement window passes, unless someone reconciles it first."""
+    await ledger.grant(ledger.acme, 10, reason="test credits")
+    await pending_hold(ledger, "old")
+    await pending_hold(ledger, "new")
+    assert (await ledger.balance(ledger.acme)).available == 6  # both held in full
+    await age(ledger, "op-old", 25)
+    settled = await ledger.settle_overdue_everywhere()
+    assert settled == {ledger.acme: ["op-old"]}
+    balance = await ledger.balance(ledger.acme)
+    assert (balance.balance, balance.held) == (8, 2)  # charged the full hold; the other waits
+    [overdue] = [e for e in await ledger.entries(ledger.acme) if e["kind"] == "usage"]
+    assert overdue["usage_event_key"] == "overdue:op-old"
+    async with ledger.db.tenant(ledger.acme) as conn:
+        resolved = await conn.fetchrow(
+            "SELECT resolved_by, resolution FROM reservations WHERE operation_id = 'op-old'"
+        )
+    assert resolved["resolved_by"] == "settlement window"
+    assert await ledger.settle_overdue_everywhere() == {}  # once only
+
+
+async def test_an_operator_reconciles_a_pending_charge(ledger):
+    await ledger.grant(ledger.acme, 10, reason="test credits")
+    await pending_hold(ledger, "a")
+    await pending_hold(ledger, "b")
+    charged = await ledger.reconcile(
+        ledger.acme, "op-a", charged="0.7", by="ops@acme", reason="the provider's invoice"
+    )
+    free = await ledger.reconcile(
+        ledger.acme, "op-b", charged=0, by="ops@acme", reason="the request never reached it"
+    )
+    assert (charged.status, free.status) == ("settled", "released")
+    balance = await ledger.balance(ledger.acme)
+    assert (balance.balance, balance.held) == (Decimal("9.3"), 0)
+    with pytest.raises(LedgerError, match="not pending"):
+        await ledger.reconcile(ledger.acme, "op-a", charged=1, by="ops@acme", reason="again")
+    async with ledger.db.tenant(ledger.acme) as conn:
+        rows = await conn.fetch("SELECT resolved_by, resolution FROM reservations ORDER BY 1")
+    assert {r["resolved_by"] for r in rows} == {"ops@acme"}
+
+
+async def test_a_late_provider_usage_settles_a_pending_charge(ledger):
+    await ledger.grant(ledger.acme, 10, reason="test credits")
+    await pending_hold(ledger, "late")
+    await ledger.settle(ledger.acme, "op-late", Usage(key="chatcmpl-late", cost=Decimal("0.3")))
+    assert (await ledger.balance(ledger.acme)).balance == Decimal("9.7")
+    assert await ledger.pending(ledger.acme) == []
+
+
+async def test_a_runs_exposure_and_its_pending_charges_are_visible(ledger):
+    """Acceptance #34: after a limit or a cancellation, a run can be charged at most what
+    it has been charged plus what it still holds."""
+    await ledger.grant(ledger.acme, 10, reason="test credits")
+    await ledger.reserve(ledger.acme, op("1"), 1)
+    await ledger.settle(ledger.acme, "op-1", Usage(key="e1", cost=Decimal("0.4")))
+    await ledger.reserve(ledger.acme, op("2"), 2)  # in flight
+    await pending_hold(ledger, "3", credits=3)  # outcome unknown
+    exposure = await ledger.exposure(ledger.acme, "exec_1")
+    assert (exposure.charged, exposure.held, exposure.pending) == (Decimal("0.4"), 2, 3)
+    assert exposure.at_most == Decimal("5.4")
+    [pending] = await ledger.pending(ledger.acme, execution_id="exec_1")
+    assert pending["operation_id"] == "op-3" and pending["credits"] == 3
