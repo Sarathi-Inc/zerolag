@@ -12,6 +12,13 @@ Settings (environment):
                                  (default connectors/catalog)
     GATEWAY_RATES                the rate card (rates.yaml): publishing refuses unpriced models
     GATEWAY_MODELS               the model catalog (models.yaml): publishing refuses others
+    GATEWAY_SYNC_SECONDS         how long create_run waits for a run to settle (default 10)
+    TEMPORAL_ADDRESS             default 127.0.0.1:7233
+    TEMPORAL_NAMESPACE           default: dev (the local stack's; the workers' must match)
+    AGENT_TASK_QUEUE             the workers' task queue (default: agent-runs)
+    S3_ENDPOINT, OPENBAO_ADDR    the payload store and keys: the same as the workers'
+    PACKAGE_PUBLIC_KEY           a file holding the key packages are signed with; unset,
+                                 runs start from the published spec (development)
 """
 
 from __future__ import annotations
@@ -51,6 +58,7 @@ def main() -> None:
         app.state.db = db
         app.state.authenticator = Authenticator(db, verifier)
         app.state.registry = registry_from_env(db)
+        app.state.runs = await runs_from_env(db, app.state.registry)
         try:
             yield
         finally:
@@ -84,6 +92,46 @@ def registry_from_env(db):  # type: ignore[no-untyped-def]
         models = ModelCatalog.load(os.environ["GATEWAY_MODELS"])
     catalog = load_catalog(*os.environ.get("GATEWAY_CATALOG", "connectors/catalog").split(","))
     return Registry(db, catalog, rates=rates, models=models)
+
+
+class _NoSecrets:
+    """The gateway never reads or writes connection secrets: only the workers do. The
+    connection service is given this, so a mistake can't reach them either."""
+
+    async def read(self, path: str):  # type: ignore[no-untyped-def]
+        raise PermissionError("the gateway has no access to secrets")
+
+    write = delete = list = read  # type: ignore[assignment]
+
+
+async def runs_from_env(db, registry):  # type: ignore[no-untyped-def]
+    from agent_connections import ConnectionService
+    from agent_worker import DEFAULT_TASK_QUEUE
+    from agent_worker.cli import connect_client
+    from platform_db.ledger import Ledger
+    from platform_db.runs import RunIndex
+
+    from .runs import Runs
+
+    client = await connect_client(
+        os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+        os.environ.get("TEMPORAL_NAMESPACE", "dev"),
+        s3_endpoint=os.environ.get("S3_ENDPOINT"),
+        openbao_addr=os.environ.get("OPENBAO_ADDR"),
+    )
+    key_file = os.environ.get("PACKAGE_PUBLIC_KEY")
+    return Runs(
+        registry,
+        client,
+        RunIndex(db),
+        catalog=registry.catalog,
+        task_queue=os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE),
+        rate_card=registry.rates,
+        connections=ConnectionService(db, _NoSecrets(), registry.catalog),
+        ledger=Ledger(db),
+        package_key=open(key_file).read() if key_file else None,
+        sync_budget=float(os.environ.get("GATEWAY_SYNC_SECONDS", "10")),
+    )
 
 
 if __name__ == "__main__":

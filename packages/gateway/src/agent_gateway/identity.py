@@ -30,6 +30,9 @@ from typing import Any
 import jwt
 
 ROLES = ("owner", "admin", "publisher", "operator", "member")
+# Any other role the identity provider assigns may name who can decide an approval: a
+# spec's `approver_roles` (e.g. `finance_manager`).
+_APPROVER_ROLE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 _KEY = re.compile(r"^abk_(?P<prefix>[a-z0-9]{12})_(?P<secret>[A-Za-z0-9_-]{32,64})$")
 
 
@@ -50,6 +53,7 @@ class Identity:
     credential: str  # "oidc", or the API key's ID
     agents: tuple[str, ...] | None = None  # None: every agent the roles allow
     connector_actions: tuple[str, ...] | None = None  # None: as the spec grants
+    approver_roles: frozenset[str] = frozenset()  # business roles, for approvals
 
     def require(self, *roles: str) -> None:
         if not self.roles & set(roles):
@@ -116,6 +120,17 @@ class OidcVerifier:
             value = value.get(part) if isinstance(value, dict) else None
         return frozenset(r for r in value or [] if r in ROLES)
 
+    def approver_roles(self, claims: dict[str, Any]) -> frozenset[str]:
+        """The token's other roles: the ones a spec's approvals may name."""
+        value: Any = claims
+        for part in self.roles_claim.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return frozenset(
+            r
+            for r in value or []
+            if isinstance(r, str) and r not in ROLES and _APPROVER_ROLE.match(r)
+        )
+
 
 class Authenticator:
     def __init__(self, db: Any, verifier: OidcVerifier | None) -> None:
@@ -157,6 +172,7 @@ class Authenticator:
             kind="user",
             roles=self.verifier.roles(claims),  # type: ignore[union-attr]
             credential="oidc",
+            approver_roles=self.verifier.approver_roles(claims),  # type: ignore[union-attr]
         )
 
     async def _api_key(self, credential: str) -> Identity:
@@ -186,6 +202,7 @@ class Authenticator:
             credential=str(row["id"]),
             agents=_tuple(grants.get("agents")),
             connector_actions=_tuple(grants.get("connector_actions")),
+            approver_roles=frozenset(grants.get("approver_roles") or []),
         )
 
 
@@ -213,6 +230,7 @@ async def create_key(
     connector_actions: list[str] | None = None,
     act_as_creator: bool = False,
     expires_in: timedelta | None = None,
+    approver_roles: list[str] | None = None,
 ) -> NewKey:
     """A key with at most its creator's roles. Its secret is returned once."""
     unknown = set(roles) - set(ROLES)
@@ -221,9 +239,17 @@ async def create_key(
     beyond = set(roles) - creator.roles
     if beyond:
         raise NotAuthorized(f"a key can't have roles its creator doesn't: {sorted(beyond)}")
+    beyond = set(approver_roles or []) - creator.approver_roles
+    if beyond:
+        raise NotAuthorized(f"a key can't have roles its creator doesn't: {sorted(beyond)}")
     prefix = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(12))
     secret = secrets.token_urlsafe(32)
-    grants = {"roles": sorted(roles), "agents": agents, "connector_actions": connector_actions}
+    grants = {
+        "roles": sorted(roles),
+        "agents": agents,
+        "connector_actions": connector_actions,
+        "approver_roles": sorted(approver_roles or []),
+    }
     expires = datetime.now(UTC) + expires_in if expires_in else None
     async with db.tenant(creator.tenant_id) as conn:
         key_id = await conn.fetchval(

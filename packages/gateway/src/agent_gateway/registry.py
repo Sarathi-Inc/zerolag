@@ -198,6 +198,17 @@ class Registry:
             )
         return _published(row)
 
+    async def version(self, tenant_id: str, agent_id: str, version: str) -> Published | None:
+        """A version whatever its status: a run on a retired version stays readable."""
+        async with self.db.tenant(tenant_id) as conn:
+            row = await conn.fetchrow(
+                """SELECT * FROM agents WHERE tenant_id = app_tenant() AND agent_id = $1
+                     AND version = $2""",
+                agent_id,
+                version,
+            )
+        return _published(row) if row else None
+
     async def list(self, identity: Identity) -> list[dict[str, Any]]:
         require(identity, "read_agents")
         async with self.db.tenant(identity.tenant_id) as conn:

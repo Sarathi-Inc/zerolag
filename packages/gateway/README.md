@@ -1,6 +1,6 @@
 # agent-gateway
 
-The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), and the REST API next (#139-#143).
+The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), and runs through the REST API (#139). Per-caller limits, webhooks and the deployable stack come next (#140-#143).
 
 ## Who is calling
 
@@ -27,6 +27,13 @@ Every request carries `Authorization: Bearer <credential>`:
 | `GET /v1/agents/{id}` | The latest version and its spec (`?version=` for another) |
 | `PUT /v1/agents/{id}/bindings` | (owner, admin) Which connection each spec connector uses: `{"bindings": {"helpdesk": "<connection id>"}}` |
 | `GET /v1/agents/{id}/bindings` | The agent's bindings |
+| `POST /v1/agents/{id}/runs` | **create_run**: `{"input": {...}}`, optional `?version=` and `Idempotency-Key` |
+| `GET /v1/runs` | **list_runs**: your own, or every run for owners, admins and operators. `?agent_id=`, `?status=`, `?limit=` (≤100), `?cursor=` |
+| `GET /v1/runs/{id}` | **get_run**: status, reason, deadline, pending approvals and waits, usage and charges |
+| `GET /v1/runs/{id}/result` | **get_result**: the output or the error; `202` while the run is still going |
+| `POST /v1/runs/{id}/cancel` | **cancel_run** |
+| `POST /v1/runs/{id}/approvals/{instance}` | **resume_run**: `{"decision": "approved" \| "rejected", "payload_hash": "...", "role": "..."}` |
+| `POST /v1/runs/{id}/signals/{instance}` | **resume_run**: `{"signal": "...", "payload": {...}}` |
 | `GET /openapi.json`, `/docs` | The API's description |
 
 ## What each role may do
@@ -54,6 +61,24 @@ Where the deployment builds packages, a version is then built, pushed to the ten
 
 **Connections are bound, never requested** (acceptance #22). An admin binds each of an agent's connectors to one of the tenant's connections. The connection must be for that connector, and active. A run's connector actions are the ones both the spec and the caller allow (acceptance #24): the gateway passes the caller's when a run starts (#139), and the engine intersects them with the spec's.
 
+## Runs
+
+`create_run` admits a run in ADR 0012's order:
+1. check the caller's role, and that a key limited to some agents may use this one;
+2. resolve the published version and the admin's bindings. An unbound connector is `422 connection_required`;
+3. check the tenant has credit (`402 budget_exceeded` otherwise);
+4. record the run in the runs index;
+5. start it.
+
+The run's context is built by the gateway alone: tenant, principal, the caller's connector actions, and the bindings. If the run settles within `GATEWAY_SYNC_SECONDS`, the answer is `201` with the run. Otherwise it's `202` with `status_url` (and `Location`).
+
+- **Idempotency.** The same `Idempotency-Key` from the same caller joins the same run. Another caller's same key is another run.
+- **Who sees a run:** its caller, and owners, admins and operators. To anyone else, including other tenants, it's `404 execution_not_found`, so a run ID reveals nothing.
+- **Deadlines and reasons (#16).** Every run shows `deadline_at`, and a failed or cancelled run its `reason`: `timeout`, `cancelled`, or an error code.
+- **Approvals** need the `approve` permission (owner, operator) *and* one of the approval's own `approver_roles`. Those are roles from the identity provider beyond the platform's five, such as `finance_manager`, or an API key's `approver_roles`. The caller sends the `payload_hash` it was shown, so a decision applies only to that exact action. Tokens never leave the gateway.
+- **Signals** come from the run's caller or an operator.
+- **The runs index.** The gateway records each run at admission, and the worker records how it ended. `list_runs` reads the index, and refreshes the unfinished runs on the page from the runs themselves.
+
 ## Running it
 
 | Setting | |
@@ -66,11 +91,16 @@ Where the deployment builds packages, a version is then built, pushed to the ten
 | `GATEWAY_HOST`, `GATEWAY_PORT` | Default `127.0.0.1:8480` |
 | `GATEWAY_CATALOG` | Connector catalog directories, comma-separated. Default `connectors/catalog` |
 | `GATEWAY_RATES`, `GATEWAY_MODELS` | The rate card and model catalog that publishing checks models against |
+| `GATEWAY_SYNC_SECONDS` | How long `create_run` waits for a run to settle. Default 10 |
+| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `AGENT_TASK_QUEUE` | Where runs go. Default `127.0.0.1:7233`, `dev`, `agent-runs` |
+| `S3_ENDPOINT`, `OPENBAO_ADDR` | The payload store and keys: the same as the workers' |
+| `PACKAGE_PUBLIC_KEY` | A file holding the key packages are signed with. Unset, runs start from the published spec (development) |
 
-A new tenant, and which organisation signs in to it:
+A new tenant, which organisation signs in to it, and some credit to run with:
 
 ```bash
 uv run platform-db create-tenant "Acme" --role agent_builder_app        # prints its ID
+uv run platform-db grant <tenant-id> 100 --role agent_builder_app
 uv run platform-db map-identity <tenant-id> http://127.0.0.1:8180/realms/agent-builder acme \\
     --role agent_builder_app
 ```

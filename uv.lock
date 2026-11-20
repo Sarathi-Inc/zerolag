@@ -105,10 +105,12 @@ name = "agent-gateway"
 version = "0.0.1"
 source = { editable = "packages/gateway" }
 dependencies = [
+    { name = "agent-connections" },
     { name = "agent-engine" },
     { name = "agent-model-proxy" },
     { name = "agent-packaging" },
     { name = "agent-spec" },
+    { name = "agent-worker" },
     { name = "fastapi" },
     { name = "platform-db" },
     { name = "pyjwt", extra = ["crypto"] },
@@ -117,10 +119,12 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
     { name = "agent-model-proxy", editable = "packages/model-proxy" },
     { name = "agent-packaging", editable = "packages/packaging" },
     { name = "agent-spec", editable = "packages/agent-spec" },
+    { name = "agent-worker", editable = "packages/worker" },
     { name = "fastapi", specifier = ">=0.120,<1" },
     { name = "platform-db", editable = "packages/platform-db" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10,<3" },

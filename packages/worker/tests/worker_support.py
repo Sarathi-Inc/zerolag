@@ -1,5 +1,7 @@
 """Helpers shared by the worker tests."""
 
+import asyncio
+import contextlib
 import itertools
 import uuid
 from contextlib import asynccontextmanager
@@ -45,8 +47,10 @@ def find(data: dict[str, Any], node_id: str) -> dict[str, Any]:
 async def running(env, spec: AgentSpec, *, context: Any = None, **executors: Any):
     """A worker on its own task queue, and an engine that talks to it.
 
-    Runs still open when the test ends are terminated, so their timers can't
-    hold up time skipping in later tests.
+    Before the worker stops, runs that have ended are let finish their final
+    activities (the runs index, the sandbox): an activity left with no worker holds
+    the test server's time skipping for every later test. Runs still open after that
+    are terminated, so their timers can't hold it up either.
     """
     queue = f"q-{uuid.uuid4().hex[:8]}"
     ids = itertools.count(1)
@@ -59,8 +63,27 @@ async def running(env, spec: AgentSpec, *, context: Any = None, **executors: Any
     try:
         async with build_worker(env.client, task_queue=queue, max_cached_workflows=0, **executors):
             yield TemporalEngine(env.client, spec, task_queue=queue, new_id=new_id, context=context)
+            await finish_ended(env, started)
     finally:
         await terminate_open(env, started)
+
+
+async def finish_ended(env, execution_ids: list[str], timeout: float = 30.0) -> None:
+    """Wait for runs whose record has ended to close: their final activities run while
+    the worker is still here."""
+    from agent_worker.workflow import AgentRunWorkflow
+
+    for execution_id in execution_ids:
+        handle = env.client.get_workflow_handle(execution_id)
+        try:
+            if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
+                continue
+            record = await handle.query(AgentRunWorkflow.get_record)
+        except RPCError:
+            continue  # never started
+        if record and record.get("status") in ("succeeded", "failed", "cancelled"):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(handle.result(), timeout)
 
 
 async def terminate_open(env, execution_ids: list[str]) -> None:

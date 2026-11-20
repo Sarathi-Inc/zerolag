@@ -7,6 +7,13 @@
     GET    /v1/agents/{id}            the latest version (?version= for another)
     PUT    /v1/agents/{id}/bindings   (owner, admin) which connection each connector uses
     GET    /v1/agents/{id}/bindings
+    POST   /v1/agents/{id}/runs       create_run (Idempotency-Key; 201 settled, 202 started)
+    GET    /v1/runs                   list_runs: your own, or every run for operators
+    GET    /v1/runs/{id}              get_run: status, reason, deadline, pending, charges
+    GET    /v1/runs/{id}/result       get_result (202 while it's still going)
+    POST   /v1/runs/{id}/cancel       cancel_run
+    POST   /v1/runs/{id}/approvals/{instance}   resume_run: decide an approval
+    POST   /v1/runs/{id}/signals/{instance}     resume_run: deliver a wait's signal
     POST   /v1/api-keys               (admin, owner) a key, shown once
     GET    /v1/api-keys               (admin, owner) the tenant's keys, without secrets
     DELETE /v1/api-keys/{id}          (admin, owner) revoke one
@@ -63,12 +70,30 @@ class BindingsRequest(BaseModel):
     bindings: dict[str, str]  # spec connector name -> connection ID
 
 
+class RunRequest(BaseModel):
+    input: dict[str, Any]
+
+
+class ApprovalRequest(BaseModel):
+    decision: str = Field(pattern="^(approved|rejected)$")
+    # The hash of the action you were shown (get_run's pending[].payload_hash): a
+    # decision applies only to that exact action.
+    payload_hash: str = Field(min_length=1, max_length=200)
+    role: str | None = None  # which of your approver roles you decide in
+
+
+class SignalBody(BaseModel):
+    signal: str = Field(min_length=1, max_length=200)
+    payload: dict[str, Any] | None = None
+
+
 class KeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     roles: list[str] = Field(min_length=1)
     agents: list[str] | None = None
     connector_actions: list[str] | None = None
     act_as_creator: bool = False  # otherwise the key is a service, never a user
+    approver_roles: list[str] | None = None  # some of the creator's, for approvals
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
 
 
@@ -77,6 +102,7 @@ def create_app(
     db: Any = None,
     *,
     registry: Any = None,
+    runs: Any = None,
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -90,6 +116,7 @@ def create_app(
     app.state.db = db
     app.state.authenticator = authenticator
     app.state.registry = registry
+    app.state.runs = runs
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -145,6 +172,7 @@ def create_app(
             "credential": "oidc" if me.credential == "oidc" else "api_key",
             "agents": me.agents,
             "connector_actions": me.connector_actions,
+            "approver_roles": sorted(me.approver_roles),
         }
 
     @app.post("/v1/api-keys", status_code=201)
@@ -159,6 +187,7 @@ def create_app(
                 agents=body.agents,
                 connector_actions=body.connector_actions,
                 act_as_creator=body.act_as_creator,
+                approver_roles=body.approver_roles,
                 expires_in=timedelta(days=body.expires_in_days) if body.expires_in_days else None,
             )
         except ValueError as exc:
@@ -231,6 +260,120 @@ def create_app(
     async def bindings(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
         found = await request.app.state.registry.bindings(me, agent_id)
         return {"agent_id": agent_id, "bindings": found}
+
+    from agent_engine.errors import (
+        ConnectionRequired,
+        ExecutionNotFound,
+        InputNotValid,
+        SignalRejected,
+        SpecNotValid,
+    )
+
+    from .runs import BudgetExceeded, NotFinished, Started
+
+    @app.exception_handler(InputNotValid)
+    async def bad_input(_: Request, exc: InputNotValid) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(ConnectionRequired)
+    async def needs_connection(_: Request, exc: ConnectionRequired) -> JSONResponse:
+        return error(422, "connection_required", str(exc))
+
+    @app.exception_handler(ExecutionNotFound)
+    async def no_run(_: Request, exc: ExecutionNotFound) -> JSONResponse:
+        return error(404, "execution_not_found", "no such run")
+
+    @app.exception_handler(SignalRejected)
+    async def rejected(_: Request, exc: SignalRejected) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(BudgetExceeded)
+    async def no_credit(_: Request, exc: BudgetExceeded) -> JSONResponse:
+        return error(402, "budget_exceeded", str(exc))
+
+    @app.exception_handler(SpecNotValid)
+    async def unusable(_: Request, exc: SpecNotValid) -> JSONResponse:
+        # A published version that no longer verifies (its package, its catalog): the
+        # platform's fault, not the caller's. The detail goes to the log only.
+        log.error("a published agent couldn't start: %s", exc)
+        return error(500, "internal_error", "this agent can't run right now", retryable=True)
+
+    @app.exception_handler(Started)
+    async def started(_: Request, exc: Started) -> JSONResponse:
+        return JSONResponse(exc.view, status_code=202, headers={"Location": exc.view["status_url"]})
+
+    @app.exception_handler(NotFinished)
+    async def unfinished(_: Request, exc: NotFinished) -> JSONResponse:
+        return JSONResponse(exc.view, status_code=202)
+
+    def runs_of(request: Request) -> Any:
+        return request.app.state.runs
+
+    @app.post("/v1/agents/{agent_id}/runs", status_code=201)
+    async def create_run(
+        agent_id: str,
+        body: RunRequest,
+        request: Request,
+        me: Me,
+        version: str | None = None,
+    ) -> dict[str, Any]:
+        key = request.headers.get("Idempotency-Key")
+        if key is not None and not 0 < len(key) <= 200:
+            raise GatewayError(422, "invalid_input", "Idempotency-Key must be 1-200 characters")
+        return await runs_of(request).create(
+            me, agent_id, body.input, version=version, idempotency_key=key
+        )
+
+    @app.get("/v1/runs")
+    async def list_runs(
+        request: Request,
+        me: Me,
+        agent_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= 100:
+            raise GatewayError(422, "invalid_input", "limit must be between 1 and 100")
+        try:
+            return await runs_of(request).list(
+                me, agent_id=agent_id, status=status, limit=limit, cursor=cursor
+            )
+        except ValueError as exc:  # a bad cursor
+            raise GatewayError(422, "invalid_input", str(exc)) from None
+
+    @app.get("/v1/runs/{run_id}")
+    async def get_run(run_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await runs_of(request).get(me, run_id)
+
+    @app.get("/v1/runs/{run_id}/result")
+    async def get_result(run_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await runs_of(request).result(me, run_id)
+
+    @app.post("/v1/runs/{run_id}/cancel")
+    async def cancel_run(run_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await runs_of(request).cancel(me, run_id)
+
+    @app.post("/v1/runs/{run_id}/approvals/{instance}")
+    async def decide(
+        run_id: str, instance: str, body: ApprovalRequest, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await runs_of(request).approve(
+            me,
+            run_id,
+            instance,
+            decision=body.decision,
+            payload_hash=body.payload_hash,
+            role=body.role,
+        )
+
+    @app.post("/v1/runs/{run_id}/signals/{instance}")
+    async def deliver(
+        run_id: str, instance: str, body: SignalBody, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await runs_of(request).signal(
+            me, run_id, instance, signal=body.signal, payload=body.payload
+        )
 
     app.state.roles = ROLES
     return app

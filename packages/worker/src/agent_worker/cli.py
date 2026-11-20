@@ -99,6 +99,24 @@ def _keys(openbao_addr: str | None, token: str | None = None) -> Any:
     )
 
 
+async def connect_client(
+    address: str,
+    namespace: str = "default",
+    *,
+    s3_endpoint: str | None = None,
+    openbao_addr: str | None = None,
+    openbao_token_flag: str | None = None,
+    threshold: int | None = None,
+) -> Client:
+    """A Temporal client with the platform's data converter: large payloads offloaded
+    to the object store, and every payload encrypted with the OpenBao key. Everything
+    that reads or starts runs (the worker, the gateway) must use the same one."""
+    store, keys = _store(s3_endpoint), _keys(openbao_addr, openbao_token_flag)
+    kwargs = {} if threshold is None else {"threshold": threshold}
+    converter = data_converter(store, keys=keys, **kwargs)
+    return await Client.connect(address, namespace=namespace, data_converter=converter)
+
+
 async def _demo(
     address: str,
     namespace: str,
@@ -107,10 +125,15 @@ async def _demo(
     openbao_addr: str | None,
     openbao_token_flag: str | None = None,
 ) -> int:
-    store, keys = _store(s3_endpoint), _keys(openbao_addr, openbao_token_flag)
     # 4 KiB so the demo's drafts and records are big enough to be offloaded.
-    converter = data_converter(store, threshold=4096, keys=keys)
-    client = await Client.connect(address, namespace=namespace, data_converter=converter)
+    client = await connect_client(
+        address,
+        namespace,
+        s3_endpoint=s3_endpoint,
+        openbao_addr=openbao_addr,
+        openbao_token_flag=openbao_token_flag,
+        threshold=4096,
+    )
     queue = f"agents-demo-{uuid.uuid4().hex[:6]}"
     tag = uuid.uuid4().hex[:6]
     results: list[tuple[str, Any]] = []
@@ -158,10 +181,10 @@ async def _demo(
         )
         results.append(("order-status-follow-up (signalled)", shipped))
 
-    where = f"objects in {s3_endpoint}" if store else "inline (offloading off)"
+    where = f"objects in {s3_endpoint}" if s3_endpoint else "inline (offloading off)"
     print(f"Ran {len(results)} agents on {address}, namespace '{namespace}'.")
     print(f"Large payloads: {where}")
-    print(f"Payloads encrypted: {'yes, keys from ' + openbao_addr if keys else 'no'}\n")
+    print(f"Payloads encrypted: {'yes, keys from ' + openbao_addr if openbao_addr else 'no'}\n")
     ok = True
     for name, run in results:
         ok &= run.status.value == "succeeded"
