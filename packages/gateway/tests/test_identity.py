@@ -99,6 +99,8 @@ async def test_an_api_key_is_shown_once_stored_hashed_and_acts_as_a_service(gate
     assert made.status_code == 201, made.text
     key = made.json()["key"]
     assert key.startswith("abk_")
+    secret = key.split("_", 2)[2]  # the secret itself may contain "_"
+    assert len(secret) >= 32
     me = await gateway["client"].get("/v1/whoami", headers=bearer(key))
     assert me.status_code == 200
     body = me.json()
@@ -110,10 +112,10 @@ async def test_an_api_key_is_shown_once_stored_hashed_and_acts_as_a_service(gate
     assert body["agents"] == ["support-triage"] and body["connector_actions"] == ["mail.emails.get"]
     assert body["principal_id"].startswith("key:")  # a service, never a user
     listed = await gateway["client"].get("/v1/api-keys", headers=bearer(gateway["issuer"].token()))
-    assert key.split("_")[2] not in json.dumps(listed.json(), default=str)  # the secret isn't kept
+    assert secret not in json.dumps(listed.json(), default=str)  # the secret isn't kept
     async with gateway["db"].tenant(gateway["acme"]) as conn:
         stored = await conn.fetchrow("SELECT secret_sha256, last_used_at FROM api_keys")
-    assert key.split("_")[2] not in stored["secret_sha256"] and stored["last_used_at"]
+    assert secret not in stored["secret_sha256"] and stored["last_used_at"]
 
 
 async def test_a_key_can_act_as_its_creator_only_if_made_to(gateway):
