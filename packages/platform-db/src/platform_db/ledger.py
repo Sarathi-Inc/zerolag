@@ -11,7 +11,10 @@ Credits are integer micro-credits in the database; this API takes and returns
   nothing and returns the first settlement (#30).
 * `release` ends a hold that cost nothing (refused before it was sent).
 * `mark_pending` keeps the full hold for an operation whose outcome is unknown: never
-  zero (#32, reconciled by #128).
+  zero (#32). `reconcile` settles it with what it really cost (an operator, or a
+  provider's late usage); `settle_overdue` charges the full hold once it has been
+  pending longer than the settlement window (24 hours). `pending` and `exposure` show
+  what's unresolved, per account and per run.
 * `grant` and `adjust` add entries; nothing is ever edited. A caller's `key` makes
   them idempotent.
 
@@ -22,12 +25,15 @@ and provider event (#33).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
-from .database import Database, tenant_uuid
+from .database import Database, TenantUnavailable, tenant_uuid
 
 MICRO = Decimal(1_000_000)
+# An unknown charge that nobody reconciles is settled in full after this (ADR 0011).
+SETTLEMENT_WINDOW = timedelta(hours=24)
 
 
 class InsufficientCredits(Exception):
@@ -55,6 +61,19 @@ class Balance:
     balance: Decimal  # every entry so far
     held: Decimal  # open reservations: held and pending
     available: Decimal  # what a new reservation may use
+
+
+@dataclass(frozen=True)
+class Exposure:
+    """A run's charges so far, and the most it can still be charged (#34)."""
+
+    charged: Decimal
+    held: Decimal  # calls in flight
+    pending: Decimal  # outcomes unknown: charged in full unless reconciled
+
+    @property
+    def at_most(self) -> Decimal:
+        return self.charged + self.held + self.pending
 
 
 @dataclass(frozen=True)
@@ -289,7 +308,7 @@ class Ledger:
         """The outcome is unknown: keep the full hold until it's reconciled (#32)."""
         async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
-                """UPDATE reservations SET status = 'pending'
+                """UPDATE reservations SET status = 'pending', pending_since = now()
                    WHERE tenant_id = app_tenant() AND operation_id = $1 AND status = 'held'
                    RETURNING id, operation_id, amount, status""",
                 operation_id,
@@ -331,6 +350,130 @@ class Ledger:
             operation_id,
         )
         return _reservation(row) if row else None
+
+    # --- reconciling uncertain charges (#128) -------------------------------------------
+
+    async def reconcile(
+        self,
+        tenant_id: object,
+        operation_id: str,
+        *,
+        charged: Decimal | int | str,
+        by: str,
+        reason: str,
+    ) -> Reservation:
+        """Settle a pending hold with what it really cost: an operator's decision, or a
+        provider's late usage. `charged` 0 releases it. Who and why are recorded."""
+        cost = to_micro(charged)
+        async with self.db.tenant(tenant_id) as conn:
+            row = await conn.fetchrow(
+                """SELECT status FROM reservations
+                   WHERE tenant_id = app_tenant() AND operation_id = $1""",
+                operation_id,
+            )
+        if row is None:
+            raise LedgerError(f"no reservation for {operation_id}")
+        if row["status"] != "pending":
+            raise LedgerError(f"{operation_id} is {row['status']}, not pending")
+        if cost == 0:
+            result = await self._close(tenant_id, operation_id, "released")
+        else:
+            result = await self.settle(
+                tenant_id,
+                operation_id,
+                Usage(key=f"reconciled:{operation_id}", cost=to_credits(cost)),
+            )
+        await self._resolve(tenant_id, operation_id, by, reason)
+        return result
+
+    async def settle_overdue(
+        self, tenant_id: object, *, older_than: timedelta = SETTLEMENT_WINDOW
+    ) -> list[str]:
+        """Charge pending holds older than the settlement window at their full amount:
+        an unreconciled unknown charge is never zero. Returns their operation IDs."""
+        async with self.db.tenant(tenant_id) as conn:
+            overdue = await conn.fetch(
+                """SELECT operation_id, amount FROM reservations
+                   WHERE tenant_id = app_tenant() AND status = 'pending'
+                     AND pending_since < now() - $1::interval
+                   ORDER BY pending_since""",
+                older_than,
+            )
+        settled = []
+        for row in overdue:
+            await self.settle(
+                tenant_id,
+                row["operation_id"],
+                Usage(
+                    key=f"overdue:{row['operation_id']}",
+                    cost=to_credits(row["amount"]),
+                    estimated=True,
+                ),
+            )
+            await self._resolve(
+                tenant_id,
+                row["operation_id"],
+                "settlement window",
+                f"unreconciled after {older_than}: charged the full hold",
+            )
+            settled.append(row["operation_id"])
+        return settled
+
+    async def settle_overdue_everywhere(
+        self, *, older_than: timedelta = SETTLEMENT_WINDOW
+    ) -> dict[str, list[str]]:
+        """`settle_overdue` for every tenant: the scheduled job."""
+        async with self.db.pool.acquire() as conn:
+            tenants = await conn.fetchval("SELECT array(SELECT list_tenant_ids())")
+        done = {}
+        for tenant in tenants or []:
+            try:
+                settled = await self.settle_overdue(str(tenant), older_than=older_than)
+            except TenantUnavailable:  # being deleted
+                continue
+            if settled:
+                done[str(tenant)] = settled
+        return done
+
+    async def _resolve(self, tenant_id: object, operation_id: str, by: str, reason: str) -> None:
+        async with self.db.tenant(tenant_id) as conn:
+            await conn.execute(
+                """UPDATE reservations SET resolved_by = $2, resolution = $3
+                   WHERE tenant_id = app_tenant() AND operation_id = $1""",
+                operation_id,
+                by[:200],
+                reason[:500],
+            )
+
+    async def pending(self, tenant_id: object, *, execution_id: str | None = None) -> list[dict]:
+        """Pending holds: charges whose outcome isn't known yet (per run, or all)."""
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                """SELECT operation_id, execution_id, node_id, amount, pending_since
+                   FROM reservations WHERE tenant_id = app_tenant() AND status = 'pending'
+                     AND ($1::text IS NULL OR execution_id = $1)
+                   ORDER BY pending_since""",
+                execution_id,
+            )
+        return [{**dict(r), "credits": to_credits(r["amount"])} for r in rows]
+
+    async def exposure(self, tenant_id: object, execution_id: str) -> Exposure:
+        """What a run has been charged, and what it may still be charged: its open holds.
+        After a limit or a cancellation, nothing more than `held + pending` can land."""
+        async with self.db.tenant(tenant_id) as conn:
+            row = await conn.fetchrow(
+                """SELECT
+                     coalesce(sum(amount) FILTER (WHERE status = 'held'), 0) AS held,
+                     coalesce(sum(amount) FILTER (WHERE status = 'pending'), 0) AS pending
+                   FROM reservations WHERE tenant_id = app_tenant() AND execution_id = $1""",
+                execution_id,
+            )
+            charged = await conn.fetchval(
+                """SELECT coalesce(-sum(amount), 0) FROM ledger_entries
+                   WHERE tenant_id = app_tenant() AND execution_id = $1 AND kind = 'usage'""",
+                execution_id,
+            )
+        return Exposure(to_credits(charged), to_credits(row["held"]), to_credits(row["pending"]))
 
     # --- what happened ------------------------------------------------------------------
 

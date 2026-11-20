@@ -94,6 +94,12 @@ await ledger.settle(tenant, "op-1", Usage(key="chatcmpl-1", cost=Decimal("0.4"),
 - **Append-only.** `ledger_entries` and `usage_events` can't be edited: the app role has no `UPDATE`, and a trigger refuses any role's edit or delete. Corrections are `adjust` entries. Rows go only when their tenant is deleted.
 - **Every entry traces** to its tenant, payer account, agent version, execution, node, operation and provider event (#33).
 - **Amounts are integer micro-credits** in the database and `Decimal` credits in the API. Charges round up, never down.
+- **Uncertain charges (#128).** A hold whose outcome is unknown stays `pending` at its full amount; nothing ever counts it as zero. It ends in one of three ways:
+  - a provider's late usage settles it (`settle`);
+  - an operator reconciles it with what it really cost, recording who and why: `platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT`;
+  - **after 24 hours unreconciled, it's charged in full**: `platform-db settle-overdue`. Schedule it, for example hourly.
+
+  `platform-db pending TENANT [--execution ID]` lists pending charges. For a run, it also shows its exposure: what it's been charged, what's in flight, and what's pending. That is the most it can still be charged after a limit or a cancellation (#34).
 - **Owner pays in V1:** one account per tenant.
 
 ## How it works
