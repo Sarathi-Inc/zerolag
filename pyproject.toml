@@ -64,7 +64,7 @@ known-first-party = [
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "scripts"]
-pythonpath = ["packages/engine/tests", "packages/worker/tests", "scripts", "packages/connections/tests"]
+pythonpath = ["packages/engine/tests", "packages/worker/tests", "packages/sandbox/tests", "scripts", "packages/connections/tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"

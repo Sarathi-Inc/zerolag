@@ -18,7 +18,7 @@ it's been idle too long, or at its maximum lifetime:
   link-local and metadata addresses after DNS resolution. It's the only container on
   both the sandbox's network and the egress network, the one network with a route out.
 * **The baseline** (§5): non-root, read-only root filesystem, no capabilities,
-  no-new-privileges, the runtime's default seccomp profile (never unconfined), CPU,
+  no-new-privileges, Docker's default seccomp profile tightened (never unconfined), CPU,
   memory (no swap), PID and open-file limits, a size-limited noexec tmpfs, no mounts,
   no logs kept.
 * **The tier.** The runtime is `runsc` (gVisor) or `runc`. In multi-tenant mode a
@@ -104,6 +104,9 @@ class LauncherConfig:
     egress_image: str = "agent-builder-egress:dev"
     egress_network: str = "agent-builder-egress"
     egress_deny_ranges: tuple[str, ...] = ()
+    # The seccomp profile (JSON). None: the bundled one, Docker's default tightened
+    # (scripts/seccomp_profile.py, #116). Never "unconfined".
+    seccomp_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -134,6 +137,18 @@ class Sandbox:
         }
 
 
+def _seccomp(profile: str | None) -> str:
+    """The profile as compact JSON, checked: it must deny by default."""
+    if profile is None:
+        from importlib.resources import files
+
+        profile = files("agent_sandbox").joinpath("seccomp.json").read_text()
+    data = json.loads(profile)
+    if not str(data.get("defaultAction", "")).startswith(("SCMP_ACT_ERRNO", "SCMP_ACT_KILL")):
+        raise TierRefused("a seccomp profile must deny what it doesn't allow")
+    return json.dumps(data, separators=(",", ":"))
+
+
 def sandbox_id(tenant_id: str, execution_id: str) -> str:
     return hashlib.sha256(f"{tenant_id}\0{execution_id}".encode()).hexdigest()[:24]
 
@@ -159,6 +174,7 @@ class Launcher:
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
         self._check_tier()
+        self._seccomp = _seccomp(config.seccomp_profile)
         self._ensure_egress_network()
 
     # --- the tier ---------------------------------------------------------------------
@@ -404,7 +420,7 @@ class Launcher:
                 "Runtime": self.config.runtime,
                 "ReadonlyRootfs": True,
                 "CapDrop": ["ALL"],
-                "SecurityOpt": ["no-new-privileges:true"],
+                "SecurityOpt": self._security_opts(),
                 "Privileged": False,
                 "Memory": limits.memory_mb * 2**20,
                 "MemorySwap": limits.memory_mb * 2**20,  # no swap
@@ -474,7 +490,7 @@ class Launcher:
                 "Runtime": self.config.runtime,
                 "ReadonlyRootfs": True,
                 "CapDrop": ["ALL"],
-                "SecurityOpt": ["no-new-privileges:true"],
+                "SecurityOpt": self._security_opts(),
                 "Privileged": False,
                 "Memory": 64 * 2**20,
                 "MemorySwap": 64 * 2**20,
@@ -533,6 +549,9 @@ class Launcher:
             if not (server and server["State"].get("Running")):
                 return False
         return True
+
+    def _security_opts(self) -> list[str]:
+        return ["no-new-privileges:true", f"seccomp={self._seccomp}"]
 
     def _egress_running(self, sid: str) -> bool:
         proxy = self.docker.inspect_container(EGRESS_PREFIX + sid)

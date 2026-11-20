@@ -45,6 +45,8 @@ OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
 BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime-base:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
 EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
+# The tier under test: runc (a shared kernel, by recorded acceptance) or runsc (gVisor).
+RUNTIME = os.environ.get("AGENT_BUILDER_SANDBOX_RUNTIME", "runc")
 MCP_NOTES = os.environ.get("AGENT_BUILDER_MCP_NOTES_IMAGE", "agent-builder-mcp-notes:dev")
 NOTES_SPEC = yaml.safe_load((ROOT / "examples" / "notes-search.yaml").read_text())
 NOTES_KEY = "notes-key-in-the-sandbox-0123456789"
@@ -179,7 +181,7 @@ def launcher(world):
         public_key=world["public"],
         gateway_container=world["gateway"],
         gateway_url=world["gateway_url"],
-        runtime="runc",
+        runtime=RUNTIME,
         multi_tenant=True,
         accept_shared_kernel=True,
         idle_timeout=600,
@@ -307,6 +309,17 @@ def test_the_baseline(world, launcher):
     assert host["CapDrop"] == ["ALL"] and not host.get("CapAdd")
     assert "no-new-privileges:true" in host["SecurityOpt"]
     assert not any("unconfined" in opt for opt in host["SecurityOpt"])
+    # The tightened profile (#116): no ptrace, nothing needing a capability.
+    [profile] = [
+        o.removeprefix("seccomp=") for o in host["SecurityOpt"] if o.startswith("seccomp=")
+    ]
+    allowed = {
+        n
+        for r in json.loads(profile)["syscalls"]
+        if r["action"] == "SCMP_ACT_ALLOW"
+        for n in r["names"]
+    }
+    assert not {"ptrace", "process_vm_readv", "process_vm_writev", "mount", "unshare"} & allowed
     assert host["Memory"] == host["MemorySwap"] == 512 * 2**20
     assert host["PidsLimit"] == 128 and host["NanoCpus"] == 10**9
     assert not host.get("Binds") and not info["Mounts"]

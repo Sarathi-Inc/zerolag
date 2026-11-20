@@ -136,7 +136,7 @@ async def sandboxed(stack):  # noqa: F811
             public_key=public,
             gateway_container=gateway,
             gateway_url=f"http://127.0.0.1:{port}",
-            runtime="runc",
+            runtime=os.environ.get("AGENT_BUILDER_SANDBOX_RUNTIME", "runc"),
             multi_tenant=True,
             accept_shared_kernel=True,
             egress_image=EGRESS,
