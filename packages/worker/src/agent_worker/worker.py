@@ -25,6 +25,7 @@ def build_worker(
     platform: Any = None,
     sandboxes: Any = None,
     ledger: Any = None,
+    limits: Any = None,
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -43,6 +44,7 @@ def build_worker(
         platform=platform,
         sandboxes=sandboxes,  # releases a run's sandbox when it ends (#115)
         ledger=ledger,  # holds and settles each billable call (#127)
+        limits=limits,  # providers' shared rate and concurrency limits (#129)
     )
     return Worker(
         client,

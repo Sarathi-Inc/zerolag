@@ -290,6 +290,7 @@ engine = TemporalEngine(client, spec, rate_card=rates, context=context, ...)
   - or releases the hold if the call was refused before it ran;
   - or keeps the full hold pending if the outcome is unknown, never zero (#32, reconciled in #128).
 - **What a run may still be charged after a limit or a cancellation** is at most what's held: no call starts without its hold.
+- **Providers' shared limits** (`build_worker(..., limits=ProviderLimits(db))`, #129): a model call first takes a slot under its provider's concurrency and rate limits. Over a limit, it's `rate_limited` with a retry-after, before anything is held or sent. The spec's retry policy applies.
 
 ## Real connectors
 

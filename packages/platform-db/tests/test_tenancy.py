@@ -21,7 +21,8 @@ pytestmark = pytest.mark.skipif(
 
 # Tables that are deliberately not tenant-owned (ADR 0007 §3). Adding one is a
 # reviewed decision: a forgotten policy must not hide among them.
-GLOBAL_TABLES = {"schema_migrations"}
+# Platform-wide, with no tenant data: migrations, and model providers' limits (#129).
+GLOBAL_TABLES = {"schema_migrations", "provider_limits", "provider_buckets", "provider_leases"}
 
 
 @pytest_asyncio.fixture

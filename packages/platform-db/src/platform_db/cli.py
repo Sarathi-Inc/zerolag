@@ -8,6 +8,8 @@
     platform-db settle-overdue       # charge unreconciled unknown charges in full (schedule it)
     platform-db pending TENANT [--execution ID]           # unknown charges, and a run's exposure
     platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT
+    platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
+    platform-db budget TENANT [--daily X] [--monthly X]              # a tenant's spending limits
 
 The database comes from `--dsn`, else `AGENT_BUILDER_DATABASE_URL`, else the
 local stack (`deploy/compose`). Migrations run as the owner role (ADR 0007).
@@ -52,6 +54,15 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--by", required=True, help="who decided")
     rec.add_argument("--reason", required=True)
     rec.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    plim = commands.add_parser("provider-limit", help="set a model provider's shared limits")
+    plim.add_argument("provider")
+    plim.add_argument("--concurrent", type=int, help="calls in flight at once")
+    plim.add_argument("--rpm", type=float, help="requests per minute")
+    bud = commands.add_parser("budget", help="set a tenant's daily and monthly spending limits")
+    bud.add_argument("tenant")
+    bud.add_argument("--daily", help="credits per UTC day")
+    bud.add_argument("--monthly", help="credits per UTC month")
+    bud.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     snap = commands.add_parser("snapshot", help="compare or regenerate schema.snapshot")
     mode = snap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="fail if the snapshot is stale")
@@ -89,8 +100,21 @@ async def _run(args: argparse.Namespace) -> int:
         finally:
             await db.close()
         return 0
-    if args.command in ("settle-overdue", "pending", "reconcile"):
+    if args.command in ("settle-overdue", "pending", "reconcile", "budget"):
         return await _ledger(args)
+    if args.command == "provider-limit":
+        from .database import Database
+        from .limits import ProviderLimits
+
+        db = await Database.connect(args.dsn, schema=args.schema, max_size=2)  # as the owner
+        try:
+            await ProviderLimits(db).set(
+                args.provider, max_concurrent=args.concurrent, requests_per_minute=args.rpm
+            )
+        finally:
+            await db.close()
+        print(f"{args.provider}: {args.concurrent or 'any'} at once, {args.rpm or 'any'} a minute")
+        return 0
     current = await build(args.dsn)
     if args.write:
         SNAPSHOT.write_text(current, encoding="utf-8")
@@ -127,6 +151,11 @@ async def _ledger(args: argparse.Namespace) -> int:
                 for operation in operations:
                     print(f"charged in full  {tenant}  {operation}")
             print(f"settled {sum(len(v) for v in done.values())} overdue charges")
+        elif args.command == "budget":
+            await ledger.set_budget(args.tenant, daily=args.daily, monthly=args.monthly)
+            print(
+                f"{args.tenant}: {args.daily or 'no'} daily, {args.monthly or 'no'} monthly limit"
+            )
         elif args.command == "pending":
             if args.execution:
                 e = await ledger.exposure(args.tenant, args.execution)

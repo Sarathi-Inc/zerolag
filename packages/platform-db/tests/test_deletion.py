@@ -122,6 +122,9 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             account,
             hold,
         )
+        await conn.execute(
+            "INSERT INTO credit_budgets (tenant_id, daily_limit) VALUES ($1, 5000000)", tenant
+        )
     return str(source)
 
 

@@ -40,6 +40,10 @@ class InsufficientCredits(Exception):
     """The account can't cover the hold. Nothing was reserved."""
 
 
+class BudgetExhausted(InsufficientCredits):
+    """The tenant's daily or monthly budget can't cover the hold. Nothing was reserved."""
+
+
 class LedgerError(Exception):
     pass
 
@@ -208,6 +212,7 @@ class Ledger:
             if existing is not None:
                 return existing  # reserving again (a retried activity) changes nothing
             account = await self._account(conn)
+            await self._within_budgets(conn, account, amount, operation.operation_id)
             # The check and the hold are one statement on the account row: two
             # concurrent reservations can't both see the same available balance.
             held = await conn.fetchval(
@@ -237,6 +242,57 @@ class Ledger:
                 operation.attempt,
             )
         return _reservation(row)
+
+    async def _within_budgets(
+        self, conn: Any, account: str, amount: int, operation_id: str
+    ) -> None:
+        """A tenant's daily and monthly limits (#129), under the account row's lock, so
+        concurrent holds can't both fit under the same remaining budget."""
+        budget = await conn.fetchrow(
+            "SELECT daily_limit, monthly_limit FROM credit_budgets WHERE tenant_id = app_tenant()"
+        )
+        if budget is None or (budget["daily_limit"] is None and budget["monthly_limit"] is None):
+            return
+        await conn.execute(
+            "SELECT 1 FROM credit_accounts WHERE tenant_id = app_tenant() AND id = $1 FOR UPDATE",
+            account,
+        )
+        for period, limit in (("day", budget["daily_limit"]), ("month", budget["monthly_limit"])):
+            if limit is None:
+                continue
+            spent = await conn.fetchval(
+                """SELECT
+                     coalesce((SELECT -sum(amount) FROM ledger_entries
+                               WHERE tenant_id = app_tenant() AND kind = 'usage'
+                                 AND created_at >= date_trunc($1, now())), 0)
+                   + coalesce((SELECT sum(amount) FROM reservations
+                               WHERE tenant_id = app_tenant() AND status IN ('held', 'pending')
+                                 AND created_at >= date_trunc($1, now())), 0)""",
+                period,
+            )
+            if spent + amount > limit:
+                raise BudgetExhausted(
+                    f"the tenant's {'daily' if period == 'day' else 'monthly'} budget of "
+                    f"{to_credits(limit)} credits can't cover {operation_id}"
+                )
+
+    async def set_budget(
+        self,
+        tenant_id: object,
+        *,
+        daily: Decimal | int | str | None = None,
+        monthly: Decimal | int | str | None = None,
+    ) -> None:
+        """A tenant's spending limits per UTC day and month (None: no limit)."""
+        async with self.db.tenant(tenant_id) as conn:
+            await conn.execute(
+                """INSERT INTO credit_budgets (tenant_id, daily_limit, monthly_limit)
+                   VALUES (app_tenant(), $1, $2)
+                   ON CONFLICT (tenant_id) DO UPDATE SET daily_limit = $1, monthly_limit = $2,
+                       updated_at = now()""",
+                None if daily is None else to_micro(daily),
+                None if monthly is None else to_micro(monthly),
+            )
 
     async def settle(self, tenant_id: object, operation_id: str, usage: Usage) -> Reservation:
         """Charge the actual cost and release the rest. A duplicate event charges nothing."""

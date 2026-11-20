@@ -66,6 +66,7 @@ class AgentActivities:
         platform: Any = None,
         sandboxes: Any = None,
         ledger: Any = None,
+        limits: Any = None,
     ) -> None:
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
         self.models = models
@@ -75,6 +76,8 @@ class AgentActivities:
         self.platform = platform  # PlatformActions: memory and knowledge (#81)
         # platform_db.ledger.Ledger: each billable call is held, then settled (#127)
         self.ledger = ledger
+        # platform_db.limits.ProviderLimits: providers' rate and concurrency (#129)
+        self.limits = limits
 
     @activity.defn(name="agent.model")
     async def run_model(self, call: ModelCall) -> StepResult:
@@ -82,9 +85,28 @@ class AgentActivities:
             if self.models is None:
                 missing = "no model executor configured on this worker"
                 raise NodeError(CanonicalError.MODEL_PROVIDER_ERROR, missing)
-            return await self._billed(call, "model", lambda: _call(self.models, call))
+            lease = await self._provider_slot(call)
+            try:
+                return await self._billed(call, "model", lambda: _call(self.models, call))
+            finally:
+                if lease is not None:
+                    await self.limits.release(lease)
         except NodeError as err:
             raise _node_error(err) from None
+
+    async def _provider_slot(self, call: ModelCall) -> Any:
+        """A slot under the provider's shared limits, taken before anything is held or
+        sent. Over a limit: rate_limited, with when to come back (#129)."""
+        if self.limits is None:
+            return None
+        from platform_db.limits import RateLimited
+
+        try:
+            return await self.limits.acquire(call.provider)
+        except RateLimited as exc:
+            raise NodeError(
+                CanonicalError.RATE_LIMITED, str(exc), retry_after=exc.retry_after
+            ) from None
 
     @activity.defn(name="agent.connector")
     async def run_connector(self, call: ConnectorCall) -> StepResult:

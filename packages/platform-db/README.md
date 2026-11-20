@@ -102,6 +102,19 @@ await ledger.settle(tenant, "op-1", Usage(key="chatcmpl-1", cost=Decimal("0.4"),
   `platform-db pending TENANT [--execution ID]` lists pending charges. For a run, it also shows its exposure: what it's been charged, what's in flight, and what's pending. That is the most it can still be charged after a limit or a cancellation (#34).
 - **Owner pays in V1:** one account per tenant.
 
+## Limits shared by every worker
+
+`platform_db.limits.ProviderLimits` (ADR 0011 §6, #129) keeps model providers' limits in Postgres, with no Redis:
+
+- **Concurrency.** `max_concurrent` caps a provider's calls in flight. They're held as leases that expire, so a worker that dies mid-call doesn't keep a slot.
+- **Rate.** `requests_per_minute` is a token bucket, refilled on read, with a burst of about ten seconds' worth.
+- **Fair under contention.** Each `acquire` runs in one transaction under a per-provider advisory lock, so two workers can't take the last slot or token.
+- **Refused early.** Over a limit, `RateLimited` comes with a retry-after: the call is refused before anything is held or sent, never queued silently.
+- **Unset means unlimited.** A provider with no limits set has none.
+- **Set by operators.** `platform-db provider-limit PROVIDER --concurrent N --rpm X`. The app may only read limits.
+
+**Tenant budgets.** `Ledger.set_budget(tenant, daily=, monthly=)`, or `platform-db budget TENANT --daily X --monthly X`, caps spending per UTC day and month: what's been charged plus what's still held. The check runs under the account row's lock with each hold, so concurrent holds can't both fit under the same remainder. Over a budget, the hold fails with `BudgetExhausted`, and the call fails as `budget_exceeded`.
+
 ## How it works
 
 - **Migrations are plain SQL** in [`src/platform_db/migrations/`](src/platform_db/migrations/), named `NNNN_name.sql` and numbered from `0001` with no gaps. Reviewers read exactly what runs: tables, grants, policies and functions alike.

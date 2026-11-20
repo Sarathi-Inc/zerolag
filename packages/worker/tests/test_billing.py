@@ -115,6 +115,7 @@ async def ledger():
     await migrate(DATABASE_URL, schema=schema)
     db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
     ledger = Ledger(db)
+    ledger.schema = schema
     ledger.tenant = await db.create_tenant("Acme")
     yield ledger
     await db.close()
@@ -206,3 +207,38 @@ async def test_a_refused_call_releases_its_hold(env, ledger):
     assert run.status is RunStatus.FAILED
     balance = await ledger.balance(ledger.tenant)
     assert balance.balance == 10 and balance.held == 0
+
+
+@needs_db
+async def test_a_providers_shared_limit_refuses_a_call_as_rate_limited(env, ledger):
+    """#129: another worker holds the provider's only slot, so this run's call is refused
+    with a retry-after, before anything is held or sent, and the spec's retries apply."""
+    from platform_db import Database
+    from platform_db.limits import ProviderLimits
+
+    operator = await Database.connect(DATABASE_URL, schema=ledger.schema)
+    try:
+        await ProviderLimits(operator).set("example_provider", max_concurrent=1)
+    finally:
+        await operator.close()
+    limits = ProviderLimits(ledger.db)
+    elsewhere = await limits.acquire("example_provider")  # another worker's call
+    await ledger.grant(ledger.tenant, 10, reason="test credits")
+    models = PricedModels()
+    spec = spec_of("support-triage")
+    connectors = FakeConnectors({"file_ticket": {"ticket_id": "T-1"}})
+    async with running(
+        env,
+        spec,
+        context=RunContext(ledger.tenant, "alice"),
+        models=models,
+        connectors=connectors,
+        ledger=ledger,
+        limits=limits,
+    ) as engine:
+        engine.rate_card = CARD
+        run = await engine.start({"message": "Help.", "customer_email": "ana@example.com"})
+    assert run.status is RunStatus.FAILED and run.error["code"] == "rate_limited"
+    assert models.calls == []
+    assert (await ledger.balance(ledger.tenant)).held == 0  # nothing was held
+    await limits.release(elsewhere)
