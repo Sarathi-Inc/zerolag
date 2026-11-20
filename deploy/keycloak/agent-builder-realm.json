@@ -1,0 +1,60 @@
+{
+  "realm": "agent-builder",
+  "enabled": true,
+  "organizationsEnabled": true,
+  "accessTokenLifespan": 900,
+  "roles": {
+    "realm": [
+      { "name": "owner", "description": "Agent Builder: everything in the tenant" },
+      { "name": "admin", "description": "Agent Builder: members, keys and webhooks" },
+      { "name": "publisher", "description": "Agent Builder: publish agent versions" },
+      { "name": "operator", "description": "Agent Builder: every run, approvals, cancellation" },
+      { "name": "member", "description": "Agent Builder: run agents, see your own runs" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "agent-builder",
+      "name": "Agent Builder (local)",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost:*", "http://127.0.0.1:*"],
+      "webOrigins": ["+"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "organization"],
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "agent-builder",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@acme.example",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Example",
+      "credentials": [{ "type": "password", "value": "alice-local-only", "temporary": false }],
+      "realmRoles": ["owner", "admin", "publisher", "operator", "member"]
+    }
+  ],
+  "organizations": [
+    {
+      "name": "Acme",
+      "alias": "acme",
+      "enabled": true,
+      "domains": [{ "name": "acme.example" }],
+      "members": [{ "username": "alice" }]
+    }
+  ]
+}

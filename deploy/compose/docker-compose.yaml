@@ -144,6 +144,62 @@ services:
       timeout: 3s
       retries: 30
 
+  # Applies the platform database's migrations, then exits.
+  platform-migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/gateway/Dockerfile
+    image: agent-builder-gateway:local
+    depends_on:
+      platform-postgres:
+        condition: service_healthy
+    environment:
+      AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
+    command: ["platform-db", "migrate"]
+    restart: "no"
+
+  # --- Gateway and identity (ADR 0012, issue #137) ---------------------------------
+
+  # The identity provider (Apache-2.0), in development mode with the agent-builder
+  # realm imported: a public client, the platform's roles, the Acme organisation, and
+  # alice (password alice-local-only), a member of it with every role. Tokens are
+  # issued for http://127.0.0.1:8180, however it's reached.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local-only}
+      KC_HOSTNAME: http://127.0.0.1:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./../keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8180:8080"
+
+  # The single entry point: identity, and the REST API.
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/gateway/Dockerfile
+    image: agent-builder-gateway:local
+    depends_on:
+      platform-migrate:
+        condition: service_completed_successfully
+      keycloak:
+        condition: service_started
+    environment:
+      AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
+      OIDC_ISSUER: http://127.0.0.1:8180/realms/agent-builder
+      OIDC_JWKS_URL: http://keycloak:8080/realms/agent-builder/protocol/openid-connect/certs
+      OIDC_AUDIENCE: agent-builder
+    ports:
+      - "127.0.0.1:8480:8480"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   # S3 API object storage for large payloads (issue #55).
   seaweedfs:
     image: chrislusf/seaweedfs:4.53

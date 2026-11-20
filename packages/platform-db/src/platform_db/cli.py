@@ -8,6 +8,8 @@
     platform-db settle-overdue       # charge unreconciled unknown charges in full (schedule it)
     platform-db pending TENANT [--execution ID]           # unknown charges, and a run's exposure
     platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT
+    platform-db create-tenant NAME                       # prints the new tenant's ID
+    platform-db map-identity TENANT ISSUER ORGANIZATION  # an identity provider's org -> tenant
     platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
     platform-db budget TENANT [--daily X] [--monthly X]              # a tenant's spending limits
 
@@ -54,6 +56,16 @@ def main(argv: list[str] | None = None) -> int:
     rec.add_argument("--by", required=True, help="who decided")
     rec.add_argument("--reason", required=True)
     rec.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    ct = commands.add_parser("create-tenant", help="create a tenant and print its ID")
+    ct.add_argument("name")
+    ct.add_argument("--role", help="SET ROLE to this platform role first (local use)")
+    mi = commands.add_parser(
+        "map-identity", help="map an identity provider's organisation to a tenant (ADR 0012)"
+    )
+    mi.add_argument("tenant")
+    mi.add_argument("issuer", help="the provider's issuer URL, exactly as in its tokens")
+    mi.add_argument("organization", help="the organisation's alias, as in the token's claim")
+    mi.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     plim = commands.add_parser("provider-limit", help="set a model provider's shared limits")
     plim.add_argument("provider")
     plim.add_argument("--concurrent", type=int, help="calls in flight at once")
@@ -102,6 +114,25 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     if args.command in ("settle-overdue", "pending", "reconcile", "budget"):
         return await _ledger(args)
+    if args.command in ("create-tenant", "map-identity"):
+        from .database import Database
+
+        db = await Database.connect(args.dsn, schema=args.schema, role=args.role, max_size=2)
+        try:
+            if args.command == "create-tenant":
+                print(await db.create_tenant(args.name))
+            else:
+                async with db.tenant(args.tenant) as conn:
+                    await conn.execute(
+                        """INSERT INTO tenant_identities (tenant_id, issuer, organization)
+                           VALUES (app_tenant(), $1, $2) ON CONFLICT DO NOTHING""",
+                        args.issuer.rstrip("/"),
+                        args.organization,
+                    )
+                print(f"{args.issuer} / {args.organization} -> {args.tenant}")
+        finally:
+            await db.close()
+        return 0
     if args.command == "provider-limit":
         from .database import Database
         from .limits import ProviderLimits
