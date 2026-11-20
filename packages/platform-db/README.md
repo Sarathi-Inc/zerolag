@@ -75,6 +75,27 @@ facts = await store.read(
 - **The user's controls:** `list_memories`, `correct` (the memory becomes user-sourced), `confirm`, `delete` and `delete_all`. Only for the principal's own memories; anyone else gets `MemoryNotFound`.
 - **Expiry:** each memory expires `retention_days` after it's written. Expired memories are never read, and `uv run platform-db expire-memories` deletes them; schedule it (hourly is plenty).
 
+## The usage ledger
+
+Credits, holds and charges for model and connector use ([ADR 0011](../../docs/adr/0011-model-proxy-and-usage-ledger.md) §4, #126), in `platform_db.ledger`:
+
+```python
+from platform_db.ledger import Ledger, Operation, Usage
+
+ledger = Ledger(db)
+await ledger.grant(tenant, 100, reason="monthly credits", key="grant-2026-11")
+await ledger.reserve(tenant, Operation("op-1", execution_id=..., agent_version=..., node_id=...), 2)
+await ledger.settle(tenant, "op-1", Usage(key="chatcmpl-1", cost=Decimal("0.4"), input_tokens=95))
+```
+
+- **Holding is atomic.** `reserve` holds an operation's maximum cost with one conditional `UPDATE` of the account row (`balance − held ≥ amount`), so concurrent reservations can't overdraw the account (acceptance #29). Reserving the same operation again returns the same hold.
+- **A usage event is unique by its key** (the provider's event ID, or ours), so a duplicate delivery charges nothing (#30). Settling charges the actual cost and releases the rest of the hold (#31).
+- **An unknown outcome keeps the full hold.** `mark_pending` is for an operation whose outcome isn't known: the hold stays, never zero (#32), until it's settled or reconciled (#128). `release` ends a hold that cost nothing.
+- **Append-only.** `ledger_entries` and `usage_events` can't be edited: the app role has no `UPDATE`, and a trigger refuses any role's edit or delete. Corrections are `adjust` entries. Rows go only when their tenant is deleted.
+- **Every entry traces** to its tenant, payer account, agent version, execution, node, operation and provider event (#33).
+- **Amounts are integer micro-credits** in the database and `Decimal` credits in the API. Charges round up, never down.
+- **Owner pays in V1:** one account per tenant.
+
 ## How it works
 
 - **Migrations are plain SQL** in [`src/platform_db/migrations/`](src/platform_db/migrations/), named `NNNN_name.sql` and numbered from `0001` with no gaps. Reviewers read exactly what runs: tables, grants, policies and functions alike.
