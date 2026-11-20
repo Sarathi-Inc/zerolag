@@ -7,6 +7,9 @@ license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
   "agent-engine",
+  "agent-model-proxy",
+  "agent-packaging",
+  "agent-spec",
   "fastapi>=0.120,<1",
   "platform-db",
   "pyjwt[crypto]>=2.10,<3",
@@ -25,4 +28,7 @@ packages = ["src/agent_gateway"]
 
 [tool.uv.sources]
 agent-engine = { workspace = true }
+agent-model-proxy = { workspace = true }
+agent-packaging = { workspace = true }
+agent-spec = { workspace = true }
 platform-db = { workspace = true }

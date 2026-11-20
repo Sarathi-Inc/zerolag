@@ -125,6 +125,20 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
         await conn.execute(
             "INSERT INTO credit_budgets (tenant_id, daily_limit) VALUES ($1, 5000000)", tenant
         )
+        # A published agent and its binding (#138).
+        await conn.execute(
+            "INSERT INTO agents (tenant_id, agent_id, version, spec, spec_digest, published_by)"
+            " VALUES ($1, 'agent-a', '1.0.0', '{}', $2, $3)",
+            tenant,
+            "sha256:" + "0" * 64,
+            created_by,
+        )
+        await conn.execute(
+            "INSERT INTO agent_bindings (tenant_id, agent_id, connector, connection_id, set_by)"
+            " SELECT $1, 'agent-a', 'weather', id, $2 FROM connections WHERE tenant_id = $1",
+            tenant,
+            created_by,
+        )
         # The gateway's identity data (#137): a mapping, a key, an audit event.
         await conn.execute(
             "INSERT INTO tenant_identities (tenant_id, issuer, organization)"
