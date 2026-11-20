@@ -5,6 +5,7 @@ model and connector calls are fakes.
 """
 
 import asyncio
+import contextlib
 import os
 import time
 import uuid
@@ -43,6 +44,25 @@ async def temporal():
         yield env
 
 
+async def finish_ended(temporal, execution_ids, timeout=30.0):
+    from temporalio.client import WorkflowExecutionStatus
+    from temporalio.service import RPCError
+
+    from agent_worker.workflow import AgentRunWorkflow
+
+    for execution_id in execution_ids:
+        handle = temporal.client.get_workflow_handle(execution_id)
+        try:
+            if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
+                continue
+            record = await handle.query(AgentRunWorkflow.get_record)
+        except RPCError:
+            continue
+        if record and record.get("status") in ("succeeded", "failed", "cancelled"):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(handle.result(), timeout)
+
+
 def triage_models(classify=None):
     return FakeModels({"classify": classify or {"category": "billing", "urgent": True}})
 
@@ -68,6 +88,13 @@ async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=
         temporal.client, task_queue=queue, runs=index, max_cached_workflows=0, **executors
     ):
         yield executors
+        # Ended runs finish their final activities while the worker is still here: an
+        # activity left without a worker holds the test server's time skipping.
+        ids = []
+        for tenant in (gateway["acme"], gateway["globex"]):
+            rows, _ = await index.search(tenant, limit=100)
+            ids += [r.execution_id for r in rows]
+        await finish_ended(temporal, ids)
 
 
 def as_role(gateway, *roles, sub="alice-subject", organization="acme"):
