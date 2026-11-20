@@ -39,6 +39,22 @@ connectors = CatalogConnectors(
 )
 ```
 
+### In production: stdio servers run in the run's sandbox
+
+With sandboxes (ADR 0010 §7, #115), a worker never starts a stdio server itself. A stdio server ships as **its own image**, and runs in each run's sandbox:
+
+1. **Build it on the MCP base**, which runs the server once per call ([`deploy/mcp-base`](../../deploy/mcp-base/), [`packages/mcp-host`](../../packages/mcp-host/)). [`notes/Dockerfile`](notes/Dockerfile) is the example:
+
+   ```dockerfile
+   FROM agent-builder-mcp-base@sha256:...
+   COPY server.py /server/server.py
+   ENV MCP_SERVER_COMMAND='["python", "/server/server.py"]'
+   ```
+2. **Push it and sign it** with the package key (cosign, as for agent packages).
+3. **Pin it in the agent's package** by digest: `build(..., mcp_images={"notes": "registry/acme/mcp-notes@sha256:..."})`. The package's signature then covers which server code its runs use.
+
+When a run needs it, the launcher checks the image's own signature and starts it on the run's sandbox network. It gets the sandbox's baseline and egress proxy, which allows only the hosts in the connector's catalog `egress`. HTTP MCP servers are unchanged: the operator runs them, and the worker reaches them directly.
+
 The URL and command are operator configuration. Agents can't choose them, and the server's own network access is governed by the deployment's network policy, as for any service.
 
 ```bash

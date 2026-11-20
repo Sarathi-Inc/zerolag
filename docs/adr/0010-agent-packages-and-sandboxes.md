@@ -120,6 +120,8 @@ The launcher **refuses a shared-kernel tier in multi-tenant mode** unless the de
 
 - The connector activity asks the launcher for the run's sandbox, then calls the host inside it. Retries, outcome rules and error mapping are unchanged (ADR 0009 §6): a sandbox that disappears mid-call is a failure after possibly sending, so a write's outcome is unknown.
 - **stdio MCP servers move into the sandbox.** HTTP MCP servers stay where the operator runs them, reached directly from the worker as now, because they are operator infrastructure, not third-party code in our process.
+  - *Settled in #115:* each stdio server ships as **its own image**, built on `deploy/mcp-base`, signed with the package key, and **pinned by digest in the agent's package**, so the package signature covers which server code runs. The launcher also checks the image's own signature. It runs the image in the run's sandbox with the same baseline and egress proxy. The image's entrypoint, the MCP host (`packages/mcp-host`), starts the server once per call with the call's credential. The server contract is unchanged.
+  - *Rejected alternative:* putting each server's code and interpreter into the agent package itself, because every package base would then carry every language's runtime.
 - The workflow destroys the sandbox in a final activity when the run ends, and the launcher's idle timeout and garbage collection cover the rest.
 
 ### 8. Threat model

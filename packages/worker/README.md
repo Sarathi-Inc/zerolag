@@ -309,7 +309,7 @@ engine = await TemporalEngine.from_package(
 - **When the run ends**, including by cancellation, the workflow releases its sandbox in a final activity (`agent.release_sandbox`, behind the `sandbox-release-v1` patch). The launcher's idle timeout collects it if that never happens.
 - **The package's base is slim:** `docker build --target base` builds the runtime without any pieces, and the package adds only its own pieces.
 
-stdio MCP servers still run as worker subprocesses. Moving them into the sandbox is the second part of #115.
+- **stdio MCP servers run in the run's sandbox too**, each from the signed image its package pins ([`connectors/mcp`](../../connectors/mcp/)), and the worker calls them through the gateway. With `sandboxes`, the worker refuses to start one itself. HTTP MCP servers are still reached directly.
 
 ## Replay tests: keeping in-flight runs safe
 

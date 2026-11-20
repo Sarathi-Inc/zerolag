@@ -14,10 +14,11 @@ uv run agent-spec validate --catalog examples/catalog examples/invalid/cycle.yam
 | [`support-triage.yaml`](support-triage.yaml) | A schema-constrained `model` step, a CEL `condition`, a connector write with a failure path, and reading `nodes.<id>.error` on that path |
 | [`invoice-reminders.yaml`](invoice-reminders.yaml) | A bounded `foreach` with a per-item key and budget, and human `approval` bound to the exact payload. An `approvals` rule makes the send impossible without it. |
 | [`account-brief.yaml`](account-brief.yaml) | `parallel` branches with `all_success` and `fail_fast` (ADR 0002), reading branch outputs through the parallel node, and a mapping-only `transform` |
+| [`notes-search.yaml`](notes-search.yaml) | A custom connector, the example Notes MCP server (`notes`), behind the same interface as pieces. Packaged with the Notes server image, it runs over stdio in the run's sandbox: `packages/worker/tests/test_sandboxed_run.py`. |
 | [`issue-escalation.yaml`](issue-escalation.yaml) | Real catalog connectors (`github`, `slack`): a read whose output is untrusted data, a model draft, and a post that needs approval. Run end to end, with the real pieces, in `packages/worker/tests/test_first_connectors.py`. |
 | [`order-status-follow-up.yaml`](order-status-follow-up.yaml) | Durable `wait` nodes with deadlines and timeout paths, `emit`, and an optional input guarded with `has()` |
 
-The model names are placeholders. Except in `issue-escalation.yaml`, which uses the real `github` and `slack` entries, the connectors (`billing`, `crm`, `helpdesk`, `example_mail`) are placeholders too: their catalog entries are in [`catalog/`](catalog/), with `kind: fake`, so the examples are checked against action schemas, scopes and approval rules like real specs.
+The model names are placeholders. Except in `issue-escalation.yaml` and `notes-search.yaml`, which use the real `github`, `slack` and `notes` entries, the connectors (`billing`, `crm`, `helpdesk`, `example_mail`) are placeholders too: their catalog entries are in [`catalog/`](catalog/), with `kind: fake`, so the examples are checked against action schemas, scopes and approval rules like real specs.
 
 ## Invalid examples
 

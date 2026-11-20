@@ -44,19 +44,23 @@ class OutcomeUnknown(Exception):
 
 
 class PieceRuntimeClient:
-    """The piece runtime's HTTP API (runtime/piece-runtime)."""
+    """The piece runtime's HTTP API (runtime/piece-runtime). With `path="/v1/call"`, an
+    MCP host's in a sandbox (packages/mcp-host): the same contract and answers."""
 
-    def __init__(self, url: str, token: str, *, timeout: float = 90.0) -> None:
+    def __init__(
+        self, url: str, token: str, *, timeout: float = 90.0, path: str = "/v1/run"
+    ) -> None:
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.path = path
 
     async def run(self, body: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(self._post, body)
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         request = urllib.request.Request(  # noqa: S310 - operator configuration
-            f"{self.url}/v1/run",
+            f"{self.url}{self.path}",
             data=json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
             method="POST",
@@ -147,11 +151,7 @@ class CatalogConnectors:
         runtime = await self._runtime(call) if entry.kind is ConnectorKind.PIECE else None
         credential = await self._credential(call, entry)
         if entry.kind is ConnectorKind.MCP:
-            from .mcp_connectors import call_tool
-
-            outcome = await call_tool(
-                self.mcp_servers[entry.source], entry, action, call, credential
-            )  # type: ignore[index]
+            outcome = await self._mcp(entry, action, call, credential)
             secrets = [v for v in credential.secret.values() if isinstance(v, str) and len(v) >= 6]
             if outcome.get("ok"):
                 return StepResult(_scrub(outcome["output"], secrets))
@@ -200,7 +200,14 @@ class CatalogConnectors:
         if action is None:
             raise NodeError(CanonicalError.INVALID_INPUT, f"no action '{call.action}'")
         if entry.kind is ConnectorKind.MCP:
-            if entry.source not in self.mcp_servers:
+            server = self.mcp_servers.get(entry.source)
+            if self.sandboxes is not None and server is not None and server.transport == "stdio":
+                raise NodeError(
+                    CanonicalError.CONNECTOR_ERROR,
+                    f"{entry.source} is a stdio MCP server: with sandboxes, those run in the "
+                    "run's sandbox, from its package, never on the worker",
+                )
+            if server is None and self.sandboxes is None:
                 raise NodeError(
                     CanonicalError.CONNECTOR_ERROR,
                     f"{entry.connector_id}'s MCP server '{entry.source}' isn't configured here",
@@ -214,6 +221,26 @@ class CatalogConnectors:
         if self.runtime is None and self.sandboxes is None:
             raise NodeError(CanonicalError.CONNECTOR_ERROR, "no piece runtime configured here")
         return entry, action
+
+    async def _mcp(self, entry: CatalogEntry, action: Any, call: ConnectorCall, credential: Any):
+        """An HTTP MCP server directly; a stdio one in the run's sandbox when the worker
+        uses sandboxes (#115), else (development) as a local subprocess."""
+        from .mcp_connectors import call_tool, tool_request
+
+        server = self.mcp_servers.get(entry.source)
+        if server is not None:
+            return await call_tool(server, entry, action, call, credential)
+        if not call.package or not call.tenant_id:
+            raise NodeError(
+                CanonicalError.INTERNAL_ERROR,
+                f"{entry.source} runs only in a run's sandbox, and this run has no package",
+            )
+        host = await self.sandboxes.mcp_for(
+            call.tenant_id, call.execution_id, call.package, entry.source
+        )
+        request = tool_request(action, call, _runtime_credential(credential))
+        request["credential"] = request.pop("secret")
+        return await host.run(request)
 
     async def _runtime(self, call: ConnectorCall) -> Any:
         """The run's sandbox when this worker uses them, else the shared runtime."""

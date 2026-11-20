@@ -42,6 +42,15 @@ All state is in labels, so a restarted launcher carries on, and several launcher
 
 A runtime that isn't installed is refused at start: the launcher never falls back silently.
 
+## stdio MCP servers
+
+A package can pin stdio MCP servers, each a signed image built on [`deploy/mcp-base`](../../deploy/mcp-base/) (#115). For each one, the launcher:
+- checks the image's own signature;
+- starts it as `ab-mcp-<id>-<source>` on the sandbox's network, with the sandbox's baseline;
+- points its HTTP clients at the egress proxy, except for its own loopback.
+
+The gateway forwards `POST /sandboxes/<id>/mcp/<source>/v1/call` to it. A sandbox whose server stopped is replaced, like one whose proxy stopped, and destroying the sandbox removes its servers.
+
 ## The egress proxy
 
 Each sandbox's only way out is **its own Smokescreen** ([`deploy/egress`](../../deploy/egress/), ADR 0010 §6):
