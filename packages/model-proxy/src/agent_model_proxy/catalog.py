@@ -1,0 +1,104 @@
+"""The deployment's model catalog: the providers it runs and the exact models allowed.
+
+    providers:
+      local:
+        type: openai_compatible            # Ollama, vLLM, llama.cpp, SGLang, LocalAI
+        base_url: http://ollama:11434/v1
+        api_key_secret: model-providers/local   # optional: an OpenBao KV path
+        timeout_seconds: 120
+    models:
+      - provider: local
+        model_id: qwen2.5:0.5b
+        context_window: 32768
+        max_output_tokens: 2048
+      - provider: local
+        model_id: support-small-2026-01-01      # the exact ID specs pin
+        served_model: qwen2.5:0.5b              # what the server calls it (default: model_id)
+        context_window: 32768
+        max_output_tokens: 2048
+
+A spec names a provider and an exact model ID (ADR 0011 §1). Only pairs listed here
+can be called; anything else is refused before a request is sent. The same file is
+checked when an agent is published. `served_model` is the operator's choice of what
+serves a pinned ID; changing it is a deployment change, recorded in this file.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class CatalogError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    type: str
+    base_url: str
+    api_key_secret: str | None = None
+    timeout_seconds: float = 120.0
+
+
+@dataclass(frozen=True)
+class Model:
+    provider: str
+    model_id: str
+    context_window: int
+    max_output_tokens: int
+    served_model: str = ""
+
+    @property
+    def served(self) -> str:
+        return self.served_model or self.model_id
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    providers: dict[str, Provider]
+    models: dict[tuple[str, str], Model]
+
+    def get(self, provider: str, model_id: str) -> tuple[Provider, Model] | None:
+        model = self.models.get((provider, model_id))
+        if model is None:
+            return None
+        return self.providers[provider], model
+
+    @classmethod
+    def load(cls, path: str | Path) -> ModelCatalog:
+        return cls.parse(yaml.safe_load(Path(path).read_text()) or {})
+
+    @classmethod
+    def parse(cls, data: dict[str, Any]) -> ModelCatalog:
+        providers = {}
+        for name, p in (data.get("providers") or {}).items():
+            if p.get("type") != "openai_compatible":
+                raise CatalogError(f"provider {name}: unsupported type {p.get('type')!r}")
+            url = str(p.get("base_url") or "")
+            if not url.startswith(("http://", "https://")):
+                raise CatalogError(f"provider {name}: base_url must be http(s)")
+            providers[name] = Provider(
+                name=name,
+                type=p["type"],
+                base_url=url.rstrip("/"),
+                api_key_secret=p.get("api_key_secret"),
+                timeout_seconds=float(p.get("timeout_seconds", 120)),
+            )
+        models = {}
+        for m in data.get("models") or []:
+            if m.get("provider") not in providers:
+                raise CatalogError(f"model {m.get('model_id')}: unknown provider")
+            model = Model(
+                provider=m["provider"],
+                model_id=str(m["model_id"]),
+                context_window=int(m["context_window"]),
+                max_output_tokens=int(m["max_output_tokens"]),
+                served_model=str(m.get("served_model") or ""),
+            )
+            models[(model.provider, model.model_id)] = model
+        return cls(providers, models)

@@ -12,6 +12,7 @@ members = [
     "agent-connections",
     "agent-engine",
     "agent-mcp-host",
+    "agent-model-proxy",
     "agent-packaging",
     "agent-sandbox",
     "agent-spec",
@@ -27,6 +28,7 @@ dependencies = [
     { name = "agent-connections" },
     { name = "agent-engine" },
     { name = "agent-mcp-host" },
+    { name = "agent-model-proxy" },
     { name = "agent-packaging" },
     { name = "agent-sandbox" },
     { name = "agent-spec" },
@@ -47,6 +49,7 @@ requires-dist = [
     { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
     { name = "agent-mcp-host", editable = "packages/mcp-host" },
+    { name = "agent-model-proxy", editable = "packages/model-proxy" },
     { name = "agent-packaging", editable = "packages/packaging" },
     { name = "agent-sandbox", editable = "packages/sandbox" },
     { name = "agent-spec", editable = "packages/agent-spec" },
@@ -104,6 +107,21 @@ dependencies = [
 requires-dist = [{ name = "mcp", specifier = ">=2.3.0,<2.4" }]
 
 [[package]]
+name = "agent-model-proxy"
+version = "0.0.1"
+source = { editable = "packages/model-proxy" }
+dependencies = [
+    { name = "jsonschema" },
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jsonschema", specifier = ">=4.23" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
+]
+
+[[package]]
 name = "agent-packaging"
 version = "0.0.1"
 source = { editable = "packages/packaging" }
@@ -150,6 +168,7 @@ dependencies = [
     { name = "agent-connections" },
     { name = "agent-engine" },
     { name = "agent-mcp-host" },
+    { name = "agent-model-proxy" },
     { name = "agent-packaging" },
     { name = "agent-sandbox" },
     { name = "agent-spec" },
@@ -166,6 +185,7 @@ requires-dist = [
     { name = "agent-connections", editable = "packages/connections" },
     { name = "agent-engine", editable = "packages/engine" },
     { name = "agent-mcp-host", editable = "packages/mcp-host" },
+    { name = "agent-model-proxy", editable = "packages/model-proxy" },
     { name = "agent-packaging", editable = "packages/packaging" },
     { name = "agent-sandbox", editable = "packages/sandbox" },
     { name = "agent-spec", editable = "packages/agent-spec" },

@@ -29,6 +29,9 @@ class ModelCall:
     attempt: int
     tenant_id: str | None = None  # trusted run context (#76), beside the data
     principal_id: str | None = None
+    # The spec's failover targets, in order, as "<provider>/<model_id>" (ADR 0011 §1).
+    # From the spec, never from data: the proxy fails over only to these.
+    fallbacks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -63,6 +63,7 @@ One adapter speaks the **OpenAI-compatible chat completions API**. It covers Oll
 Hosted providers (Anthropic, OpenAI and others) would be further adapters behind the same interface. They're **off by default**, and not part of V1, under the self-hosted rule. A deployment that wants one adds it explicitly.
 
 The local stack serves a small open-weights model through Ollama. CI runs a tiny one through llama.cpp's server, so a real model answers on every pull request.
+- *As built in #125:* CI runs **Ollama, like the local stack**, with Qwen2.5 0.5B Instruct (Apache-2.0, about 400 MB, cached between runs). There were two reasons. No well-licensed model of about 100 MB was published as a GGUF. And one server in both places is one less thing to differ.
 
 ### 3. Estimates in the run, deterministically
 

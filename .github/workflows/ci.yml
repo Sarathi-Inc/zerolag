@@ -269,6 +269,36 @@ jobs:
           name: sandbox-benchmark
           path: benchmark-*.json
 
+  # A real model on every pull request (ADR 0011, #125): Ollama, as in deploy/compose,
+  # serving Qwen2.5 0.5B Instruct (Apache-2.0), cached between runs. Its own job: the
+  # image-building jobs have no disk to spare for a model.
+  real-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ollama-ci
+          key: ollama-0.40.15-qwen2.5-0.5b
+      - name: Start Ollama with the model
+        run: |
+          mkdir -p ~/.ollama-ci
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -v ~/.ollama-ci:/root/.ollama ollama/ollama:0.40.15
+          for i in $(seq 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          docker exec ollama ollama pull qwen2.5:0.5b
+      - name: The model proxy, and a whole run on a real model (ADR 0011, #125)
+        env:
+          AGENT_BUILDER_MODEL_URL: http://127.0.0.1:11434/v1
+        run: |
+          uv sync --locked
+          uv run pytest packages/model-proxy packages/worker/tests/test_real_models.py -v
+      - name: Let the cache read the model (Ollama writes it as root)
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" ~/.ollama-ci
+
   compose:
     runs-on: ubuntu-latest
     steps:

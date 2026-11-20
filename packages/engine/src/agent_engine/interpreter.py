@@ -489,6 +489,7 @@ class Interpreter:
                 output_schema=node.output_schema,
                 max_output_tokens=node.max_output_tokens,
                 attempt=attempt,
+                fallbacks=tuple(f"{f.provider}/{f.model_id}" for f in cfg.fallbacks),
                 **identity,
             )
         if isinstance(node, ConnectorNode):

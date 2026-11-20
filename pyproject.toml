@@ -7,6 +7,7 @@ dependencies = [
   "agent-connections",
   "agent-engine",
   "agent-mcp-host",
+  "agent-model-proxy",
   "agent-packaging",
   "agent-sandbox",
   "agent-spec",
@@ -24,6 +25,7 @@ members = ["packages/*"]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
 agent-mcp-host = { workspace = true }
+agent-model-proxy = { workspace = true }
 agent-packaging = { workspace = true }
 agent-sandbox = { workspace = true }
 agent-spec = { workspace = true }
@@ -51,6 +53,7 @@ known-first-party = [
   "agent_connections",
   "agent_engine",
   "agent_mcp_host",
+  "agent_model_proxy",
   "agent_packaging",
   "agent_sandbox",
   "agent_spec",

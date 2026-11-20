@@ -9,6 +9,7 @@ dependencies = [
   "agent-connections",
   "agent-engine",
   "agent-mcp-host",
+  "agent-model-proxy",
   "agent-packaging",
   "agent-sandbox",
   "agent-spec",
@@ -34,6 +35,7 @@ packages = ["src/agent_worker"]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
 agent-mcp-host = { workspace = true }
+agent-model-proxy = { workspace = true }
 agent-packaging = { workspace = true }
 agent-sandbox = { workspace = true }
 agent-spec = { workspace = true }
