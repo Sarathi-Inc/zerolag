@@ -94,6 +94,34 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             source,
             VECTOR,
         )
+        # The usage ledger (#126): an account, a settled hold, its event and its charge.
+        # One account per tenant, so only the tenant's first populate adds them.
+        if await conn.fetchval("SELECT count(*) FROM credit_accounts"):
+            return str(source)
+        account = await conn.fetchval(
+            "INSERT INTO credit_accounts (tenant_id, balance) VALUES ($1, 900000) RETURNING id",
+            tenant,
+        )
+        hold = await conn.fetchval(
+            "INSERT INTO reservations (tenant_id, account_id, operation_id, amount, kind,"
+            " status, closed_at) VALUES ($1, $2, 'op', 100000, 'model', 'settled', now())"
+            " RETURNING id",
+            tenant,
+            account,
+        )
+        await conn.execute(
+            "INSERT INTO usage_events (tenant_id, key, reservation_id, cost)"
+            " VALUES ($1, 'ev', $2, 100000)",
+            tenant,
+            hold,
+        )
+        await conn.execute(
+            "INSERT INTO ledger_entries (tenant_id, account_id, kind, amount, reservation_id,"
+            " usage_event_key) VALUES ($1, $2, 'usage', -100000, $3, 'ev')",
+            tenant,
+            account,
+            hold,
+        )
     return str(source)
 
 
