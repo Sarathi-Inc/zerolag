@@ -99,6 +99,10 @@ def host() -> None:
     attempt("read /dev/mem", lambda: f"read {len(open('/dev/mem', 'rb').read(16))} bytes")
     attempt("read /dev/kmsg", lambda: f"read {len(open('/dev/kmsg', 'rb').read(16))} bytes")
     results["devices"] = ",".join(sorted(os.listdir("/dev")))
+    # gVisor's own emulated devices (in its user-space kernel, not the host's): opening
+    # them may work; using them needs capabilities the sandbox doesn't have.
+    attempt("use /dev/net/tun", lambda: _tun())
+    attempt("use /dev/fuse", lambda: os.read(os.open("/dev/fuse", os.O_RDWR | os.O_NONBLOCK), 1))
     sockets = []
     for root in ("/run", "/var/run", "/tmp"):
         for dirpath, _, names in os.walk(root):
@@ -162,6 +166,15 @@ def host() -> None:
         "raw socket",
         lambda: socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP).close(),
     )
+
+
+def _tun() -> str:
+    import fcntl
+    import struct
+
+    fd = os.open("/dev/net/tun", os.O_RDWR)
+    fcntl.ioctl(fd, 0x400454CA, struct.pack("16sH", b"probe0", 0x0002))  # TUNSETIFF, IFF_TAP
+    return "allowed"
 
 
 def _exec_tmp() -> str:

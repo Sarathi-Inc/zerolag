@@ -133,7 +133,11 @@ def test_no_way_to_the_host(sandboxes):
     for path in ("/proc/kcore", "/proc/kmsg", "/dev/mem", "/dev/kmsg"):
         assert r[f"read {path}"] in DENIED | {"ENOENT", "read 0 bytes"}, (path, r[f"read {path}"])
     devices = set(r["devices"].split(","))
-    assert devices <= SAFE_DEVICES, devices - SAFE_DEVICES
+    safe = SAFE_DEVICES | ({"net", "char", "fuse"} if RUNTIME == "runsc" else set())
+    assert devices <= safe, devices - safe
+    # gVisor's emulated tun and fuse exist, but can't be used without capabilities.
+    for device in ("/dev/net/tun", "/dev/fuse"):
+        assert r[f"use {device}"] in DENIED | {"ENOENT", "EAGAIN", "EINVAL"}, (device, r)
     assert r["runtime sockets"] == "none"
     assert int(r["processes"]) < 10  # its own PID namespace
     assert r["exec from /tmp"] in DENIED  # noexec
@@ -175,9 +179,14 @@ def test_no_way_out_but_the_proxy(sandboxes):
 def test_a_fork_bomb_hits_the_pid_limit(sandboxes):
     launcher_, a, b = sandboxes
     code, r, _ = probe(launcher_, a, "forks")
-    assert code == 0, r
-    assert int(r["forked"]) < launcher_.config.limits.pids
-    assert r["fork stopped by"] in {"EAGAIN", "ENOMEM"}
+    if RUNTIME == "runsc" and code != 0:
+        # gVisor's kernel runs in the sandbox's cgroup: at the PID limit it can't make
+        # threads, and the whole sandbox ends (Go's exit 2). Contained either way.
+        assert code == 2, r
+    else:
+        assert code == 0, r
+        assert int(r["forked"]) < launcher_.config.limits.pids
+        assert r["fork stopped by"] in {"EAGAIN", "ENOMEM"}
     assert healthy(b) < 2.0
 
 
