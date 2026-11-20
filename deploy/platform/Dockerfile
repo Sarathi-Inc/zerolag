@@ -1,5 +1,7 @@
-# The gateway (ADR 0012, #137): the single entry point. Build from the repository root:
-#   docker build -f deploy/gateway/Dockerfile -t agent-builder-gateway .
+# The platform's own services, from one image: the gateway (`agent-gateway`), the worker
+# (`agent-worker serve`) and the migration job (`platform-db migrate`). ADR 0012 §8, #143.
+# Build from the repository root:
+#   docker build -f deploy/platform/Dockerfile -t agent-builder .
 
 FROM ghcr.io/astral-sh/uv:0.7.8 AS uv
 
@@ -13,8 +15,8 @@ COPY packages ./packages
 RUN uv sync --frozen --no-dev --no-editable --package agent-gateway
 
 FROM python:3.13.18-slim-bookworm
-LABEL org.opencontainers.image.title="agent-builder-gateway" \
-      org.opencontainers.image.description="Agent Builder's gateway: identity and the REST API" \
+LABEL org.opencontainers.image.title="agent-builder" \
+      org.opencontainers.image.description="Agent Builder: the gateway, the worker and migrations" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Sarathi-Inc/agent-builder"
 RUN python -m pip uninstall --yes --quiet pip setuptools wheel 2>/dev/null || true; \
@@ -23,9 +25,8 @@ RUN python -m pip uninstall --yes --quiet pip setuptools wheel 2>/dev/null || tr
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     GATEWAY_HOST=0.0.0.0 GATEWAY_PORT=8480
-RUN useradd --system --uid 10001 --no-create-home gateway
+RUN useradd --system --uid 10001 --no-create-home agent-builder
 USER 10001
 EXPOSE 8480
-HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8480/healthz', timeout=2)"]
+# Each service sets its own command and health check (deploy/compose).
 CMD ["agent-gateway"]

@@ -92,7 +92,7 @@ The run's context is built by the gateway alone: tenant, principal, the caller's
 | `GATEWAY_CATALOG` | Connector catalog directories, comma-separated. Default `connectors/catalog` |
 | `GATEWAY_RATES`, `GATEWAY_MODELS` | The rate card and model catalog that publishing checks models against |
 | `GATEWAY_SYNC_SECONDS` | How long `create_run` waits for a run to settle. Default 10 |
-| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `AGENT_TASK_QUEUE` | Where runs go. Default `127.0.0.1:7233`, `dev`, `agent-runs` |
+| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `AGENT_TASK_QUEUE` | Where runs go. Default `127.0.0.1:7233`, `dev`, `agents-standard` (the workers' default) |
 | `S3_ENDPOINT`, `OPENBAO_ADDR` | The payload store and keys: the same as the workers' |
 | `PACKAGE_PUBLIC_KEY` | A file holding the key packages are signed with. Unset, runs start from the published spec (development) |
 

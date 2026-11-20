@@ -11,6 +11,7 @@ uv run agent-spec validate --catalog examples/catalog examples/invalid/cycle.yam
 
 | File | What it shows |
 | --- | --- |
+| [`reply-approval.yaml`](reply-approval.yaml) | A `model` draft, a human `approval` bound to that exact draft, and an `emit`. It needs no outside accounts, so it's the [walkthrough](../docs/walkthrough.md)'s agent |
 | [`support-triage.yaml`](support-triage.yaml) | A schema-constrained `model` step, a CEL `condition`, a connector write with a failure path, and reading `nodes.<id>.error` on that path |
 | [`invoice-reminders.yaml`](invoice-reminders.yaml) | A bounded `foreach` with a per-item key and budget, and human `approval` bound to the exact payload. An `approvals` rule makes the send impossible without it. |
 | [`account-brief.yaml`](account-brief.yaml) | `parallel` branches with `all_success` and `fail_fast` (ADR 0002), reading branch outputs through the parallel node, and a mapping-only `transform` |

@@ -66,8 +66,13 @@ def reason_of(record: Any) -> str | None:
 
 
 def pending_view(entry: dict[str, Any]) -> dict[str, Any]:
-    """A paused approval or wait, without its token: the gateway holds that."""
-    return {k: v for k, v in entry.items() if k != "token"}
+    """A paused approval or wait, without its token: the gateway holds that. Its
+    deadlines are ISO 8601, like the run's."""
+    view = {k: v for k, v in entry.items() if k != "token"}
+    for key in ("expires_at", "deadline_at"):
+        if isinstance(view.get(key), int | float):
+            view[key] = _iso(view[key])
+    return view
 
 
 class Runs:
