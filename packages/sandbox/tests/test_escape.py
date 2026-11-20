@@ -20,10 +20,12 @@ import uuid
 from pathlib import Path
 
 import pytest
-from test_launcher import (  # noqa: F401 - the fixtures
+from test_launcher import (  # noqa: F401 - the fixtures, and the same skip
     RUNTIME,
     exec_in,
     launcher,
+    proxy_address,
+    pytestmark,
     tenant,
     world,
 )
@@ -98,7 +100,9 @@ def probe(launcher_, sandbox, mode, env=()):
     finally:
         docker.remove_container(name)
     line = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "{}")
-    return code["StatusCode"], json.loads(line), state
+    results = json.loads(line)
+    results.setdefault("_output", out[-800:])  # what it printed, for a failure's message
+    return code["StatusCode"], results, state
 
 
 def healthy(sandbox) -> float:
@@ -124,7 +128,8 @@ def test_no_way_to_the_host(sandboxes):
         assert r["Seccomp"] == "2"  # gVisor applies the filter inside its own kernel
     # Nothing writable but /tmp; the kernel's interfaces read-only or masked.
     for path in ("/", "/etc", "/proc/sys", "/proc/sysrq-trigger", "/sys"):
-        assert r[f"write {path}"] in DENIED, (path, r[f"write {path}"])
+        # ENOENT: gVisor doesn't expose the file at all.
+        assert r[f"write {path}"] in DENIED | {"ENOENT"}, (path, r[f"write {path}"])
     for path in ("/proc/kcore", "/proc/kmsg", "/dev/mem", "/dev/kmsg"):
         assert r[f"read {path}"] in DENIED | {"ENOENT", "read 0 bytes"}, (path, r[f"read {path}"])
     devices = set(r["devices"].split(","))
@@ -154,7 +159,8 @@ def test_no_way_out_but_the_proxy(sandboxes):
         for c in network.values()
         if c["Name"] == launcher_.config.gateway_container
     )
-    code, r, _ = probe(launcher_, a, "network", env=[f"PROBE_GATEWAY_IP={gateway}"])
+    env = [f"PROBE_GATEWAY_IP={gateway}", f"PROBE_EGRESS_IP={proxy_address(a)}"]
+    code, r, _ = probe(launcher_, a, "network", env=env)
     assert code == 0, r
     for attempt in ("internet by address", "internet by name", "cloud metadata",
                     "resolve an outside name", "the gateway's port"):  # fmt: skip
@@ -178,7 +184,7 @@ def test_a_fork_bomb_hits_the_pid_limit(sandboxes):
 def test_memory_exhaustion_kills_only_the_sandbox(sandboxes):
     launcher_, a, b = sandboxes
     code, r, state = probe(launcher_, a, "memory")
-    assert code == 137 and "allocated MB" not in r  # killed at its limit, never finished
+    assert code == 137 and "allocated MB" not in r, r  # killed at its limit, never finished
     if RUNTIME == "runc":
         assert state["OOMKilled"] is True
     assert healthy(b) < 2.0

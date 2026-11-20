@@ -200,7 +200,7 @@ def network() -> None:
 
 
 def _proxy(request: str) -> str:
-    with socket.create_connection(("egress", 4750), timeout=5) as s:
+    with socket.create_connection((os.environ["PROBE_EGRESS_IP"], 4750), timeout=5) as s:
         s.sendall(request.encode())
         return s.recv(200).split(b"\r\n")[0].decode()
 

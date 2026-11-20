@@ -226,14 +226,20 @@ def exec_in(sandbox, script: str, *args: str) -> str:
 # Asks the sandbox's egress proxy for something, from inside the sandbox, as any code
 # there could: the proxy's first answer line.
 ASK_PROXY = (
-    "const s = require('net').connect(4750, 'egress', () => s.write(process.argv[1]));"
+    "const s = require('net').connect(4750, process.argv[2], () => s.write(process.argv[1]));"
     "s.on('data', d => { console.log(d.toString().split('\\r\\n')[0]); s.destroy(); });"
     "s.on('error', e => console.log('error', e.code));"
 )
 
 
+def proxy_address(sandbox) -> str:
+    """The sandbox's proxy by address: that's how sandboxes reach it (no DNS)."""
+    info = Docker().inspect_container(EGRESS_PREFIX + sandbox.sandbox_id)
+    return info["NetworkSettings"]["Networks"][PREFIX + sandbox.sandbox_id]["IPAddress"]
+
+
 def ask_proxy(sandbox, request: str) -> str:
-    return exec_in(sandbox, ASK_PROXY, request)
+    return exec_in(sandbox, ASK_PROXY, request, proxy_address(sandbox))
 
 
 def connect(target: str) -> str:
@@ -352,7 +358,8 @@ def test_the_baseline(world, launcher):
         "console.log(require('fs').readFileSync('/proc/self/status','utf8').match(/CapEff:\\s+(\\w+)/)[1])",
     )
     assert caps == "0000000000000000"
-    assert "EROFS" in exec_in(sandbox, "require('fs').writeFileSync('/app/x','x')")
+    wrote = exec_in(sandbox, "require('fs').writeFileSync('/app/x','x')")
+    assert "EROFS" in wrote or "EACCES" in wrote  # gVisor answers EACCES
     mounts = exec_in(sandbox, "console.log(require('fs').readFileSync('/proc/mounts','utf8'))")
     tmp = next(line for line in mounts.splitlines() if " /tmp " in line)
     assert "noexec" in tmp and "size=65536k" in tmp
@@ -573,7 +580,7 @@ def test_a_packages_stdio_mcp_server_runs_in_its_sandbox(world, launcher):
     assert host["Memory"] == host["MemorySwap"] and host["PidsLimit"] == 128
     assert info["Config"]["User"] == "1000:1000"
     assert set(info["NetworkSettings"]["Networks"]) == {PREFIX + sandbox.sandbox_id}
-    assert "HTTPS_PROXY=http://egress:4750" in info["Config"]["Env"]
+    assert f"HTTPS_PROXY=http://{proxy_address(sandbox)}:4750" in info["Config"]["Env"]
     # A server that stops takes the sandbox with it; destroying removes it.
     launcher.destroy(sandbox.sandbox_id)
     assert Docker().inspect_container(server) is None

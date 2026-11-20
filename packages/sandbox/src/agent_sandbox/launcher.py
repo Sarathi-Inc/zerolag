@@ -107,6 +107,10 @@ class LauncherConfig:
     # The seccomp profile (JSON). None: the bundled one, Docker's default tightened
     # (scripts/seccomp_profile.py, #116). Never "unconfined".
     seccomp_profile: str | None = None
+    # The egress proxy's runtime. runc: it's our platform code (Smokescreen), under the
+    # full baseline, and it must resolve DNS, which Docker's embedded resolver can't
+    # serve inside gVisor. The sandbox reaches it by address, with no DNS at all.
+    egress_runtime: str = "runc"
 
 
 @dataclass(frozen=True)
@@ -181,6 +185,10 @@ class Launcher:
 
     def _check_tier(self) -> None:
         runtimes = set(self.docker.info().get("Runtimes", {}))
+        if self.config.egress_runtime not in runtimes:
+            raise TierRefused(
+                f"the egress proxy's runtime '{self.config.egress_runtime}' isn't installed"
+            )
         if self.config.runtime not in runtimes:
             raise TierRefused(
                 f"the container runtime '{self.config.runtime}' isn't installed "
@@ -358,15 +366,17 @@ class Launcher:
             network = PREFIX + sid
             self.docker.create_network(network, labels)
             self.docker.connect(network, self.config.gateway_container)
-            self._start_egress(sid, network, egress, labels)
+            proxy = self._start_egress(sid, network, egress, labels)
             token = secrets.token_urlsafe(32)
             for source, image in sorted(mcp.items()):
                 self.docker.pull(image, auth)
                 name = f"{MCP_PREFIX}{sid}-{source}"
-                spec = self._mcp_spec(image, network, token, labels, source)
+                spec = self._mcp_spec(image, network, token, labels, source, proxy)
                 self.docker.create_container(name, spec)
                 self.docker.start(name)
-            self.docker.create_container(network, self._spec(ref, network, token, sandbox_labels))
+            self.docker.create_container(
+                network, self._spec(ref, network, token, sandbox_labels, proxy)
+            )
             self.docker.start(network)
             self._wait_healthy(network)
             for source in sorted(mcp):
@@ -390,7 +400,12 @@ class Launcher:
         return self._sandbox(container)
 
     def _spec(
-        self, ref: ImageRef, network: str, token: str, labels: dict[str, str]
+        self,
+        ref: ImageRef,
+        network: str,
+        token: str,
+        labels: dict[str, str],
+        proxy: str = f"http://egress:{EGRESS_PORT}",
     ) -> dict[str, Any]:
         limits = self.config.limits
         health = (
@@ -403,7 +418,7 @@ class Launcher:
             "Env": [
                 f"PIECE_RUNTIME_TOKEN={token}",
                 "PIECE_RUNTIME_CONCURRENCY=4",
-                f"EGRESS_PROXY=http://egress:{EGRESS_PORT}",
+                f"EGRESS_PROXY={proxy}",
             ],
             "Labels": labels,
             "Healthcheck": {
@@ -457,7 +472,8 @@ class Launcher:
 
     def _start_egress(
         self, sid: str, network: str, egress: tuple[str, ...], labels: dict[str, str]
-    ) -> None:
+    ) -> str:
+        """Start the sandbox's proxy. Returns its URL on the sandbox's network."""
         if self.docker.inspect_network(self.config.egress_network) is None:
             self._ensure_egress_network()  # removed since we started
         image = self.config.egress_image
@@ -469,6 +485,13 @@ class Launcher:
         # sandbox's network (its "egress" alias), never on this one.
         self.docker.connect(self.config.egress_network, name)
         self.docker.start(name)
+        # By address: a sandbox needs no DNS at all (and gVisor can't use Docker's).
+        address = self.docker.inspect_container(name)["NetworkSettings"]["Networks"][network][
+            "IPAddress"
+        ]
+        if not address:
+            raise LaunchRefused("the sandbox's egress proxy has no address")
+        return f"http://{address}:{EGRESS_PORT}"
 
     def _egress_spec(
         self, network: str, egress: tuple[str, ...], labels: dict[str, str]
@@ -487,7 +510,7 @@ class Launcher:
             "NetworkingConfig": {"EndpointsConfig": {network: {"Aliases": ["egress"]}}},
             "HostConfig": {
                 "NetworkMode": network,
-                "Runtime": self.config.runtime,
+                "Runtime": self.config.egress_runtime,
                 "ReadonlyRootfs": True,
                 "CapDrop": ["ALL"],
                 "SecurityOpt": self._security_opts(),
@@ -508,11 +531,16 @@ class Launcher:
         }
 
     def _mcp_spec(
-        self, image: str, network: str, token: str, labels: dict[str, str], source: str
+        self,
+        image: str,
+        network: str,
+        token: str,
+        labels: dict[str, str],
+        source: str,
+        proxy: str = f"http://egress:{EGRESS_PORT}",
     ) -> dict[str, Any]:
         """A stdio MCP server's host: the sandbox's baseline, its network and proxy."""
-        spec = self._spec(ImageRef.parse(image), network, token, labels)
-        proxy = f"http://egress:{EGRESS_PORT}"
+        spec = self._spec(ImageRef.parse(image), network, token, labels, proxy)
         spec["Env"] = [
             f"MCP_HOST_TOKEN={token}",
             # The server's HTTP clients go through the sandbox's proxy, which allows
