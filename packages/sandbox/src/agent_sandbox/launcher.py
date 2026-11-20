@@ -184,7 +184,16 @@ class Launcher:
     # --- the tier ---------------------------------------------------------------------
 
     def _check_tier(self) -> None:
-        runtimes = set(self.docker.info().get("Runtimes", {}))
+        registered = self.docker.info().get("Runtimes", {}) or {}
+        runtimes = set(registered)
+        if self.config.runtime == "runsc" and "runsc" in registered:
+            # gVisor ignores a container's seccomp profile unless told to apply it.
+            args = registered["runsc"].get("runtimeArgs") or []
+            if not any(a.lstrip("-") in ("oci-seccomp", "oci-seccomp=true") for a in args):
+                raise TierRefused(
+                    "runsc must be registered with --oci-seccomp, or it ignores the sandbox's "
+                    "seccomp profile: `runsc install -- --oci-seccomp`"
+                )
         if self.config.egress_runtime not in runtimes:
             raise TierRefused(
                 f"the egress proxy's runtime '{self.config.egress_runtime}' isn't installed"

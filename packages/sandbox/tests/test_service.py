@@ -110,3 +110,32 @@ def test_the_launcher_api_needs_its_token():
         assert call("GET", f"{url}/healthz")[0] == 200
     finally:
         server.shutdown()
+
+
+class TierDocker:
+    """Just enough Docker for the launcher's start-up checks."""
+
+    def __init__(self, runtimes):
+        self.runtimes = runtimes
+
+    def info(self):
+        return {"Runtimes": self.runtimes}
+
+    def inspect_network(self, name):
+        return {"Internal": False, "Options": {"com.docker.network.bridge.enable_icc": "false"}}
+
+
+@pytest.mark.parametrize(
+    "args, refused",
+    [([], True), (["--debug"], True), (["--oci-seccomp"], False), (["-oci-seccomp=true"], False)],
+)
+def test_gvisor_must_apply_the_seccomp_profile(args, refused):
+    from agent_sandbox import Launcher, LauncherConfig, TierRefused
+
+    docker = TierDocker({"runc": {"path": "runc"}, "runsc": {"path": "runsc", "runtimeArgs": args}})
+    config = LauncherConfig(public_key="k", gateway_container="g", gateway_url="http://g")
+    if refused:
+        with pytest.raises(TierRefused, match="oci-seccomp"):
+            Launcher(config, docker=docker, cosign=object())
+    else:
+        assert Launcher(config, docker=docker, cosign=object()).config.runtime == "runsc"

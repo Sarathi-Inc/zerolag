@@ -236,7 +236,9 @@ jobs:
           curl -fsSL -o gvisor.tar.bz2 "https://github.com/google/gvisor/releases/download/release-${GVISOR_RELEASE}/gvisor-x86_64.tar.bz2"
           echo "${GVISOR_SHA256}  gvisor.tar.bz2" | sha256sum -c -
           sudo mkdir -p /opt/gvisor && sudo tar -xjf gvisor.tar.bz2 -C /opt/gvisor
-          sudo /opt/gvisor/runsc install
+          # --oci-seccomp: apply the sandbox's seccomp profile inside gVisor too (the
+          # launcher refuses runsc without it).
+          sudo /opt/gvisor/runsc install -- --oci-seccomp
           # Docker re-reads its runtimes on a reload; a restart would stop the services.
           sudo systemctl reload docker
           for i in $(seq 30); do docker info --format '{{json .Runtimes}}' | grep -q runsc && break; sleep 1; done
