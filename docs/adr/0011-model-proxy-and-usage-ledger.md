@@ -91,6 +91,8 @@ These are new tables, under the same tenant row-level security as the rest (ADR 
 
 **Every entry carries** tenant, payer, agent version, execution, node, operation and provider event (#33).
 
+*As built in #127:* the hold-call-settle cycle runs in the **worker's activity**, not in the proxy. The activity already holds the database connection and the operation journal, and the proxy stays stateless: it only holds provider credentials. The proxy reports, for every failure, whether the provider may have charged (`charged`: no, yes or unknown). The activity then releases, settles or keeps the hold pending to match. Each call carries its pinned prices and maximum cost (`billing`), from the run's rate card, never from data.
+
 **In-flight exposure is bounded by the reservations themselves.** A call can't start without holding its maximum. So after a hard limit or a cancellation, the most that can still be charged is what's already held (#34). It's documented and shown.
 
 ### 5. Who pays

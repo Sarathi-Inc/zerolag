@@ -6,7 +6,10 @@ fallbacks, and returns the parsed output and its usage. The interpreter applies 
 spec's retry policy, as for every call.
 
 A model call has no side effects, so an unknown outcome (a timeout) is a plain,
-retryable failure here. What it may have cost is the ledger's business (#126-#128).
+retryable failure here. What it may have cost is the ledger's: an answer is priced
+from the call's pinned rates (#127), and a failure says whether the provider may have
+charged (`ModelCallFailed.charged`), so the activity settles, releases or keeps the
+hold pending.
 """
 
 from __future__ import annotations
@@ -18,6 +21,15 @@ from typing import Any
 
 from agent_engine import ModelCall, NodeError, StepResult
 from agent_spec import CanonicalError
+
+
+class ModelCallFailed(NodeError):
+    """A failed model call, and whether the provider may have charged for it."""
+
+    def __init__(self, code, message, *, charged="no", usage=None, retry_after=None):  # type: ignore[no-untyped-def]
+        super().__init__(code, message, retry_after=retry_after)
+        self.charged = charged  # "no" | "yes" | "unknown"
+        self.usage = usage or {}
 
 
 class ProxyModels:
@@ -46,13 +58,22 @@ class ProxyModels:
         }
         result = self._post(body)
         if result.get("ok"):
-            usage = result.get("usage") or {}
+            usage = dict(result.get("usage") or {})
+            usage.update(provider=call.provider, model_id=result.get("model_id"))
             tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
-            return StepResult(result["output"], tokens=tokens)
+            return StepResult(
+                result["output"],
+                cost_credits=_cost(call, usage),
+                tokens=tokens,
+                event_id=result.get("event_id") or None,
+                usage=usage,
+            )
         error = result.get("error") or {}
-        raise NodeError(
+        raise ModelCallFailed(
             _code(error.get("code")),
             str(error.get("message") or "the model call failed")[:500],
+            charged=str(error.get("charged") or "unknown"),
+            usage=result.get("usage"),
             retry_after=error.get("retry_after"),
         )
 
@@ -70,11 +91,31 @@ class ProxyModels:
             raise NodeError(
                 CanonicalError.INTERNAL_ERROR, f"the model proxy refused the call ({exc.code})"
             ) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise NodeError(
+        except TimeoutError:
+            raise ModelCallFailed(
+                CanonicalError.MODEL_PROVIDER_ERROR,
+                "the model proxy didn't answer in time",
+                charged="unknown",  # it may have reached the provider
+            ) from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise ModelCallFailed(
                 CanonicalError.MODEL_PROVIDER_ERROR,
                 f"the model proxy is unreachable: {getattr(exc, 'reason', exc)}",
+                charged="no",
             ) from None
+
+
+def _cost(call: ModelCall, usage: dict[str, Any]) -> float:
+    """What the answer cost, at the prices pinned on the call (0 without a rate card)."""
+    if not call.billing:
+        return 0.0
+    from agent_engine.rates import model_cost
+
+    return model_cost(
+        dict(call.billing),
+        int(usage.get("input_tokens") or 0),
+        int(usage.get("output_tokens") or 0),
+    )
 
 
 def _code(value: Any) -> CanonicalError:

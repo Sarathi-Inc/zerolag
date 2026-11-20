@@ -268,6 +268,29 @@ worker = build_worker(client, models=ProxyModels("http://model-proxy:8487", prox
   A model call has no side effects, so an unknown outcome is a plain failure here. What it may have cost is the ledger's business (#126-#128).
 - **`TemporalEngine(..., settle_timeout=...)`** sets how long `start`, `approve` and `signal` wait for a run to settle. Real models can take tens of seconds on modest hardware.
 
+### Paying for calls: the rate card and the ledger (#127)
+
+```python
+from agent_engine.rates import RateCard
+from platform_db.ledger import Ledger
+
+rates = RateCard.parse(yaml.safe_load(open("deploy/model-proxy/rates.yaml")))
+worker = build_worker(client, models=ProxyModels(...), ledger=Ledger(db), ...)
+engine = TemporalEngine(client, spec, rate_card=rates, context=context, ...)
+```
+
+- **Admission pins the rate card.** A spec using a model the card doesn't price is `SpecNotValid`. The run keeps that card's prices whatever the card says later, and its `admitted` event names the version.
+- **Each call is estimated before it starts**:
+  - a model call: input bytes ÷ 3 as tokens, plus its `max_output_tokens`, at the dearest of its model and fallbacks;
+  - a connector call: its per-call price.
+
+  The interpreter holds the estimate against the run's `max_cost_credits` and `foreach` budgets, so parallel branches can't spend the same remaining budget (acceptance #20).
+- **Each call is then held on the tenant's account**: the owner pays. An account that can't cover it is `budget_exceeded`, and nothing is sent (#34). After the call, the activity:
+  - settles the actual cost, from the provider's reported tokens, and releases the rest;
+  - or releases the hold if the call was refused before it ran;
+  - or keeps the full hold pending if the outcome is unknown, never zero (#32, reconciled in #128).
+- **What a run may still be charged after a limit or a cancellation** is at most what's held: no call starts without its hold.
+
 ## Real connectors
 
 Catalog connectors run through `CatalogConnectors` (also available as `PieceConnectors`), the connector executor (ADR 0009 §4-6, #101, #102). Pieces go through the piece runtime ([`runtime/piece-runtime`](../../runtime/piece-runtime/)). MCP connectors go to their MCP servers, over streamable HTTP or stdio, as described in [`connectors/mcp`](../../connectors/mcp/):

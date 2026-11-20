@@ -382,6 +382,7 @@ class Interpreter:
             try:
                 request = self.build_call(node, key, frame, attempt)
                 self.reserve(node, key, frame, request)
+                request = self.priced(request)
                 try:
                     if side_effects:
                         req_hash = self.request_hash_of(request)
@@ -573,6 +574,16 @@ class Interpreter:
                 else CanonicalError.CONNECTOR_ERROR
             )
             raise NodeError(code, f"output does not match output_schema: {exc.message}") from None
+
+    def priced(self, call: ModelCall | ConnectorCall | EmitCall) -> Any:
+        """Attach the call's pinned prices and maximum cost, if the runtime bills (#127)."""
+        billing = getattr(self.runtime, "billing", None)
+        info = billing(call) if billing is not None else None
+        if info is None or isinstance(call, EmitCall):
+            return call
+        import dataclasses
+
+        return dataclasses.replace(call, billing=info)
 
     def reserve(
         self, node: AnyNode, key: str, frame: Frame, call: ModelCall | ConnectorCall | EmitCall

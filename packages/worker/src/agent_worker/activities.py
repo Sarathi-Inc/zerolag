@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from temporalio import activity
@@ -24,6 +25,7 @@ from temporalio.exceptions import ApplicationError
 
 from agent_engine import ConnectorCall, EmitCall, ModelCall, NodeError, StepResult
 from agent_engine.operations import operation_id, request_hash
+from agent_engine.rates import model_cost
 from agent_spec import CanonicalError
 
 from .journal import Operation, OperationJournal, OperationStatus
@@ -63,6 +65,7 @@ class AgentActivities:
         journal: OperationJournal | None = None,
         platform: Any = None,
         sandboxes: Any = None,
+        ledger: Any = None,
     ) -> None:
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
         self.models = models
@@ -70,10 +73,18 @@ class AgentActivities:
         self.emitter = emitter
         self.journal = journal
         self.platform = platform  # PlatformActions: memory and knowledge (#81)
+        # platform_db.ledger.Ledger: each billable call is held, then settled (#127)
+        self.ledger = ledger
 
     @activity.defn(name="agent.model")
-    def run_model(self, call: ModelCall) -> StepResult:
-        return _run(self.models, call, CanonicalError.MODEL_PROVIDER_ERROR, "model")
+    async def run_model(self, call: ModelCall) -> StepResult:
+        try:
+            if self.models is None:
+                missing = "no model executor configured on this worker"
+                raise NodeError(CanonicalError.MODEL_PROVIDER_ERROR, missing)
+            return await self._billed(call, "model", lambda: _call(self.models, call))
+        except NodeError as err:
+            raise _node_error(err) from None
 
     @activity.defn(name="agent.connector")
     async def run_connector(self, call: ConnectorCall) -> StepResult:
@@ -84,7 +95,7 @@ class AgentActivities:
                 if self.connectors is None:
                     missing = "no connector executor on this worker"
                     raise NodeError(CanonicalError.CONNECTOR_ERROR, missing)
-                return await _call(self.connectors, call)
+                return await self._billed(call, "connector", lambda: _call(self.connectors, call))
             except NodeError as err:
                 raise _node_error(err) from None
         return await self._journaled(call)
@@ -142,7 +153,7 @@ class AgentActivities:
             attempts=op.attempts + 1,
         )
         try:
-            result = await _call(self.connectors, call)
+            result = await self._billed(call, "connector", lambda: _call(self.connectors, call))
         except NodeError as err:  # the provider definitively said no
             await self.journal.transition(
                 op.operation_id,
@@ -169,6 +180,74 @@ class AgentActivities:
             tenant_id=tenant,
             response=result.output,
             provider_reference=str(reference) if reference else None,
+        )
+        return result
+
+    async def _billed(self, call: Any, kind: str, attempt: Any) -> StepResult:
+        """Hold the call's maximum cost on the tenant's account, make the call, then
+        settle what it cost (ADR 0011 §4, #127). Without a ledger, a rate card or a
+        tenant (development), the call just runs.
+
+        * No hold, no call: an account that can't cover the maximum is
+          `budget_exceeded`, and nothing is sent.
+        * The provider charged: the actual cost is settled, and the rest released.
+        * It definitely didn't (refused before running): the hold is released.
+        * Nobody knows (a timeout, a crash): the full hold stays pending, never zero.
+        """
+        from dataclasses import replace
+
+        billing = getattr(call, "billing", None)
+
+        async def priced() -> StepResult:
+            result = await attempt()
+            if billing and kind == "connector":  # a connector call costs its per-call price
+                result = replace(result, cost_credits=float(billing.get("per_call", 0)))
+            return result
+
+        if self.ledger is None or not billing or not call.tenant_id:
+            return await priced()  # the run's own budget still counts it
+
+        from platform_db.ledger import InsufficientCredits, Operation
+
+        operation = Operation(
+            operation_id=f"{call.execution_id}/{call.instance}/{call.attempt}",
+            kind=kind,
+            execution_id=call.execution_id,
+            agent_id=billing.get("agent_id"),
+            agent_version=billing.get("agent_version"),
+            node_id=call.node_id,
+            attempt=call.attempt,
+        )
+        tenant = call.tenant_id
+        try:
+            await self.ledger.reserve(tenant, operation, Decimal(str(billing["max_cost"])))
+        except InsufficientCredits as exc:
+            raise NodeError(CanonicalError.BUDGET_EXCEEDED, str(exc)) from None
+        try:
+            result = await priced()
+        except NodeError as err:
+            charged = getattr(err, "charged", "no")
+            usage = getattr(err, "usage", None) or {}
+            if charged == "yes":
+                cost = model_cost(
+                    billing, usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+                )
+                await self.ledger.settle(
+                    tenant, operation.operation_id, _usage(operation.operation_id, cost, usage)
+                )
+            elif charged == "unknown":
+                await self.ledger.mark_pending(tenant, operation.operation_id)
+            else:
+                await self.ledger.release(tenant, operation.operation_id)
+            raise
+        except BaseException:
+            await self.ledger.mark_pending(tenant, operation.operation_id)
+            raise
+        usage = dict(result.usage or {})
+        await self.ledger.settle(
+            tenant,
+            operation.operation_id,
+            _usage(result.event_id or operation.operation_id, result.cost_credits, usage),
         )
         return result
 
@@ -224,6 +303,20 @@ class AgentActivities:
             self.settle_operation,
             self.release_sandbox,
         ]
+
+
+def _usage(key: str, cost: float, usage: dict[str, Any]) -> Any:
+    from platform_db.ledger import Usage
+
+    return Usage(
+        key=key,
+        cost=Decimal(str(cost)),
+        provider=usage.get("provider"),
+        model_id=usage.get("model_id"),
+        input_tokens=usage.get("input_tokens"),
+        output_tokens=usage.get("output_tokens"),
+        estimated=bool(usage.get("estimated")),
+    )
 
 
 def _node_error(err: NodeError) -> ApplicationError:

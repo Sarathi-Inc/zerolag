@@ -52,6 +52,7 @@ with workflow.unsafe.imports_passed_through():
         find_node,
         record_event,
     )
+    from agent_engine.rates import RateCard
     from agent_spec import AgentSpec, CanonicalError, parse_spec
 
     from .activities import NODE_ERROR, UNCERTAIN, ReleaseRequest, SettleRequest
@@ -77,6 +78,8 @@ class RunInput:
     context: dict[str, Any] | None = None
     # The verified package `spec` came from, by digest (ADR 0010, #115).
     package: str | None = None
+    # The rate card pinned at admission (#127): the run's estimates and prices.
+    rates: dict[str, Any] | None = None
 
 
 @dataclass
@@ -111,8 +114,9 @@ class ReconcileRequest:
 class TemporalRuntime:
     """`agent_engine.Runtime` on Temporal's deterministic workflow APIs."""
 
-    def __init__(self, spec: AgentSpec) -> None:
+    def __init__(self, spec: AgentSpec, rates: RateCard | None = None) -> None:
         self.spec = spec
+        self.rates = rates  # the run's pinned rate card (#127), or none: nothing billed
 
     def now(self) -> float:
         return workflow.now().timestamp()
@@ -131,12 +135,20 @@ class TemporalRuntime:
         return workflow.patched(CONCURRENT_SCOPES_PATCH)
 
     def estimate_cost(self, call: ModelCall | ConnectorCall | EmitCall) -> float:
-        """No cost estimate yet: the model proxy provides one in phase 7.
+        """The call's maximum cost, from the run's pinned rate card (#127).
 
-        Connector-call and token limits are still reserved per call; credits are
-        checked against committed and held spend before each call starts.
+        The interpreter holds it against the run's limits before the call starts, so
+        parallel branches can't spend the same remaining budget (acceptance #20).
+        Without a rate card (development) nothing is estimated, and credits are
+        checked against committed and held spend only.
         """
-        return 0.0
+        return self.rates.estimate(call) if self.rates is not None else 0.0
+
+    def billing(self, call: ModelCall | ConnectorCall | EmitCall) -> dict[str, Any] | None:
+        """The call's prices and maximum cost, for the activity's ledger hold."""
+        if self.rates is None:
+            return None
+        return self.rates.billing(call, agent_id=self.spec.id, agent_version=self.spec.version)
 
     def checkpoint(self, record: ExecutionRecord) -> None:
         """Nothing to do: Temporal's event history is the durable record."""
@@ -233,12 +245,17 @@ class AgentRunWorkflow:
             context=inp.context,
             package=inp.package,
         )
+        admitted: dict[str, Any] = {}
         if inp.package:
-            record_event(record, now, "", "admitted", package=inp.package)
-        else:
-            record_event(record, now, "", "admitted")
+            admitted["package"] = inp.package
+        if inp.rates:
+            admitted["rates_version"] = inp.rates.get("version")
+        record_event(record, now, "", "admitted", **admitted)
         interpreter = Interpreter(
-            spec, record, TemporalRuntime(spec), Draft202012Validator(spec.contract.output)
+            spec,
+            record,
+            TemporalRuntime(spec, RateCard.parse(inp.rates) if inp.rates else None),
+            Draft202012Validator(spec.contract.output),
         )
         try:
             while not record.status.terminal:
