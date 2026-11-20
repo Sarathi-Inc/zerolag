@@ -1,6 +1,6 @@
 # 0011. The model proxy and the usage ledger
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-20
 - Issue: [#124](https://github.com/Sarathi-Inc/agent-builder/issues/124)
 
@@ -115,7 +115,9 @@ Every proxy instance checks them in the same transaction as the reservation.
 - **Estimates are conservative**, so a run may stop on budget before its true spend reaches the limit. Pinning the rate card per run keeps estimates stable, and settlement records the real cost.
 - **Hosted providers are a deliberate later step,** an adapter away, not a default.
 
-## Review questions
+## Resolved review questions
+
+Accepted by the maintainer on 2026-11-20, with the proposed answers:
 
 1. **The proxy:** our own service, as the guide chose. *Alternative:* LiteLLM. It is open-core, its spend tracking doesn't match the ledger, and it would still need our reservation layer.
 2. **V1 providers:** OpenAI-compatible self-hosted servers only, with hosted adapters later and opt-in. *Alternative:* ship an Anthropic or OpenAI adapter in V1, off by default.
