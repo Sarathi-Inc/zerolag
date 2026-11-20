@@ -45,6 +45,8 @@ OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
 BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime-base:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
 EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
+# The tier under test: runc (a shared kernel, by recorded acceptance) or runsc (gVisor).
+RUNTIME = os.environ.get("AGENT_BUILDER_SANDBOX_RUNTIME", "runc")
 MCP_NOTES = os.environ.get("AGENT_BUILDER_MCP_NOTES_IMAGE", "agent-builder-mcp-notes:dev")
 NOTES_SPEC = yaml.safe_load((ROOT / "examples" / "notes-search.yaml").read_text())
 NOTES_KEY = "notes-key-in-the-sandbox-0123456789"
@@ -179,7 +181,7 @@ def launcher(world):
         public_key=world["public"],
         gateway_container=world["gateway"],
         gateway_url=world["gateway_url"],
-        runtime="runc",
+        runtime=RUNTIME,
         multi_tenant=True,
         accept_shared_kernel=True,
         idle_timeout=600,
@@ -224,14 +226,20 @@ def exec_in(sandbox, script: str, *args: str) -> str:
 # Asks the sandbox's egress proxy for something, from inside the sandbox, as any code
 # there could: the proxy's first answer line.
 ASK_PROXY = (
-    "const s = require('net').connect(4750, 'egress', () => s.write(process.argv[1]));"
+    "const s = require('net').connect(4750, process.argv[2], () => s.write(process.argv[1]));"
     "s.on('data', d => { console.log(d.toString().split('\\r\\n')[0]); s.destroy(); });"
     "s.on('error', e => console.log('error', e.code));"
 )
 
 
+def proxy_address(sandbox) -> str:
+    """The sandbox's proxy by address: that's how sandboxes reach it (no DNS)."""
+    info = Docker().inspect_container(EGRESS_PREFIX + sandbox.sandbox_id)
+    return info["NetworkSettings"]["Networks"][PREFIX + sandbox.sandbox_id]["IPAddress"]
+
+
 def ask_proxy(sandbox, request: str) -> str:
-    return exec_in(sandbox, ASK_PROXY, request)
+    return exec_in(sandbox, ASK_PROXY, request, proxy_address(sandbox))
 
 
 def connect(target: str) -> str:
@@ -307,6 +315,17 @@ def test_the_baseline(world, launcher):
     assert host["CapDrop"] == ["ALL"] and not host.get("CapAdd")
     assert "no-new-privileges:true" in host["SecurityOpt"]
     assert not any("unconfined" in opt for opt in host["SecurityOpt"])
+    # The tightened profile (#116): no ptrace, nothing needing a capability.
+    [profile] = [
+        o.removeprefix("seccomp=") for o in host["SecurityOpt"] if o.startswith("seccomp=")
+    ]
+    allowed = {
+        n
+        for r in json.loads(profile)["syscalls"]
+        if r["action"] == "SCMP_ACT_ALLOW"
+        for n in r["names"]
+    }
+    assert not {"ptrace", "process_vm_readv", "process_vm_writev", "mount", "unshare"} & allowed
     assert host["Memory"] == host["MemorySwap"] == 512 * 2**20
     assert host["PidsLimit"] == 128 and host["NanoCpus"] == 10**9
     assert not host.get("Binds") and not info["Mounts"]
@@ -339,7 +358,8 @@ def test_the_baseline(world, launcher):
         "console.log(require('fs').readFileSync('/proc/self/status','utf8').match(/CapEff:\\s+(\\w+)/)[1])",
     )
     assert caps == "0000000000000000"
-    assert "EROFS" in exec_in(sandbox, "require('fs').writeFileSync('/app/x','x')")
+    wrote = exec_in(sandbox, "require('fs').writeFileSync('/app/x','x')")
+    assert "EROFS" in wrote or "EACCES" in wrote  # gVisor answers EACCES
     mounts = exec_in(sandbox, "console.log(require('fs').readFileSync('/proc/mounts','utf8'))")
     tmp = next(line for line in mounts.splitlines() if " /tmp " in line)
     assert "noexec" in tmp and "size=65536k" in tmp
@@ -560,7 +580,7 @@ def test_a_packages_stdio_mcp_server_runs_in_its_sandbox(world, launcher):
     assert host["Memory"] == host["MemorySwap"] and host["PidsLimit"] == 128
     assert info["Config"]["User"] == "1000:1000"
     assert set(info["NetworkSettings"]["Networks"]) == {PREFIX + sandbox.sandbox_id}
-    assert "HTTPS_PROXY=http://egress:4750" in info["Config"]["Env"]
+    assert f"HTTPS_PROXY=http://{proxy_address(sandbox)}:4750" in info["Config"]["Env"]
     # A server that stops takes the sandbox with it; destroying removes it.
     launcher.destroy(sandbox.sandbox_id)
     assert Docker().inspect_container(server) is None

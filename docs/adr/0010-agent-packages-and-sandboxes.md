@@ -150,7 +150,7 @@ Before the release gate records the tier, measure hardened `runc` against `runsc
 - calls per second;
 - compatibility: every piece's conformance suite and the MCP tests pass under `runsc`.
 
-The results and the decision go in `docs/operations/isolation-tier.md` with the residual risks. If gVisor fails compatibility or its overhead is unacceptable, the fallback is the hardened tier for single-tenant installs only, while microVMs are evaluated. It is never a silent downgrade.
+The results and the decision go in `docs/operations/isolation-tier.md` with the residual risks. *Recorded in #116:* gVisor, registered with `--oci-seccomp`, is the multi-tenant tier. A cold start costs +0.8 s and a sandbox +20 MB, and every compatibility test passes. The egress proxy runs on hardened runc in both tiers. If gVisor fails compatibility or its overhead is unacceptable, the fallback is the hardened tier for single-tenant installs only, while microVMs are evaluated. It is never a silent downgrade.
 
 ## Resolved review questions
 

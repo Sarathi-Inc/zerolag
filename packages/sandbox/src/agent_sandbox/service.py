@@ -139,6 +139,7 @@ def config_from_env() -> LauncherConfig:
         registry_password=os.environ.get("AGENT_BUILDER_REGISTRY_PASSWORD"),
         egress_image=os.environ.get("SANDBOX_EGRESS_IMAGE", "agent-builder-egress:dev"),
         egress_network=os.environ.get("SANDBOX_EGRESS_NETWORK", "agent-builder-egress"),
+        egress_runtime=os.environ.get("SANDBOX_EGRESS_RUNTIME", "runc"),
         egress_deny_ranges=tuple(
             r.strip()
             for r in os.environ.get("SANDBOX_EGRESS_DENY_RANGES", "").split(",")
