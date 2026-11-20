@@ -2,6 +2,11 @@
 
     GET    /healthz
     GET    /v1/whoami                 who the credential says you are
+    POST   /v1/agents                 (owner, publisher) publish a version (#138)
+    GET    /v1/agents                 the published agents, latest versions
+    GET    /v1/agents/{id}            the latest version (?version= for another)
+    PUT    /v1/agents/{id}/bindings   (owner, admin) which connection each connector uses
+    GET    /v1/agents/{id}/bindings
     POST   /v1/api-keys               (admin, owner) a key, shown once
     GET    /v1/api-keys               (admin, owner) the tenant's keys, without secrets
     DELETE /v1/api-keys/{id}          (admin, owner) revoke one
@@ -33,6 +38,7 @@ from .identity import (
     list_keys,
     revoke_key,
 )
+from .registry import require
 
 log = logging.getLogger("agent_gateway")
 
@@ -49,6 +55,14 @@ def error(status: int, code: str, message: str, retryable: bool = False) -> JSON
     )
 
 
+class PublishRequest(BaseModel):
+    spec: dict[str, Any]  # the agent spec, as JSON (YAML clients convert first)
+
+
+class BindingsRequest(BaseModel):
+    bindings: dict[str, str]  # spec connector name -> connection ID
+
+
 class KeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     roles: list[str] = Field(min_length=1)
@@ -59,7 +73,11 @@ class KeyRequest(BaseModel):
 
 
 def create_app(
-    authenticator: Authenticator | None = None, db: Any = None, *, lifespan: Any = None
+    authenticator: Authenticator | None = None,
+    db: Any = None,
+    *,
+    registry: Any = None,
+    lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
     set by `lifespan` at startup, on the server's own event loop (the service)."""
@@ -71,6 +89,7 @@ def create_app(
     )
     app.state.db = db
     app.state.authenticator = authenticator
+    app.state.registry = registry
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -130,7 +149,7 @@ def create_app(
 
     @app.post("/v1/api-keys", status_code=201)
     async def new_key(body: KeyRequest, request: Request, me: Me) -> dict[str, Any]:
-        me.require("owner", "admin")
+        require(me, "keys")
         try:
             made = await create_key(
                 request.app.state.db,
@@ -148,12 +167,12 @@ def create_app(
 
     @app.get("/v1/api-keys")
     async def keys(request: Request, me: Me) -> dict[str, Any]:
-        me.require("owner", "admin")
+        require(me, "keys")
         return {"keys": await list_keys(request.app.state.db, me.tenant_id)}
 
     @app.delete("/v1/api-keys/{key_id}")
     async def revoke(key_id: str, request: Request, me: Me) -> dict[str, Any]:
-        me.require("owner", "admin")
+        require(me, "keys")
         try:
             uuid.UUID(key_id)
         except ValueError:
@@ -161,6 +180,57 @@ def create_app(
         if not await revoke_key(request.app.state.db, me.tenant_id, key_id):
             raise GatewayError(404, "not_found", "no such key, or it's already revoked")
         return {"revoked": key_id}
+
+    from .registry import AgentNotFound, AlreadyPublished, BindingRefused, PublishRefused
+
+    @app.exception_handler(PublishRefused)
+    async def refused(_: Request, exc: PublishRefused) -> JSONResponse:
+        response = error(422, "invalid_input", str(exc))
+        if exc.issues:
+            body = {"error": {"code": "invalid_input", "message": str(exc), "retryable": False,
+                              "issues": exc.issues}}  # fmt: skip
+            response = JSONResponse(body, status_code=422)
+        return response
+
+    @app.exception_handler(AlreadyPublished)
+    async def published_already(_: Request, exc: AlreadyPublished) -> JSONResponse:
+        return error(409, "invalid_input", f"{exc}: publish a new version")
+
+    @app.exception_handler(AgentNotFound)
+    async def no_agent(_: Request, exc: AgentNotFound) -> JSONResponse:
+        return error(404, "not_found", str(exc))
+
+    @app.exception_handler(BindingRefused)
+    async def bad_binding(_: Request, exc: BindingRefused) -> JSONResponse:
+        return error(422, "connection_required", str(exc))
+
+    @app.post("/v1/agents", status_code=201)
+    async def publish(body: PublishRequest, request: Request, me: Me) -> dict[str, Any]:
+        published = await request.app.state.registry.publish(me, body.spec)
+        return published.public()
+
+    @app.get("/v1/agents")
+    async def agents(request: Request, me: Me) -> dict[str, Any]:
+        return {"agents": await request.app.state.registry.list(me)}
+
+    @app.get("/v1/agents/{agent_id}")
+    async def agent(
+        agent_id: str, request: Request, me: Me, version: str | None = None
+    ) -> dict[str, Any]:
+        found = await request.app.state.registry.get(me, agent_id, version)
+        return {**found.public(), "spec": found.spec}
+
+    @app.put("/v1/agents/{agent_id}/bindings")
+    async def bind(
+        agent_id: str, body: BindingsRequest, request: Request, me: Me
+    ) -> dict[str, Any]:
+        done = await request.app.state.registry.set_bindings(me, agent_id, body.bindings)
+        return {"agent_id": agent_id, "bindings": done}
+
+    @app.get("/v1/agents/{agent_id}/bindings")
+    async def bindings(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
+        found = await request.app.state.registry.bindings(me, agent_id)
+        return {"agent_id": agent_id, "bindings": found}
 
     app.state.roles = ROLES
     return app

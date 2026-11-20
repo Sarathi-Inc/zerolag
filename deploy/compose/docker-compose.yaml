@@ -193,6 +193,16 @@ services:
       OIDC_ISSUER: http://127.0.0.1:8180/realms/agent-builder
       OIDC_JWKS_URL: http://keycloak:8080/realms/agent-builder/protocol/openid-connect/certs
       OIDC_AUDIENCE: agent-builder
+      # Publishing checks specs against these (#138). The examples' catalog is included
+      # so the example agents publish locally.
+      GATEWAY_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
+      GATEWAY_RATES: /etc/agent-builder/rates.yaml
+      GATEWAY_MODELS: /etc/agent-builder/models.yaml
+    volumes:
+      - ../../connectors/catalog:/etc/agent-builder/catalog:ro
+      - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro
+      - ../model-proxy/rates.yaml:/etc/agent-builder/rates.yaml:ro
+      - ../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
     ports:
       - "127.0.0.1:8480:8480"
     read_only: true

@@ -8,6 +8,10 @@ Settings (environment):
     OIDC_ORGANIZATION_CLAIM      default: organization
     OIDC_ROLES_CLAIM             default: realm_access.roles
     GATEWAY_HOST / GATEWAY_PORT  default 127.0.0.1:8480
+    GATEWAY_CATALOG              connector catalog directories, comma-separated
+                                 (default connectors/catalog)
+    GATEWAY_RATES                the rate card (rates.yaml): publishing refuses unpriced models
+    GATEWAY_MODELS               the model catalog (models.yaml): publishing refuses others
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ def main() -> None:
         )
         app.state.db = db
         app.state.authenticator = Authenticator(db, verifier)
+        app.state.registry = registry_from_env(db)
         try:
             yield
         finally:
@@ -58,6 +63,27 @@ def main() -> None:
         proxy_headers=True,
         log_level="info",
     )
+
+
+def registry_from_env(db):  # type: ignore[no-untyped-def]
+    import yaml
+
+    from agent_spec.catalog import load_catalog
+
+    from .registry import Registry
+
+    rates = models = None
+    if os.environ.get("GATEWAY_RATES"):
+        from agent_engine.rates import RateCard
+
+        with open(os.environ["GATEWAY_RATES"]) as f:
+            rates = RateCard.parse(yaml.safe_load(f))
+    if os.environ.get("GATEWAY_MODELS"):
+        from agent_model_proxy import ModelCatalog
+
+        models = ModelCatalog.load(os.environ["GATEWAY_MODELS"])
+    catalog = load_catalog(*os.environ.get("GATEWAY_CATALOG", "connectors/catalog").split(","))
+    return Registry(db, catalog, rates=rates, models=models)
 
 
 if __name__ == "__main__":
