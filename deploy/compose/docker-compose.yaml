@@ -380,7 +380,34 @@ services:
         until ollama list >/dev/null 2>&1; do sleep 1; done
         ollama pull nomic-embed-text:v1.5
         echo "embedding model nomic-embed-text:v1.5 is ready"
+        # The chat model behind the model proxy (ADR 0011, #125): small, open-weights,
+        # Apache-2.0. A real deployment lists its own models in models.yaml.
+        ollama pull qwen2.5:0.5b
+        echo "chat model qwen2.5:0.5b is ready"
     restart: "no"
+
+  # The only route to model providers (ADR 0011, issue #125). Agents' model steps
+  # go through it; it holds the provider keys and allows only models.yaml's models.
+  model-proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/model-proxy/Dockerfile
+    image: agent-builder-model-proxy:local
+    depends_on:
+      ollama-models:
+        condition: service_completed_successfully
+    environment:
+      MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+    volumes:
+      - ./../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
+    ports:
+      - "127.0.0.1:8487:8487"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
 
   # --- Connectors (ADR 0009, issue #100) ---------------------------------------------
 

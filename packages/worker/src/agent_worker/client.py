@@ -96,6 +96,7 @@ class TemporalEngine:
         catalog: Catalog | None = None,
         connections: Any = None,
         package: str | None = None,
+        settle_timeout: float = 15.0,
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
@@ -114,6 +115,9 @@ class TemporalEngine:
         self.context = context
         self.connections = connections
         self.package = package
+        # How long start/approve/signal wait for a run to settle. Real model calls
+        # can take tens of seconds on modest hardware.
+        self.settle_timeout = settle_timeout
         self._new_id = new_id or self._default_id
         self._spec_doc = json.loads(spec.model_dump_json(exclude_none=True))
         self._input_validator = Draft202012Validator(spec.contract.input)
@@ -289,8 +293,9 @@ class TemporalEngine:
 
     # --- helpers --------------------------------------------------------------------
 
-    async def settled(self, execution_id: str, timeout: float = 15.0) -> ExecutionRecord:
+    async def settled(self, execution_id: str, timeout: float | None = None) -> ExecutionRecord:
         """Poll until the run is no longer actively running."""
+        timeout = self.settle_timeout if timeout is None else timeout
         deadline = time.monotonic() + timeout
         while True:
             try:

@@ -167,6 +167,22 @@ jobs:
           uv run python scripts/build_pieces.py
           uv run agent-package tools fetch
           uv run python scripts/package_smoke.py agent-builder-piece-runtime-base:ci
+      # A real model on every pull request (ADR 0011, #125): Ollama, as in deploy/compose,
+      # serving Qwen2.5 0.5B Instruct (Apache-2.0). The model is cached between runs.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.ollama-ci
+          key: ollama-0.40.15-qwen2.5-0.5b
+      - name: Start Ollama with the model
+        run: |
+          mkdir -p ~/.ollama-ci
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -v ~/.ollama-ci:/root/.ollama ollama/ollama:0.40.15
+          for i in $(seq 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          docker exec ollama ollama pull qwen2.5:0.5b
+      - name: The model proxy, and a whole run on a real model (ADR 0011, #125)
+        env:
+          AGENT_BUILDER_MODEL_URL: http://127.0.0.1:11434/v1
+        run: uv run pytest packages/model-proxy packages/worker/tests/test_real_models.py -v
       - name: Sandboxes against Docker, and a whole run in one (ADR 0010, #113-115)
         env:
           AGENT_BUILDER_SANDBOX_TESTS: "1"

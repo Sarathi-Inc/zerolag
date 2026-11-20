@@ -248,6 +248,26 @@ async with build_worker(client, models=my_models, platform=platform):
 - **Search** is limited to the spec's sources and permission-filtered twice (#80), so a document the caller can't read never reaches the model (acceptance #28). Results and citations become the node's output, so the sources a run used are recorded on it.
 - **Memory writes** carry the call's operation ID, so a retried write is stored once. They aren't external side effects, so they don't go through the operation journal.
 
+## Real models
+
+Model steps go through the model proxy ([`packages/model-proxy`](../model-proxy/), ADR 0011, #125), the only route to model providers:
+
+```python
+from agent_worker.models import ProxyModels
+
+worker = build_worker(client, models=ProxyModels("http://model-proxy:8487", proxy_token),
+                      connectors=connectors, ...)
+```
+
+- **Each call carries its trusted context:** tenant, principal, execution, node, attempt. It also carries the spec's fallbacks, which the proxy is limited to.
+- **The output is the model's answer parsed against the node's schema**, checked by the proxy and again by the interpreter. The usage it reports goes on the run's journal.
+- **Errors keep their canonical codes**, so the spec's retry policy applies as for any call:
+  - `rate_limited` waits for the provider's Retry-After;
+  - `model_provider_error` is retryable when the policy lists it.
+
+  A model call has no side effects, so an unknown outcome is a plain failure here. What it may have cost is the ledger's business (#126-#128).
+- **`TemporalEngine(..., settle_timeout=...)`** sets how long `start`, `approve` and `signal` wait for a run to settle. Real models can take tens of seconds on modest hardware.
+
 ## Real connectors
 
 Catalog connectors run through `CatalogConnectors` (also available as `PieceConnectors`), the connector executor (ADR 0009 §4-6, #101, #102). Pieces go through the piece runtime ([`runtime/piece-runtime`](../../runtime/piece-runtime/)). MCP connectors go to their MCP servers, over streamable HTTP or stdio, as described in [`connectors/mcp`](../../connectors/mcp/):

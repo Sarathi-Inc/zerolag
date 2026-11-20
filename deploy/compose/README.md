@@ -27,6 +27,7 @@ Unit and workflow tests **don't** need this stack: CI uses the Temporal SDK's in
 | Zot 2.1.23 (OCI registry) | `127.0.0.1:5050` (not 5000, which macOS uses) | Signed agent packages and the sandbox runtime image (ADR 0010, #112, [`packages/packaging`](../../packages/packaging/)). No authentication: local only. Apache-2.0. |
 | Sandbox launcher | `http://127.0.0.1:8485` (bearer `LAUNCHER_TOKEN`) | Creates one sandbox per execution from a verified package, and destroys it (ADR 0010, #113, [`packages/sandbox`](../../packages/sandbox/)). The only service with the Docker socket. Tier: `runc` with a recorded shared-kernel acceptance, since laptops have no gVisor. |
 | Sandbox gateway | `http://127.0.0.1:8486` | How the worker reaches a sandbox: `/sandboxes/<id>/v1/run` and `/healthz` only. No socket, no secrets, not root. |
+| Model proxy | `http://127.0.0.1:8487` (bearer `MODEL_PROXY_TOKEN`) | The only route to model providers (ADR 0011, #125, [`packages/model-proxy`](../../packages/model-proxy/)). Its catalog is [`deploy/model-proxy/models.yaml`](../model-proxy/models.yaml): Ollama serving Qwen2.5 0.5B Instruct (Apache-2.0), which `ollama-models` pulls. |
 | Egress proxies | none (one per sandbox, on its own network) | Each sandbox's only way out: Smokescreen allowing just its package's hosts, over HTTPS, and never private, loopback or metadata addresses (ADR 0010 §6, #114, [`deploy/egress`](../egress/)). `egress-image` builds the image; the launcher starts one next to each sandbox, on the `agent-builder-egress` network it creates. `docker logs ab-egr-<sandbox id>` shows each decision. MIT. |
 | Ollama 0.40.15 | `http://127.0.0.1:11435` (not 11434, so a native Ollama can keep its port) | Embeddings for knowledge (#79), through the OpenAI-compatible `/v1/embeddings` API. `ollama-models` downloads `nomic-embed-text:v1.5` (about 270 MB) once. |
 
@@ -46,6 +47,7 @@ These defaults are for a laptop only. Override any of them in a `.env` file next
 | `OPENBAO_DEV_TOKEN` | `dev-root-token-local-only` |
 | `PIECE_RUNTIME_TOKEN` | `piece-runtime-local-only-token` |
 | `LAUNCHER_TOKEN` | `launcher-local-only-token` |
+| `MODEL_PROXY_TOKEN` | `model-proxy-local-only-token` |
 | `PAYLOAD_BUCKET` | `agent-payloads` |
 
 ## Things to know
