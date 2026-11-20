@@ -1,0 +1,28 @@
+[project]
+name = "agent-gateway"
+version = "0.0.1"
+description = "Agent Builder's gateway: the single entry point, identity, and the REST API (ADR 0012)"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "agent-engine",
+  "fastapi>=0.120,<1",
+  "platform-db",
+  "pyjwt[crypto]>=2.10,<3",
+  "uvicorn>=0.38,<1",
+]
+
+[project.scripts]
+agent-gateway = "agent_gateway.service:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_gateway"]
+
+[tool.uv.sources]
+agent-engine = { workspace = true }
+platform-db = { workspace = true }
