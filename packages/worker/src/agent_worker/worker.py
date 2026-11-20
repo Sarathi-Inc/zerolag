@@ -65,5 +65,18 @@ def workflow_runner() -> SandboxedWorkflowRunner:
     package with it. Use the same runner for a `Replayer`.
     """
     return SandboxedWorkflowRunner(
-        restrictions=SandboxRestrictions.default.with_passthrough_modules("cryptography")
+        restrictions=SandboxRestrictions.default.with_passthrough_modules(
+            "cryptography",
+            # Pure, deterministic libraries the workflow validates with. jsonschema and
+            # referencing import parts of themselves lazily, after the workflow module's
+            # passthrough block; re-imported in every run's sandbox, their copies were
+            # kept alive and the worker's heap grew ~5k objects a run, until full GC
+            # pauses tripped Temporal's 2s deadlock check.
+            "attr",
+            "attrs",
+            "jsonschema",
+            "jsonschema_specifications",
+            "referencing",
+            "rpds",
+        )
     )
