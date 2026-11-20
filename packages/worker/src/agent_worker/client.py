@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -195,6 +195,21 @@ class TemporalEngine:
         self, input: dict[str, Any], idempotency_key: str | None = None
     ) -> ExecutionRecord:
         """Admit a run and return its record once it settles (waiting, finished, or stuck)."""
+        return await self.settled(await self.admit(input, idempotency_key))
+
+    async def admit(
+        self,
+        input: dict[str, Any],
+        idempotency_key: str | None = None,
+        *,
+        before_start: Callable[[str], Awaitable[None]] | None = None,
+    ) -> str:
+        """Check and start a run without waiting for it; returns its execution ID.
+
+        `before_start(execution_id)` runs after every check and before the workflow
+        starts, so a caller can record the run (the gateway's runs index) before the run
+        can finish. A retry with the same idempotency key returns the same ID.
+        """
         try:
             self._input_validator.validate(input)
         except JsonValidationError as exc:
@@ -204,6 +219,8 @@ class TemporalEngine:
                 raise ConnectionRequired("runs with connections need a trusted run context")
             await check_bindings(self.spec, self.context, self.connections)
         execution_id = self.execution_id_for(idempotency_key) if idempotency_key else self._new_id()
+        if before_start is not None:
+            await before_start(execution_id)
         # If the run already finished, its ID can't be reused: return the existing run.
         with contextlib.suppress(WorkflowAlreadyStartedError):
             await self.client.start_workflow(
@@ -226,7 +243,7 @@ class TemporalEngine:
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
             )
-        return await self.settled(execution_id)
+        return execution_id
 
     async def get(self, execution_id: str) -> ExecutionRecord:
         try:

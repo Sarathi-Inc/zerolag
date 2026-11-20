@@ -139,6 +139,14 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             created_by,
         )
+        # A run in the runs index (#139).
+        await conn.execute(
+            "INSERT INTO runs (tenant_id, execution_id, agent_id, agent_version, principal_id,"
+            " principal_kind, deadline_at) VALUES ($1, 'exec_1', 'agent-a', '1.0.0', $2,"
+            " 'user', now())",
+            tenant,
+            principal,
+        )
         # The gateway's identity data (#137): a mapping, a key, an audit event.
         await conn.execute(
             "INSERT INTO tenant_identities (tenant_id, issuer, organization)"

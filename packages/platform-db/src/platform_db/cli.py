@@ -9,6 +9,7 @@
     platform-db pending TENANT [--execution ID]           # unknown charges, and a run's exposure
     platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT
     platform-db create-tenant NAME                       # prints the new tenant's ID
+    platform-db grant TENANT CREDITS                     # add credits to its account
     platform-db map-identity TENANT ISSUER ORGANIZATION  # an identity provider's org -> tenant
     platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
     platform-db budget TENANT [--daily X] [--monthly X]              # a tenant's spending limits
@@ -70,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
     plim.add_argument("provider")
     plim.add_argument("--concurrent", type=int, help="calls in flight at once")
     plim.add_argument("--rpm", type=float, help="requests per minute")
+    gr = commands.add_parser("grant", help="add credits to a tenant's account")
+    gr.add_argument("tenant")
+    gr.add_argument("credits")
+    gr.add_argument("--reason", default="granted by an operator")
+    gr.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     bud = commands.add_parser("budget", help="set a tenant's daily and monthly spending limits")
     bud.add_argument("tenant")
     bud.add_argument("--daily", help="credits per UTC day")
@@ -112,7 +118,7 @@ async def _run(args: argparse.Namespace) -> int:
         finally:
             await db.close()
         return 0
-    if args.command in ("settle-overdue", "pending", "reconcile", "budget"):
+    if args.command in ("settle-overdue", "pending", "reconcile", "budget", "grant"):
         return await _ledger(args)
     if args.command in ("create-tenant", "map-identity"):
         from .database import Database
@@ -182,6 +188,10 @@ async def _ledger(args: argparse.Namespace) -> int:
                 for operation in operations:
                     print(f"charged in full  {tenant}  {operation}")
             print(f"settled {sum(len(v) for v in done.values())} overdue charges")
+        elif args.command == "grant":
+            await ledger.grant(args.tenant, args.credits, reason=args.reason)
+            balance = await ledger.balance(args.tenant)
+            print(f"{args.tenant}: +{args.credits} credits, {balance.available} available")
         elif args.command == "budget":
             await ledger.set_budget(args.tenant, daily=args.daily, monthly=args.monthly)
             print(

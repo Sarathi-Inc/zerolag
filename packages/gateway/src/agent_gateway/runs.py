@@ -1,0 +1,429 @@
+"""Runs: the six canonical operations behind the REST API (ADR 0012 §4-5, #139).
+
+`create` admits a run in ADR 0012's order:
+
+1. authenticate (the request's identity);
+2. authorise the operation and the agent;
+3. apply the caller's and tenant's limits (#140);
+4. resolve the published version, its package and its connection bindings;
+5. pin the rate card;
+6. check the tenant has credit to start;
+7. record the run in the index, then start it.
+
+The run's context is built here and only here: tenant, principal, the caller's
+connector actions (#24), and the admin-set bindings (#22). Nothing in the request can
+name a tenant, a principal or a connection.
+
+Who sees a run: its caller, and anyone allowed to `see_all_runs`. To everyone else,
+including other tenants, it doesn't exist (`execution_not_found`), so a run ID reveals
+nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from .identity import Identity, NotAuthorized
+from .registry import ALLOWED, AgentNotFound, Published, require
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+class NotFinished(Exception):
+    """The run is still going: its result isn't known yet."""
+
+    def __init__(self, view: dict[str, Any]) -> None:
+        super().__init__("the run hasn't finished")
+        self.view = view
+
+
+class Started(Exception):
+    """Admitted, but it didn't settle within the synchronous budget: answer 202."""
+
+    def __init__(self, view: dict[str, Any]) -> None:
+        super().__init__("started")
+        self.view = view
+
+
+def _iso(epoch: float | None) -> str | None:
+    return None if epoch is None else datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
+def reason_of(record: Any) -> str | None:
+    """Why a run stopped: `timeout`, `cancelled`, or the error's code (#16)."""
+    status = record.status.value
+    if status == "cancelled":
+        return "cancelled"
+    if status == "failed":
+        error = record.error or {}
+        return error.get("reason") or error.get("code")
+    return None
+
+
+def pending_view(entry: dict[str, Any]) -> dict[str, Any]:
+    """A paused approval or wait, without its token: the gateway holds that."""
+    return {k: v for k, v in entry.items() if k != "token"}
+
+
+class Runs:
+    def __init__(
+        self,
+        registry: Any,
+        client: Any,  # temporalio Client, with the platform's data converter
+        index: Any,  # platform_db.runs.RunIndex
+        *,
+        catalog: Any = None,
+        task_queue: str | None = None,
+        rate_card: Any = None,
+        connections: Any = None,  # agent_connections ConnectionService
+        ledger: Any = None,  # platform_db.ledger.Ledger
+        package_key: str | None = None,  # the cosign public key packages are signed with
+        package_registry: Any = None,
+        sync_budget: float = 10.0,
+    ) -> None:
+        self.registry, self.client, self.index = registry, client, index
+        self.catalog = catalog
+        self.task_queue = task_queue
+        self.rate_card = rate_card
+        self.connections = connections
+        self.ledger = ledger
+        self.package_key = package_key
+        self.package_registry = package_registry
+        self.sync_budget = sync_budget
+        self._readers: OrderedDict[tuple[str, str, str], Any] = OrderedDict()
+
+    # --- engines -------------------------------------------------------------------------
+
+    def _engine_kwargs(self, context: Any) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "context": context,
+            "catalog": self.catalog,
+            "rate_card": self.rate_card,
+            "settle_timeout": self.sync_budget,
+        }
+        if self.task_queue:
+            kwargs["task_queue"] = self.task_queue
+        return kwargs
+
+    async def _runner(self, identity: Identity, agent: Published, bindings: dict[str, str]):
+        """The engine that starts this caller's run: its context is the trusted envelope."""
+        from agent_engine import RunContext
+        from agent_spec import parse_spec
+        from agent_worker import TemporalEngine
+
+        context = RunContext(
+            tenant_id=identity.tenant_id,
+            principal_id=identity.principal_id,
+            principal_kind=identity.kind,
+            connector_actions=identity.connector_actions,
+            connections=bindings or None,
+        )
+        kwargs = {**self._engine_kwargs(context), "connections": self.connections}
+        if agent.package and self.package_key:
+            return await TemporalEngine.from_package(
+                self.client,
+                agent.package,
+                public_key=self.package_key,
+                registry=self.package_registry,
+                **kwargs,
+            )
+        return TemporalEngine(self.client, parse_spec(agent.spec), **kwargs)
+
+    async def _reader(self, tenant_id: str, agent_id: str, version: str):
+        """An engine for reading and steering a tenant's runs of one version. Cached:
+        building one validates the spec."""
+        from agent_engine import RunContext
+        from agent_spec import parse_spec
+        from agent_worker import TemporalEngine
+
+        key = (tenant_id, agent_id, version)
+        if key in self._readers:
+            self._readers.move_to_end(key)
+            return self._readers[key]
+        agent = await self.registry.version(tenant_id, agent_id, version)
+        if agent is None:
+            raise AgentNotFound(f"no agent '{agent_id}' {version}")
+        context = RunContext(tenant_id=tenant_id, principal_id="gateway", principal_kind="service")
+        engine = TemporalEngine(self.client, parse_spec(agent.spec), **self._engine_kwargs(context))
+        self._readers[key] = engine
+        while len(self._readers) > 256:
+            self._readers.popitem(last=False)
+        return engine
+
+    # --- create_run ----------------------------------------------------------------------
+
+    async def create(
+        self,
+        identity: Identity,
+        agent_id: str,
+        input: dict[str, Any],
+        *,
+        version: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Returns the settled run; raises Started if it didn't settle in time."""
+        from agent_engine.errors import ConnectionRequired
+        from agent_spec import parse_spec
+        from agent_spec.catalog import PLATFORM_CONNECTOR
+
+        require(identity, "run", agent_id=agent_id)
+        # (3) Per-caller and per-tenant limits arrive with #140.
+        agent = await self.registry.get(identity, agent_id, version)
+        bindings = await self.registry.bindings(identity, agent_id)
+        spec = parse_spec(agent.spec)
+        unbound = sorted(
+            name
+            for name, use in spec.connectors.items()
+            if use.connector_id != PLATFORM_CONNECTOR and name not in bindings
+        )
+        if unbound:
+            raise ConnectionRequired(
+                f"an admin must bind a connection for {', '.join(unbound)} before this agent runs"
+            )
+        if self.ledger is not None:
+            balance = await self.ledger.balance(identity.tenant_id)
+            if balance.available <= 0:
+                raise BudgetExceeded("the tenant has no credit left to start a run")
+        engine = await self._runner(identity, agent, bindings)
+        # A retry joins the same run, but one caller's key never joins another's run.
+        key = f"{identity.principal_id}:{idempotency_key}" if idempotency_key else None
+        deadline = datetime.now(UTC) + timedelta(seconds=spec.limits.max_duration_seconds)
+
+        async def record(execution_id: str) -> None:
+            await self.index.admit(
+                identity.tenant_id,
+                execution_id,
+                agent_id=agent.agent_id,
+                agent_version=agent.version,
+                principal_id=identity.principal_id,
+                principal_kind=identity.kind,
+                idempotency_key=idempotency_key,
+                deadline_at=deadline,
+            )
+
+        execution_id = await engine.admit(input, key, before_start=record)
+        return await self._settle(identity.tenant_id, engine, execution_id)
+
+    async def _settle(self, tenant_id: str, engine: Any, execution_id: str) -> dict[str, Any]:
+        try:
+            record = await engine.settled(execution_id, timeout=self.sync_budget)
+        except TimeoutError:
+            row = await self.index.get(tenant_id, execution_id)
+            raise Started(
+                {
+                    "id": execution_id,
+                    "status": "running",
+                    "deadline_at": row.deadline_at.isoformat() if row else None,
+                    "status_url": f"/v1/runs/{execution_id}",
+                }
+            ) from None
+        return await self._view(tenant_id, record)
+
+    # --- reading -------------------------------------------------------------------------
+
+    async def _visible(self, identity: Identity, execution_id: str) -> Any:
+        """The run's index row, if this caller may see it; otherwise it doesn't exist."""
+        from agent_engine.errors import ExecutionNotFound
+
+        require(identity, "run")
+        row = await self.index.get(identity.tenant_id, execution_id)
+        if row is None:
+            raise ExecutionNotFound(execution_id)
+        own = row.principal_id == identity.principal_id
+        if not own and not identity.roles & set(ALLOWED["see_all_runs"]):
+            raise ExecutionNotFound(execution_id)
+        if identity.agents is not None and row.agent_id not in identity.agents:
+            raise ExecutionNotFound(execution_id)
+        return row
+
+    async def _record(self, identity: Identity, execution_id: str) -> tuple[Any, Any]:
+        row = await self._visible(identity, execution_id)
+        engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
+        return engine, await engine.get(execution_id)
+
+    async def get(self, identity: Identity, execution_id: str) -> dict[str, Any]:
+        _, record = await self._record(identity, execution_id)
+        return await self._view(identity.tenant_id, record)
+
+    async def result(self, identity: Identity, execution_id: str) -> dict[str, Any]:
+        _, record = await self._record(identity, execution_id)
+        view = await self._view(identity.tenant_id, record)
+        if not record.status.terminal:
+            raise NotFinished(view)
+        if record.status.value == "succeeded":
+            return {"id": execution_id, "status": "succeeded", "output": record.output}
+        return {
+            "id": execution_id,
+            "status": record.status.value,
+            "reason": view["reason"],
+            "error": record.error,
+        }
+
+    async def _view(self, tenant_id: str, record: Any) -> dict[str, Any]:
+        reason = reason_of(record)
+        await self.index.observe(tenant_id, record.execution_id, record.status.value, reason)
+        view: dict[str, Any] = {
+            "id": record.execution_id,
+            "agent_id": record.agent_id,
+            "agent_version": record.agent_version,
+            "principal_id": record.principal_id,
+            "status": record.status.value,
+            "reason": reason,
+            "started_at": _iso(record.started_at),
+            "deadline_at": _iso(record.deadline_at),
+            "pending": [pending_view(p) for p in record.pending],
+            "usage": record.usage(),
+        }
+        if record.error and not record.status.terminal:
+            view["error"] = record.error
+        if self.ledger is not None:
+            exposure = await self.ledger.exposure(tenant_id, record.execution_id)
+            view["charges"] = {
+                "charged": str(exposure.charged),
+                "held": str(exposure.held),
+                "pending": str(exposure.pending),
+                "at_most": str(exposure.at_most),
+            }
+        return view
+
+    # --- steering ------------------------------------------------------------------------
+
+    async def cancel(self, identity: Identity, execution_id: str) -> dict[str, Any]:
+        row = await self._visible(identity, execution_id)
+        if row.principal_id != identity.principal_id:
+            require(identity, "cancel")  # someone else's run: operators only
+        engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
+        record = await engine.cancel(execution_id)
+        return await self._view(identity.tenant_id, record)
+
+    async def approve(
+        self,
+        identity: Identity,
+        execution_id: str,
+        instance: str,
+        *,
+        decision: str,
+        payload_hash: str,
+        role: str | None = None,
+    ) -> dict[str, Any]:
+        """Decide an approval. The caller needs the platform's `approve` permission and
+        one of the approval's own approver roles; the token never leaves the gateway."""
+        from agent_engine.errors import SignalRejected
+
+        require(identity, "approve")
+        engine, record = await self._record(identity, execution_id)
+        entry = _pending(record, instance, "approval")
+        held = identity.approver_roles & set(entry.get("approver_roles") or [])
+        if role is not None:
+            if role not in held:
+                raise NotAuthorized(f"you don't hold the role '{role}' for this approval")
+            held = {role}
+        if not held:
+            raise NotAuthorized(
+                "deciding this approval needs one of these roles: "
+                + ", ".join(entry.get("approver_roles") or [])
+            )
+        if decision not in ("approved", "rejected"):
+            raise SignalRejected("decision must be 'approved' or 'rejected'")
+        try:
+            record = await engine.approve(
+                execution_id,
+                instance,
+                token=entry["token"],
+                decision=decision,
+                approver=identity.principal_id,
+                role=min(held),
+                payload_hash=payload_hash,
+            )
+        except TimeoutError:  # decided, still running: answer 202
+            return await self._settle(identity.tenant_id, engine, execution_id)
+        return await self._view(identity.tenant_id, record)
+
+    async def signal(
+        self,
+        identity: Identity,
+        execution_id: str,
+        instance: str,
+        *,
+        signal: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Deliver a wait's signal: the run's caller, or an operator."""
+        row = await self._visible(identity, execution_id)
+        if row.principal_id != identity.principal_id:
+            require(identity, "approve")
+        engine, record = await self._record(identity, execution_id)
+        entry = _pending(record, instance, "wait")
+        try:
+            record = await engine.signal(
+                execution_id, instance, token=entry["token"], signal=signal, payload=payload
+            )
+        except TimeoutError:
+            return await self._settle(identity.tenant_id, engine, execution_id)
+        return await self._view(identity.tenant_id, record)
+
+    # --- list_runs -----------------------------------------------------------------------
+
+    async def list(
+        self,
+        identity: Identity,
+        *,
+        agent_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """The caller's own runs; everyone's for those who may see all runs."""
+        require(identity, "run")
+        mine = not identity.roles & set(ALLOWED["see_all_runs"])
+        if identity.agents is not None and agent_id is not None and agent_id not in identity.agents:
+            return {"runs": [], "next": None}
+        rows, after = await self.index.search(
+            identity.tenant_id,
+            principal_id=identity.principal_id if mine else None,
+            agent_id=agent_id,
+            agent_ids=list(identity.agents) if identity.agents is not None else None,
+            status=status,
+            limit=limit,
+            cursor=cursor,
+        )
+        await self._refresh(identity.tenant_id, rows)
+        rows = [await self.index.get(identity.tenant_id, r.execution_id) or r for r in rows]
+        if status is not None:
+            rows = [r for r in rows if r.status == status]
+        return {"runs": [r.public() for r in rows], "next": after}
+
+    async def _refresh(self, tenant_id: str, rows: list[Any]) -> None:
+        """Unfinished rows only hold the last state seen: ask the runs themselves."""
+        from agent_engine.errors import ExecutionNotFound, SignalRejected
+
+        semaphore = asyncio.Semaphore(8)
+
+        async def one(row: Any) -> None:
+            async with semaphore:
+                try:
+                    engine = await self._reader(tenant_id, row.agent_id, row.agent_version)
+                    record = await engine.get(row.execution_id)
+                except (ExecutionNotFound, SignalRejected, AgentNotFound):
+                    return
+                await self.index.observe(
+                    tenant_id, row.execution_id, record.status.value, reason_of(record)
+                )
+
+        await asyncio.gather(
+            *(one(r) for r in rows if r.status not in ("succeeded", "failed", "cancelled"))
+        )
+
+
+def _pending(record: Any, instance: str, kind: str) -> dict[str, Any]:
+    from agent_engine.errors import SignalRejected
+
+    entry = record.journal.get(instance)
+    if not entry or entry.get("status") != "waiting" or entry.get("kind") != kind:
+        raise SignalRejected(f"the run has no pending {kind} '{instance}'")
+    return entry

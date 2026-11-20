@@ -188,6 +188,8 @@ services:
         condition: service_completed_successfully
       keycloak:
         condition: service_started
+      temporal-namespace:
+        condition: service_completed_successfully
     environment:
       AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
       OIDC_ISSUER: http://127.0.0.1:8180/realms/agent-builder
@@ -198,6 +200,12 @@ services:
       GATEWAY_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
       GATEWAY_RATES: /etc/agent-builder/rates.yaml
       GATEWAY_MODELS: /etc/agent-builder/models.yaml
+      # Runs (#139): the same Temporal namespace, payload store and keys as the workers.
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: dev
+      S3_ENDPOINT: http://seaweedfs:8333
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
     volumes:
       - ../../connectors/catalog:/etc/agent-builder/catalog:ro
       - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro

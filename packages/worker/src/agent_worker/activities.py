@@ -46,6 +46,16 @@ class SettleRequest:
 
 
 @dataclass
+class RunFinished:
+    """How a run ended, for the runs index (ADR 0012 §4, #139)."""
+
+    tenant_id: str
+    execution_id: str
+    status: str
+    reason: str | None
+
+
+@dataclass
 class ReleaseRequest:
     """The run ended: its sandbox can go (ADR 0010 §7, #115)."""
 
@@ -67,7 +77,9 @@ class AgentActivities:
         sandboxes: Any = None,
         ledger: Any = None,
         limits: Any = None,
+        runs: Any = None,
     ) -> None:
+        self.runs = runs  # platform_db.runs.RunIndex: what list_runs searches (#139)
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
         self.models = models
         self.connectors = connectors
@@ -303,6 +315,13 @@ class AgentActivities:
                 error={"code": req.error_code, "message": "failed (reconciled by an operator)"},
             )
 
+    @activity.defn(name="agent.run_finished")
+    async def run_finished(self, req: RunFinished) -> None:
+        """Record the run's outcome in the runs index. Idempotent."""
+        if self.runs is None:
+            return
+        await self.runs.finished(req.tenant_id, req.execution_id, req.status, req.reason)
+
     @activity.defn(name="agent.release_sandbox")
     async def release_sandbox(self, req: ReleaseRequest) -> None:
         """Destroy the run's sandbox. Idempotent; the launcher collects it anyway."""
@@ -323,6 +342,7 @@ class AgentActivities:
             self.run_connector,
             self.run_emit,
             self.settle_operation,
+            self.run_finished,
             self.release_sandbox,
         ]
 

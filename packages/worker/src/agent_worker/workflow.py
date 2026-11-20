@@ -55,7 +55,7 @@ with workflow.unsafe.imports_passed_through():
     from agent_engine.rates import RateCard
     from agent_spec import AgentSpec, CanonicalError, parse_spec
 
-    from .activities import NODE_ERROR, UNCERTAIN, ReleaseRequest, SettleRequest
+    from .activities import NODE_ERROR, UNCERTAIN, ReleaseRequest, RunFinished, SettleRequest
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
@@ -63,6 +63,7 @@ DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
 OPERATION_JOURNAL_PATCH = "operation-journal-v1"
 SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
+RUN_FINISHED_PATCH = "run-finished-v1"
 
 
 # --- inputs ------------------------------------------------------------------------
@@ -291,8 +292,28 @@ class AgentRunWorkflow:
                     record_event(record, workflow.now().timestamp(), "", "timed_out")
         except asyncio.CancelledError:
             rules.apply_cancel(record, workflow.now().timestamp())
+        await self._record_finished(record)
         await self._release_sandbox(record)
         return _as_dict(record)
+
+    async def _record_finished(self, record: ExecutionRecord) -> None:
+        """The runs index learns how the run ended (ADR 0012 §4, #139). Best effort: the
+        gateway also records what it observes."""
+        if record.tenant_id is None or not workflow.patched(RUN_FINISHED_PATCH):
+            return
+        error = record.error or {}
+        reason = error.get("reason") or error.get("code")
+        if record.status is RunStatus.CANCELLED:
+            reason = "cancelled"
+        try:
+            await workflow.execute_activity(
+                "agent.run_finished",
+                RunFinished(record.tenant_id, record.execution_id, record.status.value, reason),
+                start_to_close_timeout=timedelta(minutes=1),
+                retry_policy=RetryPolicy(maximum_attempts=5),  # idempotent
+            )
+        except ActivityError:
+            workflow.logger.warning("couldn't record the run's outcome in the runs index")
 
     async def _release_sandbox(self, record: ExecutionRecord) -> None:
         """The run is over: its sandbox can go (ADR 0010 §7, #115). Best effort, since the
