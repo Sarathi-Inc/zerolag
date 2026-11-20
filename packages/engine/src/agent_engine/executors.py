@@ -32,6 +32,9 @@ class ModelCall:
     # The spec's failover targets, in order, as "<provider>/<model_id>" (ADR 0011 §1).
     # From the spec, never from data: the proxy fails over only to these.
     fallbacks: tuple[str, ...] = ()
+    # The run's pinned prices for this call and its maximum cost (#127), from the
+    # trusted rate card, never from data: what the activity holds on the ledger.
+    billing: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,8 @@ class ConnectorCall:
     # The run's verified package (ADR 0010, #115), from the record: the connector
     # runs this package's code, in the run's sandbox.
     package: str | None = None
+    # As on ModelCall (#127): the call's price and maximum cost, for the ledger.
+    billing: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +87,9 @@ class StepResult:
     output: Any
     cost_credits: float = 0.0
     tokens: int = 0
+    # What the provider reported (#127): its event ID and the usage it charged for.
+    event_id: str | None = None
+    usage: Mapping[str, Any] | None = None
 
 
 class ModelExecutor(Protocol):

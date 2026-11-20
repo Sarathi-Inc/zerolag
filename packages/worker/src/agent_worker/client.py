@@ -97,6 +97,7 @@ class TemporalEngine:
         connections: Any = None,
         package: str | None = None,
         settle_timeout: float = 15.0,
+        rate_card: Any = None,  # agent_engine.rates.RateCard: what calls cost (#127)
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
@@ -109,6 +110,11 @@ class TemporalEngine:
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
             raise SpecNotValid(f"spec {spec.id}@{spec.version} is not valid: {details}")
+        if rate_card is not None:
+            unpriced = rate_card.unpriced(spec)
+            if unpriced:
+                raise SpecNotValid(f"the rate card has no price for {', '.join(unpriced)}")
+        self.rate_card = rate_card
         self.client = client
         self.spec = spec
         self.task_queue = task_queue
@@ -209,6 +215,7 @@ class TemporalEngine:
                     idempotency_key,
                     self.context.as_dict() if self.context else None,
                     self.package,
+                    self.rate_card.as_dict() if self.rate_card is not None else None,
                 ),
                 id=execution_id,
                 search_attributes=TypedSearchAttributes(

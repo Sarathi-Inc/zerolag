@@ -1,0 +1,11 @@
+# The local stack's rate card (ADR 0011 §3, #127): what calls cost, in credits.
+# A run pins the card it was admitted with, so changing this affects new runs only.
+# Self-hosted models are priced by the operator; these are placeholders.
+version: "local-2026-11-20"
+models:
+  - { provider: local, model_id: "qwen2.5:0.5b", input_per_1k: 0.001, output_per_1k: 0.002 }
+  - { provider: example_provider, model_id: example-small-2026-01-01, input_per_1k: 0.001, output_per_1k: 0.002 }
+  - { provider: example_provider, model_id: example-medium-2026-01-01, input_per_1k: 0.002, output_per_1k: 0.004 }
+connectors:
+  default_per_call: 0.0005
+  per_call: {}
