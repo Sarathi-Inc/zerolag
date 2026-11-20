@@ -1,8 +1,9 @@
 """A run's sandbox, from the worker's side (ADR 0010 §7, #115).
 
-A run started from a verified package runs its pieces in its own sandbox. For each
-piece call, the connector activity asks the sandbox launcher for the run's sandbox,
-then calls the piece host inside it through the gateway:
+A run started from a verified package runs its pieces, and its stdio MCP servers, in
+its own sandbox. For each such call, the connector activity asks the sandbox launcher
+for the run's sandbox, then calls the piece host (or the MCP server's host) inside it
+through the gateway:
 
 * **One sandbox per run, created when first needed.** Creation is idempotent per
   tenant and execution, so every call, from any worker, gets the same sandbox. A
@@ -51,6 +52,21 @@ class SandboxLauncher:
         body = {"tenant_id": tenant_id, "execution_id": execution_id, "package": package}
         sandbox = await asyncio.to_thread(self._call, "POST", "/v1/sandboxes", body)
         return PieceRuntimeClient(sandbox["endpoint"], sandbox["token"])
+
+    async def mcp_for(
+        self, tenant_id: str, execution_id: str, package: str, source: str
+    ) -> PieceRuntimeClient:
+        """The MCP host for one of the package's stdio servers, in this run's sandbox."""
+        body = {"tenant_id": tenant_id, "execution_id": execution_id, "package": package}
+        sandbox = await asyncio.to_thread(self._call, "POST", "/v1/sandboxes", body)
+        if source not in sandbox.get("mcp", []):
+            raise NodeError(
+                CanonicalError.CONNECTOR_ERROR,
+                f"the run's package has no MCP server for '{source}'",
+            )
+        return PieceRuntimeClient(
+            f"{sandbox['endpoint']}/mcp/{source}", sandbox["token"], path="/v1/call"
+        )
 
     async def release(self, tenant_id: str, execution_id: str) -> None:
         sid = sandbox_id(tenant_id, execution_id)

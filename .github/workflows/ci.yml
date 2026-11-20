@@ -146,12 +146,16 @@ jobs:
           docker build -f runtime/piece-runtime/Dockerfile --target base -t agent-builder-piece-runtime-base:ci .
       - name: Build the egress proxy image (runs its Go tests) (ADR 0010, #114)
         run: docker build -f deploy/egress/Dockerfile -t agent-builder-egress:ci .
+      - name: Build the MCP server base, and the Notes server on it (ADR 0010, #115)
+        run: |
+          docker build -f deploy/mcp-base/Dockerfile -t agent-builder-mcp-base:ci .
+          docker build -f connectors/mcp/notes/Dockerfile --build-arg BASE=agent-builder-mcp-base:ci -t agent-builder-mcp-notes:ci .
       - name: Scan the image with Trivy (pinned); a fixable critical vulnerability fails
         run: |
           curl -fsSL -o trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
           echo "${TRIVY_SHA256}  trivy.tar.gz" | sha256sum -c -
           tar -xzf trivy.tar.gz trivy
-          for image in agent-builder-piece-runtime:ci agent-builder-egress:ci; do
+          for image in agent-builder-piece-runtime:ci agent-builder-egress:ci agent-builder-mcp-base:ci; do
             ./trivy image --quiet --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL "$image"
             ./trivy image --quiet --scanners vuln --ignore-unfixed --severity CRITICAL --exit-code 1 "$image"
           done
@@ -167,6 +171,7 @@ jobs:
           AGENT_BUILDER_SANDBOX_BASE: agent-builder-piece-runtime-base:ci
           AGENT_BUILDER_SANDBOX_IMAGE: agent-builder-sandbox:ci
           AGENT_BUILDER_EGRESS_IMAGE: agent-builder-egress:ci
+          AGENT_BUILDER_MCP_NOTES_IMAGE: agent-builder-mcp-notes:ci
           AGENT_BUILDER_REQUIRE_PIECES: "1"
         run: |
           docker build -f deploy/sandbox/Dockerfile -t agent-builder-sandbox:ci .

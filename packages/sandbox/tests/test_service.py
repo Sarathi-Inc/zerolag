@@ -47,6 +47,10 @@ def gateway():
         ("POST", f"/sandboxes/{SID}/v1/pieces"),  # not forwarded
         ("POST", "/sandboxes/not-an-id/v1/run"),
         ("POST", f"/sandboxes/{SID}/v1/run/../../admin"),
+        ("GET", f"/sandboxes/{SID}/mcp/notes/v1/call"),  # MCP calls are POST only
+        ("POST", f"/sandboxes/{SID}/mcp/Notes/v1/call"),  # not a source name
+        ("POST", f"/sandboxes/{SID}/mcp/notes/healthz"),
+        ("POST", f"/sandboxes/{SID}/mcp/../v1/run"),
         ("GET", "/"),
     ],
 )
@@ -54,8 +58,9 @@ def test_the_gateway_forwards_two_routes_and_nothing_else(gateway, method, path)
     assert call(method, gateway + path, body={} if method == "POST" else None)[0] == 404
 
 
-def test_a_sandbox_the_gateway_cant_reach_is_unavailable(gateway):
-    status, body = call("POST", f"{gateway}/sandboxes/{SID}/v1/run", body={})
+@pytest.mark.parametrize("path", ["v1/run", "mcp/notes/v1/call"])
+def test_a_sandbox_the_gateway_cant_reach_is_unavailable(gateway, path):
+    status, body = call("POST", f"{gateway}/sandboxes/{SID}/{path}", body={})
     assert status == 503 and body["retryable"] is True
     assert body["sent"] is False  # nothing reached a sandbox: safe to retry (#115)
 

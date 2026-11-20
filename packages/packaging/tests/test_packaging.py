@@ -169,7 +169,7 @@ def push_base(registry, scope, *, arches=("amd64",)):
     return ImageRef(registry.host, repo, None, index.digest)
 
 
-def package(registry, scope, base, spec=None, **kw):
+def package(registry, scope, base, spec=None, name="issue-escalation", **kw):
     return build(
         spec or SPEC,
         catalog=CATALOG,
@@ -177,7 +177,7 @@ def package(registry, scope, base, spec=None, **kw):
         pieces_dir=DIST,
         pieces_meta=ROOT / "connectors" / "pieces",
         base=base,
-        target=ImageRef(registry.host, f"{scope}/issue-escalation"),
+        target=ImageRef(registry.host, f"{scope}/{name}"),
         registry=registry,
         **kw,
     )
@@ -384,3 +384,26 @@ def test_the_signer_can_use_only_its_key(signing):
     cosign, key, _ = signing
     with pytest.raises(SignatureError, match="permission denied"):
         cosign.public_key(OpenBaoKey("payload-codec", key.address, key.token))
+
+
+NOTES = yaml.safe_load((ROOT / "examples" / "notes-search.yaml").read_text())
+
+
+@needs_registry
+def test_a_package_pins_its_stdio_mcp_servers(registry, scope):
+    """A stdio MCP server runs in the run's sandbox from the image the package pins (#115)."""
+    base = push_base(registry, scope)
+    server = ImageRef.parse(f"{registry.host}/{scope}/mcp-notes@sha256:" + "c" * 64)
+    built = package(registry, scope, base, NOTES, name="notes-search", mcp_images={"notes": server})
+    index = json.loads(built.files["agent/package.json"])
+    assert index["mcp_servers"] == {"notes": str(server)}
+    opened = open_package(registry, push(built, registry))
+    assert opened.mcp_servers == {"notes": str(server)}
+    # Without it, the notes server is an HTTP one the deployment reaches: nothing pinned.
+    plain = package(registry, scope, base, NOTES, name="notes-plain")
+    assert "mcp_servers" not in json.loads(plain.files["agent/package.json"])
+    tag = ImageRef(server.host, server.repository, "1.0.0")
+    with pytest.raises(PackagingError, match="by digest"):
+        package(registry, scope, base, NOTES, name="notes-tag", mcp_images={"notes": tag})
+    with pytest.raises(PackagingError, match="doesn't use"):
+        package(registry, scope, base, NOTES, name="notes-x", mcp_images={"other": server})

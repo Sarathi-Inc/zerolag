@@ -50,6 +50,8 @@ OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
 BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime-base:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
 EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
+MCP_NOTES = os.environ.get("AGENT_BUILDER_MCP_NOTES_IMAGE", "agent-builder-mcp-notes:dev")
+NOTES_KEY = "notes-key-for-a-sandboxed-run-0123456789"
 TOKEN = "launcher-test-token-" + uuid.uuid4().hex
 
 
@@ -88,24 +90,42 @@ async def sandboxed(stack):  # noqa: F811
     cosign = Cosign(tools.cosign())
     spec = yaml.safe_load((ROOT / "examples" / "issue-escalation.yaml").read_text())
 
-    def package(version):
+    def package(version, source=spec, name="issue-escalation", **kw):
         return push(
             build(
-                {**spec, "version": version},
+                {**source, "version": version},
                 catalog=load_catalog(ROOT / "connectors" / "catalog"),
                 pieces_lock=ROOT / "connectors" / "pieces.lock",
                 pieces_dir=ROOT / "runtime" / "piece-runtime" / "pieces",
                 pieces_meta=ROOT / "connectors" / "pieces",
                 base=ImageRef.parse(base_tag).at(digest),
-                target=ImageRef(REGISTRY, f"{scope}/issue-escalation"),
+                target=ImageRef(REGISTRY, f"{scope}/{name}"),
                 registry=registry,
                 platform=f"linux/{arch}",
+                **kw,
             ),
             registry,
         )
 
     signed, unsigned = package("1.0.0"), package("1.0.1")
     cosign.sign(signed, key)
+    # The Notes server image (#115), accepting one key, signed; and a package pinning it.
+    server_tag = f"{REGISTRY}/{scope}/mcp-notes:test"
+    made = subprocess.run(  # noqa: S603
+        ["docker", "build", "-q", "-t", server_tag, "-"],  # noqa: S607
+        input=f'FROM {MCP_NOTES}\nENV MCP_SERVER_ENV=\'{{"NOTES_API_KEYS": "{NOTES_KEY}"}}\'\n',
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert made.returncode == 0, made.stderr
+    assert sh("docker", "push", "-q", server_tag).returncode == 0
+    _, _, server_digest = registry.get_manifest(ImageRef.parse(server_tag))
+    server = ImageRef.parse(server_tag).at(server_digest)
+    cosign.sign(server, key)
+    notes_spec = yaml.safe_load((ROOT / "examples" / "notes-search.yaml").read_text())
+    notes = package("1.0.0", notes_spec, "notes-search", mcp_images={"notes": server})
+    cosign.sign(notes, key)
     gateway = f"ab-test-gateway-{scope}"
     started = sh("docker", "run", "-d", "--name", gateway, "-p", "127.0.0.1::8486", IMAGE)
     assert started.returncode == 0, started.stderr
@@ -129,6 +149,7 @@ async def sandboxed(stack):  # noqa: F811
         **stack,
         "signed": signed,
         "unsigned": unsigned,
+        "notes": notes,
         "public": public,
         "launcher": launcher,
         "client": SandboxLauncher(f"http://127.0.0.1:{server.server_address[1]}", TOKEN),
@@ -211,3 +232,50 @@ async def test_an_unsigned_package_never_becomes_a_run(env, sandboxed):
     tag = ImageRef(REGISTRY, sandboxed["unsigned"].repository, "1.0.1")
     with pytest.raises(SpecNotValid, match="by digest"):
         await TemporalEngine.from_package(env.client, str(tag), public_key=sandboxed["public"])
+
+
+async def test_a_custom_mcp_connector_runs_in_the_runs_sandbox(env, sandboxed):
+    """examples/notes-search.yaml: the Notes server, a stdio MCP server, runs in the
+    run's sandbox from the image its package pins, never on the worker (#115)."""
+    notes = await sandboxed["service"].create_with_secret(
+        sandboxed["tenant"],
+        "alice",
+        connector_id="notes",
+        display_name="Notes",
+        credential={"api_key": NOTES_KEY},
+    )
+    context = RunContext(sandboxed["tenant"], "alice", connections={"notes": notes.id})
+    queue = f"q-{uuid.uuid4().hex[:8]}"
+    connectors = CatalogConnectors(
+        catalog=sandboxed["catalog"],
+        connections=sandboxed["service"],
+        sandboxes=sandboxed["client"],  # and no mcp_servers: nothing runs on the worker
+    )
+    engine = await TemporalEngine.from_package(
+        env.client,
+        str(sandboxed["notes"]),
+        public_key=sandboxed["public"],
+        task_queue=queue,
+        context=context,
+        catalog=sandboxed["catalog"],
+        connections=sandboxed["service"],
+    )
+    started = []
+    try:
+        async with build_worker(
+            env.client,
+            task_queue=queue,
+            connectors=connectors,
+            sandboxes=sandboxed["client"],
+            max_cached_workflows=0,
+        ):
+            run = await engine.start({"query": "invoice"})
+            started.append(run.execution_id)
+            await env.client.get_workflow_handle(run.execution_id).result()
+    finally:
+        await terminate_open(env, started)
+    assert run.status is RunStatus.SUCCEEDED, run.error
+    assert run.output == {"notes": []}
+    assert run.package == str(sandboxed["notes"])
+    sid = sandbox_id(sandboxed["tenant"], run.execution_id)
+    assert Docker().inspect_container(f"ab-mcp-{sid}-notes") is None  # released with the run

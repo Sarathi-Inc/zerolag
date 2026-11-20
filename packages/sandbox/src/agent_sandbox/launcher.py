@@ -10,6 +10,9 @@ it's been idle too long, or at its maximum lifetime:
 * **Its own network.** Each sandbox gets an internal network: no route out, no
   published ports, and no other sandbox on it. Only the gateway and the sandbox's own
   egress proxy join it.
+* **Its MCP servers** (#115): each stdio MCP server the package pins runs in its own
+  container on the sandbox's network, from its signed image, with the same baseline
+  and the same proxy.
 * **Its own egress proxy** (§6, #114): Smokescreen, allowing exactly the package's
   catalog egress hosts (never the caller's), over HTTPS, and refusing private, loopback,
   link-local and metadata addresses after DNS resolution. It's the only container on
@@ -48,10 +51,12 @@ log = logging.getLogger("agent_sandbox.launcher")
 LABEL = "dev.agent-builder.sandbox"
 PREFIX = "ab-sbx-"
 EGRESS_PREFIX = "ab-egr-"
+MCP_PREFIX = "ab-mcp-"  # ab-mcp-<sandbox id>-<source>: a stdio MCP server's host (#115)
 PORT = 8484
 EGRESS_PORT = 4750
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,200}$")
 _SANDBOX_ID = re.compile(r"^[0-9a-f]{24}$")
+_SOURCE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 
 
 class LaunchRefused(Exception):
@@ -112,6 +117,7 @@ class Sandbox:
     endpoint: str  # the gateway's base URL for this sandbox
     created_at: float
     expires_at: float
+    mcp: tuple[str, ...] = ()  # the stdio MCP servers in it, by catalog source (#115)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -124,6 +130,7 @@ class Sandbox:
             "endpoint": self.endpoint,
             "created_at": self.created_at,
             "expires_at": self.expires_at,
+            "mcp": list(self.mcp),
         }
 
 
@@ -195,12 +202,12 @@ class Launcher:
                     raise SandboxConflict(
                         f"execution {execution_id} has a sandbox for another package"
                     )
-                if existing["State"].get("Running") and self._egress_running(sid):
+                if existing["State"].get("Running") and self._helpers_running(sid, labels):
                     self._last_used[sid] = self.clock()
                     return self._sandbox(existing)
                 self._remove(sid)  # stopped or crashed: it owns no state, so start again
-            egress = self._verify(ref)
-            return self._start(sid, tenant_id, execution_id, ref, egress)
+            egress, mcp = self._verify(ref)
+            return self._start(sid, tenant_id, execution_id, ref, egress, mcp)
 
     def get(self, sid: str) -> Sandbox | None:
         if not _SANDBOX_ID.match(sid):
@@ -208,7 +215,7 @@ class Launcher:
         container = self.docker.inspect_container(PREFIX + sid)
         if container is None or not container["State"].get("Running"):
             return None
-        if not self._egress_running(sid):
+        if not self._helpers_running(sid, container["Config"]["Labels"]):
             return None
         self._last_used[sid] = self.clock()
         return self._sandbox(container)
@@ -235,7 +242,7 @@ class Launcher:
             sid = labels.get(f"{LABEL}.id", "")
             if not _SANDBOX_ID.match(sid):
                 continue
-            if labels.get(f"{LABEL}.role") == "egress":
+            if labels.get(f"{LABEL}.role") in ("egress", "mcp"):
                 # A proxy whose sandbox is gone. (A sandbox whose proxy stopped is
                 # collected as stopped, below: it can't reach anything.)
                 if not starting(labels) and self.docker.inspect_container(PREFIX + sid) is None:
@@ -247,7 +254,7 @@ class Launcher:
             running = container.get("State") == "running"
             if not running and starting(labels):
                 continue  # being started
-            stopped = not running or not self._egress_running(sid)
+            stopped = not running or not self._helpers_running(sid, labels)
             if expired or idle or stopped:
                 why = "lifetime" if expired else "idle" if idle else "stopped"
                 log.info("collecting sandbox %s (%s)", sid, why)
@@ -274,8 +281,9 @@ class Launcher:
             host, username=self.config.registry_user, password=self.config.registry_password
         )
 
-    def _verify(self, ref: ImageRef) -> tuple[str, ...]:
-        """The signature, then the contents. Returns the package's egress allow-list."""
+    def _verify(self, ref: ImageRef) -> tuple[tuple[str, ...], dict[str, str]]:
+        """The signature, then the contents, then each MCP server image's own signature.
+        Returns the package's egress allow-list and its MCP servers."""
         from agent_packaging import PackagingError, RegistryError, SignatureError
 
         try:
@@ -289,11 +297,26 @@ class Launcher:
         for path, data in opened.files.items():
             if path.startswith("agent/catalog/") and path.endswith(".json"):
                 hosts.update(json.loads(data).get("egress", []))
-        return tuple(sorted(hosts))
+        for source, image in opened.mcp_servers.items():
+            if not _SOURCE.match(source):
+                raise LaunchRefused(f"not an MCP server name: {source!r}")
+            try:  # pinned by the package, and signed in its own right
+                self.cosign.verify(ImageRef.parse(image), self.config.public_key)
+            except (SignatureError, ValueError) as exc:
+                log.warning("refused %s's MCP server %s: %s", ref, image, exc)
+                raise LaunchRefused(f"{source}'s MCP server image isn't verified: {exc}") from None
+        return tuple(sorted(hosts)), dict(opened.mcp_servers)
 
     def _start(
-        self, sid: str, tenant_id: str, execution_id: str, ref: ImageRef, egress: tuple[str, ...]
+        self,
+        sid: str,
+        tenant_id: str,
+        execution_id: str,
+        ref: ImageRef,
+        egress: tuple[str, ...],
+        mcp: dict[str, str] | None = None,
     ) -> Sandbox:
+        mcp = mcp or {}
         now = self.clock()
         labels = {
             LABEL: "1",
@@ -305,6 +328,7 @@ class Launcher:
             f"{LABEL}.runtime": self.config.runtime,
             f"{LABEL}.created": f"{now:.3f}",
             f"{LABEL}.expires": f"{now + self.config.max_lifetime:.3f}",
+            f"{LABEL}.mcp": ",".join(sorted(mcp)),
         }
         sandbox_labels = {**labels, f"{LABEL}.role": "sandbox"}
         auth = None
@@ -320,9 +344,17 @@ class Launcher:
             self.docker.connect(network, self.config.gateway_container)
             self._start_egress(sid, network, egress, labels)
             token = secrets.token_urlsafe(32)
+            for source, image in sorted(mcp.items()):
+                self.docker.pull(image, auth)
+                name = f"{MCP_PREFIX}{sid}-{source}"
+                spec = self._mcp_spec(image, network, token, labels, source)
+                self.docker.create_container(name, spec)
+                self.docker.start(name)
             self.docker.create_container(network, self._spec(ref, network, token, sandbox_labels))
             self.docker.start(network)
             self._wait_healthy(network)
+            for source in sorted(mcp):
+                self._wait_healthy(f"{MCP_PREFIX}{sid}-{source}")
             if not self._egress_running(sid):
                 proxy = self.docker.inspect_container(EGRESS_PREFIX + sid) or {}
                 state = proxy.get("State", {})
@@ -459,21 +491,67 @@ class Launcher:
             },
         }
 
+    def _mcp_spec(
+        self, image: str, network: str, token: str, labels: dict[str, str], source: str
+    ) -> dict[str, Any]:
+        """A stdio MCP server's host: the sandbox's baseline, its network and proxy."""
+        spec = self._spec(ImageRef.parse(image), network, token, labels)
+        proxy = f"http://egress:{EGRESS_PORT}"
+        spec["Env"] = [
+            f"MCP_HOST_TOKEN={token}",
+            # The server's HTTP clients go through the sandbox's proxy, which allows
+            # its catalog hosts over HTTPS only.
+            f"HTTPS_PROXY={proxy}",
+            f"https_proxy={proxy}",
+            f"HTTP_PROXY={proxy}",
+            f"http_proxy={proxy}",
+            # Its own loopback (the health check, a server's local helpers) never goes
+            # through the proxy, which would refuse it anyway.
+            "NO_PROXY=127.0.0.1,localhost",
+            "no_proxy=127.0.0.1,localhost",
+        ]
+        spec["Labels"] = {**labels, f"{LABEL}.role": "mcp", f"{LABEL}.mcp-source": source}
+        spec["Healthcheck"] = {
+            **spec["Healthcheck"],
+            "Test": [
+                "CMD",
+                "python",
+                "-c",
+                "import urllib.request; urllib.request.urlopen("
+                f"'http://127.0.0.1:{PORT}/healthz', timeout=2)",
+            ],
+        }
+        spec["NetworkingConfig"] = {"EndpointsConfig": {network: {"Aliases": [f"mcp-{source}"]}}}
+        return spec
+
+    def _helpers_running(self, sid: str, labels: dict[str, str]) -> bool:
+        """The sandbox's proxy and MCP servers: without them it can't do its job."""
+        if not self._egress_running(sid):
+            return False
+        for source in filter(None, labels.get(f"{LABEL}.mcp", "").split(",")):
+            server = self.docker.inspect_container(f"{MCP_PREFIX}{sid}-{source}")
+            if not (server and server["State"].get("Running")):
+                return False
+        return True
+
     def _egress_running(self, sid: str) -> bool:
         proxy = self.docker.inspect_container(EGRESS_PREFIX + sid)
         return bool(proxy and proxy["State"].get("Running"))
 
     def _wait_healthy(self, name: str) -> None:
         deadline = time.monotonic() + self.config.start_timeout
+        state: dict[str, Any] = {}
         while time.monotonic() < deadline:
             container = self.docker.inspect_container(name)
             state = (container or {}).get("State", {})
             if not state.get("Running"):
-                raise LaunchRefused(f"the sandbox stopped while starting ({state.get('Status')})")
+                raise LaunchRefused(f"{name} stopped while starting ({state.get('Status')})")
             if state.get("Health", {}).get("Status") == "healthy":
                 return
             time.sleep(0.2)
-        raise LaunchRefused("the sandbox didn't become healthy in time")
+        checks = state.get("Health", {}).get("Log") or [{}]
+        last = str(checks[-1].get("Output", "")).strip()[-300:]
+        raise LaunchRefused(f"{name} didn't become healthy in time: {last}")
 
     def _sandbox(self, container: dict[str, Any]) -> Sandbox:
         labels = container["Config"]["Labels"]
@@ -489,18 +567,32 @@ class Launcher:
             endpoint=f"{self.config.gateway_url.rstrip('/')}/sandboxes/{sid}",
             created_at=float(labels[f"{LABEL}.created"]),
             expires_at=float(labels[f"{LABEL}.expires"]),
+            mcp=tuple(m for m in labels.get(f"{LABEL}.mcp", "").split(",") if m),
         )
+
+    def _mcp_containers(self, sid: str) -> list[str]:
+        """The sandbox's MCP server containers, by name (whatever its labels list)."""
+        found = self.docker.containers(f"{LABEL}.id={sid}")
+        return [
+            c["Names"][0].lstrip("/")
+            for c in found
+            if c.get("Labels", {}).get(f"{LABEL}.role") == "mcp"
+        ]
 
     def _remove(self, sid: str) -> None:
         name, proxy = PREFIX + sid, EGRESS_PREFIX + sid
+        servers = self._mcp_containers(sid)
         try:
             self.docker.remove_container(name)
+            for server in servers:
+                self.docker.remove_container(server)
             self.docker.remove_container(proxy)
             network = self.docker.inspect_network(name)
             if network is not None:
-                members = {c.get("Name") for c in (network.get("Containers") or {}).values()}
-                if self.config.gateway_container in members:
-                    self.docker.disconnect(name, self.config.gateway_container)
+                # The gateway, and anything else left on it (a gateway from a launcher
+                # that has since been replaced, say): the network is the sandbox's alone.
+                for member in (network.get("Containers") or {}).values():
+                    self.docker.disconnect(name, member.get("Name"))
                 self.docker.remove_network(name)
         except DockerError as exc:
             raise CleanupFailed(f"sandbox {sid}: {exc}") from None
@@ -508,6 +600,7 @@ class Launcher:
         if (
             self.docker.inspect_container(name) is not None
             or self.docker.inspect_container(proxy) is not None
+            or self._mcp_containers(sid)
             or self.docker.inspect_network(name)
         ):
             raise CleanupFailed(f"sandbox {sid} is still there after removal")

@@ -45,6 +45,9 @@ OPENBAO_TOKEN = os.environ.get("AGENT_BUILDER_OPENBAO_TOKEN", "")
 BASE = os.environ.get("AGENT_BUILDER_SANDBOX_BASE", "agent-builder-piece-runtime-base:dev")
 IMAGE = os.environ.get("AGENT_BUILDER_SANDBOX_IMAGE", "agent-builder-sandbox:dev")
 EGRESS = os.environ.get("AGENT_BUILDER_EGRESS_IMAGE", "agent-builder-egress:dev")
+MCP_NOTES = os.environ.get("AGENT_BUILDER_MCP_NOTES_IMAGE", "agent-builder-mcp-notes:dev")
+NOTES_SPEC = yaml.safe_load((ROOT / "examples" / "notes-search.yaml").read_text())
+NOTES_KEY = "notes-key-in-the-sandbox-0123456789"
 SPEC = yaml.safe_load((ROOT / "examples" / "issue-escalation.yaml").read_text())
 
 
@@ -97,8 +100,8 @@ def world():
     cosign = Cosign(tools.cosign())
     public = cosign.public_key(key)
 
-    def package(version):
-        spec = {**SPEC, "version": version}
+    def package(version, spec=SPEC, name="issue-escalation", **kw):
+        spec = {**spec, "version": version}
         built = build(
             spec,
             catalog=load_catalog(ROOT / "connectors" / "catalog"),
@@ -106,14 +109,43 @@ def world():
             pieces_dir=ROOT / "runtime" / "piece-runtime" / "pieces",
             pieces_meta=ROOT / "connectors" / "pieces",
             base=ImageRef.parse(base_tag).at(digest),
-            target=ImageRef(REGISTRY, f"{scope}/issue-escalation"),
+            target=ImageRef(REGISTRY, f"{scope}/{name}"),
             registry=registry,
             platform=f"linux/{arch}",
+            **kw,
         )
         return push(built, registry)
 
     signed, other_signed, unsigned = package("1.0.0"), package("1.0.2"), package("1.0.1")
     for ref in (signed, other_signed):
+        cosign.sign(ref, key)
+
+    # The Notes server as a stdio MCP server image (#115), with a key it accepts, pushed
+    # and signed; and the same image again, unsigned.
+    def server_image(name):
+        tag = f"{REGISTRY}/{scope}/{name}:test"
+        dockerfile = (
+            f'FROM {MCP_NOTES}\nENV MCP_SERVER_ENV=\'{{"NOTES_API_KEYS": "{NOTES_KEY}"}}\'\n'
+        )
+        made = subprocess.run(  # noqa: S603
+            ["docker", "build", "-q", "-t", tag, "-"],  # noqa: S607
+            input=dockerfile + f"LABEL dev.agent-builder.test={name}\n",
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert made.returncode == 0, made.stderr
+        assert sh("docker", "push", "-q", tag).returncode == 0
+        _, _, image_digest = registry.get_manifest(ImageRef.parse(tag))
+        return ImageRef.parse(tag).at(image_digest)
+
+    notes_server, unsigned_server = server_image("mcp-notes"), server_image("mcp-notes-unsigned")
+    cosign.sign(notes_server, key)
+    notes = package("1.0.0", NOTES_SPEC, "notes-search", mcp_images={"notes": notes_server})
+    notes_unsigned_server = package(
+        "1.0.1", NOTES_SPEC, "notes-search", mcp_images={"notes": unsigned_server}
+    )
+    for ref in (notes, notes_unsigned_server):
         cosign.sign(ref, key)
 
     gateway = f"ab-test-gateway-{scope}"
@@ -124,6 +156,8 @@ def world():
         "signed": signed,
         "other_signed": other_signed,
         "unsigned": unsigned,
+        "notes": notes,
+        "notes_unsigned_server": notes_unsigned_server,
         "public": public,
         "gateway": gateway,
         "gateway_url": f"http://127.0.0.1:{port}",
@@ -494,3 +528,57 @@ def test_an_egress_network_without_isolation_is_refused(world):
             )
     finally:
         sh("docker", "network", "rm", name)
+
+
+# --- stdio MCP servers in the sandbox (#115) -------------------------------------------
+
+
+def mcp_call(sandbox, binding, arguments, key=NOTES_KEY, token=None):
+    body = {
+        "binding": binding,
+        "declared": sorted(arguments),
+        "arguments": arguments,
+        "credential": {"type": "api_key", "api_key": key},
+    }
+    return http("POST", f"{sandbox.endpoint}/mcp/notes/v1/call", body, token=token or sandbox.token)
+
+
+def test_a_packages_stdio_mcp_server_runs_in_its_sandbox(world, launcher):
+    sandbox = launcher.create(tenant(world), "exec-13", str(world["notes"]))
+    assert sandbox.mcp == ("notes",)
+    status, found = mcp_call(sandbox, "search_notes", {"query": "x"})
+    assert (status, found) == (200, {"ok": True, "output": {"notes": []}})
+    _, wrong = mcp_call(sandbox, "search_notes", {"query": "x"}, key="not-the-key-0000")
+    assert wrong["ok"] is False and wrong["error"]["code"] == "not_authenticated"
+    assert mcp_call(sandbox, "search_notes", {"query": "x"}, token="wrong-token-00000")[0] == 401
+    # The same baseline as the sandbox, on its network alone, through its proxy.
+    server = f"ab-mcp-{sandbox.sandbox_id}-notes"
+    info = Docker().inspect_container(server)
+    host = info["HostConfig"]
+    assert host["ReadonlyRootfs"] is True and host["CapDrop"] == ["ALL"]
+    assert "no-new-privileges:true" in host["SecurityOpt"] and host["LogConfig"]["Type"] == "none"
+    assert host["Memory"] == host["MemorySwap"] and host["PidsLimit"] == 128
+    assert info["Config"]["User"] == "1000:1000"
+    assert set(info["NetworkSettings"]["Networks"]) == {PREFIX + sandbox.sandbox_id}
+    assert "HTTPS_PROXY=http://egress:4750" in info["Config"]["Env"]
+    # A server that stops takes the sandbox with it; destroying removes it.
+    launcher.destroy(sandbox.sandbox_id)
+    assert Docker().inspect_container(server) is None
+    assert mcp_call(sandbox, "search_notes", {"query": "x"})[0] == 503
+
+
+def test_an_unsigned_mcp_server_image_is_refused(world, launcher):
+    with pytest.raises(LaunchRefused, match="MCP server image isn't verified"):
+        launcher.create(tenant(world), "exec-14", str(world["notes_unsigned_server"]))
+    sid = sandbox_id(tenant(world), "exec-14")
+    assert Docker().inspect_network(PREFIX + sid) is None
+    assert not Docker().containers(f"{LABEL}.id={sid}")
+
+
+def test_a_sandbox_whose_mcp_server_stopped_is_replaced(world, launcher):
+    first = launcher.create(tenant(world), "exec-15", str(world["notes"]))
+    sh("docker", "rm", "-f", f"ab-mcp-{first.sandbox_id}-notes")
+    assert launcher.get(first.sandbox_id) is None
+    again = launcher.create(tenant(world), "exec-15", str(world["notes"]))
+    assert again.token != first.token  # a fresh sandbox: it owned no state
+    assert mcp_call(again, "search_notes", {"query": "x"})[1]["ok"] is True

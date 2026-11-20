@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
   "agent-connections",
   "agent-engine",
+  "agent-mcp-host",
   "agent-packaging",
   "agent-sandbox",
   "agent-spec",
@@ -22,6 +23,7 @@ members = ["packages/*"]
 [tool.uv.sources]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
+agent-mcp-host = { workspace = true }
 agent-packaging = { workspace = true }
 agent-sandbox = { workspace = true }
 agent-spec = { workspace = true }
@@ -48,6 +50,7 @@ ignore = ["SIM102", "SIM108"]  # nested ifs and if/else often read better than t
 known-first-party = [
   "agent_connections",
   "agent_engine",
+  "agent_mcp_host",
   "agent_packaging",
   "agent_sandbox",
   "agent_spec",

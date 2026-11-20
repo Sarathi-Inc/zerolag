@@ -82,8 +82,14 @@ def build(
     target: ImageRef,
     registry: Registry,
     platform: str = "linux/amd64",
+    mcp_images: Mapping[str, ImageRef] | None = None,
 ) -> Package:
-    """Package one agent version. `target` is host/repository; the tag is the version."""
+    """Package one agent version. `target` is host/repository; the tag is the version.
+
+    `mcp_images` maps an MCP connector's `source` to its stdio server's image, by
+    digest (#115). Those servers run in the run's sandbox; the package pins them, so
+    its signature covers which server code runs. MCP connectors not listed are HTTP
+    servers the deployment reaches directly."""
     report = validate_data(spec_data, catalog)
     if not report.ok or report.warnings:
         problems = [f"{i.code} at {i.path}" for i in [*report.errors, *report.warnings]]
@@ -97,6 +103,8 @@ def build(
     lock = json.loads(pieces_lock.read_text())["pieces"]
     used_lock: dict[str, Any] = {}
     components: dict[str, dict[str, Any]] = {}
+    images = dict(mcp_images or {})
+    mcp_servers: dict[str, str] = {}
     for name, connector in sorted(spec.connectors.items()):
         entry = catalog.get(connector.connector_id, connector.version)
         if entry is None:  # validation already refused this; keep the invariant explicit
@@ -105,6 +113,11 @@ def build(
             continue
         path = f"agent/catalog/{entry.connector_id}/{entry.version}.json"
         files[path] = oci.canonical(entry.model_dump(mode="json", exclude_none=True))
+        if entry.kind is ConnectorKind.MCP and entry.source in images:
+            image = images[entry.source]
+            if image.digest is None:
+                raise PackagingError(f"{name}: pin {entry.source}'s server image by digest")
+            mcp_servers[entry.source] = str(image)
         if entry.kind is not ConnectorKind.PIECE:
             continue
         piece = next((n for n, item in lock.items() if item["package"] == entry.source), None)
@@ -117,20 +130,24 @@ def build(
         used_lock[piece] = item
         files[f"agent/pieces/{item['bundle']}"] = bundle
         components.update(_piece_components(pieces_meta / piece, item))
+    unused = sorted(set(images) - set(mcp_servers))
+    if unused:
+        raise PackagingError(f"server images for MCP connectors the spec doesn't use: {unused}")
     files["agent/pieces.lock"] = oci.canonical({"pieces": used_lock})
     files["agent/sbom.cdx.json"] = oci.canonical(
         _sbom(spec.id, spec.version, spec_digest, components)
     )
-    files["agent/package.json"] = oci.canonical(
-        {
-            "format": FORMAT,
-            "agent_id": spec.id,
-            "version": spec.version,
-            "spec_digest": spec_digest,
-            "base": str(base),
-            "files": {p: oci.sha256(d) for p, d in sorted(files.items())},
-        }
-    )
+    index: dict[str, Any] = {
+        "format": FORMAT,
+        "agent_id": spec.id,
+        "version": spec.version,
+        "spec_digest": spec_digest,
+        "base": str(base),
+        "files": {p: oci.sha256(d) for p, d in sorted(files.items())},
+    }
+    if mcp_servers:
+        index["mcp_servers"] = dict(sorted(mcp_servers.items()))
+    files["agent/package.json"] = oci.canonical(index)
 
     base_manifest, base_config, platform_ref = _base(registry, base, platform)
     labels = {
@@ -200,6 +217,8 @@ class Opened:
     spec_digest: str
     spec: dict[str, Any]
     files: dict[str, bytes]
+    # stdio MCP servers the run's sandbox starts, by catalog `source` (#115).
+    mcp_servers: dict[str, str] = field(default_factory=dict)
 
 
 def open_package(registry: Registry, ref: ImageRef) -> Opened:
@@ -225,6 +244,13 @@ def open_package(registry: Registry, ref: ImageRef) -> Opened:
     for path, digest in index["files"].items():
         if oci.sha256(files[path]) != digest:
             raise PackagingError(f"{ref}: {path} doesn't match its index")
+    for source, image in (index.get("mcp_servers") or {}).items():
+        try:
+            pinned = ImageRef.parse(image).digest is not None
+        except ValueError:
+            pinned = False
+        if not pinned:
+            raise PackagingError(f"{ref}: {source}'s server image isn't pinned by digest")
     spec_digest = annotations[f"{ANNOTATION}.spec.digest"]
     if index["spec_digest"] != spec_digest or index["files"]["agent/spec.json"] != spec_digest:
         raise PackagingError(f"{ref}: the spec doesn't match the manifest's spec digest")
@@ -235,6 +261,7 @@ def open_package(registry: Registry, ref: ImageRef) -> Opened:
         spec_digest=spec_digest,
         spec=json.loads(files["agent/spec.json"]),
         files=files,
+        mcp_servers=dict(index.get("mcp_servers") or {}),
     )
 
 

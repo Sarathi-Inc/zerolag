@@ -368,3 +368,73 @@ async def test_an_mcp_connector_in_a_run_keeps_the_credential_out_of_history(env
     payloads = [p.data.decode() for e in history.events for p in iter_payloads(e)]
     assert any(c.id in p for p in payloads)
     assert all(KEY not in p for p in [*payloads, run.to_json()])
+
+
+# --- with sandboxes: stdio servers run in the run's sandbox (#115) --------------------------
+
+PACKAGE = "registry.example/acme/notes-search@sha256:" + "d" * 64
+
+
+class FakeHost:
+    def __init__(self):
+        self.requests = []
+
+    async def run(self, body):
+        self.requests.append(body)
+        return {"ok": True, "output": {"notes": []}}
+
+
+class FakeSandboxes:
+    def __init__(self):
+        self.host = FakeHost()
+        self.asked = []
+
+    async def mcp_for(self, tenant_id, execution_id, package, source):
+        self.asked.append((tenant_id, execution_id, package, source))
+        return self.host
+
+
+def sandboxed(stack, sandboxes, **servers):
+    return CatalogConnectors(
+        catalog=CATALOG, connections=stack["service"], mcp_servers=servers, sandboxes=sandboxes
+    )
+
+
+async def test_with_sandboxes_a_stdio_server_runs_in_the_runs_sandbox(stack):
+    import dataclasses
+
+    c = await stack["connection"]()
+    sandboxes = FakeSandboxes()
+    search = dataclasses.replace(call(stack, c.id, "notes.search", {"query": "x"}), package=PACKAGE)
+    result = await sandboxed(stack, sandboxes).run(search)
+    assert result.output == {"notes": []}
+    assert sandboxes.asked == [(stack["tenant"], "exec_1", PACKAGE, "notes")]
+    [sent] = sandboxes.host.requests
+    assert sent["binding"] == "search_notes" and sent["arguments"] == {"query": "x"}
+    assert sent["declared"] == ["limit", "query"]
+    assert sent["credential"] == {"type": "api_key", "api_key": KEY}
+
+
+async def test_with_sandboxes_no_stdio_server_runs_on_the_worker(stack):
+    import dataclasses
+
+    c = await stack["connection"]()
+    sandboxes = FakeSandboxes()
+    local = McpServer(transport="stdio", command=(sys.executable, str(NOTES)))
+    search = dataclasses.replace(call(stack, c.id, "notes.search", {"query": "x"}), package=PACKAGE)
+    with pytest.raises(NodeError, match="stdio MCP server"):
+        await sandboxed(stack, sandboxes, notes=local).run(search)
+    # And a run without a package has nowhere to run it.
+    with pytest.raises(NodeError, match="no package") as err:
+        await sandboxed(stack, sandboxes).run(call(stack, c.id, "notes.search", {"query": "x"}))
+    assert err.value.code is CanonicalError.INTERNAL_ERROR
+    assert sandboxes.asked == [] and sandboxes.host.requests == []
+
+
+async def test_with_sandboxes_an_http_server_is_still_reached_directly(stack, http_notes):
+    c = await stack["connection"]()
+    sandboxes = FakeSandboxes()
+    found = await sandboxed(stack, sandboxes, notes=http_notes).run(
+        call(stack, c.id, "notes.search", {"query": "x"})
+    )
+    assert found.output == {"notes": []} and sandboxes.asked == []
