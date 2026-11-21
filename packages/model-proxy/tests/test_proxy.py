@@ -310,3 +310,63 @@ def test_a_real_model_answers_in_the_schema():
     assert result["ok"] is True, result
     assert result["output"]["category"] in {"billing", "bug", "other"}  # the schema, enforced
     assert result["usage"]["estimated"] is False and result["usage"]["input_tokens"] > 0
+
+
+# --- the provider's key never leaves (acceptance #23) -----------------------------------
+
+CANARY_KEY = "sk-canary-0f9e8d7c6b5a4f3e2d1c0b9a"
+
+
+class CanarySecrets(Secrets):
+    def __init__(self):
+        super().__init__(None, None)
+
+    def api_key(self, path):
+        return CANARY_KEY if path else None
+
+
+def keyed_catalog(url):
+    return ModelCatalog.parse(
+        {
+            "providers": {
+                "p0": {
+                    "type": "openai_compatible",
+                    "base_url": url,
+                    "api_key_secret": "providers/p0",
+                }
+            },
+            "models": [
+                {
+                    "provider": "p0",
+                    "model_id": "pinned-2026-01-01",
+                    "served_model": "served-0",
+                    "context_window": 4096,
+                    "max_output_tokens": 512,
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize("status", [401, 403, 400, 429, 500])
+def test_a_provider_that_echoes_the_key_never_gets_it_into_an_error(status, caplog):
+    echo = {"error": {"message": f"Incorrect API key provided: {CANARY_KEY}. Find yours at..."}}
+    server = Script((status, echo, {}))
+    with caplog.at_level(logging.DEBUG):
+        result = run_call(keyed_catalog(server.url), CanarySecrets(), call())
+    assert server.requests[0]["auth"] == f"Bearer {CANARY_KEY}"  # it was sent
+    assert CANARY_KEY not in json.dumps(result)  # but never comes back
+    assert CANARY_KEY not in caplog.text
+    if status in (401, 403):
+        assert "check it in OpenBao" in result["error"]["message"]
+    else:
+        assert "[redacted]" in result["error"]["message"]
+
+
+def test_a_successful_call_returns_nothing_of_the_key(caplog):
+    server = Script((200, ok({"category": "bug"}), {}))
+    with caplog.at_level(logging.DEBUG):
+        result = run_call(keyed_catalog(server.url), CanarySecrets(), call())
+    assert result["ok"] and CANARY_KEY not in json.dumps(result) and CANARY_KEY not in caplog.text
+    body = json.dumps(server.requests[0]["body"])
+    assert CANARY_KEY not in body  # only in the header: never in the prompt

@@ -96,7 +96,7 @@ def complete(
         ) as response:
             answer = json.loads(response.read())
     except urllib.error.HTTPError as exc:
-        return _http_error(exc)
+        return _http_error(exc, key)
     except TimeoutError:
         return _error(
             "execution_timed_out",
@@ -184,13 +184,25 @@ def _usage(raw: Any, prompt: str, content: str) -> dict[str, Any]:
     }
 
 
-def _http_error(exc: urllib.error.HTTPError) -> dict[str, Any]:
+def _http_error(exc: urllib.error.HTTPError, key: str | None = None) -> dict[str, Any]:
+    """The provider's refusal, as a canonical error. Its text never carries the key
+    (acceptance #23): an auth refusal's text isn't passed on at all (providers echo keys
+    there, even masked), and any other has the key removed."""
+    if exc.code in (401, 403):
+        return _error(
+            "model_provider_error",
+            f"the provider refused the deployment's key ({exc.code}): check it in OpenBao",
+            charged="no",
+        )
     try:
         detail = json.loads(exc.read()).get("error")
         detail = detail.get("message") if isinstance(detail, dict) else detail
     except (ValueError, AttributeError):
         detail = None
-    message = f"the provider returned {exc.code}" + (f": {str(detail)[:200]}" if detail else "")
+    detail = str(detail) if detail else ""
+    if key:
+        detail = detail.replace(key, "[redacted]")
+    message = f"the provider returned {exc.code}" + (f": {detail[:200]}" if detail else "")
     if exc.code == 429:
         retry_after = exc.headers.get("Retry-After")
         return _error(
@@ -202,8 +214,8 @@ def _http_error(exc: urllib.error.HTTPError) -> dict[str, Any]:
         )
     if exc.code in (400, 413, 422):
         return _error("invalid_input", message, charged="no")
-    if exc.code in (401, 403, 404):
-        # The deployment's configuration (a key, a model not served): not the agent's.
+    if exc.code == 404:
+        # The deployment's configuration (a model not served): not the agent's.
         return _error("model_provider_error", message, charged="no")
     return _error("model_provider_error", message, charged="unknown", retryable=True)
 
