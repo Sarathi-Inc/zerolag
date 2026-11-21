@@ -31,7 +31,8 @@ def build_worker(
     authorizer: Any = None,
     webhooks: Any = None,
     builder_db: Any = None,  # the builder sessions' index (#162)
-    builder_pipeline: Any = None,  # the builder's roles; the intake role alone by default
+    builder_pipeline: Any = None,  # a fixed pipeline (tests); else the roles, per turn
+    builder_catalog: Any = None,  # the connector catalog the builder chooses from (#163)
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -63,7 +64,7 @@ def build_worker(
         # The builder's turns use the runs' model machinery: the proxy, the ledger, limits.
         activities=[
             *activities.all(),
-            *BuilderActivities(activities, builder_db, builder_pipeline).all(),
+            *BuilderActivities(activities, builder_db, builder_pipeline, builder_catalog).all(),
         ],
         activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_activities),
         max_concurrent_activities=max_concurrent_activities,

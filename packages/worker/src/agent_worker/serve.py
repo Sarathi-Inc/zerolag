@@ -168,6 +168,7 @@ async def serve() -> int:
         limits=ProviderLimits(db),
         runs=RunIndex(db),
         builder_db=db,  # the builder sessions' index (#162)
+        builder_catalog=catalog,  # what the builder may choose from (#163)
         webhooks=WebhookDeliveries(
             db,
             OpenBaoKV(openbao, openbao_token(), mount="webhooks"),

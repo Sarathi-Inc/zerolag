@@ -1,0 +1,26 @@
+# The reviewed set of builder skills (technical guide §7, ADR 0013 §2; #163).
+#
+# The builder loads a skill only if it is listed here, approved, and its SKILL.md has
+# exactly this hash. Changing a skill means a new version, a new review and a new hash:
+# `uv run python -m agent_worker.builder.skills --hashes` prints them.
+skills:
+  - id: approval-workflow
+    version: 1.0.0
+    owner: platform-team
+    review: approved
+    sha256: "sha256:18b6a343fe77d71ed2a44ef40a41a1e1ca7d8b1616b2dac566b147cc8c3432b2"
+  - id: model-steps
+    version: 1.0.0
+    owner: platform-team
+    review: approved
+    sha256: "sha256:4b2552258f409c8fa520ea84a5e1a3aefb581a3f72c6b70d5c17c18b61df9c49"
+  - id: spec-format
+    version: 1.1.0
+    owner: platform-team
+    review: approved
+    sha256: "sha256:cf65074594b2cc9be1c082f5d6297608cda0ccb34524a4fc7ee9b80dba65d63c"
+  - id: spec-tests
+    version: 1.1.0
+    owner: platform-team
+    review: approved
+    sha256: "sha256:3a00030313a360634f9b286d59875b1716a5b7618a6b18039995c238542b1c01"
