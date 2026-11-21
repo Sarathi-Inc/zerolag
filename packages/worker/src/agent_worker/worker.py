@@ -12,7 +12,7 @@ from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxR
 from .activities import AgentActivities
 from .client import DEFAULT_TASK_QUEUE
 from .journal import OperationJournal
-from .workflow import AgentRunWorkflow
+from .workflow import AgentRunWorkflow, WebhookDeliveryWorkflow
 
 
 def build_worker(
@@ -28,6 +28,7 @@ def build_worker(
     limits: Any = None,
     runs: Any = None,
     authorizer: Any = None,
+    webhooks: Any = None,
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -49,11 +50,12 @@ def build_worker(
         limits=limits,  # providers' shared rate and concurrency limits (#129)
         runs=runs,  # the runs index: how each run ended (#139)
         authorizer=authorizer,  # rechecks a run's authorisation once it expires (#141)
+        webhooks=webhooks,  # records and delivers webhook events (#142)
     )
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[AgentRunWorkflow],
+        workflows=[AgentRunWorkflow, WebhookDeliveryWorkflow],
         workflow_runner=workflow_runner(),
         activities=activities.all(),
         activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_activities),

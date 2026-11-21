@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 from dataclasses import dataclass, field
@@ -27,7 +28,8 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError
+from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlreadyStartedError
+from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
     from jsonschema import Draft202012Validator
@@ -59,11 +61,14 @@ with workflow.unsafe.imports_passed_through():
         NODE_ERROR,
         REFUSED,
         UNCERTAIN,
+        DeliveryAttempt,
         ReauthorizeRequest,
         ReleaseRequest,
         RunFinished,
         SettleRequest,
+        WebhookEvent,
     )
+    from .ids import scoped_id
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
@@ -73,6 +78,8 @@ OPERATION_JOURNAL_PATCH = "operation-journal-v1"
 SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
 RUN_FINISHED_PATCH = "run-finished-v1"
 AUTHORIZATION_RENEWAL_PATCH = "authorization-renewal-v1"
+WEBHOOKS_PATCH = "webhooks-v1"
+WEBHOOK_ATTEMPTS = 8  # 30s, 1m, 2m, ... an hour at most between them: about an hour in all
 
 
 # --- inputs ------------------------------------------------------------------------
@@ -239,6 +246,24 @@ class TemporalRuntime:
             return True
         if remaining <= 0:
             return False
+        entry = record.journal[instance]
+        if entry.get("kind") == "approval":
+            await notify(
+                record,
+                "run.waiting_for_approval",
+                instance=instance,
+                data={
+                    "status": RunStatus.WAITING.value,  # it's about to wait, here
+                    "approval": {
+                        "instance": instance,
+                        "node_id": entry.get("node_id"),
+                        "approver_roles": entry.get("approver_roles"),
+                        "expires_at": _iso(entry.get("expires_at")),
+                        "payload_hash": entry.get("payload_hash"),
+                    },
+                },
+                private={"approval_payload": entry.get("payload")},
+            )
         # Waiting in place: the run shows as `waiting` while the walk is parked here.
         record.status = RunStatus.WAITING
         record_event(record, self.now(), "", "waiting")
@@ -299,6 +324,7 @@ class AgentRunWorkflow:
                 try:
                     await interpreter.run()
                 except Uncertain as exc:
+                    await notify(record, "run.needs_reconciliation", instance=exc.instance)
                     record.status = RunStatus.NEEDS_RECONCILIATION
                     record.error = error_dict(
                         CanonicalError.CONNECTOR_ERROR,
@@ -335,6 +361,11 @@ class AgentRunWorkflow:
         except asyncio.CancelledError:
             rules.apply_cancel(record, workflow.now().timestamp())
         await self._record_finished(record)
+        await notify(
+            record,
+            "run.finished",
+            private={"output": record.output, "error": record.error},
+        )
         await self._release_sandbox(record)
         return _as_dict(record)
 
@@ -496,3 +527,111 @@ def _rejecting(fn: Any, *args: Any, **kwargs: Any) -> None:
         fn(*args, **kwargs)
     except SignalRejected as exc:
         raise ApplicationError(str(exc), type="SignalRejected", non_retryable=True) from None
+
+
+# --- webhooks (ADR 0012 §7, #142) ---------------------------------------------------------
+
+
+def _iso(epoch: float | None) -> str | None:
+    if epoch is None:
+        return None
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
+def _reason(record: ExecutionRecord) -> str | None:
+    if record.status is RunStatus.CANCELLED:
+        return "cancelled"
+    if record.status is RunStatus.FAILED:
+        error = record.error or {}
+        return error.get("reason") or error.get("code")
+    return None
+
+
+async def notify(
+    record: ExecutionRecord,
+    event_type: str,
+    *,
+    instance: str | None = None,
+    data: dict[str, Any] | None = None,
+    private: dict[str, Any] | None = None,
+) -> None:
+    """Tell the tenant's webhooks: record the event for each, then start a durable
+    delivery for each, which outlives the run. Best effort for the run: a webhook that
+    can't be recorded never fails it."""
+    if record.tenant_id is None or not workflow.patched(WEBHOOKS_PATCH):
+        return
+    event_id = f"{record.execution_id}:{event_type}" + (f":{instance}" if instance else "")
+    event = WebhookEvent(
+        tenant_id=record.tenant_id,
+        event_id=event_id,
+        event_type=event_type,
+        execution_id=record.execution_id,
+        created_at=workflow.now().isoformat(),
+        data={
+            "run_id": record.execution_id,
+            "agent_id": record.agent_id,
+            "agent_version": record.agent_version,
+            "status": record.status.value,
+            "reason": _reason(record),
+            **(data or {}),
+        },
+        private={k: v for k, v in (private or {}).items() if v is not None},
+    )
+    try:
+        recorded = await workflow.execute_activity(
+            "agent.webhook_events",
+            event,
+            result_type=dict,
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=5),
+        )
+    except ActivityError:
+        workflow.logger.warning("couldn't record webhook event %s", event_id)
+        return
+    for delivery in recorded["deliveries"]:
+        with contextlib.suppress(WorkflowAlreadyStartedError):
+            await workflow.start_child_workflow(
+                WebhookDeliveryWorkflow.run,
+                DeliveryRef(record.tenant_id, delivery, recorded["backoff_seconds"]),
+                id=scoped_id("whd", record.tenant_id, delivery),
+                parent_close_policy=ParentClosePolicy.ABANDON,
+            )
+
+
+@dataclass
+class DeliveryRef:
+    tenant_id: str
+    delivery_id: str
+    backoff_seconds: float = 30.0  # before the second attempt; doubling, an hour at most
+
+
+@workflow.defn(name="WebhookDelivery")
+class WebhookDeliveryWorkflow:
+    """One event to one destination: bounded attempts with durable backoff, each
+    checked and signed afresh; then delivered, or given up on (and logged)."""
+
+    @workflow.run
+    async def run(self, ref: DeliveryRef) -> dict[str, Any]:
+        outcome: dict[str, Any] = {}
+        for attempt in range(1, WEBHOOK_ATTEMPTS + 1):
+            outcome = await workflow.execute_activity(
+                "agent.deliver_webhook",
+                DeliveryAttempt(ref.tenant_id, ref.delivery_id, attempt),
+                result_type=dict,
+                start_to_close_timeout=timedelta(seconds=60),
+                retry_policy=RetryPolicy(maximum_attempts=3),  # the worker's own trouble
+            )
+            if outcome.get("delivered"):
+                return {**outcome, "attempts": attempt}
+            if attempt < WEBHOOK_ATTEMPTS:
+                wait = min(ref.backoff_seconds * 2 ** (attempt - 1), 3600)
+                await workflow.sleep(timedelta(seconds=wait))
+        await workflow.execute_activity(
+            "agent.webhook_given_up",
+            DeliveryAttempt(ref.tenant_id, ref.delivery_id, WEBHOOK_ATTEMPTS),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=5),
+        )
+        return {**outcome, "attempts": WEBHOOK_ATTEMPTS, "given_up": True}

@@ -1,6 +1,6 @@
 # agent-gateway
 
-The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), runs through the REST API (#139), limits per caller (#140), and runs' authorisation rechecks (#141). Webhooks come next (#142).
+The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), runs through the REST API (#139), limits per caller (#140), runs' authorisation rechecks (#141), and webhooks (#142).
 
 ## Who is calling
 
@@ -21,6 +21,9 @@ Every request carries `Authorization: Bearer <credential>`:
 | `GET /v1/whoami` | Who your credential says you are |
 | `POST /v1/api-keys` | (owner, admin) A new key, shown once |
 | `GET /v1/api-keys` | (owner, admin) The tenant's keys, without secrets |
+| `POST /v1/webhooks` | (owner, admin) `{"url", "events", "include_output"}`: a destination, checked now and at every delivery. Its signing secret is shown once |
+| `GET /v1/webhooks`, `DELETE /v1/webhooks/{id}` | (owner, admin) The tenant's webhooks; delete one (and its secret) |
+| `GET /v1/webhooks/{id}/deliveries` | (owner, admin) The delivery log: attempts, last status and error, payloads with the output redacted |
 | `GET /v1/members` | (owner, admin) Everyone who has signed in to the tenant, and who was removed |
 | `DELETE /v1/members/{principal_id}` | (owner, admin) Remove a member: their sign-ins and the keys that act as them stop at once, and their runs stop at the next recheck. You can't remove yourself |
 | `POST /v1/members/{principal_id}/reinstate` | (owner, admin) Undo a removal |
@@ -81,6 +84,37 @@ The run's context is built by the gateway alone: tenant, principal, the caller's
 - **Approvals** need the `approve` permission (owner, operator) *and* one of the approval's own `approver_roles`. Those are roles from the identity provider beyond the platform's five, such as `finance_manager`, or an API key's `approver_roles`. The caller sends the `payload_hash` it was shown, so a decision applies only to that exact action. Tokens never leave the gateway.
 - **Signals** come from the run's caller or an operator.
 - **The runs index.** The gateway records each run at admission, and the worker records how it ended. `list_runs` reads the index, and refreshes the unfinished runs on the page from the runs themselves.
+
+## Webhooks
+
+**Events:** `run.finished`, `run.waiting_for_approval` and `run.needs_reconciliation`.
+- Each is a JSON body with `id`, `type`, `created_at`, `attempt` and `data`. `data` holds the run's ID, agent, version, status and reason, plus the approval's roles, expiry and payload hash for an approval.
+- The run's output and error details, and an approval's payload, go only to webhooks registered with `"include_output": true`.
+- Tokens and credentials are never sent.
+
+**Signing:**
+
+```
+Agent-Builder-Event: run.finished
+Agent-Builder-Event-Id: <the same for every attempt: de-duplicate on it>
+Agent-Builder-Delivery-Attempt: 1
+Agent-Builder-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">
+```
+
+Check the signature with the webhook's secret, and reject old timestamps (`agent_worker.webhooks.verify` does both).
+
+**Destinations (acceptance #27)** are checked when a webhook is registered and again at every delivery, after DNS resolution:
+- `https` only;
+- no credentials in the URL;
+- every resolved address must be public. Loopback, private, link-local, carrier-grade NAT, multicast, reserved and IPv4-mapped forms of them are refused, and cloud metadata addresses always are;
+- the request goes to the address that was checked, with TLS verified against the name;
+- redirects aren't followed.
+
+An operator can allow internal networks (`WEBHOOK_ALLOWED_NETWORKS`, for an on-premises receiver) and plain `http` (`WEBHOOK_ALLOW_HTTP=1`, for local receivers only). Metadata addresses stay refused even then.
+
+**Delivery** is a Temporal workflow per event and destination, which outlives the run. Up to 8 attempts are made, 30 seconds apart at first and doubling (about an hour in all), then it gives up. Every attempt is in the delivery log.
+
+Signing secrets live in OpenBao's `webhooks` mount. The gateway may only write them (`deploy/openbao/webhooks-gateway.hcl`); workers read them, and tenant deletion removes them.
 
 ## A run's authorisation expires
 
