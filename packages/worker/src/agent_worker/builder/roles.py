@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from . import guard
 from . import skills as skillset
 from .session import REQUIREMENTS, BuilderModels, BuilderStopped, SessionState
 
@@ -136,6 +137,12 @@ SPEC = {
     "properties": {"spec_yaml": {"type": "string", "maxLength": 60000}},
 }
 
+SPEC_REPAIR = """You fix an agent spec. You get the spec as YAML, and the exact problems
+the validator, its tests or its review found. Fix those problems and change nothing
+else. Never add a connector action, a scope or side effects the requirements don't ask
+for, and never remove an approval: a fix that does is refused. Follow the guidance in
+`skills`. Leave out `tests`. Answer with the whole fixed spec, as YAML, in `spec_yaml`."""
+
 # --- 5. prompt writer ---------------------------------------------------------------------
 
 PROMPT_WRITER = """You write the instructions and output schema of each model step in an
@@ -226,6 +233,23 @@ TESTS = {
     },
 }
 
+
+TEST_REPAIR = """You fix an agent's own tests. You get the spec, its tests, and how each
+failing test failed. Fix a test where the test is wrong (a mock that doesn't match its
+node's output schema, a missing mock, a path through nodes the spec doesn't have). Keep
+every test, with its `id` unchanged: renaming one deletes it. Never remove an
+expectation, and never let a `not_called` node be called: a fix that does is refused.
+If the spec is what's wrong, keep the test as it is. Follow the guidance in `skills`.
+Answer with all the tests."""
+
+# What the test runner says when the test itself is at fault (agent_engine.spec_tests).
+TEST_FAULTS = (
+    "the test has no mock for",
+    "and the test doesn't say what happens",
+    "output does not match output_schema",
+    "unknown expectations",
+    "the run couldn't start",
+)
 
 # --- the catalog, as each role needs it ----------------------------------------------------
 
@@ -336,10 +360,13 @@ def runtime_models(rates: dict[str, Any] | None) -> list[dict[str, str]]:
 class BuilderPipeline:
     """One turn: the roles in order, as far as the conversation allows."""
 
-    def __init__(self, catalog: Any, rates: dict[str, Any] | None = None, skills=None) -> None:
+    def __init__(
+        self, catalog: Any, rates: dict[str, Any] | None = None, skills=None, attempts: int = 3
+    ) -> None:
         self.catalog = catalog
         self.rates = rates
         self.skills = skills  # None: the reviewed set
+        self.attempts = attempts  # repairs per turn before the user is asked (#164)
 
     def _skills(self, role: str) -> list[skillset.Skill]:
         return skillset.for_role(role, self.skills)
@@ -395,27 +422,177 @@ class BuilderPipeline:
             output_schema=SPEC,
             max_output_tokens=4000,
         )
-        draft, problem = parse_draft(written.get("spec_yaml", ""))
+        candidate, problem = parse_draft(written.get("spec_yaml", ""))
+        last_text = written.get("spec_yaml", "")
+        asked = guard.Asked.from_picks(kept, self.catalog)
+        ctx = {"requirements": requirements, "plan": plan, "actions": actions}
+        draft: dict | None = None  # the last draft the guard accepted
+        results["repairs"] = []
+        reviewed: str | None = None  # the grants the permission review is of
+        test_repairs = 0
+        failure: dict[str, Any] | None = None
+        for attempt in range(self.attempts + 1):
+            refused: list[str] = []
+            if candidate is not None:
+                if not candidate.get("tests") and not (draft or {}).get("tests"):
+                    await self.write_prompts(candidate, requirements, models)
+                    await self.write_tests(candidate, requirements, models)
+                candidate["skills_used"] = [s.use() for s in self._used()]  # never a model's
+                refused = guard.check(draft, candidate, asked)
+                if not refused:
+                    draft = candidate
+            if attempt:
+                results["repairs"][-1]["outcome"] = (
+                    "refused" if refused else ("unreadable" if candidate is None else "accepted")
+                )
+                results["repairs"][-1]["refused"] = refused
+            if draft is not None:
+                digest = guard.grants_digest(draft)
+                if digest != reviewed:  # the grants changed: review them again
+                    results["permissions"] = await self.review(draft, requirements, models)
+                    reviewed = digest
+                results["validation"], spec = validate(draft, self.catalog)
+                results.pop("tests", None)
+                if spec is not None:
+                    results["tests"] = run_tests(spec, self.catalog)
+            elif problem:
+                results["validation"] = {"ok": False, "issues": [problem]}
+            failure = self._failure(
+                draft, problem if candidate is None else None, refused, results, test_repairs
+            )
+            if failure is None or attempt == self.attempts:
+                break
+            if failure["role"] == "test_writer":
+                test_repairs += 1
+            if failure["role"] == "planner":
+                reviewed = None  # it was the review's finding: review the fix, whatever it grants
+            results["repairs"].append(
+                {"attempt": attempt + 1, "role": failure["role"], "fixing": failure["problems"]}
+            )
+            candidate, problem, last_text = await self.repair(
+                failure, draft, last_text, ctx, models
+            )
+        results["unresolved"] = failure["problems"] if failure else []
+        self._finish(state, draft, results)
+
+    def _failure(self, draft, problem, refused, results, test_repairs) -> dict | None:
+        """What's wrong now, and which role can fix it (ADR 0013 §2)."""
+        if refused:  # the guard refused the last answer: the same role tries again, told
+            # why, and still told what it was fixing
+            last = results["repairs"][-1] if results["repairs"] else None
+            role = last["role"] if last else "spec_writer"
+            still = [p for p in (last["fixing"] if last else ()) if not p.startswith("refused: ")]
+            return {"role": role, "problems": [f"refused: {r}" for r in refused] + still}
         if draft is None:
-            results["validation"] = {"ok": False, "issues": [problem]}
-            self._finish(state, None, results)
-            return
+            return {"role": "spec_writer", "problems": [problem["message"]] if problem else []}
+        validation = results.get("validation") or {}
+        if not validation.get("ok"):
+            errors = [
+                f"{i['path']}: {i['message']}"
+                for i in validation.get("issues", ())
+                if i.get("severity", "error") == "error"
+            ]
+            return {"role": "spec_writer", "problems": errors}
+        tests = results.get("tests") or {}
+        if not tests.get("ok"):
+            failing = [
+                f"{t['id']}: {'; '.join(t['failures'])}"
+                for t in tests.get("results", ())
+                if not t["passed"]
+            ]
+            # Some failures are the test's own (a missing or malformed mock): the test
+            # writer fixes those. Any other (a path, an output) could be either's: the test
+            # writer first, then the spec writer.
+            own = any(
+                marker in f
+                for t in tests.get("results", ())
+                for f in t["failures"]
+                for marker in TEST_FAULTS
+            )
+            role = "test_writer" if own or test_repairs == 0 else "spec_writer"
+            return {"role": role, "problems": failing}
+        findings = (results.get("permissions") or {}).get("findings") or ()
+        problems = [
+            f"{f['about']}: {f['finding']}" for f in findings if f.get("severity") == "problem"
+        ]
+        if problems:
+            return {"role": "planner", "problems": problems}
+        return None
 
-        await self.write_prompts(draft, requirements, models)
-        await self.write_tests(draft, requirements, models)
-        draft["skills_used"] = [s.use() for s in self._used()]  # set here, never by a model
+    async def repair(self, failure, draft, last_text, ctx, models):
+        """Hand the failure to the role that can fix it. Returns the next candidate (a new
+        dict: the accepted draft is never edited in place), or None and why it's unreadable."""
+        role, problems = failure["role"], failure["problems"]
+        if role == "test_writer":
+            answer = await models.ask(
+                "test_writer",
+                instructions=TEST_REPAIR,
+                input={
+                    "requirements": ctx["requirements"],
+                    "spec": copy.deepcopy({k: v for k, v in draft.items() if k != "tests"}),
+                    "tests": copy.deepcopy(draft.get("tests")),
+                    "failures": problems,
+                    "skills": skillset.as_input(self._skills("test_writer")),
+                },
+                output_schema=TESTS,
+                max_output_tokens=2500,
+            )
+            candidate = copy.deepcopy(draft)
+            candidate["tests"] = list(answer.get("tests") or ())
+            return candidate, None, last_text
+        if role == "planner":
+            ctx["plan"] = await models.ask(
+                "planner",
+                instructions=PLANNER,
+                input={
+                    "requirements": ctx["requirements"],
+                    "connectors": ctx["actions"],
+                    "plan_so_far": ctx["plan"],
+                    "findings": problems,
+                    "skills": skillset.as_input(self._skills("planner")),
+                },
+                output_schema=PLAN,
+                max_output_tokens=1200,
+            )
+        import yaml
 
-        results["permissions"] = await models.ask(
+        current = (
+            yaml.safe_dump(
+                {k: v for k, v in draft.items() if k not in ("tests", "skills_used")},
+                sort_keys=False,
+            )
+            if draft is not None
+            else last_text
+        )
+        written = await models.ask(
+            "spec_writer",
+            instructions=SPEC_REPAIR,
+            input={
+                "requirements": ctx["requirements"],
+                "plan": ctx["plan"],
+                "catalog_actions": ctx["actions"],
+                "models": runtime_models(self.rates),
+                "spec_yaml": current,
+                "problems": problems,
+                "skills": skillset.as_input(self._skills("spec_writer")),
+            },
+            output_schema=SPEC,
+            max_output_tokens=4000,
+        )
+        text = written.get("spec_yaml", "")
+        candidate, problem = parse_draft(text)
+        if candidate is not None and draft is not None:  # the spec writer can't drop tests
+            candidate["tests"] = copy.deepcopy(draft.get("tests") or [])
+        return candidate, problem, text
+
+    async def review(self, draft: dict, requirements: dict, models: BuilderModels) -> dict:
+        return await models.ask(
             "permission_reviewer",
             instructions=REVIEWER,
             input={"requirements": requirements, "grants": copy.deepcopy(grants(draft))},
             output_schema=REVIEW,
             max_output_tokens=1200,
         )
-        results["validation"], spec = validate(draft, self.catalog)
-        if spec is not None:
-            results["tests"] = run_tests(spec, self.catalog)
-        self._finish(state, draft, results)
 
     async def intake(self, state: SessionState, models: BuilderModels) -> dict[str, Any]:
         requirements = await models.ask(
@@ -565,7 +742,7 @@ def _nodes(draft: dict) -> list[dict]:
 
 
 def summary(results: dict[str, Any]) -> str:
-    """The builder's reply: what it made, and what's left to fix."""
+    """The builder's reply: what it made, what it repaired, and what it needs from you."""
     lines = []
     validation = results.get("validation") or {}
     errors = [i for i in validation.get("issues", ()) if i.get("severity") != "warning"]
@@ -581,12 +758,24 @@ def summary(results: dict[str, Any]) -> str:
         failed = [t["id"] for t in tests["results"] if not t["passed"]]
         total = len(tests["results"])
         lines.append(f"Its tests: {total - len(failed)} of {total} pass.")
+    repairs = results.get("repairs") or ()
+    if repairs:
+        refused = sum(1 for r in repairs if r.get("outcome") == "refused")
+        note = f" ({refused} refused: they would have weakened it)" if refused else ""
+        lines.append(f"I made {len(repairs)} repair attempt(s){note}.")
     review = results.get("permissions") or {}
     if review.get("explanation"):
         lines.append(review["explanation"])
     dropped = (results.get("connectors") or {}).get("not_in_catalog")
     if dropped:
         lines.append(f"Not in this deployment's catalog, so left out: {', '.join(dropped)}.")
+    unresolved = results.get("unresolved") or ()
+    if unresolved:
+        shown = "\n".join(f"- {p}" for p in unresolved[:5])
+        lines.append(
+            f"I couldn't fix this on my own:\n{shown}\n"
+            "Can you tell me more about what the agent should do here?"
+        )
     return "\n\n".join(lines)
 
 

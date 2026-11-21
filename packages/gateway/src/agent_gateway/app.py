@@ -89,6 +89,10 @@ class BuilderMessage(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
 
 
+class BuilderPublish(BaseModel):
+    confirm: str = Field(min_length=1, max_length=100)  # the grants_digest the user confirmed
+
+
 class WebhookRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     events: list[str] = Field(min_length=1)
@@ -284,7 +288,17 @@ def create_app(
             raise GatewayError(404, "not_found", "no such member")
         return {"principal_id": principal_id, "removed": False}
 
-    from .builder import SessionClosed, SessionNotFound, TurnPending
+    from .builder import GrantsChanged, SessionClosed, SessionNotFound, TurnPending
+
+    @app.exception_handler(GrantsChanged)
+    async def grants_changed(_: Request, exc: GrantsChanged) -> JSONResponse:
+        body = {
+            "code": "invalid_input",
+            "message": str(exc),
+            "retryable": False,
+            "grants_digest": exc.digest,
+        }  # what to show, and confirm, now
+        return JSONResponse({"error": body}, status_code=409)
 
     @app.exception_handler(SessionNotFound)
     async def no_session(_: Request, exc: SessionNotFound) -> JSONResponse:
@@ -319,9 +333,12 @@ def create_app(
         return await request.app.state.builder.message(me, session_id, body.text)
 
     @app.post("/v1/builder/sessions/{session_id}/publish", status_code=201)
-    async def publish_draft(session_id: str, request: Request, me: Me) -> dict[str, Any]:
-        """The draft, as a new version, through the usual publishing."""
-        return await request.app.state.builder.publish(me, session_id)
+    async def publish_draft(
+        session_id: str, body: BuilderPublish, request: Request, me: Me
+    ) -> dict[str, Any]:
+        """The draft, as a new version, through the usual publishing, once the user has
+        confirmed its permissions (`confirm`: the session's `grants_digest`)."""
+        return await request.app.state.builder.publish(me, session_id, body.confirm)
 
     @app.post("/v1/builder/sessions/{session_id}/close")
     async def close_session(session_id: str, request: Request, me: Me) -> dict[str, Any]:

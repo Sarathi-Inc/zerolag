@@ -143,8 +143,20 @@ async def test_a_draft_is_published_through_the_usual_publishing(gateway, tempor
     async with builder(gateway, temporal, pipeline=Drafting(draft)) as client:
         alice = as_role(gateway, "publisher")
         session = (await client.post("/v1/builder/sessions", headers=alice)).json()["id"]
-        assert (await say(client, alice, session)).json()["draft"]["id"] == "support-triage"
-        published = await client.post(f"/v1/builder/sessions/{session}/publish", headers=alice)
+        turn = (await say(client, alice, session)).json()
+        assert turn["draft"]["id"] == "support-triage" and turn["grants_digest"]
+        unconfirmed = await client.post(f"/v1/builder/sessions/{session}/publish", headers=alice)
+        assert unconfirmed.status_code == 422  # a confirmation is required
+        stale = await client.post(
+            f"/v1/builder/sessions/{session}/publish", headers=alice, json={"confirm": "sha256:0"}
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["grants_digest"] == turn["grants_digest"]
+        published = await client.post(
+            f"/v1/builder/sessions/{session}/publish",
+            headers=alice,
+            json={"confirm": turn["grants_digest"]},
+        )
         assert published.status_code == 201, published.text
         assert (published.json()["agent_id"], published.json()["version"]) == (
             "support-triage",
@@ -164,10 +176,14 @@ async def test_an_unsafe_draft_or_none_is_refused(gateway, temporal):
     async with builder(gateway, temporal, pipeline=Drafting(unsafe)) as client:
         alice = as_role(gateway, "publisher")
         session = (await client.post("/v1/builder/sessions", headers=alice)).json()["id"]
-        early = await client.post(f"/v1/builder/sessions/{session}/publish", headers=alice)
+        early = await client.post(
+            f"/v1/builder/sessions/{session}/publish", headers=alice, json={"confirm": "x"}
+        )
         assert early.status_code == 422 and "no draft" in early.json()["error"]["message"]
-        await say(client, alice, session)
-        refused = await client.post(f"/v1/builder/sessions/{session}/publish", headers=alice)
+        digest = (await say(client, alice, session)).json()["grants_digest"]
+        refused = await client.post(
+            f"/v1/builder/sessions/{session}/publish", headers=alice, json={"confirm": digest}
+        )
         assert refused.status_code == 422
         assert any(i["code"] == "embedded_secret" for i in refused.json()["error"]["issues"])
         assert (await client.get(f"/v1/builder/sessions/{session}", headers=alice)).json()[

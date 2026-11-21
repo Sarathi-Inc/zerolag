@@ -138,7 +138,7 @@ def _run_one(spec: Any, test: Any, catalog: Any) -> TestResult:
         for instance, entry in run.journal.items():
             error = entry.get("error") if entry.get("status") == "failed" else None
             if error:
-                failures.append(f"the run failed at {instance}: {error.get('message')}")
+                failures.append(f"the run failed at {instance}: {_reason(instance, error)}")
     return TestResult(test.id, not failures, tuple(failures), path)
 
 
@@ -174,6 +174,15 @@ def _answer_pending(engine: Any, run: Any, pending: dict[str, Any], mocks: Any, 
         signal=str(mock.get("signal", pending.get("signal", ""))),
         payload=mock.get("payload"),
     )
+
+
+def _reason(instance: str, error: dict[str, Any]) -> str:
+    """A failed step's reason, said so the test's author can act on it."""
+    message = str(error.get("message") or "")
+    if message.startswith("no fake response for node"):
+        node = instance.split("[", 1)[0].split("/")[-1]
+        return f"the test has no mock for {node}: every step the run reaches needs one"
+    return message
 
 
 def _path(trace: list[dict[str, Any]]) -> tuple[str, ...]:

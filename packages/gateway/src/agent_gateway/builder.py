@@ -27,6 +27,14 @@ class SessionClosed(Exception):
     pass
 
 
+class GrantsChanged(Exception):
+    """The draft's grants aren't the ones the user confirmed: show them again."""
+
+    def __init__(self, digest: str | None) -> None:
+        super().__init__("the draft's permissions changed since you confirmed them")
+        self.digest = digest
+
+
 class TurnPending(Exception):
     """The turn goes on, past the request's budget: answer 202, and where to look."""
 
@@ -163,9 +171,15 @@ class BuilderSessions:
             )
         return [_summary(r) for r in rows]
 
-    async def publish(self, identity: Identity, session_id: str) -> dict[str, Any]:
+    async def publish(
+        self, identity: Identity, session_id: str, confirmed: str | None = None
+    ) -> dict[str, Any]:
         """The draft, as a new version, through the usual publishing (#138): the builder
-        never publishes, and a draft that isn't safe to run is refused here like any."""
+        never publishes, and a draft that isn't safe to run is refused here like any.
+
+        `confirmed` is the `grants_digest` the user was shown in the permission review:
+        only they widen a draft (ADR 0013 §2, #164), so the grants must be exactly those."""
+        from agent_worker.builder.guard import grants_digest
         from agent_worker.builder.workflow import BuilderSessionWorkflow
 
         from .registry import PublishRefused
@@ -177,6 +191,9 @@ class BuilderSessions:
         state = await handle.query(BuilderSessionWorkflow.state)
         if not state.get("draft"):
             raise PublishRefused("there's no draft to publish yet: keep describing the agent")
+        digest = grants_digest(state["draft"])
+        if confirmed != digest:
+            raise GrantsChanged(digest)
         published = await self.registry.publish(identity, state["draft"])
         async with self.db.tenant(identity.tenant_id) as conn:
             await conn.execute(
@@ -229,6 +246,8 @@ def _summary(row: Any) -> dict[str, Any]:
 
 
 def _view(row: Any, state: dict[str, Any]) -> dict[str, Any]:
+    from agent_worker.builder.guard import grants_digest
+
     keep = (
         "messages",
         "requirements",
@@ -240,4 +259,6 @@ def _view(row: Any, state: dict[str, Any]) -> dict[str, Any]:
         "budget_credits",
         "error",
     )
-    return {**_summary(row), **{k: state.get(k) for k in keep}}
+    view = {**_summary(row), **{k: state.get(k) for k in keep}}
+    view["grants_digest"] = grants_digest(state.get("draft"))  # what publishing confirms
+    return view
