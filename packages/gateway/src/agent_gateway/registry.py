@@ -29,6 +29,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "publish": ("owner", "publisher"),
     "bind": ("owner", "admin"),
     "keys": ("owner", "admin"),
+    "members": ("owner", "admin"),
     "read_agents": ("owner", "admin", "publisher", "operator", "member"),
     "run": ("owner", "admin", "publisher", "operator", "member"),
     "see_all_runs": ("owner", "admin", "operator"),

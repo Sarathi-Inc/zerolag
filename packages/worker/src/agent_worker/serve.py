@@ -18,6 +18,8 @@ Everything comes from the environment:
     PIECE_RUNTIME_URL, PIECE_RUNTIME_TOKEN  without a launcher: one shared piece runtime,
                                             for development only
     MAX_CONCURRENT_ACTIVITIES               default 16
+    AUTHORIZATION_SECONDS                   how long a recheck renews a run's authorisation
+                                            for (default 3600; the gateway sets the first)
 
 Connection secrets are read from OpenBao's KV engine (`connections`), only by workers.
 """
@@ -93,6 +95,7 @@ async def serve() -> int:
     from platform_db.retrieval import KnowledgeRetriever
     from platform_db.runs import RunIndex
 
+    from .authorization import Reauthorizer
     from .cli import connect_client, openbao_token
     from .client import DEFAULT_TASK_QUEUE
     from .connectors import CatalogConnectors, PieceRuntimeClient
@@ -158,6 +161,9 @@ async def serve() -> int:
         ledger=Ledger(db),
         limits=ProviderLimits(db),
         runs=RunIndex(db),
+        authorizer=Reauthorizer(
+            db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
+        ),
         max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
     )
     stop = asyncio.Event()

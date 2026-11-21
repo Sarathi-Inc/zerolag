@@ -488,3 +488,26 @@ async def test_the_plan_tightens_a_runs_limits(gateway, temporal):
         await gateway["client"].get("/v1/agents/support-triage", headers=as_role(gateway, "member"))
     ).json()
     assert spec["spec"]["limits"]["max_duration_seconds"] == 120  # the published spec is unchanged
+
+
+async def test_a_runs_context_carries_its_key_and_an_expiring_authorisation(gateway, temporal):
+    """#26: the gateway sets when the run's authorisation must be rechecked."""
+    from agent_worker.workflow import AgentRunWorkflow
+
+    await published(gateway, "support-triage")
+    made = await gateway["client"].post(
+        "/v1/api-keys",
+        headers=as_role(gateway, "admin", "member"),
+        json={"name": "bot", "roles": ["member"]},
+    )
+    async with stack(gateway, temporal):
+        before = time.time()
+        run = (
+            await start(gateway, "support-triage", TRIAGE, headers=bearer(made.json()["key"]))
+        ).json()
+        record = await temporal.client.get_workflow_handle(run["id"]).query(
+            AgentRunWorkflow.get_record
+        )
+    ctx = record["context"]
+    assert ctx["credential"] == made.json()["id"] and ctx["principal_kind"] == "service"
+    assert before + 3590 < ctx["authorized_until"] < time.time() + 3610  # an hour

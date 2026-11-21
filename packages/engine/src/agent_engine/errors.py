@@ -45,3 +45,9 @@ class ExecutionNotFound(EngineError):
 
 class SignalRejected(EngineError):
     """A signal or approval was refused: unknown, stale, duplicate, expired or mismatched."""
+
+
+class AuthorizationLapsed(EngineError):
+    """The run's authorisation expired, and the recheck refused to renew it (ADR 0012
+    §5, #26): the caller left the tenant, its key was revoked, or a connection is no
+    longer active. The run stops before its next connector call."""

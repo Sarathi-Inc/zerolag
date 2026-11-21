@@ -41,6 +41,13 @@ class RunContext:
     # (ADR 0009 §5, acceptance #22). Chosen and checked at admission; nothing in the
     # spec or the run input can name a connection.
     connections: dict[str, str] | None = None
+    # The API key the run was started with, if any: rechecked when the run's
+    # authorisation expires (ADR 0012 §5, acceptance #26).
+    credential: str | None = None
+    # When the run's authorisation expires (epoch seconds). After it, the next connector
+    # call waits for a recheck: the principal is still a member, its key still valid,
+    # every bound connection still active. None: no expiry (development and tests).
+    authorized_until: float | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -68,6 +75,16 @@ class RunContext:
                 except ValueError:
                     raise ContextNotValid(f"connection for {name!r} is not an ID") from None
             object.__setattr__(self, "connections", dict(sorted(bindings.items())))
+        if self.credential is not None and (
+            not isinstance(self.credential, str) or not 0 < len(self.credential) <= 200
+        ):
+            raise ContextNotValid("credential must be a non-empty string of at most 200 chars")
+        if self.authorized_until is not None:
+            if isinstance(self.authorized_until, bool) or not isinstance(
+                self.authorized_until, int | float
+            ):
+                raise ContextNotValid("authorized_until must be a time in epoch seconds")
+            object.__setattr__(self, "authorized_until", float(self.authorized_until))
 
     def as_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -79,6 +96,10 @@ class RunContext:
             data["connector_actions"] = list(self.connector_actions)
         if self.connections is not None:
             data["connections"] = dict(self.connections)
+        if self.credential is not None:
+            data["credential"] = self.credential
+        if self.authorized_until is not None:
+            data["authorized_until"] = self.authorized_until
         return data
 
     @classmethod

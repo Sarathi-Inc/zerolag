@@ -32,6 +32,7 @@ from .journal import Operation, OperationJournal, OperationStatus
 
 NODE_ERROR = "NodeError"
 UNCERTAIN = "UncertainOutcome"
+REFUSED = "AuthorizationRefused"  # the recheck refused to renew the run's authorisation
 
 
 @dataclass
@@ -43,6 +44,13 @@ class SettleRequest:
     output: Any = None
     error_code: str = CanonicalError.CONNECTOR_ERROR.value
     tenant_id: str | None = None  # the run's tenant (#76)
+
+
+@dataclass
+class ReauthorizeRequest:
+    """The run's authorisation expired: recheck it before the next connector call (#26)."""
+
+    context: dict[str, Any]
 
 
 @dataclass
@@ -78,7 +86,9 @@ class AgentActivities:
         ledger: Any = None,
         limits: Any = None,
         runs: Any = None,
+        authorizer: Any = None,
     ) -> None:
+        self.authorizer = authorizer  # authorization.Reauthorizer: rechecks runs (#141)
         self.runs = runs  # platform_db.runs.RunIndex: what list_runs searches (#139)
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
         self.models = models
@@ -315,6 +325,20 @@ class AgentActivities:
                 error={"code": req.error_code, "message": "failed (reconciled by an operator)"},
             )
 
+    @activity.defn(name="agent.reauthorize")
+    async def reauthorize(self, req: ReauthorizeRequest) -> float:
+        """The run's renewed `authorized_until`, after a recheck; never renewed blindly."""
+        from .authorization import Refused
+
+        if self.authorizer is None:
+            raise ApplicationError(
+                "this worker can't recheck a run's authorisation", type=REFUSED, non_retryable=True
+            )
+        try:
+            return await self.authorizer.recheck(req.context)
+        except Refused as exc:
+            raise ApplicationError(str(exc), type=REFUSED, non_retryable=True) from None
+
     @activity.defn(name="agent.run_finished")
     async def run_finished(self, req: RunFinished) -> None:
         """Record the run's outcome in the runs index. Idempotent."""
@@ -343,6 +367,7 @@ class AgentActivities:
             self.run_emit,
             self.settle_operation,
             self.run_finished,
+            self.reauthorize,
             self.release_sandbox,
         ]
 

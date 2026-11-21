@@ -16,6 +16,8 @@ Settings (environment):
     GATEWAY_CALLER_RPM           requests a minute per caller, unless a tenant has its own
                                  (default 120; 0: unlimited)
     GATEWAY_MAX_ACTIVE_RUNS      active runs per tenant, unless it has its own (default 100)
+    GATEWAY_AUTHORIZATION_SECONDS  how long a run's authorisation lasts before it's
+                                 rechecked (default 3600)
     TEMPORAL_ADDRESS             default 127.0.0.1:7233
     TEMPORAL_NAMESPACE           default: dev (the local stack's; the workers' must match)
     AGENT_TASK_QUEUE             the workers' task queue (default: agent-runs)
@@ -144,6 +146,7 @@ async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-
         package_key=open(key_file).read() if key_file else None,
         callers=callers,
         sync_budget=float(os.environ.get("GATEWAY_SYNC_SECONDS", "10")),
+        authorization_seconds=float(os.environ.get("GATEWAY_AUTHORIZATION_SECONDS", "3600")),
     )
 
 

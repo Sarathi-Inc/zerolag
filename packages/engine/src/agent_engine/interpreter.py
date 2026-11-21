@@ -369,6 +369,11 @@ class Interpreter:
             refused = self.unauthorized(node)
             if refused:
                 return self.failed(key, CanonicalError.NOT_AUTHORIZED, refused, attempts=0)
+            # Before anything is held or journaled: an expired authorisation is renewed
+            # only after a recheck, or the run stops here (AuthorizationLapsed, #26).
+            authorize = getattr(self.runtime, "authorize", None)
+            if authorize is not None:
+                await authorize(self.record)
         policy = self.spec.retry_policies.get(node.retry_policy) if node.retry_policy else None
         max_attempts = policy.max_attempts if policy else 1
         retryable_codes = set(policy.retryable_errors) if policy else set()

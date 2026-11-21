@@ -1,6 +1,6 @@
 # agent-gateway
 
-The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), runs through the REST API (#139), and limits per caller (#140). The authorisation recheck and webhooks come next (#141, #142).
+The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), runs through the REST API (#139), limits per caller (#140), and runs' authorisation rechecks (#141). Webhooks come next (#142).
 
 ## Who is calling
 
@@ -21,6 +21,9 @@ Every request carries `Authorization: Bearer <credential>`:
 | `GET /v1/whoami` | Who your credential says you are |
 | `POST /v1/api-keys` | (owner, admin) A new key, shown once |
 | `GET /v1/api-keys` | (owner, admin) The tenant's keys, without secrets |
+| `GET /v1/members` | (owner, admin) Everyone who has signed in to the tenant, and who was removed |
+| `DELETE /v1/members/{principal_id}` | (owner, admin) Remove a member: their sign-ins and the keys that act as them stop at once, and their runs stop at the next recheck. You can't remove yourself |
+| `POST /v1/members/{principal_id}/reinstate` | (owner, admin) Undo a removal |
 | `DELETE /v1/api-keys/{id}` | (owner, admin) Revoke one |
 | `POST /v1/agents` | (owner, publisher) Publish a version: `{"spec": {...}}` |
 | `GET /v1/agents` | The published agents, latest versions |
@@ -78,6 +81,16 @@ The run's context is built by the gateway alone: tenant, principal, the caller's
 - **Approvals** need the `approve` permission (owner, operator) *and* one of the approval's own `approver_roles`. Those are roles from the identity provider beyond the platform's five, such as `finance_manager`, or an API key's `approver_roles`. The caller sends the `payload_hash` it was shown, so a decision applies only to that exact action. Tokens never leave the gateway.
 - **Signals** come from the run's caller or an operator.
 - **The runs index.** The gateway records each run at admission, and the worker records how it ended. `list_runs` reads the index, and refreshes the unfinished runs on the page from the runs themselves.
+
+## A run's authorisation expires
+
+Each run's trusted context carries `authorized_until`, an hour after admission by default (`GATEWAY_AUTHORIZATION_SECONDS`). After that, the worker rechecks before the run's next connector call (acceptance #26):
+- the tenant is still active;
+- the member is still a member;
+- the API key that started the run is neither revoked nor expired;
+- every bound connection is still active and usable.
+
+Only then does it renew the authorisation for another period. Otherwise the run stops there, before the call, with `not_authorized` and the reason `authorization_lapsed`. A worker that can't make the recheck never renews.
 
 ## Limits
 

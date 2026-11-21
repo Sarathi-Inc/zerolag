@@ -22,6 +22,7 @@ nothing.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -91,6 +92,7 @@ class Runs:
         package_registry: Any = None,
         callers: Any = None,  # platform_db.callers.CallerLimits: active runs, the plan (#140)
         sync_budget: float = 10.0,
+        authorization_seconds: float = 3600.0,  # then rechecked before a connector call (#26)
     ) -> None:
         self.registry, self.client, self.index = registry, client, index
         self.catalog = catalog
@@ -102,6 +104,7 @@ class Runs:
         self.package_registry = package_registry
         self.sync_budget = sync_budget
         self.callers = callers
+        self.authorization_seconds = authorization_seconds
         self._readers: OrderedDict[tuple[str, str, str], Any] = OrderedDict()
 
     # --- engines -------------------------------------------------------------------------
@@ -135,6 +138,8 @@ class Runs:
             principal_kind=identity.kind,
             connector_actions=identity.connector_actions,
             connections=bindings or None,
+            credential=None if identity.credential == "oidc" else identity.credential,
+            authorized_until=time.time() + self.authorization_seconds,
         )
         kwargs = {
             **self._engine_kwargs(context),

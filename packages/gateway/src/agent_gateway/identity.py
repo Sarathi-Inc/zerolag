@@ -166,6 +166,8 @@ class Authenticator:
                 principal,
                 claims.get("preferred_username") or claims.get("email"),
             )
+            if await _removed(conn, principal):
+                raise NotAuthenticated("an administrator removed you from this tenant")
         return Identity(
             tenant_id=str(tenant),
             principal_id=principal,
@@ -188,6 +190,8 @@ class Authenticator:
             raise NotAuthenticated("that API key isn't valid, or was revoked or has expired")
         tenant = str(row["tenant_id"])
         async with self.db.tenant(tenant) as conn:
+            if row["principal_id"] and await _removed(conn, row["principal_id"]):
+                raise NotAuthenticated("this key acts as someone removed from the tenant")
             await conn.execute(
                 """UPDATE api_keys SET last_used_at = now()
                    WHERE tenant_id = app_tenant() AND id = $1""",
@@ -204,6 +208,54 @@ class Authenticator:
             connector_actions=_tuple(grants.get("connector_actions")),
             approver_roles=frozenset(grants.get("approver_roles") or []),
         )
+
+
+async def _removed(conn: Any, principal: str) -> bool:
+    return bool(
+        await conn.fetchval(
+            """SELECT removed_at IS NOT NULL FROM principals
+               WHERE tenant_id = app_tenant() AND kind = 'user' AND external_id = $1""",
+            principal,
+        )
+    )
+
+
+# --- members ----------------------------------------------------------------------------
+
+
+async def list_members(db: Any, tenant_id: str) -> list[dict[str, Any]]:
+    async with db.tenant(tenant_id) as conn:
+        rows = await conn.fetch(
+            """SELECT external_id, display_name, created_at, removed_at, removed_by
+               FROM principals WHERE tenant_id = app_tenant() AND kind = 'user'
+               ORDER BY created_at"""
+        )
+    return [
+        {
+            "principal_id": r["external_id"],
+            "display_name": r["display_name"],
+            "joined_at": r["created_at"].isoformat(),
+            "removed_at": r["removed_at"].isoformat() if r["removed_at"] else None,
+            "removed_by": r["removed_by"],
+        }
+        for r in rows
+    ]
+
+
+async def set_removed(db: Any, admin: Identity, principal: str, *, removed: bool) -> bool:
+    """Remove a member from the tenant, or reinstate one. False: no such member."""
+    if removed and principal == admin.principal_id:
+        raise ValueError("you can't remove yourself")
+    async with db.tenant(admin.tenant_id) as conn:
+        done = await conn.execute(
+            """UPDATE principals SET removed_at = CASE WHEN $2 THEN now() END,
+                   removed_by = CASE WHEN $2 THEN $3 END
+               WHERE tenant_id = app_tenant() AND kind = 'user' AND external_id = $1""",
+            principal,
+            removed,
+            admin.principal_id,
+        )
+    return done.endswith(" 1")
 
 
 def _tuple(value: Any) -> tuple[str, ...] | None:

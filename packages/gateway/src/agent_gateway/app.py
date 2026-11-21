@@ -43,7 +43,9 @@ from .identity import (
     NotAuthorized,
     create_key,
     list_keys,
+    list_members,
     revoke_key,
+    set_removed,
 )
 from .registry import require
 
@@ -205,6 +207,30 @@ def create_app(
         except ValueError as exc:
             raise GatewayError(422, "invalid_input", str(exc)) from None
         return {"id": made.id, "key": made.key, "note": "Store this key now: it isn't shown again."}
+
+    @app.get("/v1/members")
+    async def members(request: Request, me: Me) -> dict[str, Any]:
+        require(me, "members")
+        return {"members": await list_members(request.app.state.db, me.tenant_id)}
+
+    @app.delete("/v1/members/{principal_id}")
+    async def remove_member(principal_id: str, request: Request, me: Me) -> dict[str, Any]:
+        """Their sign-ins and acting keys stop at once; their runs at the next recheck."""
+        require(me, "members")
+        try:
+            found = await set_removed(request.app.state.db, me, principal_id, removed=True)
+        except ValueError as exc:
+            raise GatewayError(422, "invalid_input", str(exc)) from None
+        if not found:
+            raise GatewayError(404, "not_found", "no such member")
+        return {"principal_id": principal_id, "removed": True}
+
+    @app.post("/v1/members/{principal_id}/reinstate")
+    async def reinstate_member(principal_id: str, request: Request, me: Me) -> dict[str, Any]:
+        require(me, "members")
+        if not await set_removed(request.app.state.db, me, principal_id, removed=False):
+            raise GatewayError(404, "not_found", "no such member")
+        return {"principal_id": principal_id, "removed": False}
 
     @app.get("/v1/api-keys")
     async def keys(request: Request, me: Me) -> dict[str, Any]:
