@@ -44,7 +44,7 @@ with workflow.unsafe.imports_passed_through():
         StepResult,
     )
     from agent_engine import signals as rules
-    from agent_engine.errors import SignalRejected
+    from agent_engine.errors import AuthorizationLapsed, SignalRejected
     from agent_engine.interpreter import (
         RunTimedOut,
         Uncertain,
@@ -55,7 +55,15 @@ with workflow.unsafe.imports_passed_through():
     from agent_engine.rates import RateCard
     from agent_spec import AgentSpec, CanonicalError, parse_spec
 
-    from .activities import NODE_ERROR, UNCERTAIN, ReleaseRequest, RunFinished, SettleRequest
+    from .activities import (
+        NODE_ERROR,
+        REFUSED,
+        UNCERTAIN,
+        ReauthorizeRequest,
+        ReleaseRequest,
+        RunFinished,
+        SettleRequest,
+    )
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
@@ -64,6 +72,7 @@ CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
 OPERATION_JOURNAL_PATCH = "operation-journal-v1"
 SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
 RUN_FINISHED_PATCH = "run-finished-v1"
+AUTHORIZATION_RENEWAL_PATCH = "authorization-renewal-v1"
 
 
 # --- inputs ------------------------------------------------------------------------
@@ -153,6 +162,32 @@ class TemporalRuntime:
 
     def checkpoint(self, record: ExecutionRecord) -> None:
         """Nothing to do: Temporal's event history is the durable record."""
+
+    async def authorize(self, record: ExecutionRecord) -> None:
+        """Before a connector call: once the run's authorisation has expired, renew it
+        only after a recheck (ADR 0012 §5, acceptance #26), or stop the run."""
+        context = record.context or {}
+        until = context.get("authorized_until")
+        if until is None or self.now() < until:
+            return
+        if not workflow.patched(AUTHORIZATION_RENEWAL_PATCH):
+            return  # runs started before rechecks existed replay as they ran
+        try:
+            renewed = await workflow.execute_activity(
+                "agent.reauthorize",
+                ReauthorizeRequest(dict(context)),
+                result_type=float,
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=3),
+            )
+        except ActivityError as err:
+            cause = err.cause
+            if isinstance(cause, ApplicationError) and cause.type == REFUSED:
+                raise AuthorizationLapsed(cause.message) from None
+            # A recheck that can't be made isn't a renewal: fail closed.
+            raise AuthorizationLapsed(f"the authorisation couldn't be rechecked: {cause}") from None
+        record.context = {**context, "authorized_until": renewed}
+        record_event(record, self.now(), "", "authorization_renewed")
 
     async def execute(self, call: ModelCall | ConnectorCall | EmitCall) -> StepResult:
         node = find_node(self.spec, call.node_id)
@@ -278,6 +313,13 @@ class AgentRunWorkflow:
                         lambda: record.status is not RunStatus.NEEDS_RECONCILIATION
                     )
                     await self._settle()
+                except AuthorizationLapsed as exc:
+                    record.status = RunStatus.FAILED
+                    record.error = {
+                        **error_dict(CanonicalError.NOT_AUTHORIZED, str(exc), False, 0),
+                        "reason": "authorization_lapsed",
+                    }
+                    record_event(record, workflow.now().timestamp(), "", "authorization_lapsed")
                 except RunTimedOut:
                     record.status = RunStatus.FAILED
                     record.error = {

@@ -185,3 +185,56 @@ async def test_every_authenticated_request_is_audited(gateway):
             "request_id": "r-1",
         }
     ]  # the refused request had no identity to audit under
+
+
+# --- members (#141) ---------------------------------------------------------------------
+
+
+async def test_a_removed_member_cant_sign_in_or_use_a_key_that_acts_as_them(gateway):
+    client, issuer = gateway["client"], gateway["issuer"]
+    admin = bearer(issuer.token(sub="adam", realm_access={"roles": ["admin", "member"]}))
+    alice = bearer(issuer.token(realm_access={"roles": ["admin", "member"]}))
+    assert (await client.get("/v1/whoami", headers=alice)).status_code == 200  # joins
+    key = (
+        await client.post(
+            "/v1/api-keys",
+            headers=alice,
+            json={"name": "mine", "roles": ["member"], "act_as_creator": True},
+        )
+    ).json()["key"]
+    service = (
+        await client.post("/v1/api-keys", headers=alice, json={"name": "bot", "roles": ["member"]})
+    ).json()["key"]
+    await client.get("/v1/whoami", headers=admin)  # adam joins too
+
+    removed = await client.delete("/v1/members/alice-subject", headers=admin)
+    assert removed.status_code == 200
+    refused = await client.get("/v1/whoami", headers=alice)
+    assert refused.status_code == 401 and "removed you" in refused.json()["error"]["message"]
+    assert (await client.get("/v1/whoami", headers=bearer(key))).status_code == 401
+    assert (
+        await client.get("/v1/whoami", headers=bearer(service))
+    ).status_code == 200  # the tenant's
+    listed = (await client.get("/v1/members", headers=admin)).json()["members"]
+    assert {m["principal_id"]: m["removed_by"] for m in listed}["alice-subject"] == "adam"
+
+    assert (
+        await client.post("/v1/members/alice-subject/reinstate", headers=admin)
+    ).status_code == 200
+    assert (await client.get("/v1/whoami", headers=alice)).status_code == 200
+    assert (await client.get("/v1/whoami", headers=bearer(key))).status_code == 200
+
+
+async def test_members_are_managed_by_owners_and_admins_of_their_tenant(gateway):
+    client, issuer = gateway["client"], gateway["issuer"]
+    admin = bearer(issuer.token(realm_access={"roles": ["admin"]}))
+    member = bearer(issuer.token(sub="bob", realm_access={"roles": ["member"]}))
+    await client.get("/v1/whoami", headers=member)
+    yourself = await client.delete("/v1/members/alice-subject", headers=admin)
+    assert yourself.status_code == 422  # no locking yourself out
+    assert (await client.delete("/v1/members/alice-subject", headers=member)).status_code == 403
+    globex = bearer(
+        issuer.token(sub="gina", organization=["globex"], realm_access={"roles": ["admin"]})
+    )
+    assert (await client.delete("/v1/members/bob", headers=globex)).status_code == 404
+    assert (await client.get("/v1/whoami", headers=member)).status_code == 200

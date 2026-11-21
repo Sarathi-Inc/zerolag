@@ -101,4 +101,4 @@ curl -s http://127.0.0.1:8480/v1/runs -H "Authorization: Bearer $SAM"      # sam
 - **Keycloak** runs in development mode, with known passwords.
 - **No packages are built,** so runs start from the published spec, and connector pieces run in the shared piece runtime, not in each run's sandbox. In production the gateway builds and signs a package for each version (`PackageBuilder`), and the worker runs with `SANDBOX_LAUNCHER_URL`.
 - **Emit nodes are logged, not delivered.** The log has their metadata, never their payload. Webhooks (#142) will deliver them.
-- **Not yet in place:** the authorisation recheck during long runs (#141). Limits per caller are in place (120 requests a minute per caller, 100 active runs per tenant, unless an operator sets a tenant's own: `platform-db tenant-limits`).
+- **Limits and rechecks:** runs' authorisation is rechecked after an hour (removing a member stops their runs). Limits per caller are in place (120 requests a minute per caller, 100 active runs per tenant, unless an operator sets a tenant's own: `platform-db tenant-limits`).

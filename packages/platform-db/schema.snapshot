@@ -417,8 +417,11 @@ table principals owner agent_builder_owner (row level security, forced)
   column external_id text not null
   column display_name text
   column created_at timestamp with time zone not null default now()
+  column removed_at timestamp with time zone
+  column removed_by text
   constraint principals_kind_check CHECK ((kind = ANY (ARRAY['user'::text, 'service'::text])))
   constraint principals_pkey PRIMARY KEY (tenant_id, id)
+  constraint principals_removed_by_check CHECK ((length(removed_by) <= 200))
   constraint principals_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
   constraint principals_tenant_id_kind_external_id_key UNIQUE (tenant_id, kind, external_id)
   index CREATE UNIQUE INDEX principals_pkey ON principals USING btree (tenant_id, id)

@@ -27,6 +27,7 @@ def build_worker(
     ledger: Any = None,
     limits: Any = None,
     runs: Any = None,
+    authorizer: Any = None,
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -47,6 +48,7 @@ def build_worker(
         ledger=ledger,  # holds and settles each billable call (#127)
         limits=limits,  # providers' shared rate and concurrency limits (#129)
         runs=runs,  # the runs index: how each run ended (#139)
+        authorizer=authorizer,  # rechecks a run's authorisation once it expires (#141)
     )
     return Worker(
         client,
