@@ -157,6 +157,12 @@ class S3ObjectStore:
     def delete_prefix(self, prefix: str) -> int:
         return self._delete(self.list_prefix(_checked_prefix(prefix)), prefix)
 
+    def delete(self, key: str) -> None:
+        """One object, by its exact key."""
+        if not key or key.endswith("/"):
+            raise ValueError(f"not an object key: {key!r}")
+        self.client.delete_object(Bucket=self.bucket, Key=key)
+
     def delete_older_than(self, prefix: str, cutoff: float) -> int:
         """Delete objects under `prefix` last written before `cutoff` (epoch seconds)."""
         keys: list[str] = []
