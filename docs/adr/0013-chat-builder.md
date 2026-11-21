@@ -1,6 +1,6 @@
 # 0013. The chat builder
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-21
 - Issue: [#160](https://github.com/Sarathi-Inc/agent-builder/issues/160)
 
@@ -125,12 +125,14 @@ The UI only calls the REST API: no second back end, and no database access of it
 - The evaluation costs model time on each rerun, and its 20 requests need upkeep as connectors are added.
 - Turning on a frontier model is a deployment's choice, with its data-handling consequences, and is never needed.
 
-## Review questions
+## Resolved review questions
 
-1. **The nine roles.** The guide's diagram isn't in the repository. Are these the right nine, or should some be merged or split?
-2. **Durability.** A session as a Temporal workflow (proposed), or a plain request and response with the draft in the database? Workflows survive restarts mid-repair, but are heavier.
-3. **The bar.** Proposed: **at least 16 of the 20 requests valid with their tests passing within 3 repairs, and every one least-privilege** (one extra action fails the model). Higher, lower, or different?
-4. **UI scope for the first release.** Proposed: build, publish, runs and approvals. Or the builder only at first?
+The user accepted the proposed answers (2026-11-21):
+
+1. **The nine roles** are as in §1: seven model roles and two deterministic checks.
+2. **Durability:** a session is a Temporal workflow.
+3. **The bar:** at least 16 of the 20 requests valid with their tests passing within 3 repairs, **and every one least-privilege**. One extra action fails the model.
+4. **The first UI release:** build, publish, runs and approvals.
 
 ## Implementation
 
