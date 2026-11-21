@@ -407,3 +407,38 @@ def test_a_package_pins_its_stdio_mcp_servers(registry, scope):
         package(registry, scope, base, NOTES, name="notes-tag", mcp_images={"notes": tag})
     with pytest.raises(PackagingError, match="doesn't use"):
         package(registry, scope, base, NOTES, name="notes-x", mcp_images={"other": server})
+
+
+@needs_registry
+def test_no_secret_in_the_environment_reaches_a_package_image(registry, scope, monkeypatch):
+    """Acceptance #23: building reads no secrets, so none can land in an image. Every
+    secret a deployment's environment holds is a canary here, and every byte of the
+    package (its layer, config, manifest, files and SBOM) is searched for them."""
+    pieces_built()
+    canaries = {
+        name: f"canary-{name.lower()}-{uuid.uuid4().hex}"
+        for name in (
+            "OPENBAO_TOKEN",
+            "BAO_TOKEN",
+            "MODEL_PROXY_TOKEN",
+            "PIECE_RUNTIME_TOKEN",
+            "LAUNCHER_TOKEN",
+            "AGENT_BUILDER_REGISTRY_PASSWORD",
+            "S3_SECRET_KEY",
+            "OPENBAO_WEBHOOKS_TOKEN",
+        )
+    }
+    for name, value in canaries.items():
+        monkeypatch.setenv(name, value)
+    built = package(registry, scope, push_base(registry, scope))
+    everything = b"".join(
+        [
+            built.layer.data,
+            built.config.data,
+            built.manifest.data,
+            *built.files.values(),
+            json.dumps(built.sbom).encode(),
+        ]
+    )
+    found = [name for name, value in canaries.items() if value.encode() in everything]
+    assert found == []

@@ -238,3 +238,28 @@ async def test_members_are_managed_by_owners_and_admins_of_their_tenant(gateway)
     )
     assert (await client.delete("/v1/members/bob", headers=globex)).status_code == 404
     assert (await client.get("/v1/whoami", headers=member)).status_code == 200
+
+
+async def test_credentials_never_reach_the_logs_or_the_audit_trail(gateway, caplog):
+    """Acceptance #23: a key's secret and a token are used, never written down."""
+    import logging
+
+    client = gateway["client"]
+    token = gateway["issuer"].token(realm_access={"roles": ["admin", "member"]})
+    made = (
+        await client.post(
+            "/v1/api-keys", headers=bearer(token), json={"name": "bot", "roles": ["member"]}
+        )
+    ).json()
+    secret = made["key"].split("_", 2)[2]
+    with caplog.at_level(logging.DEBUG):
+        await client.get("/v1/whoami", headers=bearer(made["key"]))
+        await client.get("/v1/whoami?x=1", headers=bearer(made["key"][:-4] + "zzzz"))  # refused
+        await client.post("/v1/agents", headers=bearer(token), json={"spec": {"x": made["key"]}})
+    async with gateway["db"].tenant(gateway["acme"]) as conn:
+        audit = json.dumps(
+            [dict(r) for r in await conn.fetch("SELECT * FROM audit_events")], default=str
+        )
+    for credential in (secret, token):
+        assert credential not in caplog.text
+        assert credential not in audit
