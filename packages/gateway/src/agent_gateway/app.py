@@ -68,6 +68,12 @@ class PublishRequest(BaseModel):
     spec: dict[str, Any]  # the agent spec, as JSON (YAML clients convert first)
 
 
+class ReleaseRequest(BaseModel):
+    stable_version: str = Field(min_length=1, max_length=64)
+    canary_version: str | None = Field(default=None, min_length=1, max_length=64)
+    canary_percent: int = Field(default=0, ge=0, le=100)
+
+
 class BindingsRequest(BaseModel):
     bindings: dict[str, str]  # spec connector name -> connection ID
 
@@ -361,6 +367,50 @@ def create_app(
     ) -> dict[str, Any]:
         found = await request.app.state.registry.get(me, agent_id, version)
         return {**found.public(), "spec": found.spec}
+
+    from .registry import ReleaseRefused
+
+    @app.exception_handler(ReleaseRefused)
+    async def bad_release(_: Request, exc: ReleaseRefused) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    async def with_outcomes(
+        request: Request, me: Identity, release: dict[str, Any]
+    ) -> dict[str, Any]:
+        runs = request.app.state.runs
+        if runs is not None:  # how each version's runs went, to judge a canary by
+            release["outcomes_24h"] = await runs.index.outcomes(me.tenant_id, release["agent_id"])
+        return release
+
+    @app.get("/v1/agents/{agent_id}/release")
+    async def release(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
+        found = await request.app.state.registry.release(me, agent_id)
+        return await with_outcomes(request, me, found)
+
+    @app.put("/v1/agents/{agent_id}/release")
+    async def set_release(
+        agent_id: str, body: ReleaseRequest, request: Request, me: Me
+    ) -> dict[str, Any]:
+        """(owner, publisher) The stable version, and optionally a canary's share."""
+        done = await request.app.state.registry.set_release(
+            me,
+            agent_id,
+            stable_version=body.stable_version,
+            canary_version=body.canary_version,
+            canary_percent=body.canary_percent,
+        )
+        return await with_outcomes(request, me, done)
+
+    @app.post("/v1/agents/{agent_id}/release/promote")
+    async def promote(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
+        done = await request.app.state.registry.promote(me, agent_id)
+        return await with_outcomes(request, me, done)
+
+    @app.post("/v1/agents/{agent_id}/release/rollback")
+    async def rollback(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
+        """New runs all get the stable version; runs on the canary finish on it."""
+        done = await request.app.state.registry.rollback(me, agent_id)
+        return await with_outcomes(request, me, done)
 
     @app.put("/v1/agents/{agent_id}/bindings")
     async def bind(

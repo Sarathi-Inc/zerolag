@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,6 +64,14 @@ class AgentNotFound(Exception):
 
 class BindingRefused(Exception):
     pass
+
+
+class ReleaseRefused(Exception):
+    pass
+
+
+def _major(version: str) -> str:
+    return version.split(".", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -277,6 +286,125 @@ class Registry:
                     identity.principal_id,
                 )
         return dict(bindings)
+
+    # --- releases: canaries and rollbacks (#37) ------------------------------------------
+
+    async def release(self, identity: Identity, agent_id: str) -> dict[str, Any]:
+        """Which versions new runs get. Without a release: the latest published one."""
+        require(identity, "read_agents", agent_id=agent_id)
+        async with self.db.tenant(identity.tenant_id) as conn:
+            row = await conn.fetchrow(
+                """SELECT stable_version, canary_version, canary_percent, updated_by, updated_at
+                   FROM agent_releases WHERE tenant_id = app_tenant() AND agent_id = $1""",
+                agent_id,
+            )
+        if row is None:
+            latest = await self.get(identity, agent_id)
+            return {
+                "agent_id": agent_id,
+                "stable_version": latest.version,
+                "canary_version": None,
+                "canary_percent": 0,
+                "pinned": False,
+            }
+        return {
+            "agent_id": agent_id,
+            "stable_version": row["stable_version"],
+            "canary_version": row["canary_version"],
+            "canary_percent": row["canary_percent"],
+            "updated_by": row["updated_by"],
+            "updated_at": row["updated_at"].isoformat(),
+            "pinned": True,
+        }
+
+    async def set_release(
+        self,
+        identity: Identity,
+        agent_id: str,
+        *,
+        stable_version: str,
+        canary_version: str | None = None,
+        canary_percent: int = 0,
+    ) -> dict[str, Any]:
+        """Pin the stable version, and optionally send a share of new runs to a canary.
+        Both must be published, and the canary must keep the stable version's contract:
+        the same major version (a breaking change is asked for by version, #37)."""
+        require(identity, "publish", agent_id=agent_id)
+        stable = await self.get(identity, agent_id, stable_version)
+        if canary_version is None:
+            if canary_percent:
+                raise ReleaseRefused("a canary share needs a canary version")
+        else:
+            if canary_version == stable_version:
+                raise ReleaseRefused("the canary must be another version than the stable one")
+            if not 1 <= canary_percent <= 100:
+                raise ReleaseRefused("canary_percent must be between 1 and 100")
+            canary = await self.get(identity, agent_id, canary_version)
+            if _major(canary.version) != _major(stable.version):
+                raise ReleaseRefused(
+                    f"{canary.version} changes the contract of {stable.version} (another major "
+                    "version): callers ask for it by version, it isn't canaried"
+                )
+        async with self.db.tenant(identity.tenant_id) as conn:
+            await conn.execute(
+                """INSERT INTO agent_releases (tenant_id, agent_id, stable_version, canary_version,
+                       canary_percent, updated_by)
+                   VALUES (app_tenant(), $1, $2, $3, $4, $5)
+                   ON CONFLICT (tenant_id, agent_id) DO UPDATE SET stable_version = $2,
+                       canary_version = $3, canary_percent = $4, updated_by = $5,
+                       updated_at = now()""",
+                agent_id,
+                stable_version,
+                canary_version,
+                canary_percent if canary_version else 0,
+                identity.principal_id,
+            )
+        return await self.release(identity, agent_id)
+
+    async def promote(self, identity: Identity, agent_id: str) -> dict[str, Any]:
+        """The canary becomes the stable version, for every new run."""
+        current = await self.release(identity, agent_id)
+        if not current["canary_version"]:
+            raise ReleaseRefused(f"{agent_id} has no canary to promote")
+        return await self.set_release(identity, agent_id, stable_version=current["canary_version"])
+
+    async def rollback(self, identity: Identity, agent_id: str) -> dict[str, Any]:
+        """New runs all get the stable version again. Runs already on the canary finish
+        on it: a run is pinned to its version, and rolling back undoes no side effect."""
+        current = await self.release(identity, agent_id)
+        if not current["canary_version"]:
+            raise ReleaseRefused(f"{agent_id} has no canary to roll back")
+        return await self.set_release(identity, agent_id, stable_version=current["stable_version"])
+
+    async def choose(
+        self,
+        identity: Identity,
+        agent_id: str,
+        *,
+        version: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> str | None:
+        """The version a new run gets. Asked for by name: that one. Otherwise the release
+        decides; the same caller's same idempotency key always gets the same version, so
+        a retry joins its run instead of starting another on the other version."""
+        if version is not None:
+            return version
+        async with self.db.tenant(identity.tenant_id) as conn:
+            row = await conn.fetchrow(
+                """SELECT stable_version, canary_version, canary_percent FROM agent_releases
+                   WHERE tenant_id = app_tenant() AND agent_id = $1""",
+                agent_id,
+            )
+        if row is None:
+            return None  # the latest published version
+        if not row["canary_version"]:
+            return row["stable_version"]
+        if idempotency_key:
+            seed = f"{identity.principal_id}:{agent_id}:{idempotency_key}".encode()
+            bucket = int(hashlib.sha256(seed).hexdigest()[:8], 16) % 100
+        else:
+            bucket = secrets.randbelow(100)
+        return row["canary_version"] if bucket < row["canary_percent"] else row["stable_version"]
 
     async def bindings(self, identity: Identity, agent_id: str) -> dict[str, str]:
         require(identity, "read_agents", agent_id=agent_id)

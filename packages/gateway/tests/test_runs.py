@@ -511,3 +511,147 @@ async def test_a_runs_context_carries_its_key_and_an_expiring_authorisation(gate
     ctx = record["context"]
     assert ctx["credential"] == made.json()["id"] and ctx["principal_kind"] == "service"
     assert before + 3590 < ctx["authorized_until"] < time.time() + 3610  # an hour
+
+
+# --- releases: canaries and rollbacks (#37) ---------------------------------------------
+
+
+async def publish_versions(gateway, name, *versions):
+    spec = example(name)
+    for v in versions:
+        await published(gateway, name, spec={**spec, "version": v})
+    return spec["id"]
+
+
+async def release(gateway, agent_id, **body):
+    return await gateway["client"].put(
+        f"/v1/agents/{agent_id}/release",
+        headers=as_role(gateway, "owner", "publisher"),
+        json=body,
+    )
+
+
+async def test_a_canary_gets_its_share_and_a_retry_keeps_its_version(gateway, temporal):
+    agent = await publish_versions(gateway, "support-triage", "1.0.0", "1.1.0")
+    async with stack(gateway, temporal):
+        set_ = await release(
+            gateway, agent, stable_version="1.0.0", canary_version="1.1.0", canary_percent=50
+        )
+        assert set_.status_code == 200, set_.text
+        versions = set()
+        for i in range(16):
+            run = await start(
+                gateway,
+                agent,
+                TRIAGE,
+                headers={**as_role(gateway, "member"), "Idempotency-Key": f"k-{i}"},
+            )
+            versions.add(run.json()["agent_version"])
+        assert versions == {"1.0.0", "1.1.0"}  # both get runs
+
+        key = {**as_role(gateway, "member"), "Idempotency-Key": "the-same-order"}
+        first = (await start(gateway, agent, TRIAGE, headers=key)).json()
+        for _ in range(4):  # a retry joins its run, on its version, every time
+            again = (await start(gateway, agent, TRIAGE, headers=key)).json()
+            assert (again["id"], again["agent_version"]) == (first["id"], first["agent_version"])
+
+        rolled = await gateway["client"].post(
+            f"/v1/agents/{agent}/release/rollback", headers=as_role(gateway, "publisher")
+        )
+        assert rolled.json()["canary_version"] is None
+        for i in range(6):
+            run = await start(
+                gateway,
+                agent,
+                TRIAGE,
+                headers={**as_role(gateway, "member"), "Idempotency-Key": f"after-{i}"},
+            )
+            assert run.json()["agent_version"] == "1.0.0"
+        asked = await start(gateway, agent, TRIAGE, params={"version": "1.1.0"})
+        assert asked.json()["agent_version"] == "1.1.0"  # still runnable, asked for by name
+
+
+async def test_a_rollback_leaves_runs_in_flight_on_their_version(gateway, temporal):
+    agent = await publish_versions(gateway, "invoice-reminders", "1.0.0", "1.1.0")
+    ex = reminder_executors()
+    async with stack(gateway, temporal, **ex):
+        await release(
+            gateway, agent, stable_version="1.0.0", canary_version="1.1.0", canary_percent=100
+        )
+        on_canary = (await start(gateway, agent, {"customer_id": "c_1"})).json()
+        assert (on_canary["agent_version"], on_canary["status"]) == ("1.1.0", "waiting")
+
+        await gateway["client"].post(
+            f"/v1/agents/{agent}/release/rollback", headers=as_role(gateway, "publisher")
+        )
+        after = (await start(gateway, agent, {"customer_id": "c_2"})).json()
+        assert after["agent_version"] == "1.0.0"
+
+        [pending] = on_canary["pending"]
+        done = await gateway["client"].post(
+            f"/v1/runs/{on_canary['id']}/approvals/{pending['instance']}",
+            headers=as_role(gateway, "operator", "finance_manager", sub="fin"),
+            json={"decision": "approved", "payload_hash": pending["payload_hash"]},
+        )
+        assert done.status_code == 200, done.text
+        assert (done.json()["status"], done.json()["agent_version"]) == ("succeeded", "1.1.0")
+        await gateway["client"].post(
+            f"/v1/runs/{after['id']}/cancel", headers=as_role(gateway, "member")
+        )
+
+        seen = (
+            await gateway["client"].get(
+                f"/v1/agents/{agent}/release", headers=as_role(gateway, "member")
+            )
+        ).json()
+        assert seen["outcomes_24h"]["1.1.0"] == {"succeeded": 1}
+        assert seen["outcomes_24h"]["1.0.0"] == {"cancelled": 1}
+
+
+async def test_what_a_release_may_be(gateway, temporal):
+    agent = await publish_versions(gateway, "support-triage", "1.0.0", "1.1.0", "2.0.0")
+    async with stack(gateway, temporal):
+        across = await release(
+            gateway, agent, stable_version="1.0.0", canary_version="2.0.0", canary_percent=10
+        )
+        assert across.status_code == 422 and "major" in across.json()["error"]["message"]
+        assert (
+            await release(
+                gateway, agent, stable_version="1.0.0", canary_version="9.9.9", canary_percent=10
+            )
+        ).status_code == 404
+        assert (
+            await release(gateway, agent, stable_version="1.0.0", canary_percent=10)
+        ).status_code == 422
+        member = await gateway["client"].put(
+            f"/v1/agents/{agent}/release",
+            headers=as_role(gateway, "member"),
+            json={"stable_version": "1.0.0"},
+        )
+        assert member.status_code == 403
+
+        nothing = await gateway["client"].post(
+            f"/v1/agents/{agent}/release/promote", headers=as_role(gateway, "publisher")
+        )
+        assert nothing.status_code == 422  # no release, no canary
+        default = (
+            await gateway["client"].get(
+                f"/v1/agents/{agent}/release", headers=as_role(gateway, "member")
+            )
+        ).json()
+        assert (default["stable_version"], default["pinned"]) == ("2.0.0", False)  # the latest
+
+        await release(
+            gateway, agent, stable_version="1.0.0", canary_version="1.1.0", canary_percent=5
+        )
+        promoted = await gateway["client"].post(
+            f"/v1/agents/{agent}/release/promote", headers=as_role(gateway, "publisher")
+        )
+        body = promoted.json()
+        assert (body["stable_version"], body["canary_version"], body["canary_percent"]) == (
+            "1.1.0",
+            None,
+            0,
+        )
+        run = await start(gateway, agent, TRIAGE)
+        assert run.json()["agent_version"] == "1.1.0"  # pinned: not the latest (2.0.0)

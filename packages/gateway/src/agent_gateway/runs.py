@@ -197,6 +197,10 @@ class Runs:
         # (3) The caller's rate was taken with the request; the tenant's active runs are
         # counted when the run is recorded, below; the plan tightens the spec.
         limits = await self.callers.limits(identity.tenant_id) if self.callers else None
+        # The release decides the version (a canary's share, #37), unless one is asked for.
+        version = await self.registry.choose(
+            identity, agent_id, version=version, idempotency_key=idempotency_key
+        )
         agent = await self.registry.get(identity, agent_id, version)
         bindings = await self.registry.bindings(identity, agent_id)
         spec = parse_spec(agent.spec)
