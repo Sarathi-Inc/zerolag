@@ -139,6 +139,13 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             created_by,
         )
+        # A release pinning the published agent (#37).
+        await conn.execute(
+            "INSERT INTO agent_releases (tenant_id, agent_id, stable_version, updated_by)"
+            " VALUES ($1, 'agent-a', '1.0.0', $2)",
+            tenant,
+            created_by,
+        )
         # A webhook and one of its deliveries (#142).
         hook = await conn.fetchval(
             "INSERT INTO webhooks (tenant_id, url, events, created_by)"

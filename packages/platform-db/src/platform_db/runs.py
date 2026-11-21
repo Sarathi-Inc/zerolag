@@ -145,6 +145,25 @@ class RunIndex:
             )
         return _row(row) if row else None
 
+    async def outcomes(
+        self, tenant_id: str, agent_id: str, *, hours: float = 24.0
+    ) -> dict[str, dict[str, int]]:
+        """Each version's runs of the agent, by status, admitted in the last `hours`: how a
+        canary compares with the stable version (#37)."""
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                """SELECT agent_version, status, count(*) AS n FROM runs
+                   WHERE tenant_id = app_tenant() AND agent_id = $1
+                     AND created_at > now() - make_interval(secs => $2)
+                   GROUP BY agent_version, status""",
+                agent_id,
+                hours * 3600,
+            )
+        found: dict[str, dict[str, int]] = {}
+        for r in rows:
+            found.setdefault(r["agent_version"], {})[r["status"]] = r["n"]
+        return found
+
     async def search(
         self,
         tenant_id: str,

@@ -32,6 +32,9 @@ Every request carries `Authorization: Bearer <credential>`:
 | `POST /v1/agents` | (owner, publisher) Publish a version: `{"spec": {...}}` |
 | `GET /v1/agents` | The published agents, latest versions |
 | `GET /v1/agents/{id}` | The latest version and its spec (`?version=` for another) |
+| `GET /v1/agents/{id}/release` | Which versions new runs get, and each version's outcomes over the last 24 hours |
+| `PUT /v1/agents/{id}/release` | (owner, publisher) `{"stable_version", "canary_version", "canary_percent"}` |
+| `POST /v1/agents/{id}/release/promote`, `.../rollback` | (owner, publisher) The canary becomes stable, or new runs all get the stable version again |
 | `PUT /v1/agents/{id}/bindings` | (owner, admin) Which connection each spec connector uses: `{"bindings": {"helpdesk": "<connection id>"}}` |
 | `GET /v1/agents/{id}/bindings` | The agent's bindings |
 | `POST /v1/agents/{id}/runs` | **create_run**: `{"input": {...}}`, optional `?version=` and `Idempotency-Key` |
@@ -67,6 +70,15 @@ A version publishes only if it's safe to run (acceptance #35). The gateway check
 Where the deployment builds packages, a version is then built, pushed to the tenant's own repository (`agents/<tenant>/<agent>`), signed, and its SBOM attested ([`packages.py`](src/agent_gateway/packages.py), ADR 0010). The version records the signed reference, by digest.
 
 **Connections are bound, never requested** (acceptance #22). An admin binds each of an agent's connectors to one of the tenant's connections. The connection must be for that connector, and active. A run's connector actions are the ones both the spec and the caller allow (acceptance #24): the gateway passes the caller's when a run starts (#139), and the engine intersects them with the spec's.
+
+## Releases: canaries and rollbacks (#37)
+
+Without a release, new runs get an agent's latest published version. A release pins the **stable** version, and can send a share of new runs (`canary_percent`) to a **canary**.
+
+- **Sticky routing.** The same caller's same `Idempotency-Key` always gets the same version. A retry joins its run, and never starts a second one on the other version, which could repeat its side effects.
+- **Runs keep their version.** A run is pinned to its version when it's admitted, so promoting or rolling back never touches runs in flight. A canary run waiting for an approval finishes on the canary. A rollback undoes no side effect, and no shared data: an agent's memories are read only through the categories each version declares.
+- **Canaries keep the contract.** A canary must be the stable version's major version. A breaking change (another major) is run by asking for it: `?version=2.0.0`.
+- **Judge it by its runs.** `GET …/release` reports each version's runs by status, over the last 24 hours, from the runs index.
 
 ## Runs
 
