@@ -16,6 +16,11 @@ Settings (environment):
     GATEWAY_CALLER_RPM           requests a minute per caller, unless a tenant has its own
                                  (default 120; 0: unlimited)
     GATEWAY_MAX_ACTIVE_RUNS      active runs per tenant, unless it has its own (default 100)
+    WEBHOOK_ALLOW_HTTP           1: let webhooks use plain http (local receivers only)
+    WEBHOOK_ALLOWED_NETWORKS     internal networks webhooks may reach, comma-separated
+                                 (an on-premises receiver); metadata addresses never
+    OPENBAO_WEBHOOKS_TOKEN       a token under the webhooks-gateway policy (default:
+                                 OPENBAO_TOKEN)
     GATEWAY_AUTHORIZATION_SECONDS  how long a run's authorisation lasts before it's
                                  rechecked (default 3600)
     TEMPORAL_ADDRESS             default 127.0.0.1:7233
@@ -64,6 +69,7 @@ def main() -> None:
         app.state.authenticator = Authenticator(db, verifier)
         app.state.registry = registry_from_env(db)
         app.state.callers = callers_from_env(db)
+        app.state.webhooks = webhooks_from_env(db)
         app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
         try:
             yield
@@ -108,6 +114,27 @@ class _NoSecrets:
         raise PermissionError("the gateway has no access to secrets")
 
     write = delete = list = read  # type: ignore[assignment]
+
+
+def webhook_policy_from_env():  # type: ignore[no-untyped-def]
+    from agent_worker.webhooks import DestinationPolicy
+
+    networks = [n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n]
+    return DestinationPolicy(
+        allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1", allowed_networks=networks
+    )
+
+
+def webhooks_from_env(db):  # type: ignore[no-untyped-def]
+    from agent_connections.secrets import OpenBaoKV
+
+    from .hooks import Webhooks
+
+    token = os.environ.get("OPENBAO_WEBHOOKS_TOKEN") or os.environ.get("OPENBAO_TOKEN", "")
+    secrets = OpenBaoKV(
+        os.environ.get("OPENBAO_ADDR", "http://127.0.0.1:8200"), token, mount="webhooks"
+    )
+    return Webhooks(db, secrets, webhook_policy_from_env())
 
 
 def callers_from_env(db):  # type: ignore[no-untyped-def]

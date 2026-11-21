@@ -139,6 +139,21 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             created_by,
         )
+        # A webhook and one of its deliveries (#142).
+        hook = await conn.fetchval(
+            "INSERT INTO webhooks (tenant_id, url, events, created_by)"
+            " VALUES ($1, 'https://hooks.example.com/in', ARRAY['run.finished'], $2)"
+            " RETURNING id",
+            tenant,
+            created_by,
+        )
+        await conn.execute(
+            "INSERT INTO webhook_deliveries (tenant_id, id, webhook_id, event_id, event_type,"
+            " execution_id, payload) VALUES ($1, 'whd_1', $2, 'e1', 'run.finished', 'exec_1',"
+            " '{}')",
+            tenant,
+            hook,
+        )
         # Its limits (set by an operator: the app may only read them), and a caller's
         # bucket (#140).
         schema = await conn.fetchval("SELECT current_schema()")

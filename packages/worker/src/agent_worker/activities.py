@@ -47,6 +47,27 @@ class SettleRequest:
 
 
 @dataclass
+class WebhookEvent:
+    """An event for the tenant's webhooks (ADR 0012 §7, #142). `private` (the output,
+    error details, an approval's payload) goes only to webhooks that asked for it."""
+
+    tenant_id: str
+    event_id: str
+    event_type: str
+    execution_id: str
+    created_at: str
+    data: dict[str, Any]
+    private: dict[str, Any]
+
+
+@dataclass
+class DeliveryAttempt:
+    tenant_id: str
+    delivery_id: str
+    attempt: int
+
+
+@dataclass
 class ReauthorizeRequest:
     """The run's authorisation expired: recheck it before the next connector call (#26)."""
 
@@ -87,7 +108,9 @@ class AgentActivities:
         limits: Any = None,
         runs: Any = None,
         authorizer: Any = None,
+        webhooks: Any = None,
     ) -> None:
+        self.webhooks = webhooks  # webhooks.WebhookDeliveries (#142)
         self.authorizer = authorizer  # authorization.Reauthorizer: rechecks runs (#141)
         self.runs = runs  # platform_db.runs.RunIndex: what list_runs searches (#139)
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
@@ -339,6 +362,37 @@ class AgentActivities:
         except Refused as exc:
             raise ApplicationError(str(exc), type=REFUSED, non_retryable=True) from None
 
+    @activity.defn(name="agent.webhook_events")
+    async def webhook_events(self, event: WebhookEvent) -> dict[str, Any]:
+        """Record the event for every webhook that wants it: their delivery IDs, and the
+        backoff the deliveries use (recorded here, so replays use the same)."""
+        if self.webhooks is None:
+            return {"deliveries": [], "backoff_seconds": 30.0}
+        deliveries = await self.webhooks.record(
+            event.tenant_id,
+            event_id=event.event_id,
+            event_type=event.event_type,
+            execution_id=event.execution_id,
+            created_at=event.created_at,
+            data=event.data,
+            private=event.private,
+        )
+        return {"deliveries": deliveries, "backoff_seconds": self.webhooks.backoff_seconds}
+
+    @activity.defn(name="agent.deliver_webhook")
+    async def deliver_webhook(self, req: DeliveryAttempt) -> dict[str, Any]:
+        """One attempt, checked and signed; the outcome, never an exception for a
+        receiver's failure (the delivery workflow decides when to try again)."""
+        if self.webhooks is None:
+            return {"delivered": False, "status": None, "error": "this worker sends no webhooks"}
+        outcome = await self.webhooks.attempt(req.tenant_id, req.delivery_id, req.attempt)
+        return {"delivered": outcome.delivered, "status": outcome.status, "error": outcome.error}
+
+    @activity.defn(name="agent.webhook_given_up")
+    async def webhook_given_up(self, req: DeliveryAttempt) -> None:
+        if self.webhooks is not None:
+            await self.webhooks.give_up(req.tenant_id, req.delivery_id)
+
     @activity.defn(name="agent.run_finished")
     async def run_finished(self, req: RunFinished) -> None:
         """Record the run's outcome in the runs index. Idempotent."""
@@ -368,6 +422,9 @@ class AgentActivities:
             self.settle_operation,
             self.run_finished,
             self.reauthorize,
+            self.webhook_events,
+            self.deliver_webhook,
+            self.webhook_given_up,
             self.release_sandbox,
         ]
 

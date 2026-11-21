@@ -79,6 +79,13 @@ def caller_of(identity: Identity) -> str:
     return f"user:{identity.principal_id}"
 
 
+class WebhookRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    events: list[str] = Field(min_length=1)
+    # The run's output, error details and an approval's payload: only if asked for.
+    include_output: bool = False
+
+
 class RunRequest(BaseModel):
     input: dict[str, Any]
 
@@ -113,6 +120,7 @@ def create_app(
     registry: Any = None,
     runs: Any = None,
     callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
+    webhooks: Any = None,  # hooks.Webhooks (#142)
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -128,6 +136,7 @@ def create_app(
     app.state.registry = registry
     app.state.runs = runs
     app.state.callers = callers
+    app.state.webhooks = webhooks
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -231,6 +240,41 @@ def create_app(
         if not await set_removed(request.app.state.db, me, principal_id, removed=False):
             raise GatewayError(404, "not_found", "no such member")
         return {"principal_id": principal_id, "removed": False}
+
+    from .hooks import WebhookNotFound, WebhookRefused
+
+    @app.exception_handler(WebhookRefused)
+    async def bad_webhook(_: Request, exc: WebhookRefused) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(WebhookNotFound)
+    async def no_webhook(_: Request, exc: WebhookNotFound) -> JSONResponse:
+        return error(404, "not_found", "no such webhook")
+
+    @app.post("/v1/webhooks", status_code=201)
+    async def new_webhook(body: WebhookRequest, request: Request, me: Me) -> dict[str, Any]:
+        made = await request.app.state.webhooks.create(
+            me, url=body.url, events=body.events, include_output=body.include_output
+        )
+        return {**made, "note": "Store this signing secret now: it isn't shown again."}
+
+    @app.get("/v1/webhooks")
+    async def webhooks(request: Request, me: Me) -> dict[str, Any]:
+        return {"webhooks": await request.app.state.webhooks.list(me)}
+
+    @app.delete("/v1/webhooks/{webhook_id}")
+    async def delete_webhook(webhook_id: str, request: Request, me: Me) -> dict[str, Any]:
+        await request.app.state.webhooks.delete(me, webhook_id)
+        return {"id": webhook_id, "deleted": True}
+
+    @app.get("/v1/webhooks/{webhook_id}/deliveries")
+    async def deliveries(
+        webhook_id: str, request: Request, me: Me, limit: int = 50
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= 100:
+            raise GatewayError(422, "invalid_input", "limit must be between 1 and 100")
+        found = await request.app.state.webhooks.deliveries(me, webhook_id, limit=limit)
+        return {"deliveries": found}
 
     @app.get("/v1/api-keys")
     async def keys(request: Request, me: Me) -> dict[str, Any]:

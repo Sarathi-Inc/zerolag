@@ -68,6 +68,7 @@ async def stack(env):
     db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
     knowledge, memory, objects = KnowledgeStore(db), MemoryStore(db), InMemoryObjectStore()
     connections = ConnectionService(db, InMemorySecretStore(), Catalog([WEATHER]))
+    webhook_secrets = InMemorySecretStore()
     queue = f"dq-{uuid.uuid4().hex[:8]}"  # deletion
     kqueue = f"kq-{uuid.uuid4().hex[:8]}"  # ingestion
     ingest_acts = KnowledgeActivities(
@@ -79,6 +80,7 @@ async def stack(env):
         memory=memory,
         client=env.client,
         connections=connections,
+        webhook_secrets=webhook_secrets,
     )
     try:
         async with (
@@ -95,6 +97,7 @@ async def stack(env):
                 "memory": memory,
                 "objects": objects,
                 "connections": connections,
+                "webhook_secrets": webhook_secrets,
                 "ingestion": Ingestion(env.client, knowledge, objects, task_queue=kqueue),
                 "queue": queue,
             }
@@ -130,6 +133,7 @@ async def tenant_with_data(env, s, name, *, uploader="admin", readers=("*",)):
         display_name="Alice's weather",
         credential={"api_key": f"key-{name}"},
     )
+    await s["webhook_secrets"].write(f"{tenant}/{uuid.uuid4()}", {"secret": f"whsec-{name}"})
     return tenant, src
 
 
@@ -156,6 +160,9 @@ async def test_deleting_a_tenant_empties_every_store_and_spares_the_others(env):
         assert summary["connection_secrets"] == 1
         assert await s["connections"].remaining_secrets(acme) == []
         assert len(await s["connections"].remaining_secrets(globex)) == 1
+        assert summary["webhook_secrets"] == 1  # webhook signing secrets go too (#142)
+        assert await s["webhook_secrets"].list(acme) == []
+        assert len(await s["webhook_secrets"].list(globex)) == 1
 
         from platform_db.deletion import Deletion
 

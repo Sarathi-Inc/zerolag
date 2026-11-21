@@ -18,6 +18,7 @@ Everything comes from the environment:
     PIECE_RUNTIME_URL, PIECE_RUNTIME_TOKEN  without a launcher: one shared piece runtime,
                                             for development only
     MAX_CONCURRENT_ACTIVITIES               default 16
+    WEBHOOK_ALLOW_HTTP, WEBHOOK_ALLOWED_NETWORKS   where webhooks may go (as the gateway's)
     AUTHORIZATION_SECONDS                   how long a recheck renews a run's authorisation
                                             for (default 3600; the gateway sets the first)
 
@@ -103,6 +104,7 @@ async def serve() -> int:
     from .models import ProxyModels
     from .platform_actions import PlatformActions
     from .sandboxes import SandboxLauncher
+    from .webhooks import DestinationPolicy, WebhookDeliveries
     from .worker import build_worker
 
     openbao = _env("OPENBAO_ADDR")
@@ -161,6 +163,16 @@ async def serve() -> int:
         ledger=Ledger(db),
         limits=ProviderLimits(db),
         runs=RunIndex(db),
+        webhooks=WebhookDeliveries(
+            db,
+            OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
+            DestinationPolicy(
+                allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1",
+                allowed_networks=[
+                    n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n
+                ],
+            ),
+        ),
         authorizer=Reauthorizer(
             db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
         ),

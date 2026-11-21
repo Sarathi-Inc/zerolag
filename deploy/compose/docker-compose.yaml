@@ -331,6 +331,12 @@ services:
           || bao secrets enable -path=connections -version=2 kv
         bao policy write connections-worker /policies/connections-worker.hcl
         echo "connections mount and connections-worker policy are ready"
+        # Webhook signing secrets (ADR 0012 §7, issue #142): the gateway writes, workers read.
+        bao secrets list | grep -q '^webhooks/' \
+          || bao secrets enable -path=webhooks -version=2 kv
+        bao policy write webhooks-gateway /policies/webhooks-gateway.hcl
+        bao policy write webhooks-worker /policies/webhooks-worker.hcl
+        echo "webhooks mount and its policies are ready"
         # The agent package signing key (ADR 0010 §2, issue #112): not exportable.
         bao read transit/keys/agent-packages >/dev/null 2>&1 \
           || bao write transit/keys/agent-packages type=ecdsa-p256 exportable=false
