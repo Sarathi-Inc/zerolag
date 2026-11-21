@@ -6,6 +6,15 @@ The code is in [`platform_db.deletion`](../../packages/platform-db/src/platform_
 
 ## Deleting a tenant
 
+`agent-worker serve` runs the deletion worker. On the local stack:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yaml exec worker agent-worker delete-tenant <tenant-id>
+docker compose -f deploy/compose/docker-compose.yaml exec worker agent-worker forget-user <tenant-id> <principal-id>
+```
+
+Each starts (or joins) the workflow, waits, and prints what it deleted from each store. From code:
+
 ```python
 from agent_worker.deletion import delete_tenant
 
@@ -18,10 +27,11 @@ summary = await handle.result()  # counts per store
 | 1. Stop | The tenant is marked `deleting`. From that moment the platform refuses its work (`TenantUnavailable`): no runs, uploads, searches or memory writes start. |
 | 2. Temporal | Its open runs and ingestions are terminated, and every run with its `AgentTenantId` is deleted. |
 | 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals, quarantined files, and offloaded workflow payloads (#68). |
-| 4. Connections | Tokens are revoked at providers that support revocation, then every secret under the tenant's path in OpenBao (`connections/<tenant>/`) is deleted, with all its versions. Listing the path also catches a secret left by a failed write. |
+| 4. Connections and webhooks | Tokens are revoked at providers that support revocation, then every secret under the tenant's path in OpenBao (`connections/<tenant>/`, and `webhooks/<tenant>/` for webhook signing secrets) is deleted, with all its versions. Listing the path also catches a secret left by a failed write. |
 | 5. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
 | 6. Verify | The workflow checks that no rows, objects, runs or connection secrets remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
 | 7. Tombstone | The tenant row stays, with status `deleted`, its name scrubbed and `deleted_at` set, so the ID is never reused and the deletion can be audited. |
+| 8. Record | `platform/deletions/<tenant>.json` is written to object storage, outside the database, so restoring an older backup can't bring the tenant back: `agent-worker reapply-deletions` deletes it again ([backup and restore](backup-and-restore.md)). |
 
 Every step is idempotent, and the workflow resumes where it stopped after a crash. Starting a deletion that has already finished joins it rather than running it again.
 

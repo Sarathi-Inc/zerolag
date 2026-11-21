@@ -28,6 +28,7 @@ Connection secrets are read from OpenBao's KV engine (`connections`), only by wo
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -181,11 +182,34 @@ async def serve() -> int:
         ),
         max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
     )
+    # Tenant and user deletion, and retention (docs/operations/data-deletion.md, #39):
+    # durable workflows on their own task queue, in the same process.
+    from platform_db.deletion import Deletion
+
+    from .cli import _store
+    from .deletion import DeletionActivities, build_deletion_worker
+
+    objects = _store(os.environ.get("S3_ENDPOINT"))
+    deletions = (
+        build_deletion_worker(
+            client,
+            DeletionActivities(
+                deletion=Deletion(db),
+                objects=objects,
+                memory=memory,
+                client=client,
+                connections=connections,
+                webhook_secrets=OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
+            ),
+        )
+        if objects is not None
+        else None
+    )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    async with worker:
+    async with worker, deletions or contextlib.nullcontext():
         log.info(
             json.dumps(
                 {
@@ -193,6 +217,7 @@ async def serve() -> int:
                     "task_queue": queue,
                     "namespace": os.environ.get("TEMPORAL_NAMESPACE", "dev"),
                     "pieces": mode,
+                    "deletions": "platform-maintenance" if deletions else "off (no S3_ENDPOINT)",
                 }
             )
         )

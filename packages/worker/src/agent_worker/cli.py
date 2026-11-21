@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import uuid
 from pathlib import Path
@@ -224,6 +225,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(
         "serve", help="run a worker, configured from the environment (see agent_worker.serve)"
     )
+    dt = sub.add_parser("delete-tenant", help="delete a tenant from every store (and wait)")
+    dt.add_argument("tenant")
+    fu = sub.add_parser("forget-user", help="delete a user's data in a tenant (and wait)")
+    fu.add_argument("tenant")
+    fu.add_argument("principal")
+    sub.add_parser(
+        "reapply-deletions",
+        help="after a restore: delete again every tenant deleted since the backup",
+    )
     codec = sub.add_parser("codec-server", help="decode payloads for the Temporal web UI")
     codec.add_argument("--token", default=os.environ.get("CODEC_TOKEN"), help="bearer token")
     codec.add_argument("--allow-anonymous", action="store_true", help="localhost only, no token")
@@ -240,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
     codec.add_argument("--no-offload", action="store_true")
 
     args = parser.parse_args(argv)
+    if args.command in ("delete-tenant", "forget-user", "reapply-deletions"):
+        return asyncio.run(_deletions(args))
     if args.command == "serve":
         import logging
 
@@ -254,6 +266,37 @@ def main(argv: list[str] | None = None) -> int:
     return asyncio.run(
         _demo(args.address, args.namespace, args.ui, endpoint, bao, args.openbao_token)
     )
+
+
+async def _deletions(args: argparse.Namespace) -> int:
+    """Start (or join) a deletion on the platform-maintenance queue, served by
+    `agent-worker serve`. The same environment as serve's (TEMPORAL_ADDRESS, ...)."""
+    from .deletion import delete_tenant, forget_principal, reapply_deletions
+
+    client = await connect_client(
+        os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+        os.environ.get("TEMPORAL_NAMESPACE", "dev"),
+        s3_endpoint=os.environ.get("S3_ENDPOINT"),
+        openbao_addr=os.environ.get("OPENBAO_ADDR"),
+    )
+    if args.command == "reapply-deletions":
+        from platform_db import Database
+
+        db = await Database.connect(os.environ["AGENT_BUILDER_DATABASE_URL"])  # the owner
+        try:
+            started = await reapply_deletions(db, _store(os.environ.get("S3_ENDPOINT")), client)
+        finally:
+            await db.close()
+        print(f"deleting again: {started}" if started else "nothing to delete again")
+        for tenant in started:
+            print(tenant, await (await delete_tenant(client, tenant)).result())
+        return 0
+    if args.command == "delete-tenant":
+        handle = await delete_tenant(client, args.tenant)
+    else:
+        handle = await forget_principal(client, args.tenant, args.principal)
+    print(json.dumps(await handle.result(), sort_keys=True))
+    return 0
 
 
 def _codec_server(args: argparse.Namespace) -> int:

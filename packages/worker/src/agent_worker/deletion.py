@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import time
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -211,6 +212,7 @@ class DeletionActivities:
     @activity.defn(name="deletion.tenant_finish")
     async def tenant_finish(self, inp: TenantDeletionInput) -> None:
         await self.deletion.finish_tenant(inp.tenant_id)
+        await asyncio.to_thread(record_deletion, self.objects, inp.tenant_id)
 
     @activity.defn(name="deletion.principal_forget")
     async def principal_forget(self, inp: PrincipalDeletionInput) -> dict[str, int]:
@@ -319,6 +321,47 @@ class DeletionActivities:
 
 
 # --- starting them -------------------------------------------------------------------------
+
+
+# --- deletions outlive restores (#39) -----------------------------------------------------
+
+DELETIONS = "platform/deletions/"
+
+
+def record_deletion(objects: Any, tenant_id: str) -> None:
+    """Note a finished tenant deletion outside the database, and outside every tenant's
+    prefix: a backup restored later would bring the tenant back, and this note is how
+    `reapply_deletions` finds it to delete it again (technical guide §12)."""
+    import datetime as _dt
+
+    body = {"tenant_id": tenant_id, "deleted_at": _dt.datetime.now(_dt.UTC).isoformat()}
+    objects.put(f"{DELETIONS}{tenant_id}.json", json.dumps(body).encode())
+
+
+async def reapply_deletions(
+    db: Any, objects: Any, client: Client, *, task_queue: str = TASK_QUEUE
+) -> list[str]:
+    """After a restore: delete again every tenant deleted since the backup was taken. The
+    tenants it started deleting; each deletion is the usual durable workflow, and joins
+    one already running."""
+    from platform_db import tenant_uuid
+
+    recorded = await asyncio.to_thread(objects.list_prefix, DELETIONS)
+    tenants = [key[len(DELETIONS) :].removesuffix(".json") for key in recorded]
+    started = []
+    async with db.pool.acquire() as conn:
+        statuses = {
+            str(r["id"]): r["status"]
+            for r in await conn.fetch(
+                "SELECT id, status FROM tenants WHERE id = ANY($1::uuid[])",
+                [str(tenant_uuid(t)) for t in tenants],
+            )
+        }
+    for tenant in tenants:
+        if statuses.get(str(tenant_uuid(tenant)), "deleted") != "deleted":
+            await delete_tenant(client, tenant, task_queue=task_queue)
+            started.append(tenant)
+    return started
 
 
 def build_deletion_worker(
