@@ -25,6 +25,8 @@ serves a pinned ID; changing it is a deployment change, recorded in this file.
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,25 @@ class Model:
         return self.served_model or self.model_id
 
 
+_ENV = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand(value: str) -> str:
+    """`${NAME:-default}` in a base_url: where a provider runs can differ per host (the
+    builder's model on a Mac's own Ollama, #165). Only base_url is expanded: a model's
+    name and a key's path are the catalog's own."""
+
+    def one(match: re.Match[str]) -> str:
+        found = os.environ.get(match[1])
+        if found:
+            return found
+        if match[2] is None:
+            raise CatalogError(f"{match[1]} isn't set, and has no default")
+        return match[2]
+
+    return _ENV.sub(one, value)
+
+
 @dataclass(frozen=True)
 class ModelCatalog:
     providers: dict[str, Provider]
@@ -79,7 +100,7 @@ class ModelCatalog:
         for name, p in (data.get("providers") or {}).items():
             if p.get("type") != "openai_compatible":
                 raise CatalogError(f"provider {name}: unsupported type {p.get('type')!r}")
-            url = str(p.get("base_url") or "")
+            url = _expand(str(p.get("base_url") or ""))
             if not url.startswith(("http://", "https://")):
                 raise CatalogError(f"provider {name}: base_url must be http(s)")
             providers[name] = Provider(
