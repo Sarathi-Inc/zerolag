@@ -95,9 +95,10 @@ def state():
     return SessionState(tenant_id="t", session_id="bld_1", principal_id="alice")
 
 
-async def turn(models, text="Triage support messages; file urgent ones."):
+async def turn(models, text="Triage support messages; file urgent ones.", attempts=0):
+    """One turn; by default without repairs (#164 has its own tests, in test_builder_repair)."""
     s = state()
-    await roles.BuilderPipeline(CATALOG, RATES).turn(s, text, models)
+    await roles.BuilderPipeline(CATALOG, RATES, attempts=attempts).turn(s, text, models)
     return s
 
 

@@ -115,9 +115,12 @@ class BuilderActivities:
             from .session import IntakePipeline
 
             return IntakePipeline()
+        import os
+
         from .roles import BuilderPipeline
 
-        return BuilderPipeline(self.catalog, start.rates)
+        attempts = int(os.environ.get("BUILDER_REPAIR_ATTEMPTS", "3"))
+        return BuilderPipeline(self.catalog, start.rates, attempts=attempts)
 
     @activity.defn(name="builder.turn")
     async def turn(self, req: TurnRequest) -> dict[str, Any]:

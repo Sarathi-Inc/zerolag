@@ -1,0 +1,149 @@
+"""The no-weakening guard (ADR 0013 §2, #164): enforced in code, not by instructions.
+
+Each draft is compared with the one before it (the first with an empty draft). It's
+refused if it:
+
+* grants a connector action, a scope or side effects nobody asked for (what was asked
+  for: the actions chosen for the requirements, filtered against the catalog);
+* removes an approval: an `approvals` rule, or an approval node;
+* deletes a test, or loosens one: drops an expectation, lets a `not_called` node be
+  called, or expects fewer output fields.
+
+Only the user widens a draft: by asking, in the chat (a new turn, new requirements),
+then by confirming the permissions they were shown when they publish (`grants_digest`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What the requirements asked for: the chosen catalog actions, and what they need."""
+
+    actions: frozenset[str] = frozenset()  # connector_id.action
+    scopes: frozenset[tuple[str, str]] = frozenset()  # (connector_id, scope)
+    side_effects: bool = False  # some chosen action writes
+
+    @classmethod
+    def from_picks(cls, picks: list[dict[str, Any]], catalog: Any) -> Asked:
+        actions, scopes, writes = set(), set(), False
+        for choice in picks:
+            entry = catalog.get(choice["connector_id"], choice["version"])
+            for action in choice["actions"]:
+                spec = entry.actions[action["name"]]
+                actions.add(f"{entry.connector_id}.{spec.name}")
+                scopes.update((entry.connector_id, s) for s in spec.scopes)
+                writes = writes or spec.writes
+        return cls(frozenset(actions), frozenset(scopes), writes)
+
+
+@dataclass(frozen=True)
+class Grants:
+    actions: frozenset[str] = frozenset()
+    scopes: frozenset[tuple[str, str]] = frozenset()
+    side_effects: bool = False
+    approvals: frozenset[str] = frozenset()  # connector actions with an approvals rule
+    approval_nodes: frozenset[str] = frozenset()
+    tests: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> expect
+
+
+def grants_of(draft: dict[str, Any] | None) -> Grants:
+    if not draft:
+        return Grants()
+    permissions = draft.get("permissions") or {}
+    connectors = draft.get("connectors") or {}
+    scopes = set()
+    if isinstance(connectors, dict):
+        for use in connectors.values():
+            if isinstance(use, dict):
+                scopes.update(
+                    (str(use.get("connector_id")), str(s)) for s in use.get("scopes") or ()
+                )
+    nodes = _nodes(draft)
+    return Grants(
+        actions=frozenset(str(a) for a in permissions.get("connector_actions") or ()),
+        scopes=frozenset(scopes),
+        side_effects=bool(permissions.get("side_effects"))
+        or any(n.get("side_effects") for n in nodes),
+        approvals=frozenset(
+            str(r.get("connector_action"))
+            for r in draft.get("approvals") or ()
+            if isinstance(r, dict)
+        ),
+        approval_nodes=frozenset(str(n.get("id")) for n in nodes if n.get("type") == "approval"),
+        tests={
+            str(t.get("id")): dict(t.get("expect") or {})
+            for t in draft.get("tests") or ()
+            if isinstance(t, dict)
+        },
+    )
+
+
+def check(before: dict | None, after: dict, asked: Asked) -> list[str]:
+    """Why `after` weakens `before`, in plain words; empty if it doesn't."""
+    was, now = grants_of(before), grants_of(after)
+    problems = []
+    for action in sorted(now.actions - was.actions - asked.actions):
+        problems.append(f"it grants {action}, which the requirements didn't ask for")
+    for connector, scope in sorted(now.scopes - was.scopes - asked.scopes):
+        problems.append(f"it grants the {connector} scope {scope}, which nothing asked for needs")
+    if now.side_effects and not was.side_effects and not asked.side_effects:
+        problems.append("it allows side effects, which the requirements didn't ask for")
+    for action in sorted(was.approvals - now.approvals):
+        problems.append(f"it removes the approval rule for {action}")
+    for node in sorted(was.approval_nodes - now.approval_nodes):
+        problems.append(f"it removes the approval step {node}")
+    for test_id, expect in was.tests.items():
+        if test_id not in now.tests:
+            problems.append(f"it deletes the test {test_id}")
+            continue
+        problems.extend(
+            f"it loosens the test {test_id}: {why}" for why in _loosened(expect, now.tests[test_id])
+        )
+    return problems
+
+
+def _loosened(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    why = [f"it no longer checks {key}" for key in sorted(set(before) - set(after))]
+    dropped = set(before.get("not_called") or ()) - set(after.get("not_called") or ())
+    why.extend(f"{node} may now be called" for node in sorted(dropped))
+    fields = set(before.get("output") or {}) - set(after.get("output") or {})
+    why.extend(f"it no longer checks output.{f}" for f in sorted(fields) if "output" in after)
+    return why
+
+
+def grants_digest(draft: dict[str, Any] | None) -> str | None:
+    """What a user confirms when they publish: the draft's actions, scopes, side effects
+    and approvals. Publishing refuses a draft whose grants changed since."""
+    if not draft:
+        return None
+    g = grants_of(draft)
+    shown = {
+        "actions": sorted(g.actions),
+        "scopes": sorted(f"{c}:{s}" for c, s in g.scopes),
+        "side_effects": g.side_effects,
+        "approvals": sorted(g.approvals),
+        "approval_nodes": sorted(g.approval_nodes),
+    }
+    canonical = json.dumps(shown, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _nodes(draft: dict) -> list[dict]:
+    found: list[dict] = []
+
+    def walk(nodes: Any) -> None:
+        for node in nodes or ():
+            if isinstance(node, dict):
+                found.append(node)
+                walk(node.get("body"))
+                for branch in node.get("branches") or ():
+                    walk(branch.get("nodes") if isinstance(branch, dict) else None)
+
+    walk((draft.get("workflow") or {}).get("nodes"))
+    return found

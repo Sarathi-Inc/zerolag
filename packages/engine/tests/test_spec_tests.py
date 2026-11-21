@@ -103,3 +103,13 @@ def test_a_failure_says_where_and_why_the_run_stopped():
     [result] = run_spec_tests(spec("support-triage", tests=[wrapped]), CATALOG).results
     assert not result.passed
     assert result.failures[-1].startswith("the run failed at file_ticket: output does not match")
+
+
+def test_a_missing_mock_says_which_step_needs_one():
+    [first, *_] = own_tests("support-triage")
+    unmocked = {**first, "mocks": {k: v for k, v in first["mocks"].items() if k != "classify"}}
+    [result] = run_spec_tests(spec("support-triage", tests=[unmocked]), CATALOG).results
+    assert result.failures[-1] == (
+        "the run failed at classify: the test has no mock for classify: every step the run "
+        "reaches needs one"
+    )
