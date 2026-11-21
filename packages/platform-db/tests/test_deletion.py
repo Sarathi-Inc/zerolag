@@ -161,6 +161,10 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             hook,
         )
+        await conn.execute(  # a builder session (#162)
+            "INSERT INTO builder_sessions (tenant_id, id, principal_id) VALUES ($1, 'bld_1', 'u')",
+            tenant,
+        )
         # Its limits (set by an operator: the app may only read them), and a caller's
         # bucket (#140).
         schema = await conn.fetchval("SELECT current_schema()")
@@ -312,7 +316,13 @@ async def test_forgetting_a_user_removes_their_data_and_keeps_everyone_elses(db)
     assert await deletion.private_sources(acme, "alice") == [private]
     await deletion.delete_source_rows(acme, private)
     summary = await deletion.forget_principal_rows(acme, "alice")
-    assert summary == {"memories": 1, "access_lists": 1, "operations": 1, "principals": 1}
+    assert summary == {
+        "memories": 1,
+        "access_lists": 1,
+        "operations": 1,
+        "principals": 1,
+        "builder_sessions": 0,
+    }
 
     async with db.tenant(acme) as conn:
         assert (

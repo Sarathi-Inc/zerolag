@@ -21,6 +21,8 @@ Settings (environment):
                                  (an on-premises receiver); metadata addresses never
     OPENBAO_WEBHOOKS_TOKEN       a token under the webhooks-gateway policy (default:
                                  OPENBAO_TOKEN)
+    BUILDER_SESSION_CREDITS      what one builder session may spend (default 5)
+    BUILDER_SYNC_SECONDS         how long a builder message waits for its turn (default 120)
     GATEWAY_AUTHORIZATION_SECONDS  how long a run's authorisation lasts before it's
                                  rechecked (default 3600)
     TEMPORAL_ADDRESS             default 127.0.0.1:7233
@@ -75,6 +77,16 @@ def main() -> None:
         app.state.callers = callers_from_env(db)
         app.state.webhooks = webhooks_from_env(db)
         app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
+        from .builder import BuilderSessions
+
+        app.state.builder = BuilderSessions(  # the chat builder (ADR 0013, #162)
+            db,
+            app.state.runs.client,
+            app.state.registry,
+            task_queue=app.state.runs.task_queue,
+            budget_credits=float(os.environ.get("BUILDER_SESSION_CREDITS", "5")),
+            sync_budget=float(os.environ.get("BUILDER_SYNC_SECONDS", "120")),
+        )
         try:
             yield
         finally:

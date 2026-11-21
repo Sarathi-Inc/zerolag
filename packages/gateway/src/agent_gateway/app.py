@@ -85,6 +85,10 @@ def caller_of(identity: Identity) -> str:
     return f"user:{identity.principal_id}"
 
 
+class BuilderMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
 class WebhookRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     events: list[str] = Field(min_length=1)
@@ -127,6 +131,7 @@ def create_app(
     runs: Any = None,
     callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
     webhooks: Any = None,  # hooks.Webhooks (#142)
+    builder: Any = None,  # builder.BuilderSessions (#162)
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -143,6 +148,7 @@ def create_app(
     app.state.runs = runs
     app.state.callers = callers
     app.state.webhooks = webhooks
+    app.state.builder = builder
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -277,6 +283,49 @@ def create_app(
         if not await set_removed(request.app.state.db, me, principal_id, removed=False):
             raise GatewayError(404, "not_found", "no such member")
         return {"principal_id": principal_id, "removed": False}
+
+    from .builder import SessionClosed, SessionNotFound, TurnPending
+
+    @app.exception_handler(SessionNotFound)
+    async def no_session(_: Request, exc: SessionNotFound) -> JSONResponse:
+        return error(404, "not_found", "no such builder session")
+
+    @app.exception_handler(SessionClosed)
+    async def session_closed(_: Request, exc: SessionClosed) -> JSONResponse:
+        return error(409, "invalid_input", str(exc))
+
+    @app.exception_handler(TurnPending)
+    async def turn_pending(_: Request, exc: TurnPending) -> JSONResponse:
+        return JSONResponse(exc.view, status_code=202, headers={"Location": exc.view["status_url"]})
+
+    @app.post("/v1/builder/sessions", status_code=201)
+    async def new_session(request: Request, me: Me) -> dict[str, Any]:
+        """(owner, publisher) Start describing an agent."""
+        return await request.app.state.builder.create(me)
+
+    @app.get("/v1/builder/sessions")
+    async def sessions(request: Request, me: Me) -> dict[str, Any]:
+        return {"sessions": await request.app.state.builder.list(me)}
+
+    @app.get("/v1/builder/sessions/{session_id}")
+    async def session(session_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await request.app.state.builder.get(me, session_id)
+
+    @app.post("/v1/builder/sessions/{session_id}/messages")
+    async def say(
+        session_id: str, body: BuilderMessage, request: Request, me: Me
+    ) -> dict[str, Any]:
+        """One turn: the builder's questions, or its draft and its checks (202 if slow)."""
+        return await request.app.state.builder.message(me, session_id, body.text)
+
+    @app.post("/v1/builder/sessions/{session_id}/publish", status_code=201)
+    async def publish_draft(session_id: str, request: Request, me: Me) -> dict[str, Any]:
+        """The draft, as a new version, through the usual publishing."""
+        return await request.app.state.builder.publish(me, session_id)
+
+    @app.post("/v1/builder/sessions/{session_id}/close")
+    async def close_session(session_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await request.app.state.builder.close(me, session_id)
 
     from .hooks import WebhookNotFound, WebhookRefused
 

@@ -178,6 +178,13 @@ class Deletion:
                     principal_id,
                 )
             )
+            # Their builder sessions (#162): the index goes; the conversation itself is
+            # in the session's workflow history, which ages out with Temporal's retention.
+            out["builder_sessions"] = _count(
+                await conn.execute(
+                    "DELETE FROM builder_sessions WHERE principal_id = $1", principal_id
+                )
+            )
             # Write records stay (they're the tenant's audit of external effects),
             # but no longer say who they were for.
             out["operations"] = _count(
