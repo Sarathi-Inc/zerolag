@@ -84,6 +84,8 @@ curl -s http://127.0.0.1:8480/v1/runs/<id> -H "Authorization: Bearer $SAM" | jq 
 curl -s http://127.0.0.1:8480/v1/runs -H "Authorization: Bearer $SAM"      # sam's runs
 ```
 
+**See the run's trace.** Every gateway response has an `X-Trace-ID` header. Open <http://127.0.0.1:16686> and search for it, or for the `agent-gateway` service. One trace shows the request, the workflow, the model call through the proxy (with its tokens), and the node it ran for.
+
 `charges` comes from the ledger: what the run was charged, what's held by calls in flight, and the most it can still cost.
 
 ## What's real here, and what's for development only

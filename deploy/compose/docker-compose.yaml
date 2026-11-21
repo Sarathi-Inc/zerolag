@@ -195,6 +195,7 @@ services:
       OIDC_ISSUER: http://127.0.0.1:8180/realms/agent-builder
       OIDC_JWKS_URL: http://keycloak:8080/realms/agent-builder/protocol/openid-connect/certs
       OIDC_AUDIENCE: agent-builder
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       # Publishing checks specs against these (#138). The examples' catalog is included
       # so the example agents publish locally.
       GATEWAY_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
@@ -250,6 +251,7 @@ services:
       OPENBAO_ADDR: http://openbao:8200
       OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
       MODEL_PROXY_URL: http://model-proxy:8487
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
       EMBEDDINGS_URL: http://ollama:11434/v1
       PIECE_RUNTIME_URL: http://piece-runtime:8484
@@ -264,6 +266,26 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+  # --- Traces (technical guide §17, issue #38) ------------------------------------------
+
+  # The OpenTelemetry Collector (Apache-2.0): every service's spans arrive here, over OTLP.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.164.0
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    volumes:
+      - ../otel/collector.yaml:/etc/otelcol/collector.yaml:ro
+    depends_on:
+      - jaeger
+    ports:
+      - "127.0.0.1:4318:4318"  # for services run on the host
+
+  # Jaeger (Apache-2.0): one trace per request, across the gateway, Temporal, the worker
+  # and the model proxy. In memory: traces go when it restarts.
+  jaeger:
+    image: jaegertracing/jaeger:2.22.0
+    ports:
+      - "127.0.0.1:16686:16686"  # the UI
 
   # S3 API object storage for large payloads (issue #55).
   seaweedfs:
@@ -527,6 +549,7 @@ services:
       MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
       OPENBAO_ADDR: http://openbao:8200
       OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
       - ./../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
     ports:

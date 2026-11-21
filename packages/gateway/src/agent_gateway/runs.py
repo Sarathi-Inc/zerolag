@@ -233,6 +233,11 @@ class Runs:
             )
 
         execution_id = await engine.admit(input, key, before_start=record)
+        from agent_telemetry import annotate_request
+
+        annotate_request(  # the gateway's request span, for this run (#38)
+            execution__id=execution_id, agent__id=agent.agent_id, agent__version=agent.version
+        )
         return await self._settle(identity.tenant_id, engine, execution_id)
 
     async def _settle(self, tenant_id: str, engine: Any, execution_id: str) -> dict[str, Any]:

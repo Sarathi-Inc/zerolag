@@ -1,0 +1,32 @@
+# The OpenTelemetry Collector (Apache-2.0) for the local stack (technical guide §17, #38).
+# The gateway, worker and model proxy send spans here over OTLP; they go on to Jaeger.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  # Defence in depth (#23): the services never record credentials, and if any library
+  # ever records a request's authorisation or cookie header, it goes here.
+  attributes/no-credentials:
+    actions:
+      - { key: http.request.header.authorization, action: delete }
+      - { key: http.request.header.cookie, action: delete }
+      - { key: http.request.header.proxy-authorization, action: delete }
+  batch: {}
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [attributes/no-credentials, batch]
+      exporters: [otlp/jaeger]

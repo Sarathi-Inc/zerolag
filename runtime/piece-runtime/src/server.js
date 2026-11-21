@@ -23,6 +23,16 @@ import { loadBundles } from './bundles.js';
 import { runInWorker } from './host.js';
 
 const MAX_BODY = 5 * 1024 * 1024;
+// W3C trace context (#38): the caller's trace, so the runtime's log lines correlate with
+// the run's spans. The runtime exports no spans itself: in a sandbox it may reach only
+// the run's allowed hosts, never a collector. A malformed header is ignored.
+const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
+
+export function traceOf(headers) {
+  const match = TRACEPARENT.exec(String(headers?.traceparent ?? '').trim());
+  if (!match || /^0+$/.test(match[1]) || /^0+$/.test(match[2])) return {};
+  return { trace_id: match[1], parent_span_id: match[2] };
+}
 
 export async function createRuntime({
   token,
@@ -97,6 +107,7 @@ export async function createRuntime({
         // IDs and outcome only: never the credential, props or output.
         log({
           event: 'action',
+          ...traceOf(req.headers),
           piece: body.piece,
           action: body.action,
           tenant_id: body.call?.tenant_id,
@@ -111,7 +122,7 @@ export async function createRuntime({
       }
     } catch (error) {
       if (error.status) return reply(error.status, { error: error.message });
-      log({ event: 'error', message: String(error?.message ?? error).slice(0, 200) });
+      log({ event: 'error', ...traceOf(req.headers), message: String(error?.message ?? error).slice(0, 200) });
       return reply(500, { error: 'internal error' });
     }
   });

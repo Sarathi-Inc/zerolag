@@ -326,6 +326,7 @@ class TemporalEngine:
         """Poll until the run is no longer actively running."""
         timeout = self.settle_timeout if timeout is None else timeout
         deadline = time.monotonic() + timeout
+        delay = 0.05  # prompt for quick runs, then backing off to a query a second
         while True:
             try:
                 record = await self.get(execution_id)
@@ -335,7 +336,8 @@ class TemporalEngine:
                 pass  # not started yet
             if time.monotonic() > deadline:
                 raise TimeoutError(f"run {execution_id} did not settle within {timeout}s")
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 1.0)
 
     def _handle(self, execution_id: str) -> WorkflowHandle[Any, Any]:
         return self.client.get_workflow_handle(execution_id)

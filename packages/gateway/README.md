@@ -14,6 +14,7 @@ Every request carries `Authorization: Bearer <credential>`:
 - **Nothing in a request decides identity.** A tenant, principal, role or connection in the body, query string or other headers is ignored (acceptance #22).
 - **Roles:** `owner`, `admin`, `publisher`, `operator` and `member`. A key never gets roles its creator doesn't hold.
 - **Every authenticated request is audited:** who, which credential, the method, the path, the status and the request ID, in an append-only table.
+- **Every response has `X-Request-ID` and `X-Trace-ID`.** The second finds the request's trace, which follows its run through every service ([`packages/telemetry`](../telemetry/), #38).
 - **Errors use the canonical envelope,** `{"error": {"code", "message", "retryable"}}`. A missing or bad credential is `401 not_authenticated`, and a missing role is `403 not_authorized`.
 
 | Endpoint | |

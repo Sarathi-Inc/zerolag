@@ -114,7 +114,16 @@ async def connect_client(
     store, keys = _store(s3_endpoint), _keys(openbao_addr, openbao_token_flag)
     kwargs = {} if threshold is None else {"threshold": threshold}
     converter = data_converter(store, keys=keys, **kwargs)
-    return await Client.connect(address, namespace=namespace, data_converter=converter)
+    from temporalio.contrib.opentelemetry import TracingInterceptor
+
+    # One trace from the gateway's request through the workflow and its activities (#38).
+    # Workers built from this client trace their workflows and activities too.
+    return await Client.connect(
+        address,
+        namespace=namespace,
+        data_converter=converter,
+        interceptors=[TracingInterceptor()],
+    )
 
 
 async def _demo(

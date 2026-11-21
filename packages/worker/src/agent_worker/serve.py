@@ -85,6 +85,9 @@ async def serve() -> int:
     missing = missing_settings()
     if missing:
         raise SystemExit("agent-worker serve: set " + ", ".join(missing))
+    from agent_telemetry import setup
+
+    setup("agent-worker")  # spans to OTEL_EXPORTER_OTLP_ENDPOINT, when it's set (#38)
     from agent_connections import ConnectionService
     from agent_connections.secrets import OpenBaoKV
     from agent_spec.catalog import load_catalog

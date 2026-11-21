@@ -6,6 +6,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
+  "agent-telemetry",
   "jsonschema>=4.23",
   "pyyaml>=6.0.2",
 ]
@@ -19,3 +20,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_model_proxy"]
+
+[tool.uv.sources]
+agent-telemetry = { workspace = true }
