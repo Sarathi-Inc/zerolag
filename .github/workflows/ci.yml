@@ -1,9 +1,15 @@
 name: CI
 
+# Actions minutes are finite: a full run costs about 36. scripts/ci_changes.py decides
+# which jobs a change needs. Pull requests run the Python suite on one version, and the
+# image, sandbox and real-model jobs only when their code changes. Nightly, everything
+# runs on main, on both versions, if main changed that day. Merges don't rerun CI:
+# their pull request already did.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,11 +19,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      piece_runtime: ${{ steps.decide.outputs.piece_runtime }}
+      gvisor: ${{ steps.decide.outputs.gvisor }}
+      model: ${{ steps.decide.outputs.model }}
+      compose: ${{ steps.decide.outputs.compose }}
+      pythons: ${{ steps.decide.outputs.pythons }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: decide
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+
   python:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ${{ fromJSON(needs.changes.outputs.pythons) }}
     services:
       # The platform database, the same image as deploy/compose (migrations, #74).
       postgres:
@@ -76,7 +102,7 @@ jobs:
       - name: Fetch cosign (pinned, checked against its SHA-256)
         run: uv run agent-package tools fetch
       - name: Wait for Tika
-        run: for i in $(seq 60); do curl -sf http://localhost:9998/version && exit 0; sleep 2; done; exit 1
+        run: for _ in $(seq 60); do curl -sf http://localhost:9998/version && exit 0; sleep 2; done; exit 1
       - name: The sandbox seccomp profile matches its generator (#116)
         run: uv run python scripts/seccomp_profile.py --check
       - name: Check dependency licences (ADR 0006)
@@ -95,6 +121,8 @@ jobs:
           uv run agent-spec validate --strict --catalog connectors/catalog --catalog examples/catalog examples/*.yaml
 
   piece-runtime:
+    needs: changes
+    if: needs.changes.outputs.piece_runtime == 'true'
     runs-on: ubuntu-latest
     services:
       registry:
@@ -183,6 +211,8 @@ jobs:
   # The gVisor tier (ADR 0010 §5, §9, #116): the sandbox, escape and whole-run tests on
   # runsc, then the benchmark of runc against runsc.
   sandbox-gvisor:
+    needs: changes
+    if: needs.changes.outputs.gvisor == 'true'
     runs-on: ubuntu-latest
     services:
       registry:
@@ -241,7 +271,7 @@ jobs:
           sudo /opt/gvisor/runsc install -- --oci-seccomp
           # Docker re-reads its runtimes on a reload; a restart would stop the services.
           sudo systemctl reload docker
-          for i in $(seq 30); do docker info --format '{{json .Runtimes}}' | grep -q runsc && break; sleep 1; done
+          for _ in $(seq 30); do docker info --format '{{json .Runtimes}}' | grep -q runsc && break; sleep 1; done
           docker info --format '{{json .Runtimes}}'
           docker run --rm --runtime runsc alpine:3.22 dmesg | head -3
       - name: Build the pieces, fetch cosign, build the images
@@ -269,10 +299,12 @@ jobs:
           name: sandbox-benchmark
           path: benchmark-*.json
 
-  # A real model on every pull request (ADR 0011, #125): Ollama, as in deploy/compose,
+  # A real model for changes to the model path, and nightly (ADR 0011, #125): Ollama, as in deploy/compose,
   # serving Qwen2.5 0.5B Instruct (Apache-2.0), cached between runs. Its own job: the
   # image-building jobs have no disk to spare for a model.
   real-model:
+    needs: changes
+    if: needs.changes.outputs.model == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -287,7 +319,7 @@ jobs:
         run: |
           mkdir -p ~/.ollama-ci
           docker run -d --name ollama -p 127.0.0.1:11434:11434 -v ~/.ollama-ci:/root/.ollama ollama/ollama:0.40.15
-          for i in $(seq 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:11434/api/version && break; sleep 1; done
           docker exec ollama ollama pull qwen2.5:0.5b
       - name: The model proxy, and a whole run on a real model (ADR 0011, #125)
         env:
@@ -300,6 +332,8 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" ~/.ollama-ci
 
   compose:
+    needs: changes
+    if: needs.changes.outputs.compose == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
