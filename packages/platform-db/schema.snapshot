@@ -96,6 +96,21 @@ table audit_events owner agent_builder_owner (row level security, forced)
     using (tenant_id = app_tenant())
     with check (tenant_id = app_tenant())
 
+table caller_buckets owner agent_builder_owner (row level security, forced)
+  grant DELETE, INSERT, SELECT, UPDATE to agent_builder_app
+  grant SELECT to agent_builder_readonly
+  column tenant_id uuid not null
+  column caller text not null
+  column tokens double precision not null
+  column refilled_at timestamp with time zone not null default now()
+  constraint caller_buckets_caller_check CHECK (((length(caller) >= 1) AND (length(caller) <= 250)))
+  constraint caller_buckets_pkey PRIMARY KEY (tenant_id, caller)
+  constraint caller_buckets_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  index CREATE UNIQUE INDEX caller_buckets_pkey ON caller_buckets USING btree (tenant_id, caller)
+  policy tenant_isolation permissive for all to public
+    using (tenant_id = app_tenant())
+    with check (tenant_id = app_tenant())
+
 table connections owner agent_builder_owner (row level security, forced)
   grant DELETE, INSERT, SELECT, UPDATE to agent_builder_app
   grant SELECT to agent_builder_readonly
@@ -538,6 +553,24 @@ table tenant_identities owner agent_builder_owner (row level security, forced)
   index CREATE UNIQUE INDEX tenant_identities_pkey ON tenant_identities USING btree (tenant_id, issuer, organization)
   policy identity_lookup permissive for select to agent_builder_owner
     using true
+  policy tenant_isolation permissive for all to public
+    using (tenant_id = app_tenant())
+    with check (tenant_id = app_tenant())
+
+table tenant_limits owner agent_builder_owner (row level security, forced)
+  grant DELETE, SELECT to agent_builder_app
+  grant SELECT to agent_builder_readonly
+  column tenant_id uuid not null
+  column requests_per_minute double precision
+  column max_active_runs integer
+  column plan jsonb not null default '{}'::jsonb
+  column updated_at timestamp with time zone not null default now()
+  constraint tenant_limits_max_active_runs_check CHECK ((max_active_runs > 0))
+  constraint tenant_limits_pkey PRIMARY KEY (tenant_id)
+  constraint tenant_limits_plan_check CHECK ((jsonb_typeof(plan) = 'object'::text))
+  constraint tenant_limits_requests_per_minute_check CHECK ((requests_per_minute > (0)::double precision))
+  constraint tenant_limits_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  index CREATE UNIQUE INDEX tenant_limits_pkey ON tenant_limits USING btree (tenant_id)
   policy tenant_isolation permissive for all to public
     using (tenant_id = app_tenant())
     with check (tenant_id = app_tenant())

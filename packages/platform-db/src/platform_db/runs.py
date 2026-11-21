@@ -58,10 +58,37 @@ class RunIndex:
         principal_kind: str,
         idempotency_key: str | None,
         deadline_at: datetime,
+        max_active: int | None = None,
     ) -> None:
         """Record a run the gateway is starting. A retry with the same idempotency key
-        joins the same run, and the same row."""
+        joins the same run, and the same row.
+
+        With `max_active`, the tenant may have at most that many runs active (not yet
+        finished, waiting ones included): over it, RateLimited. The count and the
+        insert are one transaction under the tenant's lock, so two admissions can't
+        both take the last slot (ADR 0012 §6, #140)."""
+        from .limits import RateLimited
+
         async with self.db.tenant(tenant_id) as conn:
+            if max_active is not None:
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('runs:' || app_tenant()::text))"
+                )
+                joined = await conn.fetchval(
+                    "SELECT 1 FROM runs WHERE tenant_id = app_tenant() AND execution_id = $1",
+                    execution_id,
+                )
+                if not joined:
+                    active = await conn.fetchval(
+                        """SELECT count(*) FROM runs WHERE tenant_id = app_tenant()
+                             AND NOT (status = ANY($1::text[]))""",
+                        list(TERMINAL),
+                    )
+                    if active >= max_active:
+                        raise RateLimited(
+                            f"the tenant already has {active} active runs (its limit)",
+                            retry_after=30.0,
+                        )
             await conn.execute(
                 """INSERT INTO runs (tenant_id, execution_id, agent_id, agent_version,
                        principal_id, principal_kind, idempotency_key, deadline_at)

@@ -13,6 +13,9 @@ Settings (environment):
     GATEWAY_RATES                the rate card (rates.yaml): publishing refuses unpriced models
     GATEWAY_MODELS               the model catalog (models.yaml): publishing refuses others
     GATEWAY_SYNC_SECONDS         how long create_run waits for a run to settle (default 10)
+    GATEWAY_CALLER_RPM           requests a minute per caller, unless a tenant has its own
+                                 (default 120; 0: unlimited)
+    GATEWAY_MAX_ACTIVE_RUNS      active runs per tenant, unless it has its own (default 100)
     TEMPORAL_ADDRESS             default 127.0.0.1:7233
     TEMPORAL_NAMESPACE           default: dev (the local stack's; the workers' must match)
     AGENT_TASK_QUEUE             the workers' task queue (default: agent-runs)
@@ -58,7 +61,8 @@ def main() -> None:
         app.state.db = db
         app.state.authenticator = Authenticator(db, verifier)
         app.state.registry = registry_from_env(db)
-        app.state.runs = await runs_from_env(db, app.state.registry)
+        app.state.callers = callers_from_env(db)
+        app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
         try:
             yield
         finally:
@@ -104,7 +108,15 @@ class _NoSecrets:
     write = delete = list = read  # type: ignore[assignment]
 
 
-async def runs_from_env(db, registry):  # type: ignore[no-untyped-def]
+def callers_from_env(db):  # type: ignore[no-untyped-def]
+    from platform_db.callers import CallerLimits
+
+    rpm = float(os.environ.get("GATEWAY_CALLER_RPM", "120"))
+    active = int(os.environ.get("GATEWAY_MAX_ACTIVE_RUNS", "100"))
+    return CallerLimits(db, requests_per_minute=rpm or None, max_active_runs=active or None)
+
+
+async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-def]
     from agent_connections import ConnectionService
     from agent_worker import DEFAULT_TASK_QUEUE
     from agent_worker.cli import connect_client
@@ -130,6 +142,7 @@ async def runs_from_env(db, registry):  # type: ignore[no-untyped-def]
         connections=ConnectionService(db, _NoSecrets(), registry.catalog),
         ledger=Ledger(db),
         package_key=open(key_file).read() if key_file else None,
+        callers=callers,
         sync_budget=float(os.environ.get("GATEWAY_SYNC_SECONDS", "10")),
     )
 
