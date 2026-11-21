@@ -98,12 +98,26 @@ class BuilderSessionWorkflow:
 class BuilderActivities:
     """The turn: the pipeline's roles, metered through the run machinery."""
 
-    def __init__(self, agent_activities: Any, db: Any = None, pipeline: Any = None) -> None:
-        from .session import IntakePipeline
-
+    def __init__(
+        self, agent_activities: Any, db: Any = None, pipeline: Any = None, catalog: Any = None
+    ) -> None:
         self.agent_activities = agent_activities  # its models, ledger and provider limits
         self.db = db  # the session index
-        self.pipeline = pipeline or IntakePipeline()
+        self.pipeline = pipeline  # a fixed pipeline (tests); else the roles, per turn
+        self.catalog = catalog  # the deployment's connector catalog
+
+    def _pipeline(self, start: SessionStart) -> Any:
+        """The nine roles (#163), with the catalog and the session's pinned rate card;
+        without a catalog, the intake alone."""
+        if self.pipeline is not None:
+            return self.pipeline
+        if self.catalog is None:
+            from .session import IntakePipeline
+
+            return IntakePipeline()
+        from .roles import BuilderPipeline
+
+        return BuilderPipeline(self.catalog, start.rates)
 
     @activity.defn(name="builder.turn")
     async def turn(self, req: TurnRequest) -> dict[str, Any]:
@@ -117,7 +131,7 @@ class BuilderActivities:
         rates = RateCard.parse(req.start.rates) if req.start.rates else None
         models = BuilderModels(self.agent_activities, state, rates)
         try:
-            await self.pipeline.turn(state, req.message, models)
+            await self._pipeline(req.start).turn(state, req.message, models)
         except BuilderStopped as stopped:
             state.error = {"code": stopped.code, "message": str(stopped)}
             state.messages.append({"role": "builder", "content": str(stopped)})
