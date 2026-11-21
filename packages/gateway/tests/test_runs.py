@@ -10,6 +10,7 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def triage_models(classify=None):
 
 
 @asynccontextmanager
-async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=10.0):
+async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=10.0, callers=None):
     """The gateway's runs wired to a worker on its own task queue."""
     from agent_gateway.runs import Runs
     from agent_worker import build_worker
@@ -78,7 +79,12 @@ async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=
     index = RunIndex(gateway["db"])
     registry = gateway["app"].state.registry
     gateway["app"].state.runs = Runs(
-        registry, temporal.client, index, task_queue=queue, sync_budget=sync_budget
+        registry,
+        temporal.client,
+        index,
+        task_queue=queue,
+        sync_budget=sync_budget,
+        callers=callers,
     )
     executors = {
         "models": models or triage_models(),
@@ -391,3 +397,94 @@ async def test_members_list_their_own_runs_and_operators_list_all(gateway, tempo
         assert none["runs"] == []
         bad = await client.get("/v1/runs?cursor=nonsense", headers=as_role(gateway, "member"))
         assert bad.status_code == 422
+
+
+# --- limits per caller and per tenant (#140) ---------------------------------------------
+
+
+@asynccontextmanager
+async def operator_limits(gateway):
+    """An operator's connection: the app may only read a tenant's limits."""
+    from platform_db import Database
+    from platform_db.callers import CallerLimits
+
+    db = await Database.connect(DATABASE_URL, schema=gateway["schema"])
+    try:
+        yield CallerLimits(db)
+    finally:
+        await db.close()
+
+
+async def test_a_caller_over_its_rate_gets_429_with_retry_after(gateway):
+    from platform_db.callers import CallerLimits
+
+    gateway["app"].state.callers = CallerLimits(gateway["db"], requests_per_minute=6)  # burst 1
+    client, alice = gateway["client"], as_role(gateway, "admin", "member")
+    assert (await client.get("/v1/whoami", headers=alice)).status_code == 200
+    refused = await client.get("/v1/whoami", headers=alice)
+    assert refused.status_code == 429
+    assert refused.json()["error"] == {
+        "code": "rate_limited",
+        "message": "over 6 requests a minute",
+        "retryable": True,
+    }
+    assert int(refused.headers["Retry-After"]) >= 1
+    bob = as_role(gateway, "member", sub="bob")
+    assert (await client.get("/v1/whoami", headers=bob)).status_code == 200  # his own bucket
+
+
+async def test_an_api_key_has_a_bucket_of_its_own(gateway):
+    from platform_db.callers import CallerLimits
+
+    made = await gateway["client"].post(
+        "/v1/api-keys",
+        headers=as_role(gateway, "admin", "member"),
+        json={"name": "bot", "roles": ["member"], "act_as_creator": True},
+    )
+    gateway["app"].state.callers = CallerLimits(gateway["db"], requests_per_minute=6)
+    key = bearer(made.json()["key"])
+    assert (await gateway["client"].get("/v1/whoami", headers=key)).status_code == 200
+    assert (await gateway["client"].get("/v1/whoami", headers=key)).status_code == 429
+    alice = as_role(gateway, "member")  # the key acts as alice, but its bucket is the key's
+    assert (await gateway["client"].get("/v1/whoami", headers=alice)).status_code == 200
+
+
+async def test_a_tenant_over_its_active_runs_gets_429(gateway, temporal):
+    from platform_db.callers import CallerLimits
+
+    async with operator_limits(gateway) as operator:
+        await operator.set(gateway["acme"], max_active_runs=1)
+    await published(gateway, "invoice-reminders")
+    callers = CallerLimits(gateway["db"], requests_per_minute=None)
+    async with stack(gateway, temporal, callers=callers, **reminder_executors()):
+        first = await start(gateway, "invoice-reminders", {"customer_id": "c_1"})
+        assert first.json()["status"] == "waiting"  # active: waiting on its approval
+        second = await start(gateway, "invoice-reminders", {"customer_id": "c_2"})
+        assert second.status_code == 429 and second.headers["Retry-After"]
+        assert "1 active runs" in second.json()["error"]["message"]
+        cancel = f"/v1/runs/{first.json()['id']}/cancel"
+        assert (
+            await gateway["client"].post(cancel, headers=as_role(gateway, "member"))
+        ).status_code == 200
+        third = await start(gateway, "invoice-reminders", {"customer_id": "c_3"})
+        assert third.status_code == 201  # the cancelled run freed its slot
+        await gateway["client"].post(
+            f"/v1/runs/{third.json()['id']}/cancel", headers=as_role(gateway, "member")
+        )
+
+
+async def test_the_plan_tightens_a_runs_limits(gateway, temporal):
+    from platform_db.callers import CallerLimits
+
+    async with operator_limits(gateway) as operator:
+        await operator.set(gateway["acme"], plan={"max_duration_seconds": 30})
+    await published(gateway, "support-triage")  # its spec allows 120 seconds
+    callers = CallerLimits(gateway["db"], requests_per_minute=None)
+    async with stack(gateway, temporal, callers=callers):
+        run = (await start(gateway, "support-triage", TRIAGE)).json()
+    started = datetime.fromisoformat(run["started_at"])
+    assert datetime.fromisoformat(run["deadline_at"]) - started == timedelta(seconds=30)
+    spec = (
+        await gateway["client"].get("/v1/agents/support-triage", headers=as_role(gateway, "member"))
+    ).json()
+    assert spec["spec"]["limits"]["max_duration_seconds"] == 120  # the published spec is unchanged

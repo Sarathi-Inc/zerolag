@@ -89,6 +89,7 @@ class Runs:
         ledger: Any = None,  # platform_db.ledger.Ledger
         package_key: str | None = None,  # the cosign public key packages are signed with
         package_registry: Any = None,
+        callers: Any = None,  # platform_db.callers.CallerLimits: active runs, the plan (#140)
         sync_budget: float = 10.0,
     ) -> None:
         self.registry, self.client, self.index = registry, client, index
@@ -100,6 +101,7 @@ class Runs:
         self.package_key = package_key
         self.package_registry = package_registry
         self.sync_budget = sync_budget
+        self.callers = callers
         self._readers: OrderedDict[tuple[str, str, str], Any] = OrderedDict()
 
     # --- engines -------------------------------------------------------------------------
@@ -115,7 +117,13 @@ class Runs:
             kwargs["task_queue"] = self.task_queue
         return kwargs
 
-    async def _runner(self, identity: Identity, agent: Published, bindings: dict[str, str]):
+    async def _runner(
+        self,
+        identity: Identity,
+        agent: Published,
+        bindings: dict[str, str],
+        plan: dict[str, Any] | None = None,
+    ):
         """The engine that starts this caller's run: its context is the trusted envelope."""
         from agent_engine import RunContext
         from agent_spec import parse_spec
@@ -128,7 +136,11 @@ class Runs:
             connector_actions=identity.connector_actions,
             connections=bindings or None,
         )
-        kwargs = {**self._engine_kwargs(context), "connections": self.connections}
+        kwargs = {
+            **self._engine_kwargs(context),
+            "connections": self.connections,
+            "plan_limits": plan or None,  # only tightens the spec's limits
+        }
         if agent.package and self.package_key:
             return await TemporalEngine.from_package(
                 self.client,
@@ -177,7 +189,9 @@ class Runs:
         from agent_spec.catalog import PLATFORM_CONNECTOR
 
         require(identity, "run", agent_id=agent_id)
-        # (3) Per-caller and per-tenant limits arrive with #140.
+        # (3) The caller's rate was taken with the request; the tenant's active runs are
+        # counted when the run is recorded, below; the plan tightens the spec.
+        limits = await self.callers.limits(identity.tenant_id) if self.callers else None
         agent = await self.registry.get(identity, agent_id, version)
         bindings = await self.registry.bindings(identity, agent_id)
         spec = parse_spec(agent.spec)
@@ -194,10 +208,11 @@ class Runs:
             balance = await self.ledger.balance(identity.tenant_id)
             if balance.available <= 0:
                 raise BudgetExceeded("the tenant has no credit left to start a run")
-        engine = await self._runner(identity, agent, bindings)
+        engine = await self._runner(identity, agent, bindings, limits.plan if limits else None)
         # A retry joins the same run, but one caller's key never joins another's run.
         key = f"{identity.principal_id}:{idempotency_key}" if idempotency_key else None
-        deadline = datetime.now(UTC) + timedelta(seconds=spec.limits.max_duration_seconds)
+        # The run's own limits: the spec's, tightened by the plan.
+        deadline = datetime.now(UTC) + timedelta(seconds=engine.spec.limits.max_duration_seconds)
 
         async def record(execution_id: str) -> None:
             await self.index.admit(
@@ -209,6 +224,7 @@ class Runs:
                 principal_kind=identity.kind,
                 idempotency_key=idempotency_key,
                 deadline_at=deadline,
+                max_active=limits.max_active_runs if limits else None,
             )
 
         execution_id = await engine.admit(input, key, before_start=record)

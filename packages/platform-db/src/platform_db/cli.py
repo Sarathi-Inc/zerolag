@@ -10,6 +10,7 @@
     platform-db reconcile TENANT OPERATION --charged X --by NAME --reason TEXT
     platform-db create-tenant NAME                       # prints the new tenant's ID
     platform-db grant TENANT CREDITS                     # add credits to its account
+    platform-db tenant-limits TENANT [--rpm X] [--max-active-runs N] [--plan NAME=VALUE ...]
     platform-db map-identity TENANT ISSUER ORGANIZATION  # an identity provider's org -> tenant
     platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
     platform-db budget TENANT [--daily X] [--monthly X]              # a tenant's spending limits
@@ -71,6 +72,20 @@ def main(argv: list[str] | None = None) -> int:
     plim.add_argument("provider")
     plim.add_argument("--concurrent", type=int, help="calls in flight at once")
     plim.add_argument("--rpm", type=float, help="requests per minute")
+    tl = commands.add_parser(
+        "tenant-limits",
+        help="set a tenant's requests a minute per caller, active runs, and plan (ADR 0012 §6)",
+    )
+    tl.add_argument("tenant")
+    tl.add_argument("--rpm", type=float, help="requests a minute, for each of its callers")
+    tl.add_argument("--max-active-runs", type=int, help="runs it may have active at once")
+    tl.add_argument(
+        "--plan",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="a limit its runs get at most, e.g. max_cost_credits=5 (repeat for several)",
+    )
     gr = commands.add_parser("grant", help="add credits to a tenant's account")
     gr.add_argument("tenant")
     gr.add_argument("credits")
@@ -120,6 +135,38 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     if args.command in ("settle-overdue", "pending", "reconcile", "budget", "grant"):
         return await _ledger(args)
+    if args.command == "tenant-limits":
+        from .callers import CallerLimits
+        from .database import Database
+
+        plan = {}
+        for item in args.plan:
+            name, _, value = item.partition("=")
+            try:
+                plan[name] = float(value)
+            except ValueError:
+                print(f"--plan {item}: expected NAME=NUMBER", file=sys.stderr)
+                return 2
+        db = await Database.connect(args.dsn, schema=args.schema, max_size=2)  # an operator
+        try:
+            await CallerLimits(db).set(
+                args.tenant,
+                requests_per_minute=args.rpm,
+                max_active_runs=args.max_active_runs,
+                plan=plan,
+            )
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        finally:
+            await db.close()
+        shown = ", ".join(f"{k}={v:g}" for k, v in plan.items()) or "none"
+        rpm = f"{args.rpm:g}" if args.rpm else "default"
+        print(
+            f"{args.tenant}: {rpm} requests a minute per caller, "
+            f"{args.max_active_runs or 'default'} active runs, plan: {shown}"
+        )
+        return 0
     if args.command in ("create-tenant", "map-identity"):
         from .database import Database
 

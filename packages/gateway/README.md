@@ -1,6 +1,6 @@
 # agent-gateway
 
-The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), and runs through the REST API (#139). Per-caller limits, webhooks and the deployable stack come next (#140-#143).
+The single entry point to Agent Builder ([ADR 0012](../../docs/adr/0012-gateway-identity-and-rest-api.md)): identity (#137), authorisation and publishing (#138), runs through the REST API (#139), and limits per caller (#140). The authorisation recheck and webhooks come next (#141, #142).
 
 ## Who is calling
 
@@ -79,6 +79,21 @@ The run's context is built by the gateway alone: tenant, principal, the caller's
 - **Signals** come from the run's caller or an operator.
 - **The runs index.** The gateway records each run at admission, and the worker records how it ended. `list_runs` reads the index, and refreshes the unfinished runs on the page from the runs themselves.
 
+## Limits
+
+| | | Over it |
+| --- | --- | --- |
+| **Requests a minute, per caller** | A token bucket per API key and per member, in the database, so every gateway shares it. A key has its own bucket, even when it acts as its creator | `429 rate_limited`, with `Retry-After` |
+| **Active runs, per tenant** | Runs not yet finished, including ones waiting on an approval. Counted and recorded in one locked transaction, so two requests can't both take the last slot. A retry with the same `Idempotency-Key` joins its run and isn't counted again | `429 rate_limited`, with `Retry-After` |
+| **The plan** | A tenant's caps on its runs' limits: `max_duration_seconds`, `max_cost_credits`, `max_model_tokens`, `max_connector_calls`, `max_parallel_nodes` and `max_payload_bytes`. Each run gets the lower of the spec's and the plan's. A plan never loosens a spec, and the published (or signed) spec never changes | The run stops at the tighter limit |
+
+Operators set a tenant's own limits (the app may only read them). A tenant without them gets the gateway's defaults:
+
+```bash
+uv run platform-db tenant-limits <tenant-id> --rpm 60 --max-active-runs 20 \
+    --plan max_cost_credits=5 --plan max_duration_seconds=600
+```
+
 ## Running it
 
 | Setting | |
@@ -92,6 +107,7 @@ The run's context is built by the gateway alone: tenant, principal, the caller's
 | `GATEWAY_CATALOG` | Connector catalog directories, comma-separated. Default `connectors/catalog` |
 | `GATEWAY_RATES`, `GATEWAY_MODELS` | The rate card and model catalog that publishing checks models against |
 | `GATEWAY_SYNC_SECONDS` | How long `create_run` waits for a run to settle. Default 10 |
+| `GATEWAY_CALLER_RPM`, `GATEWAY_MAX_ACTIVE_RUNS` | The default limits for tenants without their own. Default 120 requests a minute per caller, and 100 active runs. 0 means unlimited |
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `AGENT_TASK_QUEUE` | Where runs go. Default `127.0.0.1:7233`, `dev`, `agents-standard` (the workers' default) |
 | `S3_ENDPOINT`, `OPENBAO_ADDR` | The payload store and keys: the same as the workers' |
 | `PACKAGE_PUBLIC_KEY` | A file holding the key packages are signed with. Unset, runs start from the published spec (development) |

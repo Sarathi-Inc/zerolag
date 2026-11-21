@@ -139,6 +139,22 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             created_by,
         )
+        # Its limits (set by an operator: the app may only read them), and a caller's
+        # bucket (#140).
+        schema = await conn.fetchval("SELECT current_schema()")
+        operator = await connect(DATABASE_URL)
+        try:
+            await operator.execute(f'SET search_path TO "{schema}"')
+            await operator.execute(
+                "INSERT INTO tenant_limits (tenant_id, max_active_runs) VALUES ($1, 5)",
+                uuid.UUID(str(tenant)),
+            )
+        finally:
+            await operator.close()
+        await conn.execute(
+            "INSERT INTO caller_buckets (tenant_id, caller, tokens) VALUES ($1, 'key:1', 3)",
+            tenant,
+        )
         # A run in the runs index (#139).
         await conn.execute(
             "INSERT INTO runs (tenant_id, execution_id, agent_id, agent_version, principal_id,"

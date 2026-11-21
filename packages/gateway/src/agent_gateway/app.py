@@ -70,6 +70,13 @@ class BindingsRequest(BaseModel):
     bindings: dict[str, str]  # spec connector name -> connection ID
 
 
+def caller_of(identity: Identity) -> str:
+    """Whose bucket a request takes from: the API key itself, or the member."""
+    if identity.credential != "oidc":
+        return f"key:{identity.credential}"
+    return f"user:{identity.principal_id}"
+
+
 class RunRequest(BaseModel):
     input: dict[str, Any]
 
@@ -103,6 +110,7 @@ def create_app(
     *,
     registry: Any = None,
     runs: Any = None,
+    callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -117,6 +125,7 @@ def create_app(
     app.state.authenticator = authenticator
     app.state.registry = registry
     app.state.runs = runs
+    app.state.callers = callers
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -154,6 +163,9 @@ def create_app(
             request.headers.get("Authorization")
         )
         request.state.identity = found
+        callers = request.app.state.callers
+        if callers is not None:  # every caller's own bucket: a key, or a member
+            await callers.take(found.tenant_id, caller_of(found))
         return found
 
     Me = Annotated[Identity, Depends(identity)]
@@ -268,8 +280,15 @@ def create_app(
         SignalRejected,
         SpecNotValid,
     )
+    from platform_db.limits import RateLimited
 
     from .runs import BudgetExceeded, NotFinished, Started
+
+    @app.exception_handler(RateLimited)
+    async def too_many(_: Request, exc: RateLimited) -> JSONResponse:
+        response = error(429, "rate_limited", str(exc), retryable=True)
+        response.headers["Retry-After"] = str(max(1, round(exc.retry_after)))
+        return response
 
     @app.exception_handler(InputNotValid)
     async def bad_input(_: Request, exc: InputNotValid) -> JSONResponse:

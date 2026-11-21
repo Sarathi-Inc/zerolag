@@ -98,6 +98,7 @@ class TemporalEngine:
         package: str | None = None,
         settle_timeout: float = 15.0,
         rate_card: Any = None,  # agent_engine.rates.RateCard: what calls cost (#127)
+        plan_limits: dict[str, Any] | None = None,  # the tenant's plan: only tightens (#140)
     ) -> None:
         """`context` is the trusted envelope (#76): runs this engine starts belong to its
         tenant and principal, and other tenants' runs are invisible to it.
@@ -106,6 +107,8 @@ class TemporalEngine:
         each run's connection bindings are checked at admission (acceptance #22).
         `package` is set by `from_package`: the verified package `spec` came from.
         """
+        from agent_engine.plans import tighten
+
         report = validate(spec, catalog)
         if not report.ok:
             details = "; ".join(str(i) for i in report.errors[:5])
@@ -116,6 +119,8 @@ class TemporalEngine:
                 raise SpecNotValid(f"the rate card has no price for {', '.join(unpriced)}")
         self.rate_card = rate_card
         self.client = client
+        # Runs execute under the lower of the spec's limits and the plan's.
+        spec = tighten(spec, plan_limits)
         self.spec = spec
         self.task_queue = task_queue
         self.context = context
