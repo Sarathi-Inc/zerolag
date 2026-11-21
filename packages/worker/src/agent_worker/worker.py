@@ -73,6 +73,8 @@ def workflow_runner() -> SandboxedWorkflowRunner:
     return SandboxedWorkflowRunner(
         restrictions=SandboxRestrictions.default.with_passthrough_modules(
             "cryptography",
+            # Tracing (#38): Temporal's interceptor records spans from inside workflows.
+            "opentelemetry",
             # Pure, deterministic libraries the workflow validates with. jsonschema and
             # referencing import parts of themselves lazily, after the workflow module's
             # passthrough block; re-imported in every run's sandbox, their copies were

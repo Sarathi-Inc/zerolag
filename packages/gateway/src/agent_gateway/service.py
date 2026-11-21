@@ -58,6 +58,10 @@ def main() -> None:
         else None
     )
 
+    from agent_telemetry import setup
+
+    setup("agent-gateway")  # spans to OTEL_EXPORTER_OTLP_ENDPOINT, when it's set (#38)
+
     @asynccontextmanager
     async def lifespan(app):  # type: ignore[no-untyped-def]
         from platform_db import Database

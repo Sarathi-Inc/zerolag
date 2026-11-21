@@ -27,6 +27,7 @@ from agent_engine import ConnectorCall, EmitCall, ModelCall, NodeError, StepResu
 from agent_engine.operations import operation_id, request_hash
 from agent_engine.rates import model_cost
 from agent_spec import CanonicalError
+from agent_telemetry import annotate
 
 from .journal import Operation, OperationJournal, OperationStatus
 
@@ -126,6 +127,12 @@ class AgentActivities:
 
     @activity.defn(name="agent.model")
     async def run_model(self, call: ModelCall) -> StepResult:
+        _trace(call, model__provider=call.provider, model__id=call.model_id)
+        result = await _traced(self._run_model(call))
+        annotate(model__tokens=result.tokens, cost__credits=result.cost_credits)
+        return result
+
+    async def _run_model(self, call: ModelCall) -> StepResult:
         try:
             if self.models is None:
                 missing = "no model executor configured on this worker"
@@ -155,6 +162,15 @@ class AgentActivities:
 
     @activity.defn(name="agent.connector")
     async def run_connector(self, call: ConnectorCall) -> StepResult:
+        _trace(
+            call,
+            connector__id=call.connector_id,
+            connector__action=call.action,
+            connector__side_effects=call.side_effects,
+        )
+        return await _traced(self._run_connector(call))
+
+    async def _run_connector(self, call: ConnectorCall) -> StepResult:
         if call.platform is not None:  # built-in memory and knowledge actions
             return await self._platform(call)
         if self.journal is None or not call.side_effects:
@@ -474,3 +490,36 @@ def _run(executor: Any, call: Any, missing: CanonicalError, kind: str) -> StepRe
         return executor.run(call)
     except NodeError as err:
         raise _node_error(err) from None
+
+
+# --- tracing (#38) ------------------------------------------------------------------------
+
+
+def _trace(call: Any, **extra: Any) -> None:
+    """The run's correlation IDs on the activity's span (Temporal's interceptor makes it)."""
+    billing = getattr(call, "billing", None) or {}
+    annotate(
+        tenant__id=call.tenant_id,
+        execution__id=call.execution_id,
+        agent__id=billing.get("agent_id"),
+        agent__version=billing.get("agent_version"),
+        node__id=call.node_id,
+        node__instance=call.instance,
+        attempt=call.attempt,
+        **extra,
+    )
+
+
+async def _traced(step: Any) -> StepResult:
+    """The call's outcome on its span: succeeded, or the failure's canonical code."""
+    try:
+        result = await step
+    except ApplicationError as exc:
+        details = list(exc.details or ())
+        annotate(outcome="failed", error__code=details[0] if details else exc.type)
+        raise
+    except Exception as exc:
+        annotate(outcome="failed", error__code=type(exc).__name__)
+        raise
+    annotate(outcome="succeeded")
+    return result

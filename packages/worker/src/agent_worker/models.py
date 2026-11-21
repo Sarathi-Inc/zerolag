@@ -21,6 +21,7 @@ from typing import Any
 
 from agent_engine import ModelCall, NodeError, StepResult
 from agent_spec import CanonicalError
+from agent_telemetry import inject
 
 
 class ModelCallFailed(NodeError):
@@ -81,7 +82,10 @@ class ProxyModels:
         request = urllib.request.Request(  # noqa: S310 - operator configuration
             f"{self.url}/v1/complete",
             data=json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            # The trace continues in the service called (#38).
+            headers=inject(
+                {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            ),
             method="POST",
         )
         try:

@@ -140,11 +140,42 @@ def create_app(
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
+        from opentelemetry.trace import SpanKind
+
+        from agent_telemetry import annotate, current_trace_id, done, extract, serving, tracer
+
         request.state.request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         request.state.identity = None
-        response = await call_next(request)
+        # One trace from here through the run (#38); the caller's, if it sent one.
+        with tracer("agent-gateway").start_as_current_span(
+            f"{request.method} {request.url.path}",
+            context=extract(request.headers),
+            kind=SpanKind.SERVER,
+        ) as span:
+            token = serving(span)
+            try:
+                response = await call_next(request)
+            finally:
+                done(token)
+            route = request.scope.get("route")
+            if route is not None:  # the template, not the path: no IDs in span names
+                span.update_name(f"{request.method} {route.path}")
+            identity: Identity | None = request.state.identity
+            annotate(
+                http__request__method=request.method,
+                http__route=getattr(route, "path", None),
+                http__response__status_code=response.status_code,
+                request__id=request.state.request_id,
+                tenant__id=identity.tenant_id if identity else None,
+                principal__kind=identity.kind if identity else None,
+                auth__method=(
+                    None if identity is None else "oidc" if identity.credential == "oidc" else "key"
+                ),
+            )
+            trace_id = current_trace_id()
         response.headers["X-Request-ID"] = request.state.request_id
-        identity: Identity | None = request.state.identity
+        if trace_id:
+            response.headers["X-Trace-ID"] = trace_id  # for support: find the run's trace
         if identity is not None:
             await _audit(request.app.state.db, identity, request, response.status_code)
         return response

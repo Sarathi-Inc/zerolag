@@ -362,3 +362,28 @@ test('the credential never appears in what the runtime logs', async () => {
   assert.ok(logged.includes('"tenant_id":"t1"'));
   assert.ok(!logged.includes('secret-key-value') && !logged.includes('private words'));
 });
+
+test('a call\'s trace ID is on the runtime\'s log line, and a bad one is ignored', async () => {
+  const { traceOf } = await import('../src/server.js');
+  const trace = '4bf92f3577b34da6a3ce929d0e0e4736';
+  assert.deepEqual(traceOf({ traceparent: `00-${trace}-00f067aa0ba902b7-01` }), {
+    trace_id: trace,
+    parent_span_id: '00f067aa0ba902b7',
+  });
+  for (const bad of ['', 'nonsense', `01-${trace}-00f067aa0ba902b7-01`, `00-${'0'.repeat(32)}-00f067aa0ba902b7-01`]) {
+    assert.deepEqual(traceOf({ traceparent: bad }), {});
+  }
+  const events = [];
+  const r = await createRuntime({ token: TOKEN, lockPath, dir, log: (e) => events.push(e) });
+  await new Promise((res) => r.server.listen(0, '127.0.0.1', res));
+  const port = r.server.address().port;
+  await fetch(`http://127.0.0.1:${port}/v1/run`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, traceparent: `00-${trace}-00f067aa0ba902b7-01` },
+    body: JSON.stringify({ piece: 'test', action: 'echo', egress: [], credential: KEY, props: { text: 'x' }, call: { tenant_id: 't1' } }),
+  });
+  r.server.close();
+  const action = events.find((e) => e.event === 'action');
+  assert.equal(action.trace_id, trace);
+  assert.equal(action.parent_span_id, '00f067aa0ba902b7');
+});

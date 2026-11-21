@@ -34,6 +34,7 @@ from typing import Any
 from agent_engine import ConnectorCall, NodeError, StepResult
 from agent_spec import CanonicalError
 from agent_spec.catalog import AuthType, Catalog, CatalogEntry, ConnectorKind
+from agent_telemetry import inject
 
 _FILE_REF = re.compile(r"^agent-builder-file://(\d+)/")
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -62,7 +63,10 @@ class PieceRuntimeClient:
         request = urllib.request.Request(  # noqa: S310 - operator configuration
             f"{self.url}{self.path}",
             data=json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            # The trace continues in the service called (#38).
+            headers=inject(
+                {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            ),
             method="POST",
         )
         try:

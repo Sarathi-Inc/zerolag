@@ -154,9 +154,38 @@ def make_handler(
             except (ValueError, KeyError) as exc:
                 return self._json(400, {"error": f"bad request: {exc}"})
             started = time.monotonic()
-            result = run_call(catalog, secrets, body)
             context = body.get("context") or {}
-            usage = result.get("usage") or {}
+            from opentelemetry.trace import SpanKind
+
+            from agent_telemetry import annotate, extract, tracer
+
+            # The worker's trace continues here (#38): the provider call, under the run's.
+            with tracer("agent-model-proxy").start_as_current_span(
+                "model.complete", context=extract(self.headers), kind=SpanKind.SERVER
+            ):
+                annotate(
+                    tenant__id=context.get("tenant_id"),
+                    execution__id=context.get("execution_id"),
+                    node__id=context.get("node_id"),
+                    node__instance=context.get("instance"),
+                    model__provider=body["provider"],
+                    model__id=body["model_id"],
+                )
+                result = run_call(catalog, secrets, body)
+                usage = result.get("usage") or {}
+                annotate(
+                    model__served=result.get("model"),
+                    outcome="succeeded" if result["ok"] else "failed",
+                    error__code=None if result["ok"] else result["error"]["code"],
+                    charged=None if result["ok"] else result["error"].get("charged"),
+                    model__input_tokens=usage.get("input_tokens"),
+                    model__output_tokens=usage.get("output_tokens"),
+                )
+                self._log_call(context, result, usage, started)
+            self._json(200, result)
+
+        def _log_call(self, context, result, usage, started):  # type: ignore[no-untyped-def]
+            """Inside the call's span, so the line carries its trace ID."""
             log.info(
                 "call %s/%s node=%s tenant=%s -> %s in=%s out=%s %.0fms",
                 context.get("execution_id"),
@@ -168,7 +197,6 @@ def make_handler(
                 usage.get("output_tokens"),
                 (time.monotonic() - started) * 1000,
             )
-            self._json(200, result)
 
         def _json(self, status: int, body: dict[str, Any]) -> None:
             data = json.dumps(body).encode()
@@ -182,7 +210,12 @@ def make_handler(
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    from agent_telemetry import setup
+
+    setup("agent-model-proxy")  # spans to OTEL_EXPORTER_OTLP_ENDPOINT, when it's set (#38)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s trace=%(trace_id)s %(message)s"
+    )
     token = os.environ["MODEL_PROXY_TOKEN"]
     if len(token) < 16:
         raise SystemExit("MODEL_PROXY_TOKEN must be at least 16 characters")

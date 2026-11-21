@@ -27,6 +27,7 @@ from typing import Any
 
 from agent_engine import NodeError
 from agent_spec import CanonicalError
+from agent_telemetry import inject
 
 from .connectors import PieceRuntimeClient
 
@@ -76,7 +77,10 @@ class SandboxLauncher:
         request = urllib.request.Request(  # noqa: S310 - operator configuration
             self.url + path,
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            # The trace continues in the service called (#38).
+            headers=inject(
+                {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+            ),
             method=method,
         )
         try:
