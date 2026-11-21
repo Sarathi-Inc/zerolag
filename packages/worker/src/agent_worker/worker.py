@@ -10,6 +10,7 @@ from temporalio.worker import Worker
 from temporalio.worker.workflow_sandbox import SandboxedWorkflowRunner, SandboxRestrictions
 
 from .activities import AgentActivities
+from .builder.workflow import BuilderActivities, BuilderSessionWorkflow
 from .client import DEFAULT_TASK_QUEUE
 from .journal import OperationJournal
 from .workflow import AgentRunWorkflow, WebhookDeliveryWorkflow
@@ -29,6 +30,8 @@ def build_worker(
     runs: Any = None,
     authorizer: Any = None,
     webhooks: Any = None,
+    builder_db: Any = None,  # the builder sessions' index (#162)
+    builder_pipeline: Any = None,  # the builder's roles; the intake role alone by default
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
@@ -55,9 +58,13 @@ def build_worker(
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[AgentRunWorkflow, WebhookDeliveryWorkflow],
+        workflows=[AgentRunWorkflow, WebhookDeliveryWorkflow, BuilderSessionWorkflow],
         workflow_runner=workflow_runner(),
-        activities=activities.all(),
+        # The builder's turns use the runs' model machinery: the proxy, the ledger, limits.
+        activities=[
+            *activities.all(),
+            *BuilderActivities(activities, builder_db, builder_pipeline).all(),
+        ],
         activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_activities),
         max_concurrent_activities=max_concurrent_activities,
         max_cached_workflows=max_cached_workflows,

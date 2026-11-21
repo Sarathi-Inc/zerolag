@@ -167,6 +167,7 @@ async def serve() -> int:
         ledger=Ledger(db),
         limits=ProviderLimits(db),
         runs=RunIndex(db),
+        builder_db=db,  # the builder sessions' index (#162)
         webhooks=WebhookDeliveries(
             db,
             OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
