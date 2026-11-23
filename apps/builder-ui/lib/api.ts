@@ -147,3 +147,52 @@ export interface Release {
   canary_version: string | null;
   canary_percent: number;
 }
+
+// --- runs and approvals (#169) ---------------------------------------------------------------
+
+export interface RunSummary {
+  id: string;
+  agent_id: string;
+  agent_version: string;
+  principal_id: string;
+  status: string;
+  reason: string | null;
+  deadline_at: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface PendingStep {
+  instance: string;
+  kind: "approval" | "wait";
+  node_id: string;
+  payload?: unknown;
+  payload_hash?: string;
+  approver_roles?: string[];
+  expires_at?: string;
+  deadline_at?: string;
+  signal?: string;
+}
+
+export interface RunView {
+  id: string;
+  agent_id: string;
+  agent_version: string;
+  principal_id: string;
+  status: string;
+  reason: string | null;
+  started_at: string;
+  deadline_at: string;
+  pending: PendingStep[];
+  usage: { cost_credits: number; tokens: number; connector_calls: number };
+  charges?: { charged: string; held: string; pending: string; at_most: string };
+  error?: { code: string; message: string };
+}
+
+export interface ApprovalItem extends PendingStep {
+  run_id: string;
+  agent_id: string;
+  agent_version: string;
+  requested_by: string;
+  started_at: string;
+}

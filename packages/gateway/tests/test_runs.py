@@ -341,6 +341,39 @@ async def test_an_approval_is_decided_by_someone_who_holds_its_role(gateway, tem
         assert len(ex["connectors"].calls_for("send")) == 1
 
 
+async def test_the_inbox_shows_each_approval_to_those_who_can_decide_it(gateway, temporal):
+    await published(gateway, "invoice-reminders")
+    ex = reminder_executors()
+    async with stack(gateway, temporal, **ex):
+        run = (await start(gateway, "invoice-reminders", {"customer_id": "c_1"})).json()
+        assert run["status"] == "waiting", run
+        client = gateway["client"]
+        finance = as_role(gateway, "operator", "finance_manager", sub="fin")
+
+        # Nobody has looked at the run since it paused: the index may still say running.
+        async with gateway["db"].tenant(gateway["acme"]) as conn:
+            await conn.execute("UPDATE runs SET status = 'running'")
+        inbox = (await client.get("/v1/approvals", headers=finance)).json()["approvals"]
+        [item] = inbox
+        assert (item["run_id"], item["agent_id"]) == (run["id"], "invoice-reminders")
+        assert item["approver_roles"] == ["finance_manager"] and "token" not in item
+        assert item["payload"]["messages"] and item["payload_hash"].startswith("sha256:")
+        # Not a finance manager: nothing to decide. Not allowed to approve: no inbox.
+        other = as_role(gateway, "operator", "support_lead")
+        assert (await client.get("/v1/approvals", headers=other)).json()["approvals"] == []
+        member = as_role(gateway, "member", "finance_manager")
+        assert (await client.get("/v1/approvals", headers=member)).status_code == 403
+
+        decided = await client.post(
+            f"/v1/runs/{item['run_id']}/approvals/{item['instance']}",
+            headers=finance,
+            json={"decision": "rejected", "payload_hash": item["payload_hash"]},
+        )
+        assert decided.status_code == 200, decided.text
+        assert (await client.get("/v1/approvals", headers=finance)).json()["approvals"] == []
+        assert ex["connectors"].calls_for("send") == []  # rejected: nothing sent
+
+
 async def test_a_caller_cancels_their_run_and_others_cant(gateway, temporal):
     await published(gateway, "invoice-reminders")
     async with stack(gateway, temporal, **reminder_executors()):
