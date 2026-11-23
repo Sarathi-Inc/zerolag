@@ -105,6 +105,13 @@ class A2AAdapter:
             await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
             return
         agent_id, rest = found["agent"], found["rest"] or ""
+        # Spans are named by template, never by ID (#38): the gateway's middleware reads
+        # the route's path; this mount has none of its own, so it says which it is.
+        scope["route"] = _Template(
+            "/a2a"
+            if agent_id is None
+            else f"{PREFIX}{{agent_id}}" + (CARD_PATH if rest == CARD_PATH else "")
+        )
         if agent_id is None and rest not in ("", "/"):
             await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
             return
@@ -112,7 +119,10 @@ class A2AAdapter:
         if refusal is not None:
             await refusal(scope, receive, send)
             return
+        from agent_telemetry import annotate_request
+
         if agent_id is not None and rest == CARD_PATH and request.method == "GET":
+            annotate_request(a2a__method="GetAgentCard", agent__id=agent_id)  # (#208)
             response = await self._card(identity, agent_id)  # type: ignore[arg-type]
             await response(scope, receive, send)
             return
@@ -123,6 +133,13 @@ class A2AAdapter:
             # As for its card: nobody learns that an agent they can't run exists.
             await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
             return
+        # The request's span says what was asked, for Jaeger (#208). The body is read
+        # once: the dispatcher gets the same request, whose body Starlette keeps.
+        annotate_request(
+            a2a__method=await _method(request),
+            agent__id=agent_id,
+            a2a__version=request.headers.get("A2A-Version") or None,
+        )
         token = CALL.set(Call(identity, agent_id))  # type: ignore[arg-type]
         try:
             response = await self.dispatcher.handle_requests(request)
@@ -289,6 +306,15 @@ class A2AAdapter:
         )
 
 
+async def _method(request: Request) -> str | None:
+    """The JSON-RPC method, if the body names a known one (a span attribute only)."""
+    try:
+        method = (await request.json()).get("method")
+    except (ValueError, AttributeError):
+        return None
+    return method if method in JsonRpcDispatcher.METHOD_TO_MODEL else "unknown"
+
+
 def text_field(schema: dict[str, Any]) -> str | None:
     """The one property a plain-text message fills: when the input has exactly one
     required property, a string (ADR 0016 §4)."""
@@ -401,6 +427,11 @@ def install(app: Any, adapter: A2AAdapter) -> None:
     prefixed = _Prefixed(adapter)
     app.router.routes.append(Route("/a2a", endpoint=prefixed))  # the platform's own endpoint
     app.router.routes.append(Mount("/a2a", app=prefixed))
+
+
+@dataclass(frozen=True)
+class _Template:
+    path: str
 
 
 class _Prefixed:
