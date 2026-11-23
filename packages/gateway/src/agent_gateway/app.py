@@ -590,6 +590,11 @@ def create_app(
     async def cancel_run(run_id: str, request: Request, me: Me) -> dict[str, Any]:
         return await runs_of(request).cancel(me, run_id)
 
+    @app.get("/v1/approvals")
+    async def approvals(request: Request, me: Me) -> dict[str, Any]:
+        """(owner, operator) The approvals waiting on your approver roles."""
+        return {"approvals": await runs_of(request).approvals(me)}
+
     @app.post("/v1/runs/{run_id}/approvals/{instance}")
     async def decide(
         run_id: str, instance: str, body: ApprovalRequest, request: Request, me: Me

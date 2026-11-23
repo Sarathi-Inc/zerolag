@@ -321,3 +321,43 @@ button:disabled {
   font: inherit;
   padding: 4px;
 }
+
+/* --- runs and approvals (#169) ------------------------------------------------------------ */
+
+.badge.info {
+  background: #e3ecfd;
+  color: #1a3e8f;
+}
+
+.facts th {
+  width: 120px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.inbox {
+  list-style: none;
+  padding: 0;
+}
+
+.inbox li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+button.danger {
+  border-color: #cf222e;
+  color: #cf222e;
+}
+
+select {
+  font: inherit;
+  padding: 4px;
+}
+
+.inbox .yaml {
+  white-space: pre-wrap; /* the whole action, wrapped: nothing hidden off to the side */
+  word-break: break-word;
+}

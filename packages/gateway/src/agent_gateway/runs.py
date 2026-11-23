@@ -22,6 +22,7 @@ nothing.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
@@ -74,6 +75,9 @@ def pending_view(entry: dict[str, Any]) -> dict[str, Any]:
         if isinstance(view.get(key), int | float):
             view[key] = _iso(view[key])
     return view
+
+
+log = logging.getLogger(__name__)
 
 
 class Runs:
@@ -432,6 +436,51 @@ class Runs:
         if status is not None:
             rows = [r for r in rows if r.status == status]
         return {"runs": [r.public() for r in rows], "next": after}
+
+    async def approvals(self, identity: Identity, limit: int = 100) -> list[dict[str, Any]]:
+        """The approvals waiting on this caller (ADR 0013 §7, #169): in the tenant's
+        paused runs, each one an approver role of theirs can decide. Each shows the exact
+        action (its payload) and the hash a decision must name; never its token."""
+        require(identity, "approve")
+        if not identity.approver_roles:
+            return []
+        rows = []
+        # The index learns a run is waiting only when someone looks at it, so read every
+        # unfinished run: its own record says what it waits on.
+        for status in ("waiting", "running"):
+            found, _ = await self.index.search(
+                identity.tenant_id,
+                principal_id=None,  # approvers decide for anyone's run (approve: see_all)
+                agent_id=None,
+                agent_ids=list(identity.agents) if identity.agents is not None else None,
+                status=status,
+                limit=limit,
+                cursor=None,
+            )
+            rows.extend(found)
+        inbox = []
+        for row in rows:
+            try:
+                engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
+                record = await engine.get(row.execution_id)
+            except Exception:  # one run that can't be read mustn't empty the inbox
+                log.warning("approvals: run %s couldn't be read", row.execution_id, exc_info=True)
+                continue
+            for entry in record.pending:
+                roles = set(entry.get("approver_roles") or [])
+                if entry.get("kind") != "approval" or not identity.approver_roles & roles:
+                    continue
+                inbox.append(
+                    {
+                        "run_id": record.execution_id,
+                        "agent_id": record.agent_id,
+                        "agent_version": record.agent_version,
+                        "requested_by": record.principal_id,
+                        "started_at": _iso(record.started_at),
+                        **pending_view(entry),
+                    }
+                )
+        return inbox
 
     async def _refresh(self, tenant_id: str, rows: list[Any]) -> None:
         """Unfinished rows only hold the last state seen: ask the runs themselves."""
