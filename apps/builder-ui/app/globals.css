@@ -88,3 +88,236 @@ button:hover {
 a {
   color: var(--accent);
 }
+
+/* --- the builder (#168) ------------------------------------------------------------------ */
+
+.bar .brand {
+  font-weight: 600;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.bar nav {
+  display: flex;
+  gap: 14px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 13px;
+}
+
+button.primary,
+a.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  text-decoration: none;
+  padding: 6px 14px;
+  border-radius: 6px;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(320px, 2fr) 3fr;
+  gap: 20px;
+  padding: 20px;
+  height: calc(100vh - 54px);
+}
+
+@media (max-width: 900px) {
+  .workspace {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
+
+.chat,
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.panel {
+  border-left: 1px solid var(--line);
+  padding-left: 20px;
+  overflow-y: auto;
+}
+
+.chat h1 {
+  font-size: 20px;
+  margin: 0 0 12px;
+}
+
+.messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.messages li {
+  margin-bottom: 14px;
+}
+
+.messages .who {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.messages .text {
+  white-space: pre-wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.messages .user .text {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.messages .hint {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.composer textarea {
+  font: inherit;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
+  resize: vertical;
+}
+
+.composer button {
+  align-self: flex-end;
+}
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.badge {
+  margin-left: 6px;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+}
+
+.badge.ok {
+  background: #d7f5dd;
+  color: #11632a;
+}
+
+.badge.bad {
+  background: #fde2e1;
+  color: #9b1c1c;
+}
+
+.yaml {
+  font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.yaml .added {
+  background: color-mix(in srgb, #2da44e 18%, transparent);
+}
+
+.yaml .removed {
+  background: color-mix(in srgb, #cf222e 16%, transparent);
+  text-decoration: line-through;
+}
+
+.toggle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0 12px;
+}
+
+.grants {
+  list-style: none;
+  padding: 0;
+}
+
+.grants li {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: 6px;
+}
+
+.grants li.reads {
+  border-left-color: #2da44e;
+}
+
+.grants li.writes {
+  border-left-color: #d4a72c;
+}
+
+.grants li.unknown {
+  border-left-color: #cf222e;
+}
+
+.tests li.ok {
+  color: #11632a;
+}
+
+.tests li.bad {
+  color: #9b1c1c;
+}
+
+.release {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.release input {
+  width: 64px;
+  font: inherit;
+  padding: 4px;
+}

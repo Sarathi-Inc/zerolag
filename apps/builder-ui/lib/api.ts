@@ -48,6 +48,7 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
   return {
     get: <T>(path: string) => call<T>("GET", path),
     post: <T>(path: string, body?: unknown) => call<T>("POST", path, body ?? {}),
+    put: <T>(path: string, body: unknown) => call<T>("PUT", path, body),
   };
 }
 
@@ -77,4 +78,72 @@ export interface AgentSummary {
   spec_digest: string;
   published_by: string;
   published_at: string | null;
+}
+
+// --- the builder (ADR 0013 §3, §6) ---------------------------------------------------------
+
+export interface SessionSummary {
+  id: string;
+  title: string | null;
+  status: "open" | "published" | "closed";
+  turns: number;
+  cost_credits: string;
+  published: string | null;
+  principal_id: string;
+  updated_at: string;
+}
+
+export interface Issue {
+  code: string;
+  path?: string;
+  message: string;
+  severity?: string;
+}
+
+export interface TestResult {
+  id: string;
+  passed: boolean;
+  failures: string[];
+  path: string[];
+}
+
+export interface Finding {
+  severity: "info" | "warning" | "problem";
+  about: string;
+  finding: string;
+}
+
+export interface SessionView extends SessionSummary {
+  messages: { role: "user" | "builder"; content: string }[];
+  questions: string[];
+  requirements: Record<string, unknown> | null;
+  draft: Record<string, unknown> | null;
+  history: { turn: number; draft: Record<string, unknown> }[];
+  results: {
+    validation?: { ok: boolean; issues: Issue[] };
+    tests?: { ok: boolean; results: TestResult[] };
+    permissions?: { findings: Finding[]; explanation: string };
+    repairs?: { attempt: number; role: string; outcome?: string; fixing: string[] }[];
+    unresolved?: string[];
+    pruned?: string[];
+  };
+  grants: import("./grants").Grants | null;
+  grants_digest: string | null;
+  budget_credits: number;
+  error: { code: string; message: string } | null;
+  pending: string | null; // the message a turn is working on, while it runs
+}
+
+/** 202 from a message: the turn goes on, durably; poll the session. */
+export interface Pending {
+  id: string;
+  status: "thinking";
+  status_url: string;
+}
+
+export interface Release {
+  agent_id: string;
+  stable_version: string;
+  canary_version: string | null;
+  canary_percent: number;
 }

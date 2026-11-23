@@ -10,6 +10,10 @@ const config = {
   reactStrictMode: true,
   // No image optimization, so no sharp: its libvips is LGPL (licenses.toml, ADR 0006).
   images: { unoptimized: true },
+  // A builder turn can take a minute or two. The gateway answers within its own budget
+  // (BUILDER_SYNC_SECONDS, 120 s, then 202), so the forwarding must wait longer than that:
+  // its default of 30 s dropped live turns (#168).
+  experimental: { proxyTimeout: 200_000 },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${gateway}/:path*` }];
   },

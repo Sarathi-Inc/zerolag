@@ -114,7 +114,7 @@ class BuilderSessions:
         state = await self.client.get_workflow_handle(session_id).query(
             BuilderSessionWorkflow.state
         )
-        return _view(row, state)
+        return _view(row, state, self.registry.catalog)
 
     async def message(self, identity: Identity, session_id: str, text: str) -> dict[str, Any]:
         from temporalio.client import WorkflowUpdateStage
@@ -157,7 +157,7 @@ class BuilderSessions:
                     "status_url": f"/v1/builder/sessions/{session_id}",
                 }
             ) from None
-        return _view(await self._row(identity, session_id), state)
+        return _view(await self._row(identity, session_id), state, self.registry.catalog)
 
     async def list(self, identity: Identity) -> list[dict[str, Any]]:
         require(identity, "publish")
@@ -245,7 +245,47 @@ def _summary(row: Any) -> dict[str, Any]:
     }
 
 
-def _view(row: Any, state: dict[str, Any]) -> dict[str, Any]:
+def grants(draft: dict[str, Any] | None, catalog: Any) -> dict[str, Any] | None:
+    """What the draft would be allowed to do, for the permission review the user confirms
+    (ADR 0013 §2, §7; #168): each connector action with the catalog's own description,
+    whether it writes, and who approves it; and its knowledge and memory access."""
+    if not draft:
+        return None
+    permissions = draft.get("permissions") or {}
+    connectors = draft.get("connectors") or {}
+    versions = {
+        use.get("connector_id"): use.get("version")
+        for use in (connectors.values() if isinstance(connectors, dict) else ())
+        if isinstance(use, dict)
+    }
+    approvals = {
+        r.get("connector_action"): list(r.get("approver_roles") or ())
+        for r in draft.get("approvals") or ()
+        if isinstance(r, dict)
+    }
+    actions = []
+    for granted in permissions.get("connector_actions") or ():
+        connector_id, _, name = str(granted).partition(".")
+        entry = catalog.get(connector_id, versions.get(connector_id)) if catalog else None
+        action = entry.actions.get(name) if entry is not None else None
+        actions.append(
+            {
+                "action": granted,
+                "connector": entry.title if entry is not None else connector_id,
+                "description": action.description if action is not None else None,
+                "writes": bool(action.writes) if action is not None else None,
+                "approved_by": approvals.get(granted, []),
+            }
+        )
+    return {
+        "actions": actions,
+        "side_effects": bool(permissions.get("side_effects")),
+        "knowledge": permissions.get("knowledge", "none"),
+        "memory": permissions.get("memory", "none"),
+    }
+
+
+def _view(row: Any, state: dict[str, Any], catalog: Any = None) -> dict[str, Any]:
     from agent_worker.builder.guard import grants_digest
 
     keep = (
@@ -258,7 +298,10 @@ def _view(row: Any, state: dict[str, Any]) -> dict[str, Any]:
         "cost_credits",
         "budget_credits",
         "error",
+        "history",
+        "pending",
     )
     view = {**_summary(row), **{k: state.get(k) for k in keep}}
+    view["grants"] = grants(state.get("draft"), catalog)
     view["grants_digest"] = grants_digest(state.get("draft"))  # what publishing confirms
     return view

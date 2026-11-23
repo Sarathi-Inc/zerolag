@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import type { AgentSummary } from "@/lib/api";
+import { Header } from "./header";
 import { Session, useSession } from "./session";
 
 export default function Home() {
@@ -15,20 +16,6 @@ export default function Home() {
         <Agents />
       </main>
     </Session>
-  );
-}
-
-function Header() {
-  const { user, me, signOut } = useSession();
-  const name = user.profile.name ?? user.profile.preferred_username ?? me.principal_id;
-  return (
-    <header className="bar">
-      <strong>Agent Builder</strong>
-      <span className="who">
-        {name} · <span title="Your roles in this tenant">{me.roles.join(", ") || "no roles"}</span>
-      </span>
-      <button onClick={() => signOut()}>Sign out</button>
-    </header>
   );
 }
 
@@ -48,7 +35,12 @@ function Agents() {
   if (!agents) return <p aria-busy="true">Loading your agents…</p>;
   return (
     <section>
-      <h1>Agents</h1>
+      <div className="row">
+        <h1>Agents</h1>
+        <a className="button primary" href="/builder">
+          Build an agent
+        </a>
+      </div>
       {agents.length === 0 ? (
         <p>No agents yet.</p>
       ) : (

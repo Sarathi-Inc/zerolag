@@ -198,12 +198,15 @@ async def test_a_slow_turn_answers_202_and_finishes(gateway, temporal):
         session = (await client.post("/v1/builder/sessions", headers=alice)).json()["id"]
         pending = await say(client, alice, session)
         assert pending.status_code == 202 and pending.headers["Location"].endswith(session)
+        during = (await client.get(f"/v1/builder/sessions/{session}", headers=alice)).json()
+        assert during["pending"] == "Classify support messages; file urgent ones."  # in progress
         for _ in range(60):
             seen = (await client.get(f"/v1/builder/sessions/{session}", headers=alice)).json()
             if seen["turns"] == 1 and seen["requirements"]:
                 break
             await asyncio.sleep(0.1)
         assert seen["requirements"]["goal"] == REQUIREMENTS["goal"]
+        assert seen["pending"] is None  # done
         await client.post(f"/v1/builder/sessions/{session}/close", headers=alice)
 
 
@@ -222,3 +225,18 @@ async def test_a_session_that_ended_while_idle_is_closed_not_an_error(gateway, t
         assert seen["status"] == "closed"  # the index caught up, and the state still reads
         closed = await client.post(f"/v1/builder/sessions/{session}/close", headers=alice)
         assert closed.json()["status"] == "closed"
+
+
+async def test_the_view_explains_each_grant_for_the_permission_review(gateway, temporal):
+    draft = yaml.safe_load((EXAMPLES / "support-triage.yaml").read_text())
+    async with builder(gateway, temporal, pipeline=Drafting(draft)) as client:
+        alice = as_role(gateway, "publisher")
+        session = (await client.post("/v1/builder/sessions", headers=alice)).json()["id"]
+        view = (await say(client, alice, session)).json()
+        [ticket] = view["grants"]["actions"]
+        assert ticket["action"] == "helpdesk.tickets.create"
+        assert ticket["writes"] is True and ticket["description"]  # the catalog's own words
+        assert ticket["approved_by"] == []
+        assert view["grants"]["side_effects"] is True
+        assert view["grants"]["knowledge"] == "none"
+        await client.post(f"/v1/builder/sessions/{session}/close", headers=alice)

@@ -46,6 +46,7 @@ class BuilderSessionWorkflow:
         self._lock = asyncio.Lock()
         self._closed = False
         self._touched = False
+        self._pending: str | None = None  # the message a turn is working on
 
     @workflow.run
     async def run(self, start: SessionStart) -> dict[str, Any]:
@@ -69,13 +70,17 @@ class BuilderSessionWorkflow:
     async def message(self, text: str) -> dict[str, Any]:
         async with self._lock:
             self._touched = True
-            self._state = await workflow.execute_activity(
-                "builder.turn",
-                TurnRequest(self._start, self._state, text),
-                result_type=dict,
-                start_to_close_timeout=timedelta(minutes=15),  # several roles on a laptop
-                retry_policy=RetryPolicy(maximum_attempts=2),  # the ledger holds are idempotent
-            )
+            self._pending = text
+            try:
+                self._state = await workflow.execute_activity(
+                    "builder.turn",
+                    TurnRequest(self._start, self._state, text),
+                    result_type=dict,
+                    start_to_close_timeout=timedelta(minutes=15),  # several roles on a laptop
+                    retry_policy=RetryPolicy(maximum_attempts=2),  # ledger holds are idempotent
+                )
+            finally:
+                self._pending = None
             return self._state
 
     @message.validator
@@ -92,7 +97,9 @@ class BuilderSessionWorkflow:
 
     @workflow.query(name="state")
     def state(self) -> dict[str, Any]:
-        return self._state
+        """The session; while a turn runs, `pending` is the message it's working on, so a
+        page that reloads mid-turn shows it and keeps waiting (#168)."""
+        return {**self._state, "pending": self._pending}
 
 
 class BuilderActivities:

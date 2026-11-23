@@ -511,3 +511,40 @@ async def test_a_draft_with_only_a_warning_isnt_valid_because_publishing_refuses
     assert not validation["ok"] and "tests" not in s.results
     assert [i["code"] for i in validation["issues"]] == ["optional_reference_unchecked"]
     assert "the validator found 1 problem" in s.messages[-1]["content"]
+
+
+async def test_each_turn_that_changes_the_draft_is_kept_for_the_diff():
+    models = happy()
+    s = state()
+    pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
+    for turn_number in (1, 2):
+        s.turns = turn_number
+        await pipeline.turn(s, "Triage support messages.", models)
+    assert [h["turn"] for h in s.history] == [1]  # the same draft twice: kept once
+    models.answers["spec_writer"] = {
+        "spec_yaml": draft_yaml(metadata={**TRIAGE["metadata"], "description": "v2"})
+    }
+    s.turns = 3
+    await pipeline.turn(s, "Describe it differently.", models)
+    assert [h["turn"] for h in s.history] == [1, 3]
+    assert s.history[-1]["draft"] == s.draft and s.history[0]["draft"] != s.draft
+    s.history = [{"turn": i, "draft": {"n": i}} for i in range(roles.HISTORY)]
+    s.turns = 99
+    models.answers["spec_writer"] = {"spec_yaml": draft_yaml()}
+    await pipeline.turn(s, "Once more.", models)
+    assert len(s.history) == roles.HISTORY and s.history[-1]["turn"] == 99
+
+
+async def test_a_later_turn_edits_the_previous_draft_rather_than_starting_over():
+    models = happy()
+    s = state()
+    pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
+    await pipeline.turn(s, "Triage support messages.", models)
+    first = models.got("spec_writer")["input"]
+    assert "previous_draft" not in first  # nothing to edit yet
+    models.asked.clear()
+    await pipeline.turn(s, "Don't file tickets for billing questions.", models)
+    later = models.got("spec_writer")["input"]
+    assert later["latest_message"] == "Don't file tickets for billing questions."
+    previous = yaml.safe_load(later["previous_draft"])
+    assert previous["id"] == TRIAGE["id"] and "tests" not in previous
