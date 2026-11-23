@@ -56,6 +56,8 @@ class McpAdapter:
         authorization_servers: tuple[str, ...] = (),
         callers: Any = None,  # platform_db.callers.CallerLimits: the same buckets as REST
         registry: Any = None,  # registry.Registry: what the caller may run
+        runs: Any = None,  # runs.Runs: the canonical execution API
+        sync_seconds: float = 20.0,  # how long a call waits for its run (MCP_SYNC_SECONDS)
         server: Server[Any] | None = None,
     ) -> None:
         self.authenticator = authenticator
@@ -63,6 +65,8 @@ class McpAdapter:
         self.authorization_servers = authorization_servers
         self.callers = callers
         self.registry = registry
+        self.runs = runs
+        self.sync_seconds = sync_seconds
         self.server = server or Server(
             "agent-builder",
             version="1",
@@ -70,6 +74,7 @@ class McpAdapter:
             # A new agent shows within a minute; one caller's list is never another's.
             cache_hints={"tools/list": CacheHint(ttl_ms=60_000, scope="private")},
             on_list_tools=self._list_tools,
+            on_call_tool=self._call_tool,
         )
         self.manager: StreamableHTTPSessionManager | None = None
 
@@ -96,6 +101,20 @@ class McpAdapter:
 
     async def _list_tools(self, ctx: Any, params: Any) -> types.ListToolsResult:
         return types.ListToolsResult(tools=await self.tools(caller()))
+
+    # --- calls (#189) --------------------------------------------------------------------
+
+    async def _call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> Any:
+        from mcp.shared.exceptions import MCPError
+
+        from .mcp_calls import call_agent
+
+        if params.name in {t.name for t in RUN_TOOLS}:
+            raise MCPError(types.INVALID_PARAMS, f"{params.name} isn't available yet")
+        meta = params.meta if isinstance(params.meta, dict) else None
+        return await call_agent(
+            self.runs, caller(), params.name, params.arguments, meta, wait=self.sync_seconds
+        )
 
     # --- the protected-resource metadata (RFC 9728) -------------------------------------
 
@@ -206,6 +225,8 @@ def install(app: Any, adapter: McpAdapter) -> None:
     app.state.mcp = adapter
     if adapter.registry is None:
         adapter.registry = app.state.registry
+    if adapter.runs is None:
+        adapter.runs = app.state.runs
     app.router.routes.append(Route(PATH, endpoint=adapter, include_in_schema=False))
     suffix = adapter.resource_url.partition("://")[2].partition("/")[2]
 

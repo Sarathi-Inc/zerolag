@@ -16,6 +16,28 @@ import mcp_types as types
 GET_RUN, GET_RESULT, CANCEL_RUN, LIST_RUNS = "runs.get", "runs.result", "runs.cancel", "runs.list"
 RUN_STATUSES = ["running", "waiting", "succeeded", "failed", "cancelled"]
 
+# What an agent's call answers with: never failed or cancelled, which are error results.
+CALL_STATUSES = ["succeeded", "running", "waiting", "needs_reconciliation"]
+
+
+def result_schema(output: Any) -> dict[str, Any]:
+    """The envelope every agent tool returns, finished or not, so every answer matches
+    the declared output schema (a client rejects one that doesn't): the run's handle and
+    status, with the agent's own output once it succeeded."""
+    return {
+        "type": "object",
+        "required": ["run", "status"],
+        "properties": {
+            "run": {"type": "string", "description": "The run's handle."},
+            "status": {"type": "string", "enum": CALL_STATUSES},
+            "output": output if isinstance(output, dict) else {},
+            "waiting_on": {"type": "string", "description": "What the run is waiting for."},
+            "check_with": {"type": "string", "description": "The tool to check it with."},
+        },
+        "additionalProperties": False,
+    }
+
+
 _HANDLE = {
     "type": "object",
     "required": ["run"],
@@ -94,16 +116,12 @@ def agent_tool(agent_id: str, spec: dict[str, Any]) -> types.Tool:
     permissions = spec.get("permissions") or {}
     changes = bool(permissions.get("side_effects"))
     reaches_out = changes or bool(permissions.get("connector_actions"))
-    output = contract.get("output")
     return types.Tool(
         name=agent_id,
         title=metadata.get("name") or agent_id,
         description=describe(spec),
         input_schema=contract.get("input") or {"type": "object"},
-        # MCP's structured content is an object: an output that isn't one goes as text.
-        output_schema=output
-        if isinstance(output, dict) and output.get("type") == "object"
-        else None,
+        output_schema=result_schema(contract.get("output")),
         annotations=types.ToolAnnotations(
             read_only_hint=not changes,
             destructive_hint=changes,
@@ -135,7 +153,8 @@ def describe(spec: dict[str, Any]) -> str:
     else:
         lines.append("It only reads and answers.")
     lines.append(
-        f"Long runs return a handle: check it with {GET_RUN}, then get the result with "
-        f"{GET_RESULT}."
+        f"It answers with the run's handle and status; once it succeeded, its result is in "
+        f"`output`. A run still going says what it's waiting on: check it with {GET_RUN}, "
+        f"then get the result with {GET_RESULT}."
     )
     return "\n\n".join(line for line in lines if line)

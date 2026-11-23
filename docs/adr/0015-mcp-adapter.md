@@ -56,9 +56,11 @@ A canary release is used as REST uses it: the release picks the version. A calle
 
 `tools/call` on an agent tool admits a run (`create_run`, with the usual validation, budget and rate limits), then:
 - **if it finishes within the synchronous budget** (default 20 s, `MCP_SYNC_SECONDS`), returns its result as `structuredContent`, matching `outputSchema`, with the same JSON as text for clients that don't read structured content;
+- *Amended in #189:* **every non-error answer is one envelope**, `{run, status, output | waiting_on, check_with}`, and that envelope is the tool's `outputSchema`, with the agent's contract output as its `output`. A client rejects a successful result that doesn't match the declared schema (the Python SDK raises), so a handle couldn't be returned under the agent's own output schema;
 - **otherwise, if the client negotiated `io.modelcontextprotocol/tasks`,** returns a task whose ID is the run's handle. `tasks/get` maps to `get_run`, the task's result to `get_result`, cancelling to `cancel_run`. We implement the extension with the SDK's `MethodBinding`s;
 - **otherwise,** returns at once a **server-minted handle** (`{"run": "<handle>", "status": "running", "check_with": "runs.get"}`), which the model passes to `runs.get` and `runs.result`. The handle is the run's ID: authorization is checked on every use, as in REST, so knowing a handle grants nothing.
-- **Idempotency:** a client retrying the same call mustn't start a second run. The idempotency key is `_meta["io.sarathi/idempotency-key"]` when the client sends one; otherwise a hash of the principal, the tool, its arguments and the JSON-RPC request ID. Admission already dedupes keys per principal.
+- **Idempotency:** a client retrying the same call mustn't start a second run. The idempotency key is `_meta["io.sarathi/idempotency-key"]` when the client sends one. Admission already dedupes keys per principal.
+  - *Amended in #189:* **no key is derived when none is sent.** A run's ID comes from its key for good, and clients restart JSON-RPC request IDs, so a hash including the request ID would hand a new call, with the same arguments, someone's earlier run: an answer weeks old, or an action silently not taken. Without a key, a transport retry can start a second run; for an agent with side effects, a person still approves each one.
 - **Agent output is data.** A calling model reads it as a tool result, which is what MCP intends; the platform adds nothing to it, so a document an agent summarised can't add instructions of ours.
 
 ### 5. Approvals stay with people

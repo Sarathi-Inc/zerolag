@@ -9,7 +9,14 @@ import copy
 import pytest
 import pytest_asyncio
 
-from agent_gateway.mcp_tools import CANCEL_RUN, GET_RESULT, GET_RUN, LIST_RUNS, agent_tool
+from agent_gateway.mcp_tools import (
+    CANCEL_RUN,
+    GET_RESULT,
+    GET_RUN,
+    LIST_RUNS,
+    agent_tool,
+    result_schema,
+)
 
 from .conftest import MCP_AUDIENCE, mcp_client, serve_mcp
 from .test_registry import as_role, example, publish
@@ -48,7 +55,9 @@ async def test_a_tool_is_described_by_its_spec(mcp_gateway):
     tool = (await listed(mcp_gateway, token(mcp_gateway)))[0]
     assert tool.name == "reply-approval" and tool.title == spec["metadata"]["name"]
     assert tool.input_schema == spec["contract"]["input"]
-    assert tool.output_schema == spec["contract"]["output"]
+    # Every answer is the run envelope; the agent's own result is its `output`.
+    assert tool.output_schema == result_schema(spec["contract"]["output"])
+    assert tool.output_schema["properties"]["output"] == spec["contract"]["output"]
     assert tool.annotations.read_only_hint is False and tool.annotations.destructive_hint is True
     assert tool.annotations.idempotent_hint is False
     assert "A person with the support_lead role approves in the approvals inbox" in tool.description
@@ -123,10 +132,11 @@ async def test_the_list_says_how_long_it_stays_fresh_and_for_whom(mcp_gateway):
     assert (result["ttlMs"], result["cacheScope"]) == (60_000, "private")
 
 
-def test_an_output_that_isnt_an_object_isnt_given_as_a_schema():
+def test_an_output_that_isnt_an_object_still_sits_in_the_envelope():
     spec = example("notes-search.yaml")
     spec["contract"]["output"] = {"type": "string"}
-    assert agent_tool("notes-search", spec).output_schema is None
+    schema = agent_tool("notes-search", spec).output_schema
+    assert schema["type"] == "object" and schema["properties"]["output"] == {"type": "string"}
 
 
 @pytest.mark.parametrize("name", [GET_RUN, GET_RESULT, CANCEL_RUN, LIST_RUNS])
