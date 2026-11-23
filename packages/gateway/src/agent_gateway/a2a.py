@@ -1,0 +1,362 @@
+"""The A2A adapter (ADR 0016, #205): each published agent as an A2A 1.0 agent.
+
+    GET  /.well-known/agent-card.json                    the platform's public card
+    GET  /a2a/agents/{agent_id}/.well-known/agent-card.json   an agent's card
+    POST /a2a/agents/{agent_id}                          its JSON-RPC endpoint
+
+One A2A agent per published agent (ADR 0016 §1): its card is its published spec, and
+it's served only to a caller who may run it, so a tenant's agents aren't public. The
+caller signs in as on REST, with a token for this endpoint's own audience or an API
+key, and the tenant comes from the credential, never from a request.
+
+The protocol is the SDK's (`a2a-sdk`: JSON-RPC, validation, versions, SSE); what each
+operation does is ours (`A2AHandler`), over the gateway's runs and registry. The
+SDK's own task store is never used: a task is a run. No agent logic lives here.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from a2a.server.request_handlers.request_handler import RequestHandler
+from a2a.server.request_handlers.response_helpers import agent_card_to_dict
+from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentExtension,
+    AgentInterface,
+    AgentSkill,
+    HTTPAuthSecurityScheme,
+    OpenIdConnectSecurityScheme,
+    SecurityRequirement,
+    SecurityScheme,
+    StringList,
+)
+from a2a.utils.errors import UnsupportedOperationError
+from google.protobuf import struct_pb2
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.types import Receive, Scope, Send
+
+from .identity import Authenticator, Identity, NotAuthenticated, NotAuthorized
+from .mcp_tools import describe
+
+PREFIX = "/a2a/agents/"
+CARD_PATH = "/.well-known/agent-card.json"
+PROTOCOL = "1.0"
+INPUT_SCHEMA_EXTENSION = "io.sarathi/input-schema"  # the contract's input (ADR 0016 §2)
+_AGENT = re.compile(r"^/a2a(?:/agents/(?P<agent>[a-z][a-z0-9_-]{2,62}))?(?P<rest>/.*)?$")
+
+
+@dataclass(frozen=True)
+class Call:
+    """Who's calling, and which agent: set by the adapter, from the credential and the
+    path, before the SDK dispatches. A handler reads nothing else to decide either."""
+
+    identity: Identity
+    agent_id: str | None  # None: the platform's own endpoint, which runs nothing
+
+
+CALL: contextvars.ContextVar[Call] = contextvars.ContextVar("a2a_call")
+
+
+def call() -> Call:
+    return CALL.get()
+
+
+class A2AAdapter:
+    """The ASGI app behind `/a2a/agents/...`."""
+
+    def __init__(
+        self,
+        authenticator: Authenticator,
+        *,
+        base_url: str,  # the gateway's public URL, e.g. http://127.0.0.1:8480
+        issuer: str | None = None,  # the OIDC issuer, for the cards' security schemes
+        callers: Any = None,  # platform_db.callers.CallerLimits: the same buckets as REST
+        registry: Any = None,
+        runs: Any = None,
+        sync_seconds: float = 20.0,  # how long SendMessage waits (A2A_SYNC_SECONDS)
+    ) -> None:
+        self.authenticator = authenticator
+        self.base_url = base_url.rstrip("/")
+        self.issuer = issuer
+        self.callers = callers
+        self.registry = registry
+        self.runs = runs
+        self.sync_seconds = sync_seconds
+        self.dispatcher = JsonRpcDispatcher(request_handler=A2AHandler(self))
+
+    # --- serving -----------------------------------------------------------------------
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        request = Request(scope, receive)
+        found = _AGENT.match(request.url.path)
+        if found is None:
+            await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
+            return
+        agent_id, rest = found["agent"], found["rest"] or ""
+        if agent_id is None and rest not in ("", "/"):
+            await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
+            return
+        identity, refusal = await self._sign_in(request)
+        if refusal is not None:
+            await refusal(scope, receive, send)
+            return
+        if agent_id is not None and rest == CARD_PATH and request.method == "GET":
+            response = await self._card(identity, agent_id)  # type: ignore[arg-type]
+            await response(scope, receive, send)
+            return
+        if rest not in ("", "/") or request.method != "POST":
+            await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
+            return
+        token = CALL.set(Call(identity, agent_id))  # type: ignore[arg-type]
+        try:
+            response = await self.dispatcher.handle_requests(request)
+            await response(scope, receive, send)
+        finally:
+            CALL.reset(token)
+
+    async def _sign_in(self, request: Request) -> tuple[Identity | None, Response | None]:
+        header = request.headers.get("Authorization")
+        try:
+            identity = await self.authenticator.authenticate(header)
+        except NotAuthenticated as exc:
+            challenge = 'Bearer realm="agent-builder"'
+            if header:
+                challenge += ', error="invalid_token"'
+            return None, JSONResponse(
+                {"error": {"code": "not_authenticated", "message": str(exc)}},
+                status_code=401,
+                headers={"WWW-Authenticate": challenge},
+            )
+        request.state.identity = identity  # the gateway's audit and traces read it
+        if self.callers is not None:
+            from platform_db.limits import RateLimited
+
+            from .app import caller_of
+
+            try:  # the caller's own bucket, shared with REST and MCP
+                await self.callers.take(identity.tenant_id, caller_of(identity))
+            except RateLimited as exc:
+                return None, JSONResponse(
+                    {"error": {"code": "rate_limited", "message": str(exc)}},
+                    status_code=429,
+                    headers={"Retry-After": str(max(1, round(exc.retry_after)))},
+                )
+        return identity, None
+
+    async def _card(self, identity: Identity, agent_id: str) -> Response:
+        """An agent's card, for a caller who may run it. Anyone else, another tenant's
+        caller included, finds no agent: not whether it exists."""
+        agent = await self.runnable(identity, agent_id)
+        if agent is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return _card_response(self.agent_card(agent.agent_id, agent.spec))
+
+    async def runnable(self, identity: Identity, agent_id: str) -> Any:
+        """The version of this agent a new run gets, if the caller may run it."""
+        try:
+            agents = await self.registry.runnable(identity)
+        except NotAuthorized:
+            return None
+        return next((a for a in agents if a.agent_id == agent_id), None)
+
+    # --- cards -------------------------------------------------------------------------
+
+    def agent_url(self, agent_id: str) -> str:
+        return f"{self.base_url}{PREFIX}{agent_id}"
+
+    def security(self) -> tuple[dict[str, SecurityScheme], list[SecurityRequirement]]:
+        schemes = {
+            "bearer": SecurityScheme(
+                http_auth_security_scheme=HTTPAuthSecurityScheme(
+                    scheme="Bearer",
+                    description="An API key (abk_...), or an access token for this endpoint",
+                )
+            )
+        }
+        if self.issuer:
+            schemes["oidc"] = SecurityScheme(
+                open_id_connect_security_scheme=OpenIdConnectSecurityScheme(
+                    open_id_connect_url=f"{self.issuer}/.well-known/openid-configuration",
+                    description="Sign in; the token must be for agent-builder-a2a",
+                )
+            )
+        # Either scheme will do: one requirement each.
+        requirements = [SecurityRequirement(schemes={name: StringList()}) for name in schemes]
+        return schemes, requirements
+
+    def agent_card(self, agent_id: str, spec: dict[str, Any]) -> AgentCard:
+        """An agent's card, from its published spec only (ADR 0016 §2)."""
+        metadata = spec.get("metadata") or {}
+        contract = spec.get("contract") or {}
+        input_schema = contract.get("input") or {"type": "object"}
+        modes = ["application/json"] + (["text/plain"] if text_field(input_schema) else [])
+        schemes, requirements = self.security()
+        params = struct_pb2.Struct()
+        params.update({"schema": input_schema})
+        return AgentCard(
+            name=metadata.get("name") or agent_id,
+            description=(metadata.get("description") or metadata.get("name") or agent_id).strip(),
+            version=str(spec.get("version") or ""),
+            supported_interfaces=[
+                AgentInterface(
+                    url=self.agent_url(agent_id),
+                    protocol_binding="JSONRPC",
+                    protocol_version=PROTOCOL,
+                )
+            ],
+            capabilities=AgentCapabilities(
+                streaming=True,
+                push_notifications=False,
+                extended_agent_card=False,
+                extensions=[
+                    AgentExtension(
+                        uri=INPUT_SCHEMA_EXTENSION,
+                        description="The JSON Schema a message's data part must match",
+                        required=False,
+                        params=params,
+                    )
+                ],
+            ),
+            security_schemes=schemes,
+            security_requirements=requirements,
+            default_input_modes=modes,
+            default_output_modes=["application/json"],
+            skills=[
+                AgentSkill(
+                    id=agent_id,
+                    name=metadata.get("name") or agent_id,
+                    description=describe(spec),
+                    tags=list(metadata.get("tags") or []) or [agent_id],
+                    input_modes=modes,
+                    output_modes=["application/json"],
+                )
+            ],
+        )
+
+    def platform_card(self) -> AgentCard:
+        """The domain's public card: how to sign in, and where agents are. It names no
+        tenant's agent: each is at /a2a/agents/{id}, for those who may run it."""
+        schemes, requirements = self.security()
+        return AgentCard(
+            name="Agent Builder",
+            description=(
+                "A platform of published agents. Each agent is an A2A agent of its own, "
+                f"at {self.base_url}{PREFIX}{{agent_id}}, whose card is at "
+                f"{self.base_url}{PREFIX}{{agent_id}}{CARD_PATH}, for callers who may run "
+                "it. An admin of the agent's tenant gives you its ID and a credential."
+            ),
+            version="1",
+            supported_interfaces=[
+                AgentInterface(
+                    url=f"{self.base_url}/a2a",
+                    protocol_binding="JSONRPC",
+                    protocol_version=PROTOCOL,
+                )
+            ],
+            capabilities=AgentCapabilities(streaming=False, push_notifications=False),
+            security_schemes=schemes,
+            security_requirements=requirements,
+            default_input_modes=["application/json"],
+            default_output_modes=["application/json"],
+            # A card needs a skill (A2A §4.4.1): this one says where the agents are.
+            skills=[
+                AgentSkill(
+                    id="find-agents",
+                    name="Where this platform's agents are",
+                    description=(
+                        f"Nothing runs here. Each agent is at {self.base_url}{PREFIX}"
+                        "{agent_id}, with its own card, for callers who may run it."
+                    ),
+                    tags=["directory"],
+                )
+            ],
+        )
+
+
+def text_field(schema: dict[str, Any]) -> str | None:
+    """The one property a plain-text message fills: when the input has exactly one
+    required property, a string (ADR 0016 §4)."""
+    required = schema.get("required") or []
+    if len(required) != 1:
+        return None
+    prop = (schema.get("properties") or {}).get(required[0]) or {}
+    return required[0] if prop.get("type") == "string" else None
+
+
+def _card_response(card: AgentCard) -> Response:
+    import hashlib
+    import json
+
+    body = agent_card_to_dict(card)
+    etag = '"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32] + '"'
+    return JSONResponse(body, headers={"ETag": etag, "Cache-Control": "private, max-age=60"})
+
+
+class A2AHandler(RequestHandler):
+    """What each A2A operation does (ADR 0016 §4-7). #205 serves the cards; the
+    operations come with #206 and #207, and until then they're unsupported."""
+
+    def __init__(self, adapter: A2AAdapter) -> None:
+        self.adapter = adapter
+
+    async def _unsupported(self, *args: Any, **kwargs: Any) -> Any:
+        if call().agent_id is None:
+            raise UnsupportedOperationError(
+                message=f"this is the platform's card: each agent is at {PREFIX}{{agent_id}}"
+            )
+        raise UnsupportedOperationError(message="not yet: this operation comes with #206/#207")
+
+    on_get_task = on_list_tasks = on_cancel_task = on_message_send = _unsupported
+    on_create_task_push_notification_config = _unsupported
+    on_get_task_push_notification_config = _unsupported
+    on_list_task_push_notification_configs = _unsupported
+    on_delete_task_push_notification_config = _unsupported
+    on_get_extended_agent_card = _unsupported
+
+    async def on_message_send_stream(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        raise UnsupportedOperationError(message="not yet: streaming comes with #207")
+        yield  # pragma: no cover
+
+    async def on_subscribe_to_task(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        raise UnsupportedOperationError(message="not yet: streaming comes with #207")
+        yield  # pragma: no cover
+
+
+def install(app: Any, adapter: A2AAdapter) -> None:
+    """Serve the A2A routes on the gateway's app."""
+    from starlette.routing import Mount, Route
+
+    app.state.a2a = adapter
+    if adapter.registry is None:
+        adapter.registry = app.state.registry
+    if adapter.runs is None:
+        adapter.runs = app.state.runs
+
+    async def platform(_: Request) -> Response:
+        return _card_response(adapter.platform_card())
+
+    app.router.routes.append(Route(CARD_PATH, endpoint=platform, methods=["GET"]))
+    prefixed = _Prefixed(adapter)
+    app.router.routes.append(Route("/a2a", endpoint=prefixed))  # the platform's own endpoint
+    app.router.routes.append(Mount("/a2a", app=prefixed))
+
+
+class _Prefixed:
+    """A mount keeps the scope's full path in `path` (Starlette sets `root_path` and the
+    rest): hand the adapter the full path, as it matches on it."""
+
+    def __init__(self, adapter: A2AAdapter) -> None:
+        self.adapter = adapter
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await self.adapter(scope, receive, send)
+
+
+__all__ = ["CALL", "A2AAdapter", "A2AHandler", "Call", "call", "install", "text_field"]
