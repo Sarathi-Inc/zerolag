@@ -67,15 +67,18 @@ class McpAdapter:
         self.registry = registry
         self.runs = runs
         self.sync_seconds = sync_seconds
-        self.server = server or Server(
-            "agent-builder",
-            version="1",
-            title="Agent Builder",
-            # A new agent shows within a minute; one caller's list is never another's.
-            cache_hints={"tools/list": CacheHint(ttl_ms=60_000, scope="private")},
-            on_list_tools=self._list_tools,
-            on_call_tool=self._call_tool,
-        )
+        if server is None:
+            server = Server(
+                "agent-builder",
+                version="1",
+                title="Agent Builder",
+                # A new agent shows within a minute; one caller's list is never another's.
+                cache_hints={"tools/list": CacheHint(ttl_ms=60_000, scope="private")},
+                on_list_tools=self._list_tools,
+                on_call_tool=self._call_tool,
+            )
+            self._serve_tasks(server)
+        self.server = server
         self.manager: StreamableHTTPSessionManager | None = None
 
     @asynccontextmanager
@@ -105,16 +108,39 @@ class McpAdapter:
     # --- calls (#189) --------------------------------------------------------------------
 
     async def _call_tool(self, ctx: Any, params: types.CallToolRequestParams) -> Any:
-        from mcp.shared.exceptions import MCPError
-
         from .mcp_calls import call_agent
+        from .mcp_runs import call_run_tool, created, unfinished, wants_tasks
 
+        identity = caller()
         if params.name in {t.name for t in RUN_TOOLS}:
-            raise MCPError(types.INVALID_PARAMS, f"{params.name} isn't available yet")
+            return await call_run_tool(self.runs, identity, params.name, params.arguments)
         meta = params.meta if isinstance(params.meta, dict) else None
-        return await call_agent(
-            self.runs, caller(), params.name, params.arguments, meta, wait=self.sync_seconds
+        result = await call_agent(
+            self.runs, identity, params.name, params.arguments, meta, wait=self.sync_seconds
         )
+        if wants_tasks(meta) and unfinished(result):
+            return created(result)  # the client follows it with tasks/get (#190)
+        return result
+
+    # --- the Tasks extension (#190) ----------------------------------------------------
+
+    def _serve_tasks(self, server: Server[Any]) -> None:
+        from .mcp_runs import TASKS, TaskParams, cancel_task, get_task, update_task
+
+        async def get(ctx: Any, params: TaskParams) -> dict[str, Any]:
+            return await get_task(self.runs, caller(), params.task_id)
+
+        async def cancel(ctx: Any, params: TaskParams) -> dict[str, Any]:
+            return await cancel_task(self.runs, caller(), params.task_id)
+
+        async def update(ctx: Any, params: TaskParams) -> dict[str, Any]:
+            await get_task(self.runs, caller(), params.task_id)  # only the caller's tasks
+            return update_task()
+
+        server.add_request_handler("tasks/get", TaskParams, get)
+        server.add_request_handler("tasks/cancel", TaskParams, cancel)
+        server.add_request_handler("tasks/update", TaskParams, update)
+        server.extensions[TASKS] = {}  # advertised by server/discover
 
     # --- the protected-resource metadata (RFC 9728) -------------------------------------
 
