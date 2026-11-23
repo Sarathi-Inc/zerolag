@@ -7,6 +7,10 @@ Settings (environment):
     OIDC_JWKS_URL                its signing keys (default: Keycloak's path under the issuer)
     OIDC_ORGANIZATION_CLAIM      default: organization
     OIDC_ROLES_CLAIM             default: realm_access.roles
+    MCP_AUDIENCE                 the audience tokens for /mcp must be for (default:
+                                 agent-builder-mcp): never the REST audience (ADR 0015)
+    MCP_RESOURCE_URL             /mcp's public URL, as clients reach it (default:
+                                 http://127.0.0.1:8480/mcp)
     GATEWAY_HOST / GATEWAY_PORT  default 127.0.0.1:8480
     GATEWAY_CATALOG              connector catalog directories, comma-separated
                                  (default connectors/catalog)
@@ -60,6 +64,17 @@ def main() -> None:
         else None
     )
 
+    mcp_verifier = (
+        OidcVerifier(
+            issuer,
+            os.environ.get("MCP_AUDIENCE", "agent-builder-mcp"),
+            jwks_url=os.environ.get("OIDC_JWKS_URL"),
+            organization_claim=os.environ.get("OIDC_ORGANIZATION_CLAIM", "organization"),
+            roles_claim=os.environ.get("OIDC_ROLES_CLAIM", "realm_access.roles"),
+        )
+        if issuer
+        else None
+    )
     from agent_telemetry import setup
 
     setup("agent-gateway")  # spans to OTEL_EXPORTER_OTLP_ENDPOINT, when it's set (#38)
@@ -87,13 +102,24 @@ def main() -> None:
             budget_credits=float(os.environ.get("BUILDER_SESSION_CREDITS", "5")),
             sync_budget=float(os.environ.get("BUILDER_SYNC_SECONDS", "120")),
         )
+        mcp.authenticator = Authenticator(db, mcp_verifier)
+        mcp.callers = app.state.callers
         try:
-            yield
+            async with mcp.run():
+                yield
         finally:
             await db.close()
 
+    from .mcp import McpAdapter
+
+    # Its authenticator and rate limits need the database: set at startup, above.
+    mcp = McpAdapter(
+        None,  # type: ignore[arg-type]
+        resource_url=os.environ.get("MCP_RESOURCE_URL", "http://127.0.0.1:8480/mcp"),
+        authorization_servers=(issuer,) if issuer else (),
+    )
     uvicorn.run(
-        create_app(lifespan=lifespan),
+        create_app(lifespan=lifespan, mcp=mcp),
         host=os.environ.get("GATEWAY_HOST", "127.0.0.1"),
         port=int(os.environ.get("GATEWAY_PORT", "8480")),
         proxy_headers=True,

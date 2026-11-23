@@ -136,6 +136,7 @@ def create_app(
     callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
     webhooks: Any = None,  # hooks.Webhooks (#142)
     builder: Any = None,  # builder.BuilderSessions (#162)
+    mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -153,6 +154,10 @@ def create_app(
     app.state.callers = callers
     app.state.webhooks = webhooks
     app.state.builder = builder
+    if mcp is not None:
+        from .mcp import install
+
+        install(app, mcp)
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]
