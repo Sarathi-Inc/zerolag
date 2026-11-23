@@ -124,6 +124,39 @@ async def test_a_published_version_records_its_signed_package(gateway, registry_
     assert len(built) == 1  # nothing is built for a spec that's refused
 
 
+def with_skills(spec, uses):
+    return {**spec, "skills_used": uses}
+
+
+async def test_a_spec_built_with_reviewed_skills_publishes(gateway):
+    from agent_worker.builder.skills import reviewed
+
+    uses = [s.use() for s in reviewed().values()]
+    made = await publish(gateway, with_skills(example("support-triage.yaml"), uses))
+    assert made.status_code == 201, made.text
+
+
+async def test_a_skill_that_isnt_reviewed_is_refused(gateway):
+    from agent_worker.builder.skills import reviewed
+
+    real = reviewed()["spec-format"].use()
+    for bad in (
+        {"id": "community-trick", "version": "1.0.0", "content_hash": "sha256:" + "a" * 64},
+        {**real, "content_hash": "sha256:" + "0" * 64},  # the right name, changed content
+        {**real, "version": "0.9.0"},  # a version no longer reviewed
+    ):
+        refused = await publish(gateway, with_skills(example("support-triage.yaml"), [real, bad]))
+        assert refused.status_code == 422, refused.text
+        [issue] = refused.json()["error"]["issues"]
+        assert (issue["code"], issue["path"]) == ("skill_not_reviewed", "skills_used[1]")
+
+
+async def test_a_hand_written_spec_without_skills_still_publishes(gateway):
+    spec = example("support-triage.yaml")
+    assert "skills_used" not in spec
+    assert (await publish(gateway, spec)).status_code == 201
+
+
 async def test_agents_are_per_tenant(gateway):
     assert (await publish(gateway, example("support-triage.yaml"))).status_code == 201
     globex = as_role(gateway, "member", organization=["globex"], sub="bob")
