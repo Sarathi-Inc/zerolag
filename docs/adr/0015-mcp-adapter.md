@@ -1,6 +1,6 @@
 # 0015. The MCP adapter
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-23
 - Issue: [#185](https://github.com/Sarathi-Inc/agent-builder/issues/185)
 
@@ -100,6 +100,8 @@ A canary release is used as REST uses it: the release picks the version. A calle
 - **Dynamic Client Registration.** Deprecated in 2026-07-28, and it lets anyone register a client.
 
 ## Review questions
+
+Accepted as proposed on 2026-11-23: every question takes the proposed answer.
 
 1. **Older clients:** serve only 2026-07-28 (proposed), or also 2025-11-25 with sessions, for clients not yet updated? The SDK serves both from one URL; it's about a day more, plus tests.
 2. **Signals over MCP:** keep a spec's `wait` signals on REST only (proposed), or add a `send_signal` tool for system callers?
