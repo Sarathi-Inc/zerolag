@@ -137,6 +137,7 @@ def create_app(
     webhooks: Any = None,  # hooks.Webhooks (#142)
     builder: Any = None,  # builder.BuilderSessions (#162)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
+    a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
     lifespan: Any = None,
 ) -> FastAPI:
     """The app. The database and authenticator are on `app.state`: given here (tests), or
@@ -158,6 +159,10 @@ def create_app(
         from .mcp import install
 
         install(app, mcp)
+    if a2a is not None:
+        from .a2a import install as install_a2a
+
+        install_a2a(app, a2a)
 
     @app.middleware("http")
     async def request_id_and_audit(request: Request, call_next):  # type: ignore[no-untyped-def]

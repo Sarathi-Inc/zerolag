@@ -11,6 +11,11 @@ Settings (environment):
                                  agent-builder-mcp): never the REST audience (ADR 0015)
     MCP_RESOURCE_URL             /mcp's public URL, as clients reach it (default:
                                  http://127.0.0.1:8480/mcp)
+    A2A_AUDIENCE                 the audience tokens for /a2a must be for (default:
+                                 agent-builder-a2a): never the REST or MCP one (ADR 0016)
+    A2A_BASE_URL                 the gateway's public URL, for agents' cards (default:
+                                 http://127.0.0.1:8480)
+    A2A_SYNC_SECONDS             how long SendMessage waits for its run (default 20)
     MCP_SYNC_SECONDS             how long an MCP call waits for its run before answering
                                  with its handle (default 20)
     MCP_ALLOWED_HOSTS            Host values /mcp serves besides its URL's own (and any
@@ -81,6 +86,17 @@ def main() -> None:
         if issuer
         else None
     )
+    a2a_verifier = (
+        OidcVerifier(
+            issuer,
+            os.environ.get("A2A_AUDIENCE", "agent-builder-a2a"),
+            jwks_url=os.environ.get("OIDC_JWKS_URL"),
+            organization_claim=os.environ.get("OIDC_ORGANIZATION_CLAIM", "organization"),
+            roles_claim=os.environ.get("OIDC_ROLES_CLAIM", "realm_access.roles"),
+        )
+        if issuer
+        else None
+    )
     from agent_telemetry import setup
 
     setup("agent-gateway")  # spans to OTEL_EXPORTER_OTLP_ENDPOINT, when it's set (#38)
@@ -112,6 +128,8 @@ def main() -> None:
         mcp.callers = app.state.callers
         mcp.registry = app.state.registry
         mcp.runs = app.state.runs
+        a2a.authenticator = Authenticator(db, a2a_verifier)
+        a2a.callers, a2a.registry, a2a.runs = app.state.callers, app.state.registry, app.state.runs
         try:
             async with mcp.run():
                 yield
@@ -129,8 +147,16 @@ def main() -> None:
         allowed_origins=_listed("MCP_ALLOWED_ORIGINS"),
         authorization_servers=(issuer,) if issuer else (),
     )
+    from .a2a import A2AAdapter
+
+    a2a = A2AAdapter(
+        None,  # type: ignore[arg-type]  # set at startup, with the database
+        base_url=os.environ.get("A2A_BASE_URL", "http://127.0.0.1:8480"),
+        issuer=issuer,
+        sync_seconds=float(os.environ.get("A2A_SYNC_SECONDS", "20")),
+    )
     uvicorn.run(
-        create_app(lifespan=lifespan, mcp=mcp),
+        create_app(lifespan=lifespan, mcp=mcp, a2a=a2a),
         host=os.environ.get("GATEWAY_HOST", "127.0.0.1"),
         port=int(os.environ.get("GATEWAY_PORT", "8480")),
         proxy_headers=True,

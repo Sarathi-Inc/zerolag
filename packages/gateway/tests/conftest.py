@@ -179,3 +179,26 @@ def mcp_client(app, token):
         headers={"Authorization": f"Bearer {token}"},
     )
     return Client(streamable_http_client(RESOURCE, http_client=http), mode=PROTOCOL)
+
+
+# --- A2A (ADR 0016) ----------------------------------------------------------------------
+
+A2A_AUDIENCE = "agent-builder-a2a"
+A2A_BASE = "http://gw"
+
+
+def serve_a2a(gateway, **kw):
+    """The gateway's app again, with /a2a: tokens for it need the A2A audience."""
+    from agent_gateway.a2a import A2AAdapter
+
+    db, issuer = gateway["db"], gateway["issuer"]
+    adapter = A2AAdapter(
+        Authenticator(db, OidcVerifier(ISSUER, A2A_AUDIENCE, jwks_url=issuer.jwks_url)),
+        base_url=A2A_BASE,
+        issuer=ISSUER,
+        **kw,
+    )
+    state = gateway["app"].state
+    app = create_app(state.authenticator, db, registry=state.registry, runs=state.runs, a2a=adapter)
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw")
+    return {**gateway, "app": app, "client": http, "adapter": adapter}
