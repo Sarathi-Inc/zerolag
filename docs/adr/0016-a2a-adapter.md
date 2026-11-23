@@ -1,6 +1,6 @@
 # 0016. The A2A adapter
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-23
 - Issue: [#203](https://github.com/Sarathi-Inc/agent-builder/issues/203)
 
@@ -146,6 +146,8 @@ As for MCP (#191):
 - **Holding `SendMessage` open until a run ends.** Runs can wait days for a person.
 
 ## Review questions
+
+Accepted as proposed on 2026-11-23: every question takes the proposed answer.
 
 1. **Cards:** served only to callers who may run the agent (proposed), or a public minimal card per agent, with the details in an authenticated extended card?
 2. **Bindings:** JSON-RPC only for now (proposed), or HTTP+JSON too (about a day more; the SDK has its routes)? gRPC isn't proposed.
