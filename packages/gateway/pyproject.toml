@@ -14,6 +14,7 @@ dependencies = [
   "agent-spec",
   "agent-worker",
   "fastapi>=0.120,<1",
+  "mcp>=2.3.0,<2.4",  # the MCP adapter (ADR 0015); the same pin as agent-mcp-host
   "platform-db",
   "pyjwt[crypto]>=2.10,<3",
   "uvicorn>=0.38,<1",
