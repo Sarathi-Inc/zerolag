@@ -711,7 +711,7 @@ table webhooks owner agent_builder_owner (row level security, forced)
   column status text not null default 'active'::text
   column created_by text not null
   column created_at timestamp with time zone not null default now()
-  constraint webhooks_events_check CHECK (((cardinality(events) > 0) AND (events <@ ARRAY['run.finished'::text, 'run.waiting_for_approval'::text, 'run.needs_reconciliation'::text])))
+  constraint webhooks_events_check CHECK (((cardinality(events) > 0) AND (events <@ ARRAY['run.finished'::text, 'run.waiting_for_approval'::text, 'run.needs_reconciliation'::text, 'agent.emit'::text])))
   constraint webhooks_pkey PRIMARY KEY (tenant_id, id)
   constraint webhooks_status_check CHECK ((status = ANY (ARRAY['active'::text, 'disabled'::text])))
   constraint webhooks_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)

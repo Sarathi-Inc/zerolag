@@ -48,9 +48,10 @@ requirements as given:
   or another app). Don't ask how messages or data "reach" the agent.
 - Approval: a person approves in the platform's approvals inbox, by role; they see the
   exact action first. Ask only which role approves, if the conversation doesn't say.
-- Events: an event the agent sends (a webhook) goes to the tenant's registered
-  webhooks. Its content is what the agent puts in it: choose sensible fields (for a
-  reply: the reply and what it answers). Don't ask for an endpoint or a format.
+- Events: an event the agent sends (an emit) goes to the tenant's webhooks registered
+  for `agent.emit` events, signed and retried. Its content is what the agent puts in
+  it: choose sensible fields (for a reply: the reply and what it answers). Don't ask
+  for an endpoint or a format; an admin registers the webhook.
 - Connectors: `connectors` lists what this deployment can reach. If exactly one fits a
   need (one helpdesk, one chat tool), it's that one: don't ask which."""
 
@@ -212,7 +213,9 @@ to enforce them:
   decision applies to that payload only. If it changed, the approval wouldn't match.
 - An `emit` (an event sent out, such as a webhook) has no connector action: its
   approval step is its whole approval. `side_effects: true` is how a spec says it may
-  emit; there is no narrower permission for it.
+  emit; there is no narrower permission for it. It's delivered to the tenant's webhooks
+  registered for `agent.emit`; with none registered, the run fails at that step and
+  says so, so it never reports something sent that wasn't.
 - `approvals` rules apply to connector actions only.
 Judge the workflow against these: what matters is whether every path to a side effect
 goes through the right approval, with the right approver role."""

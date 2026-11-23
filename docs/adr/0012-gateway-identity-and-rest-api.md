@@ -132,6 +132,7 @@ Per key and per member, as token buckets in Postgres, as for providers (ADR 0011
 
 A tenant registers a destination and gets a signing secret, kept in OpenBao.
 - **What's sent:** an event when a run finishes, waits for approval, or needs reconciliation. It carries the event ID, timestamp and attempt, signed with HMAC-SHA256. It never contains credentials, or more of the output than the tenant asked for.
+  - *Amended in #200:* **an agent's emit step is an event too, `agent.emit`**, with the run, agent, node, destination and what the step sends (`payload`). A webhook that takes `agent.emit` gets the payload: it's the event, so subscribing is asking for it. Its ID is the step's, so it's recorded and sent once. With no webhook taking it, the step fails (`connection_required`), so nothing is reported sent that isn't on its way. The delivery log hides the payload, as it hides outputs.
 - **Destinations are checked twice (#27),** at registration and at every delivery, after DNS resolution. Loopback, link-local, private, reserved and metadata addresses are refused. The connection goes to the address that was checked, and redirects aren't followed.
 - **Retries** are bounded, with backoff, and recorded in a delivery log with a redacted payload view.
 - **Delivery is a Temporal activity,** so it's durable.

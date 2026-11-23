@@ -227,3 +227,85 @@ async def test_a_private_destination_is_never_reached_at_delivery(env, tenancy, 
         result, row = await delivered(env, tenancy, hook, f"{run.execution_id}:run.finished")
     assert receiver["received"] == []
     assert result["given_up"] and "may not reach" in row["last_error"]
+
+
+# --- an emit is an agent.emit event (#200) ------------------------------------------------
+
+
+async def shipped_run(engine):
+    run = await engine.start({"order_id": "o_1", "priority": "express"})
+    [pending] = run.pending
+    return await engine.signal(
+        run.execution_id,
+        "wait_express",
+        token=pending["token"],
+        signal="order_shipped",
+        payload={"carrier": "DHL"},
+    )
+
+
+async def test_an_emit_is_delivered_signed_with_what_the_agent_sent(env, tenancy, receiver):
+    """An emit's payload is the event: a webhook that takes agent.emit gets it, even one
+    that didn't ask for runs' outputs."""
+    from agent_engine import RecordingEmitter
+
+    hook = await webhook(tenancy, receiver["url"], ["agent.emit"])
+    finished = await webhook(tenancy, receiver["url"], ["run.finished"])
+    logged = RecordingEmitter()  # the old path: never used for a tenant's run now
+    executors = {"emitter": logged}
+    async with worker(env, tenancy, "order-status-follow-up", executors) as engine:
+        run = await shipped_run(engine)
+        assert run.status is RunStatus.SUCCEEDED, run.error
+        assert run.output == {"order_id": "o_1", "outcome": "shipped"}
+        # Settled isn't closed: run.finished is recorded as the workflow ends.
+        await env.client.get_workflow_handle(run.execution_id).result()
+        async with tenancy["db"].tenant(tenancy["tenant"]) as conn:
+            event = await conn.fetchval(
+                "SELECT event_id FROM webhook_deliveries WHERE event_type = 'agent.emit'"
+            )
+        assert event.startswith(f"{run.execution_id}:agent.emit:")  # the step's own ID
+        result, row = await delivered(env, tenancy, hook, event)
+        await delivered(env, tenancy, finished, f"{run.execution_id}:run.finished")
+    assert logged.calls == []
+    assert result["delivered"] and row["event_type"] == "agent.emit"
+    [emit] = [
+        r for r in receiver["received"] if r["headers"]["Agent-Builder-Event"] == "agent.emit"
+    ]
+    assert verify("s3cret", emit["headers"]["Agent-Builder-Signature"], emit["body"])
+    payload = json.loads(emit["body"])
+    assert payload["type"] == "agent.emit" and payload["id"] == event
+    data = payload["data"]
+    assert (data["agent_id"], data["node_id"], data["destination"]) == (
+        "order-status-follow-up", "announce", "webhook"
+    )  # fmt: skip
+    assert data["payload"] == {"order_id": "o_1", "event": "order.shipped"}
+    assert data["run_id"] == run.execution_id
+    async with tenancy["db"].tenant(tenancy["tenant"]) as conn:
+        count = await conn.fetchval(
+            "SELECT count(*) FROM webhook_deliveries WHERE event_type = 'agent.emit'"
+        )
+    assert count == 1  # once, whatever the replays
+
+
+async def test_an_emit_with_no_webhook_to_take_it_fails_and_says_so(env, tenancy, receiver):
+    from agent_engine import RecordingEmitter
+
+    await webhook(tenancy, receiver["url"], ["run.finished"])  # not for emits
+    logged = RecordingEmitter()
+    async with worker(env, tenancy, "order-status-follow-up", {"emitter": logged}) as engine:
+        run = await shipped_run(engine)
+    assert run.status is RunStatus.FAILED
+    assert run.error["code"] == "connection_required"
+    assert "no webhook takes agent.emit events" in run.error["message"]
+    assert logged.calls == []  # never reported sent
+
+
+def test_the_delivery_log_hides_what_an_emit_sent():
+    from agent_worker.webhooks import redacted
+
+    data = {"node_id": "send", "destination": "webhook", "payload": {"reply": "Hi"}}
+    event = {"id": "e", "type": "agent.emit", "data": data}
+    shown = redacted(event)
+    assert shown["data"]["payload"] == "[redacted]"
+    assert (shown["data"]["node_id"], shown["data"]["destination"]) == ("send", "webhook")
+    assert event["data"]["payload"] == {"reply": "Hi"}  # the event itself is untouched
