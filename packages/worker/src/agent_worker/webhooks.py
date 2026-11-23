@@ -38,7 +38,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-EVENTS = ("run.finished", "run.waiting_for_approval", "run.needs_reconciliation")
+EVENTS = ("run.finished", "run.waiting_for_approval", "run.needs_reconciliation", "agent.emit")
+EMIT_EVENT = "agent.emit"  # what an agent's emit step sends (#200)
 METADATA = (
     ipaddress.ip_network("169.254.169.254/32"),  # AWS, GCP, Azure, OpenStack, ...
     ipaddress.ip_network("169.254.170.2/32"),  # ECS task metadata
@@ -222,9 +223,10 @@ def event_body(event: dict[str, Any], attempt: int) -> bytes:
 
 
 def redacted(payload: dict[str, Any]) -> dict[str, Any]:
-    """The delivery log's view of an event: the run's output and error details hidden."""
+    """The delivery log's view of an event: the run's output, error details and what an
+    emit sent (#200) hidden. The receiver got them; the log shows that it did."""
     data = dict(payload.get("data") or {})
-    for key in ("output", "error"):
+    for key in ("output", "error", "payload"):
         if data.get(key) is not None:
             data[key] = "[redacted]"
     return {**payload, "data": data}

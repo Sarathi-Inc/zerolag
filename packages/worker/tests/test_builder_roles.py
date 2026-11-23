@@ -568,7 +568,7 @@ async def test_intake_knows_the_platforms_defaults_and_what_it_can_reach():
     await turn(models)
     intake = models.got("intake")
     said = " ".join(intake["instructions"].split())  # as one line, whatever the wrapping
-    for default in ("approvals inbox", "registered webhooks", "run's input"):
+    for default in ("approvals inbox", "registered for `agent.emit`", "run's input"):
         assert default in said
     ids = {c["id"] for c in intake["input"]["connectors"]}
     assert {"helpdesk", "github", "slack"} <= ids  # names and descriptions, no schemas

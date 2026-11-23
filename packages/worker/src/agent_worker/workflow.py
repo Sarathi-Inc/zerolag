@@ -69,6 +69,7 @@ with workflow.unsafe.imports_passed_through():
         WebhookEvent,
     )
     from .ids import scoped_id
+    from .webhooks import EMIT_EVENT
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
 
@@ -79,6 +80,7 @@ SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
 RUN_FINISHED_PATCH = "run-finished-v1"
 AUTHORIZATION_RENEWAL_PATCH = "authorization-renewal-v1"
 WEBHOOKS_PATCH = "webhooks-v1"
+EMIT_WEBHOOKS_PATCH = "emit-webhooks-v1"  # an emit is an agent.emit webhook event (#200)
 WEBHOOK_ATTEMPTS = 8  # 30s, 1m, 2m, ... an hour at most between them: about an hour in all
 
 
@@ -197,6 +199,8 @@ class TemporalRuntime:
         record_event(record, self.now(), "", "authorization_renewed")
 
     async def execute(self, call: ModelCall | ConnectorCall | EmitCall) -> StepResult:
+        if isinstance(call, EmitCall) and call.tenant_id and workflow.patched(EMIT_WEBHOOKS_PATCH):
+            return await self._emit(call)
         node = find_node(self.spec, call.node_id)
         timeout = getattr(node, "timeout_seconds", None)
         activity = {
@@ -233,6 +237,60 @@ class TemporalRuntime:
                 else CanonicalError.INTERNAL_ERROR,
                 str(cause or err),
             ) from None
+
+    async def _emit(self, call: EmitCall) -> StepResult:
+        """An emit is an `agent.emit` event for the tenant's webhooks (#200): recorded
+        for each webhook that takes it (the outbox), then delivered by its own durable
+        workflow, signed and retried, as run events are. Its ID is the step's, so a
+        replay never records or sends it twice. With no webhook to take it, the step
+        fails and says so: nothing is reported sent that isn't on its way."""
+        event_id = f"{call.execution_id}:agent.emit:{call.instance}"
+        event = WebhookEvent(
+            tenant_id=call.tenant_id,  # type: ignore[arg-type]
+            event_id=event_id,
+            event_type=EMIT_EVENT,
+            execution_id=call.execution_id,
+            created_at=workflow.now().isoformat(),
+            data={
+                "run_id": call.execution_id,
+                "agent_id": self.spec.id,
+                "agent_version": self.spec.version,
+                "node_id": call.node_id,
+                "destination": call.destination,
+                # What the agent sends is the event itself: a webhook that takes
+                # agent.emit gets it, whether or not it asked for runs' outputs.
+                "payload": dict(call.payload),
+            },
+            private={},
+        )
+        try:
+            recorded = await workflow.execute_activity(
+                "agent.webhook_events",
+                event,
+                result_type=dict,
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=5),
+            )
+        except ActivityError as err:
+            raise NodeError(
+                CanonicalError.INTERNAL_ERROR, f"the event couldn't be recorded: {err.cause}"
+            ) from None
+        deliveries = recorded["deliveries"]
+        if not deliveries:
+            raise NodeError(
+                CanonicalError.CONNECTION_REQUIRED,
+                f"no webhook takes {EMIT_EVENT} events: an admin must register one "
+                f"(POST /v1/webhooks with events [{EMIT_EVENT}]) before this agent can send",
+            )
+        for delivery in deliveries:
+            with contextlib.suppress(WorkflowAlreadyStartedError):
+                await workflow.start_child_workflow(
+                    WebhookDeliveryWorkflow.run,
+                    DeliveryRef(call.tenant_id, delivery, recorded["backoff_seconds"]),  # type: ignore[arg-type]
+                    id=scoped_id("whd", call.tenant_id, delivery),  # type: ignore[arg-type]
+                    parent_close_policy=ParentClosePolicy.ABANDON,
+                )
+        return StepResult({"event_id": event_id, "webhooks": len(deliveries)})
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(seconds)

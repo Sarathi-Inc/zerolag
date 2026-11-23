@@ -131,3 +131,11 @@ async def test_the_delivery_log_redacts_output_and_a_deleted_webhook_is_gone(gat
     assert await hooks.read(f"{gateway['acme']}/{made['id']}") is None  # the secret too
     again = await gateway["client"].get(f"/v1/webhooks/{made['id']}/deliveries", headers=admin)
     assert again.status_code == 404
+
+
+async def test_a_webhook_can_take_agents_emits(gateway, hooks):
+    """#200: an agent's emit step is an agent.emit event."""
+    made = await register(gateway, events=["agent.emit", "run.finished"])
+    assert made.status_code == 201, made.text
+    listed = (await gateway["client"].get("/v1/webhooks", headers=as_role(gateway, "admin"))).json()
+    assert [w["events"] for w in listed["webhooks"]] == [["agent.emit", "run.finished"]]
