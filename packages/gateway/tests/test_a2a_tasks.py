@@ -180,7 +180,7 @@ async def test_a_failed_run_is_a_failed_task_with_its_error(gateway, temporal):
         ),  # text, but the input is two fields: ContentTypeNotSupported
         ({**message(TRIAGE), "parts": [{"data": TRIAGE}, {"text": "x"}]}, -32005),
         ({**message(TRIAGE), "parts": [{"url": "https://example.com/a.pdf"}]}, -32005),
-        (message(TRIAGE, task_id="exec_x"), -32004),  # no multi-turn: UnsupportedOperation
+        (message(TRIAGE, task_id="exec_x"), -32001),  # a task that isn't there: TaskNotFound
         (message({"message": "hi"}), -32602),  # the schema refuses it: InvalidParams
         (message(TRIAGE, message_id="x" * 151), -32602),
     ],
@@ -314,3 +314,17 @@ async def test_an_a2a_request_is_traced_with_what_it_asked(gateway, temporal):
     assert sent["run.channel"] == "a2a" and sent["execution.id"] == task["id"]
     assert "GetTask" in by_method and "GetAgentCard" in by_method
     assert "unknown" in by_method and "DropTables; --" not in str(spans)
+
+
+async def test_a_message_to_an_existing_task_is_unsupported(gateway, temporal):
+    """No multi-turn: a run takes one input. (A task that isn't there is TaskNotFound.)"""
+    await published(gateway, "support-triage")
+    async with stack(gateway, temporal) as ex:
+        gw = served(gateway)
+        task = (await send(gw, "support-triage", message(TRIAGE)))["result"]["task"]
+        more = await send(gw, "support-triage", message(TRIAGE, task_id=task["id"]))
+        bob = await send(gw, "support-triage", message(TRIAGE, task_id=task["id"]),
+                         token(gw, sub="bob"))  # fmt: skip
+    assert more["error"]["code"] == -32004
+    assert bob["error"]["code"] == -32001  # someone else's task: not there, for bob
+    assert len(ex["models"].calls) == 1

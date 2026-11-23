@@ -175,6 +175,45 @@ docker compose up -d --force-recreate gateway                        # the limit
 
 It runs `@modelcontextprotocol/conformance` at its 2026-07-28 requirements against `/mcp`, with the expected failures in `deploy/mcp/conformance-baseline.yml`; [`evals/mcp-conformance.md`](evals/mcp-conformance.md) has the result and why each expected failure is expected.
 
+## 7. From another agent: A2A
+
+Every published agent is also an [A2A](https://a2a-protocol.org/v1.0.0/specification) 1.0 agent ([ADR 0016](adr/0016-a2a-adapter.md)), at `http://127.0.0.1:8480/a2a/agents/{agent_id}`. Its card is at `{that}/.well-known/agent-card.json`, built from its published spec, and **served only to a caller who may run it**: nobody else learns it exists. The domain's own card, `http://127.0.0.1:8480/.well-known/agent-card.json`, is public and says where agents are, naming none.
+
+**A machine caller uses an API key,** limited to the agents it may call. An admin makes one:
+
+```bash
+curl -s http://127.0.0.1:8480/v1/api-keys -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "orchestrator", "roles": ["member"],
+       "agents": ["customer-feedback-sentiment", "customer-reply-webhook"]}'
+```
+
+(A person can sign in instead, with Keycloak's `a2a-clients` client: its tokens are for A2A only.)
+
+**Then any A2A client can call the agents.** `examples/a2a/orchestrator.py` is one, using only the official SDK (`a2a-sdk`). It classifies a customer's message with one agent and, if it's negative, hands it to another:
+
+```bash
+A2A_KEY=abk_... uv run python examples/a2a/orchestrator.py "My order arrived damaged and nobody replies."
+# 1. customer-feedback-sentiment: TASK_STATE_COMPLETED -> {'label': 'negative', ...}
+# 2. customer-reply-webhook: TASK_STATE_WORKING -> waiting on a support_lead to approve it in the approvals inbox
+```
+
+**What the calling agent sees:**
+- **A message starts a run, and the task is the run.** One data part is the input, or plain text when the input is one string. The result is an Artifact.
+- **A run waiting for a person is `WORKING`,** saying on whom. It's never `INPUT_REQUIRED`: the caller can't approve. Approve or reject it in the UI's **Approvals**; the runs show **From: A2A**.
+- **The same `messageId` twice joins its run;** a new one starts another.
+- **To follow a task:** `GetTask`, `ListTasks`, `CancelTask`, or a stream (`SendStreamingMessage`, `SubscribeToTask`). Push notifications aren't offered yet (#214).
+
+**The compatibility kit:**
+
+```bash
+GATEWAY_CALLER_RPM=0 docker compose up -d --force-recreate gateway   # the kit is fast
+uv run python scripts/a2a_tck.py --agent customer-feedback-sentiment --level must
+docker compose up -d --force-recreate gateway                        # the limit back
+```
+
+[`evals/a2a-tck.md`](evals/a2a-tck.md) has the result, and why each expected failure is expected.
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**
