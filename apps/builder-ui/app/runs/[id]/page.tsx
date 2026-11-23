@@ -43,6 +43,16 @@ function RunDetails() {
     load().catch((err) => setProblem(err instanceof Error ? err.message : String(err)));
   }, [load]);
 
+  // While it's running, follow it: it may pause for an approval, then finish.
+  const live = run?.status === "running" || run?.status === "waiting";
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => {
+      load().catch(() => undefined);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [live, load]);
+
   async function cancel() {
     setProblem(null);
     try {
@@ -125,7 +135,7 @@ function RunDetails() {
       {result !== null && (
         <>
           <h2>Result</h2>
-          <pre className="yaml">{JSON.stringify(result, null, 2)}</pre>
+          <pre className="yaml wrap">{JSON.stringify(result, null, 2)}</pre>
         </>
       )}
       {problem && <p role="alert">{problem}</p>}

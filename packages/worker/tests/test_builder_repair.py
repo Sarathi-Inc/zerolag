@@ -113,6 +113,7 @@ def test_side_effects_nobody_asked_for_are_refused():
 
 def test_removing_an_approval_is_refused():
     spec = yaml.safe_load((roles.skillset.HERE / "spec-format" / "example.yaml").read_text())
+    spec["permissions"]["connector_actions"] = ["slack.messages.post"]  # a rule it can hold
     spec["approvals"] = [
         {
             "connector_action": "slack.messages.post",
@@ -384,3 +385,33 @@ async def test_a_test_repair_is_told_the_mock_shapes_too():
     await turn(models)
     fix = [a for a in models.asked if a["role"] == "test_writer"][1]
     assert fix["instructions"] == roles.TEST_REPAIR and "file_ticket" in fix["input"]["mock_shapes"]
+
+
+def test_side_effects_the_requirements_ask_for_are_asked_for_without_a_connector():
+    asked = guard.Asked.from_picks(
+        [], CATALOG, {"side_effects": [{"action": "send the reply", "needs_approval": True}]}
+    )
+    assert asked.side_effects and not asked.actions
+    assert not guard.Asked.from_picks([], CATALOG, {"side_effects": []}).side_effects
+    spec = yaml.safe_load((roles.skillset.HERE / "spec-format" / "example.yaml").read_text())
+    assert guard.check(None, spec, asked) == []  # an emit, approved first: allowed
+    assert guard.check(None, spec, guard.Asked()) == [
+        "it allows side effects, which the requirements didn't ask for"
+    ]
+
+
+def test_removing_an_approval_rule_for_an_ungranted_action_isnt_a_weakening():
+    spec = yaml.safe_load((roles.skillset.HERE / "spec-format" / "example.yaml").read_text())
+    bogus = {
+        **spec,
+        "approvals": [
+            {"connector_action": "webhook", "approver_roles": ["x"], "expires_after_seconds": 60}
+        ],
+    }
+    asked = guard.Asked(side_effects=True)
+    assert guard.check(bogus, spec, asked) == []  # the step stays; the invalid rule goes
+    no_step = {
+        **spec,
+        "workflow": {"nodes": [n for n in spec["workflow"]["nodes"] if n["id"] != "approve"]},
+    }
+    assert guard.check(spec, no_step, asked) == ["it removes the approval step approve"]

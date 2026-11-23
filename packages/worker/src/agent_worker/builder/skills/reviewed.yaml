@@ -5,10 +5,10 @@
 # `uv run python -m agent_worker.builder.skills --hashes` prints them.
 skills:
   - id: approval-workflow
-    version: 1.0.0
+    version: 1.1.0
     owner: platform-team
     review: approved
-    sha256: "sha256:18b6a343fe77d71ed2a44ef40a41a1e1ca7d8b1616b2dac566b147cc8c3432b2"
+    sha256: "sha256:196e9e15fff1e54dd51cdef18f677865e7278766ff2e587c868de2861c6d1606"
   - id: model-steps
     version: 1.0.0
     owner: platform-team

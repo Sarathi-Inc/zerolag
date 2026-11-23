@@ -303,7 +303,7 @@ function Permissions({ view }: { view: SessionView }) {
     <div>
       <h2>What this agent may do</h2>
       {sentences.length === 0 ? (
-        <p>Nothing outside itself: it uses no connectors, knowledge or memory.</p>
+        <p>Nothing outside itself: no connectors, events, knowledge or memory.</p>
       ) : (
         <ul className="grants">
           {sentences.map((s, i) => (
@@ -540,8 +540,13 @@ function ReleaseControls({ agentId, version }: { agentId: string; version: strin
         </div>
       )}
       {problem && <p role="alert">{problem}</p>}
-      <p className="muted small">
-        <a href="/">See all agents</a>
+      <p>
+        <a className="button primary" href={`/agents/${encodeURIComponent(agentId)}`}>
+          Run it
+        </a>{" "}
+        <a className="small" href="/">
+          See all agents
+        </a>
       </p>
     </div>
   );

@@ -239,4 +239,5 @@ async def test_the_view_explains_each_grant_for_the_permission_review(gateway, t
         assert ticket["approved_by"] == []
         assert view["grants"]["side_effects"] is True
         assert view["grants"]["knowledge"] == "none"
+        assert view["grants"]["emits"] == [] and view["grants"]["approval_steps"] == []
         await client.post(f"/v1/builder/sessions/{session}/close", headers=alice)
