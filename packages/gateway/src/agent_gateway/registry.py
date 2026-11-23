@@ -95,6 +95,29 @@ class Published:
         }
 
 
+def unreviewed_skills(spec: Any) -> list[dict[str, Any]]:
+    """Each skill a spec says shaped it that isn't in the platform's reviewed set by ID,
+    version and hash (technical guide §6, §7; #174). A spec that names none (written by
+    hand) has nothing to check. Checked when a version is published, not when it runs:
+    updating a skill doesn't stop the agents already published with an earlier one."""
+    if not spec.skills_used:
+        return []
+    from agent_worker.builder.skills import reviewed
+
+    known = {(s.id, s.version, s.content_hash) for s in reviewed().values()}
+    return [
+        {
+            "code": "skill_not_reviewed",
+            "path": f"skills_used[{i}]",
+            "message": f"skill {use.id} {use.version} ({use.content_hash}) isn't in the "
+            "reviewed set: rebuild the draft, or have the skill reviewed",
+            "severity": "error",
+        }
+        for i, use in enumerate(spec.skills_used)
+        if (use.id, use.version, use.content_hash) not in known
+    ]
+
+
 def canonical(data: dict[str, Any]) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
@@ -140,6 +163,9 @@ class Registry:
                 ],
             )
         spec = parse_spec(spec_data)
+        unreviewed = unreviewed_skills(spec)
+        if unreviewed:
+            raise PublishRefused("the spec names skills that aren't reviewed", unreviewed)
         require(identity, "publish", agent_id=spec.id)
         if self.rates is not None:
             unpriced = self.rates.unpriced(spec)
