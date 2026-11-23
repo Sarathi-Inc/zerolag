@@ -573,3 +573,50 @@ async def test_intake_knows_the_platforms_defaults_and_what_it_can_reach():
     ids = {c["id"] for c in intake["input"]["connectors"]}
     assert {"helpdesk", "github", "slack"} <= ids  # names and descriptions, no schemas
     assert set(intake["input"]["connectors"][0]) == {"id", "title", "description"}
+
+
+def test_a_taken_version_moves_to_the_next_minor_and_a_free_one_stays():
+    assert roles.next_free_version({"id": "a", "version": "1.0.0"}, {}) is None  # a new agent
+    draft = {"id": "a", "version": "1.0.0"}
+    assert roles.next_free_version(draft, {"a": "1.0.0"}) == "1.0.0" and draft["version"] == "1.1.0"
+    draft = {"id": "a", "version": "1.2.0"}
+    assert roles.next_free_version(draft, {"a": "1.10.0"}) == "1.2.0"
+    assert draft["version"] == "1.11.0"  # compared as versions, not text
+    newer = {"id": "a", "version": "2.0.0"}
+    assert roles.next_free_version(newer, {"a": "1.4.0"}) is None and newer["version"] == "2.0.0"
+
+
+async def test_a_draft_never_reuses_a_published_version_and_says_so():
+    models = happy()
+    s = state()
+    pipeline = roles.BuilderPipeline(
+        CATALOG, RATES, attempts=0, published={"support-triage": "1.0.0"}
+    )
+    await pipeline.turn(s, "Triage support messages.", models)
+    assert models.got("spec_writer")["input"]["published_agents"] == {"support-triage": "1.0.0"}
+    assert (s.draft["id"], s.draft["version"]) == ("support-triage", "1.1.0")
+    assert s.results["validation"]["ok"]
+    assert (
+        "support-triage 1.0.0 is already published, so this is version 1.1.0"
+        in s.messages[-1]["content"]
+    )
+
+
+async def test_the_turn_reads_each_agents_latest_version():
+    from contextlib import asynccontextmanager
+
+    from agent_worker.builder.workflow import BuilderActivities
+
+    class Conn:
+        async def fetch(self, *_):
+            return [{"agent_id": "a", "version": v} for v in ("1.2.0", "1.10.0", "1.9.3")] + [
+                {"agent_id": "b", "version": "0.1.0"}
+            ]
+
+    class Db:
+        @asynccontextmanager
+        async def tenant(self, _):
+            yield Conn()
+
+    published = await BuilderActivities(None, Db())._published("t")
+    assert published == {"a": "1.10.0", "b": "0.1.0"}

@@ -425,8 +425,9 @@ function Publish({ view, onPublished }: { view: SessionView; onPublished: () => 
       setPublished(done);
       onPublished();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        // The permissions changed since this page loaded: show them again.
+      if (err instanceof ApiError && err.status === 409 && grantsChanged(err.body)) {
+        // The permissions changed since this page loaded: show them again. (Any other
+        // conflict, such as a version already published, says what it is, below.)
         setProblem("The permissions changed since you reviewed them. Review them again, then publish.");
         setConfirmed(false);
         onPublished();
@@ -466,6 +467,12 @@ function Publish({ view, onPublished }: { view: SessionView; onPublished: () => 
       {problem && <p role="alert">{problem}</p>}
     </div>
   );
+}
+
+/** A 409 that means "the permissions changed": it carries the new grants digest. */
+function grantsChanged(body: unknown): boolean {
+  const error = (body as { error?: { grants_digest?: unknown } } | null)?.error;
+  return typeof error?.grants_digest === "string";
 }
 
 function split(published: string): { agent_id: string; version: string } {
