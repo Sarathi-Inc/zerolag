@@ -1,6 +1,6 @@
 ---
 id: spec-format
-version: 1.3.0
+version: 1.4.0
 kind: spec
 description: How to write an agent spec (schema 0.2.0) that the strict validator accepts.
 ---
@@ -92,7 +92,9 @@ Reading memory or knowledge has no side effects; only `memory.write` does.
 
 ## Models and limits
 
-`models.<name>` is `{ provider, model_id }`, chosen from the models you are given.
+`models.<name>` is `{ provider, model_id }`, chosen from the models you are given. They
+come in the deployment's order of preference: use the first, unless the requirements
+ask for another by name. The examples' model is only an example; never copy it.
 `limits` needs all of: `max_duration_seconds` (86400 if a person approves, else 300),
 `max_cost_credits`, `max_model_tokens`, `max_connector_calls` (at least 1),
 `max_parallel_nodes` (1 unless it runs things in parallel), `max_payload_bytes: 65536`,

@@ -2,7 +2,11 @@
 # A run pins the card it was admitted with, so changing this affects new runs only.
 # Self-hosted models are priced by the operator; these are placeholders.
 version: "local-2026-11-20"
+# The builder offers agents these models in this order, the first as the default (#199).
 models:
+  # Claude Haiku 5.5 at Anthropic's list price for prompts up to 100K tokens (the catalog
+  # holds its window to that), 1 credit = 1 USD: $0.10 / $0.50 per million tokens.
+  - { provider: anthropic, model_id: claude-haiku-5-5, input_per_1k: 0.0001, output_per_1k: 0.0005 }
   - { provider: local, model_id: "qwen2.5:0.5b", input_per_1k: 0.001, output_per_1k: 0.002 }
   - { provider: example_provider, model_id: example-small-2026-01-01, input_per_1k: 0.001, output_per_1k: 0.002 }
   - { provider: example_provider, model_id: example-medium-2026-01-01, input_per_1k: 0.002, output_per_1k: 0.004 }

@@ -1,8 +1,15 @@
 # The local stack's model catalog (ADR 0011 §1, #125): what the model proxy may call.
-# One self-hosted provider, Ollama (MIT), serving Qwen2.5 0.5B Instruct (Apache-2.0),
-# which is small enough for a laptop and for CI. The examples' pinned model IDs are
-# served by it here; a real deployment lists the exact models it runs.
+# Agents run on Claude Haiku 5.5 (#199): hosted, fast and cheap, and good enough to give
+# real answers. Ollama (MIT) serving Qwen2.5 0.5B Instruct (Apache-2.0) stays for working
+# offline and for CI: the examples' pinned model IDs are served by it. A real deployment
+# lists the exact models it runs.
 providers:
+  # The model agents run on by default (#199). Its calls go to Anthropic, with the same
+  # key as the builder's (OpenBao, model-providers/anthropic: docs/operations/models.md).
+  anthropic:
+    type: anthropic
+    api_key_secret: model-providers/anthropic
+    timeout_seconds: 120
   example_provider:
     type: openai_compatible
     base_url: http://ollama:11434/v1
@@ -21,6 +28,19 @@ providers:
     api_key_secret: model-providers/anthropic
     timeout_seconds: 600
 models:
+  # Claude Haiku 5.5: for agents' model steps. Prompts up to 100K tokens cost its lower
+  # rate ($0.10 / $0.50 per million), so the window is held to that: the rate card's one
+  # price is then the price. Low effort, no thinking: a step does one small job, and
+  # gets the tokens it asks for (thinking would count against the agent's own limit).
+  # No server-side fallback: Haiku 5.5 has none.
+  - provider: anthropic
+    model_id: claude-haiku-5-5
+    context_window: 100000
+    max_output_tokens: 4096
+    effort: low
+    thinking: disabled
+    min_output_tokens: 0
+    fallbacks: false
   - provider: local
     model_id: qwen2.5:0.5b
     context_window: 32768

@@ -12,12 +12,13 @@ the calls it routes here to Anthropic. It behaves like the OpenAI-compatible ada
   goes into the instructions instead. Either way the answer is validated here against
   the **full** schema, constraints included.
 * **Thinking:** current Claude models think before they answer, and thinking counts
-  toward `max_tokens`. So at least `MIN_MAX_TOKENS` are allowed, whatever the node
-  asked for; usage is what the provider reports. Effort is `high`: the builder is the
-  work that needs it.
-* **Refusals:** server-side fallbacks are on (`fallbacks: "default"`), so a request a
-  model declines on safety grounds is retried on another Claude model in the same call;
-  a refusal that survives is a canonical error.
+  toward `max_tokens`. So at least the model's `min_output_tokens` are allowed, whatever
+  the node asked for; usage is what the provider reports. Effort, thinking and that room
+  are the catalog's, per model: the builder's model thinks hard (`high`, 32000); a model
+  agents run on is usually `low`, without thinking, and gets what the node asks (#199).
+* **Refusals:** where a model has them, server-side fallbacks are on (`fallbacks:
+  "default"`), so a request a model declines on safety grounds is retried on another
+  Claude model in the same call; a refusal that survives is a canonical error.
 * **Errors** are canonical, with whether the provider may have charged; the key never
   appears in one.
 """
@@ -34,9 +35,7 @@ from jsonschema.exceptions import ValidationError
 from .catalog import Model, Provider
 from .openai_compatible import SYSTEM_SUFFIX, _error, estimate_tokens
 
-MIN_MAX_TOKENS = 32000  # room to think and then answer (16k ran out on a spec, #166)
-EFFORT = "high"
-BETAS = ["server-side-fallback-2026-07-01"]
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _UNSUPPORTED = {
     "minLength",
     "maxLength",
@@ -125,7 +124,7 @@ def complete(
             max_retries=2,
         )
     system = instructions + SYSTEM_SUFFIX
-    output_config: dict[str, Any] = {"effort": EFFORT}
+    output_config: dict[str, Any] = {"effort": model.effort}
     strict = compatible_schema(output_schema)
     if strict is not None:
         output_config["format"] = {"type": "json_schema", "schema": strict}
@@ -135,15 +134,21 @@ def complete(
             "no explanation before or after it, no code fence, no tool call.\n"
             + json.dumps(output_schema, sort_keys=True)
         )
+    extra: dict[str, Any] = {}
+    if model.thinking == "disabled":
+        extra["thinking"] = {"type": "disabled"}
+    if model.fallbacks:
+        extra |= {"betas": [FALLBACK_BETA], "fallbacks": "default"}
     try:
         response = client.beta.messages.create(
             model=model.served,
-            max_tokens=min(model.max_output_tokens, max(max_output_tokens, MIN_MAX_TOKENS)),
+            max_tokens=min(
+                model.max_output_tokens, max(max_output_tokens, model.min_output_tokens)
+            ),
             system=system,
             messages=[{"role": "user", "content": data}],
             output_config=output_config,
-            betas=BETAS,
-            fallbacks="default",
+            **extra,
         )
     except anthropic.APITimeoutError:
         return _error(

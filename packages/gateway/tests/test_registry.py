@@ -233,3 +233,27 @@ async def test_an_admin_binds_each_connector_to_a_right_and_active_connection(ga
     await refused({"helpdesk": helpdesk}, "member", status=403)
     await refused({"helpdesk": helpdesk}, "publisher", status=403)
     assert seen.json()["bindings"] == {"helpdesk": helpdesk}  # none of those changed anything
+
+
+async def test_an_agent_on_claude_haiku_publishes(gateway):
+    """#199: the deployment's default model for agents is in its catalog and rate card."""
+    spec = example("support-triage.yaml")
+    spec["models"]["classifier"] = {"provider": "anthropic", "model_id": "claude-haiku-5-5"}
+    made = await publish(gateway, spec)
+    assert made.status_code == 201, made.text
+
+
+def test_the_deployments_first_model_for_agents_is_claude_haiku():
+    """The builder offers models in the rate card's order, the first as the default."""
+    from pathlib import Path
+
+    import yaml
+
+    from agent_worker.builder.roles import runtime_models
+
+    root = Path(__file__).resolve().parents[3]
+    rates = yaml.safe_load((root / "deploy/model-proxy/rates.yaml").read_text())
+    models = runtime_models(rates)
+    assert models[0] == {"provider": "anthropic", "model_id": "claude-haiku-5-5"}
+    assert {"provider": "local", "model_id": "qwen2.5:0.5b"} in models  # offline, still
+    assert all(m["provider"] != "builder" for m in models)  # never the builder's own

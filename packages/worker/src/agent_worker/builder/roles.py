@@ -143,7 +143,9 @@ SPEC_WRITER = """You write one agent spec, as YAML, from the requirements, the p
 the chosen connector actions in your input. Follow the guidance in `skills` exactly,
 and use its examples (`example.yaml`, `example-connector.yaml`) as the model of the
 format. Use only the actions in `catalog_actions`, with their input and output schemas,
-and only models from `models`. Leave out `tests`. Answer with the YAML alone in `spec_yaml`.
+and only models from `models`, the first unless the requirements name another: they're
+in the deployment's order of preference. Leave out `tests`. Answer with the YAML alone
+in `spec_yaml`.
 `published_agents` lists this tenant's agents and their latest versions: their ids are
 taken. A new agent needs an id not in that list; if the user is changing one of those
 agents, keep its id and give a higher version (1.0.0 to 1.1.0).
@@ -384,7 +386,7 @@ def chosen_actions(picks: list[dict[str, Any]], catalog: Any) -> list[dict[str, 
 
 def runtime_models(rates: dict[str, Any] | None) -> list[dict[str, str]]:
     """The models a drafted agent may run on: the deployment's priced ones, bar the
-    builder's own."""
+    builder's own, in the rate card's order, which is the order of preference (#199)."""
     models = (rates or {}).get("models") or ()
     return [
         {"provider": m["provider"], "model_id": m["model_id"]}
