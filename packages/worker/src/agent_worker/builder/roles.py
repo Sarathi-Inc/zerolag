@@ -179,11 +179,26 @@ PROMPTS = {
 # --- 6. permission reviewer ---------------------------------------------------------------
 
 REVIEWER = """You review an agent's permissions for least privilege. You get its
-requirements and what it is allowed: connector actions and scopes, side effects, and
-approvals. For each grant, say whether the requirements need it. Flag anything that
-writes without an approval, any action or scope the requirements don't need, and any
-"must not" the agent could still do. Then explain, in plain words a non-engineer
-understands, what the agent will be able to do and who approves what."""
+requirements and what it is allowed: connector actions and scopes, side effects,
+approval rules, and its steps in order (what each does and where it goes next). For each
+grant, say whether the requirements need it. Flag anything that writes without an
+approval before it on every path, any action or scope the requirements don't need, and
+any "must not" the agent could still do. Then explain, in plain words a non-engineer
+understands, what the agent will be able to do and who approves what.
+
+The platform guarantees these; don't flag them as risks, and don't ask for permissions
+to enforce them:
+- Steps run only in the order the workflow gives (`next`): a step that follows an
+  approval runs only after that approval says yes, and a rejection goes only where
+  `on_rejected` says.
+- An approval binds the exact action it shows: the approver sees the payload, and their
+  decision applies to that payload only. If it changed, the approval wouldn't match.
+- An `emit` (an event sent out, such as a webhook) has no connector action: its
+  approval step is its whole approval. `side_effects: true` is how a spec says it may
+  emit; there is no narrower permission for it.
+- `approvals` rules apply to connector actions only.
+Judge the workflow against these: what matters is whether every path to a side effect
+goes through the right approval, with the right approver role."""
 
 REVIEW = {
     "type": "object",
@@ -810,16 +825,40 @@ def grants(draft: dict) -> dict[str, Any]:
         "connectors": draft.get("connectors"),
         "permissions": draft.get("permissions"),
         "approvals": draft.get("approvals"),
-        "steps": [
-            {
-                "id": n.get("id"),
-                "type": n.get("type"),
-                "action": n.get("action"),
-                "side_effects": n.get("side_effects", False),
-            }
-            for n in _nodes(draft)
-        ],
+        # The steps with their flow, so the reviewer can see what precedes a side effect
+        # (without it, it guessed the order and flagged what the platform guarantees).
+        "steps": [_step(n) for n in _nodes(draft)],
     }
+
+
+def _step(node: dict) -> dict[str, Any]:
+    step: dict[str, Any] = {
+        "id": node.get("id"),
+        "type": node.get("type"),
+        "next": _next(node),
+    }
+    for key in ("action", "destination", "approver_roles", "signal"):
+        if node.get(key) is not None:
+            step[key] = node[key]
+    if node.get("side_effects"):
+        step["side_effects"] = True
+    if node.get("type") == "approval":
+        step["approver_sees"] = sorted((node.get("payload") or {}).keys())
+    return step
+
+
+def _next(node: dict) -> dict[str, Any]:
+    """Where a step goes: on success, rejection, failure, timeout, or each case."""
+    out = {
+        key.removeprefix("on_"): node[key]
+        for key in ("on_success", "on_rejected", "on_failure", "on_timeout")
+        if node.get(key)
+    }
+    if node.get("cases"):
+        out["cases"] = [c.get("next") for c in node["cases"] if isinstance(c, dict)]
+    if node.get("default"):
+        out["default"] = node["default"]
+    return out
 
 
 def _nodes(draft: dict) -> list[dict]:
