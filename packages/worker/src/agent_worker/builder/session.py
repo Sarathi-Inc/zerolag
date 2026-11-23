@@ -41,6 +41,8 @@ class SessionState:
     questions: list[str] = field(default_factory=list)
     asked: list[str] = field(default_factory=list)  # every question asked this session
     draft: dict[str, Any] | None = None
+    # The drafts of the last turns that changed it, {"turn", "draft"}: what the UI diffs.
+    history: list[dict[str, Any]] = field(default_factory=list)
     results: dict[str, Any] = field(default_factory=dict)  # validation, tests, permissions
     turns: int = 0
     cost_credits: float = 0.0

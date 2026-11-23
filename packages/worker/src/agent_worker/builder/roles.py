@@ -131,7 +131,10 @@ SPEC_WRITER = """You write one agent spec, as YAML, from the requirements, the p
 the chosen connector actions in your input. Follow the guidance in `skills` exactly,
 and use its examples (`example.yaml`, `example-connector.yaml`) as the model of the
 format. Use only the actions in `catalog_actions`, with their input and output schemas,
-and only models from `models`. Leave out `tests`. Answer with the YAML alone in `spec_yaml`."""
+and only models from `models`. Leave out `tests`. Answer with the YAML alone in `spec_yaml`.
+If `previous_draft` is given, the user is changing an agent they've already seen: start
+from that draft, apply what `latest_message` asks, and keep everything else as it is
+(ids, steps, wording) unless the change needs it."""
 
 SPEC = {
     "type": "object",
@@ -245,6 +248,8 @@ every test, with its `id` unchanged: renaming one deletes it. Never remove an
 expectation, and never let a `not_called` node be called: a fix that does is refused.
 If the spec is what's wrong, keep the test as it is. Follow the guidance in `skills`.
 Answer with all the tests."""
+
+HISTORY = 10  # drafts a session keeps, for the UI's diff per turn (#168)
 
 # What the test runner says when the test itself is at fault (agent_engine.spec_tests).
 TEST_FAULTS = (
@@ -420,6 +425,7 @@ class BuilderPipeline:
         )
         results["plan"] = plan
 
+        previous = state.draft  # the last turn's: a change is an edit, not a rewrite (#168)
         written = await models.ask(
             "spec_writer",
             instructions=SPEC_WRITER,
@@ -429,6 +435,11 @@ class BuilderPipeline:
                 "catalog_actions": actions,
                 "models": runtime_models(self.rates),
                 "skills": skillset.as_input(self._skills("spec_writer")),
+                **(
+                    {"previous_draft": _as_yaml(previous), "latest_message": message}
+                    if previous
+                    else {}
+                ),
             },
             output_schema=SPEC,
             max_output_tokens=4000,
@@ -684,10 +695,20 @@ class BuilderPipeline:
 
     def _finish(self, state: SessionState, draft: dict | None, results: dict) -> None:
         state.draft, state.results = draft, results
+        if draft is not None and (not state.history or state.history[-1]["draft"] != draft):
+            state.history.append({"turn": state.turns, "draft": copy.deepcopy(draft)})
+            del state.history[:-HISTORY]  # the last few are enough to diff
         state.messages.append({"role": "builder", "content": summary(results)})
 
 
 # --- 7 and 9: the deterministic checks ----------------------------------------------------
+
+
+def _as_yaml(draft: dict) -> str:
+    import yaml
+
+    shown = {k: v for k, v in draft.items() if k not in ("tests", "skills_used")}
+    return yaml.safe_dump(shown, sort_keys=False)
 
 
 def parse_draft(text: str) -> tuple[dict | None, dict | None]:
