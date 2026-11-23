@@ -441,3 +441,25 @@ async def test_tenant_deletion_deletes_every_secret_of_the_tenant_only(env):
     assert await env.remaining_secrets(env.acme) == []
     assert len(env.provider.revoked) == 1
     assert await env.store.read(f"{env.globex}/{other.id}") is not None
+
+
+def test_admins_manage_shared_connections_never_another_persons_own():
+    """#216: an admin sees and manages every shared connection; a person's own is theirs."""
+    from datetime import UTC, datetime
+
+    from agent_connections import Connection
+
+    now = datetime.now(UTC)
+    base = dict(
+        id="c", tenant_id="t", connector_id="mail", auth_type="oauth2", display_name="m",
+        shared_with=None, created_by="alice", scopes=(), status="active", status_reason=None,
+        health="healthy", access_expires_at=None, created_at=now, updated_at=now,
+        last_refreshed_at=None, last_used_at=None, revoked_at=None,
+    )  # fmt: skip
+    own = Connection(owner_principal_id="alice", **base)
+    assert own.manageable_by("alice") and not own.manageable_by("carol", admin=True)
+    assert not own.visible_to("carol", admin=True)
+    shared = Connection(owner_principal_id=None, **{**base, "shared_with": ("dave",)})
+    assert shared.manageable_by("alice") and shared.manageable_by("carol", admin=True)
+    assert not shared.manageable_by("carol") and not shared.usable_by("carol")
+    assert shared.visible_to("carol", admin=True) and not shared.visible_to("carol")

@@ -49,6 +49,7 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
     get: <T>(path: string) => call<T>("GET", path),
     post: <T>(path: string, body?: unknown) => call<T>("POST", path, body ?? {}),
     put: <T>(path: string, body: unknown) => call<T>("PUT", path, body),
+    del: <T>(path: string) => call<T>("DELETE", path),
   };
 }
 

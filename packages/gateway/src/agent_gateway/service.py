@@ -36,6 +36,12 @@ Settings (environment):
                                  (an on-premises receiver); metadata addresses never
     OPENBAO_WEBHOOKS_TOKEN       a token under the webhooks-gateway policy (default:
                                  OPENBAO_TOKEN)
+    OPENBAO_CONNECTIONS_TOKEN    a token under the connections-gateway policy: writes a typed-in
+                                 API key, can't read or overwrite one (default:
+                                 OPENBAO_TOKEN; neither: API-key connections are refused).
+                                 OAuth sign-ins run on workers
+    CONNECTIONS_REDIRECT_URI     where providers send a person after signing in: the UI's
+                                 callback page (default http://localhost:3000/connections/callback)
     BUILDER_SESSION_CREDITS      what one builder session may spend (default 5)
     BUILDER_SYNC_SECONDS         how long a builder message waits for its turn (default 120)
     GATEWAY_AUTHORIZATION_SECONDS  how long a run's authorisation lasts before it's
@@ -114,6 +120,7 @@ def main() -> None:
         app.state.callers = callers_from_env(db)
         app.state.webhooks = webhooks_from_env(db)
         app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
+        app.state.connections = connections_from_env(db, app.state.registry, app.state.runs)
         from .builder import BuilderSessions
 
         app.state.builder = BuilderSessions(  # the chat builder (ADR 0013, #162)
@@ -218,6 +225,27 @@ def webhooks_from_env(db):  # type: ignore[no-untyped-def]
         os.environ.get("OPENBAO_ADDR", "http://127.0.0.1:8200"), token, mount="webhooks"
     )
     return Webhooks(db, secrets, webhook_policy_from_env())
+
+
+def connections_from_env(db, registry, runs):  # type: ignore[no-untyped-def]
+    from agent_connections.secrets import OpenBaoKV
+    from agent_worker.connection_ops import TemporalConnectionOps
+
+    from .connections import Connections
+
+    token = os.environ.get("OPENBAO_CONNECTIONS_TOKEN") or os.environ.get("OPENBAO_TOKEN")
+    keys = (
+        OpenBaoKV(os.environ.get("OPENBAO_ADDR", "http://127.0.0.1:8200"), token) if token else None
+    )
+    return Connections(
+        db,
+        registry.catalog,
+        TemporalConnectionOps(runs.client),
+        redirect_uri=os.environ.get(
+            "CONNECTIONS_REDIRECT_URI", "http://localhost:3000/connections/callback"
+        ),
+        key_secrets=keys,
+    )
 
 
 def callers_from_env(db):  # type: ignore[no-untyped-def]

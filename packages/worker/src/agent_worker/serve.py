@@ -207,11 +207,16 @@ async def serve() -> int:
         if objects is not None
         else None
     )
+    # Connection steps the gateway asks for (#216): sign-ins and revocations, which need
+    # the secrets only workers can reach. Their own queue, in the same process.
+    from .connection_ops import ConnectionActivities, build_connections_worker
+
+    connection_steps = build_connections_worker(client, ConnectionActivities(connections))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    async with worker, deletions or contextlib.nullcontext():
+    async with worker, connection_steps, deletions or contextlib.nullcontext():
         log.info(
             json.dumps(
                 {
@@ -220,6 +225,7 @@ async def serve() -> int:
                     "namespace": os.environ.get("TEMPORAL_NAMESPACE", "dev"),
                     "pieces": mode,
                     "deletions": "platform-maintenance" if deletions else "off (no S3_ENDPOINT)",
+                    "connections": "connections",
                 }
             )
         )

@@ -307,8 +307,11 @@ class Registry:
                 try:
                     row = await conn.fetchrow(
                         """SELECT connector_id, status FROM connections
-                           WHERE tenant_id = app_tenant() AND id = $1::uuid""",
+                           WHERE tenant_id = app_tenant() AND id = $1::uuid
+                             -- shared, or the binder's own: never another person's (#216)
+                             AND (owner_principal_id IS NULL OR owner_principal_id = $2)""",
                         connection_id,
+                        identity.principal_id,
                     )
                 except Exception:  # not a UUID
                     row = None

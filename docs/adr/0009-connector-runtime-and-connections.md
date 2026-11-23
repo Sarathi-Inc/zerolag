@@ -131,3 +131,21 @@ Accepted by the maintainer on 2026-11-17, with the proposed answers:
 - The connector catalog grows one reviewed piece at a time. A piece that relies on Activepieces' server features is excluded rather than half-supported.
 - We maintain a build pipeline for pieces. In exchange, we know exactly what code and licences we run, and can verify it at execution.
 - Specs stay independent of frameworks: nothing about Activepieces or MCP appears in a spec beyond a catalog connector ID.
+
+## Amendment (2026-11-24, #216): connections from the API and the UI
+
+Until #216, connections could be made only from code: nothing outside the platform reached `ConnectionService`. Now people connect accounts and keys through `/v1/connections` and the UI's **Connections** page, and owners and admins choose each agent's connections on its page.
+
+1. **The gateway still never reads a connection secret.** Starting a sign-in, finishing it, signing in again and revoking all read or write secrets. So each runs on a worker, as one short `ConnectionOp` workflow on the `connections` task queue (`agent_worker.connection_ops`). The gateway starts it and waits for the result: the connection's record, and for a sign-in the provider's URL. Each step runs once, never retried, because an authorisation code can't be exchanged twice.
+   - **What enters its history:** tenant, principal, connector and name, and for finishing a sign-in the provider's `state` and `code`. The code is single-use and useless without the PKCE verifier, which stays in OpenBao, and the history is encrypted by the payload codec. Tokens never enter it: the activity writes them to OpenBao itself (a test reads the histories to check).
+   - **Each workflow is scoped to its tenant**, by its ID and `AgentTenantId`, so tenant deletion deletes its history with the tenant's runs.
+2. **A typed-in API key is written by the gateway, create-only.** It's written to OpenBao under a new policy, `connections-gateway`. With `create` and no `update` or `read`, the gateway can't overwrite an existing secret or read one back (checked live against OpenBao), and it can never reach the OAuth clients. Webhook secrets already follow the same pattern (ADR 0012 §7). The key is never in a response, a log or a workflow.
+3. **The provider sends the person back to one URL:** the deployment's (`CONNECTIONS_REDIRECT_URI`, the UI's `/connections/callback`). A request can't choose it.
+   - Only the person who started a sign-in can finish it, before it expires, and only once. A sign-in link sent to someone else can't connect their account to the sender's connection.
+   - Connecting is done by a person. An API key can list connections, but can't make or end them.
+4. **Who sees and manages what:**
+   - Anyone in a tenant connects their own accounts.
+   - Owners and admins also make *shared* connections, for the whole tenant or for named members, and see and manage every shared one.
+   - **No one, admins included, sees or manages another person's own connection.** It answers 404, as a missing one does.
+   - Binding follows the same rule: an admin binds shared connections and their own, never someone else's (`set_bindings` now checks).
+5. **A deployment's OAuth clients** are stored by an operator with `uv run agent-connections oauth-app <connector> --client-id …`. The command asks for the secret rather than taking it as a flag, and writes it to `connections/apps/<connector>`. Until one is stored, starting a sign-in answers `connection_required` and says which connector has no client.
