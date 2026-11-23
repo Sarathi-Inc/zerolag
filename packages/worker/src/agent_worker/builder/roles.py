@@ -144,6 +144,9 @@ the chosen connector actions in your input. Follow the guidance in `skills` exac
 and use its examples (`example.yaml`, `example-connector.yaml`) as the model of the
 format. Use only the actions in `catalog_actions`, with their input and output schemas,
 and only models from `models`. Leave out `tests`. Answer with the YAML alone in `spec_yaml`.
+`published_agents` lists this tenant's agents and their latest versions: their ids are
+taken. A new agent needs an id not in that list; if the user is changing one of those
+agents, keep its id and give a higher version (1.0.0 to 1.1.0).
 If `previous_draft` is given, the user is changing an agent they've already seen: start
 from that draft, apply what `latest_message` asks, and keep everything else as it is
 (ids, steps, wording) unless the change needs it."""
@@ -397,8 +400,14 @@ class BuilderPipeline:
     """One turn: the roles in order, as far as the conversation allows."""
 
     def __init__(
-        self, catalog: Any, rates: dict[str, Any] | None = None, skills=None, attempts: int = 3
+        self,
+        catalog: Any,
+        rates: dict[str, Any] | None = None,
+        skills=None,
+        attempts: int = 3,
+        published: dict[str, str] | None = None,  # agent_id -> its latest version
     ) -> None:
+        self.published = published or {}
         self.catalog = catalog
         self.rates = rates
         self.skills = skills  # None: the reviewed set
@@ -462,6 +471,7 @@ class BuilderPipeline:
                 "catalog_actions": actions,
                 "models": runtime_models(self.rates),
                 "skills": skillset.as_input(self._skills("spec_writer")),
+                "published_agents": self.published,
                 **(
                     {"previous_draft": _as_yaml(previous), "latest_message": message}
                     if previous
@@ -487,6 +497,13 @@ class BuilderPipeline:
                     await self.write_prompts(candidate, requirements, models)
                     await self.write_tests(candidate, requirements, models)
                 candidate["skills_used"] = [s.use() for s in self._used()]  # never a model's
+                bumped = next_free_version(candidate, self.published)
+                if bumped:
+                    results["version"] = {
+                        "agent": candidate["id"],
+                        "from": bumped,
+                        "to": candidate["version"],
+                    }
                 results["pruned"] = prune_unused(candidate)  # grants no step uses
                 refused = guard.check(draft, candidate, asked)
                 if not refused:
@@ -737,6 +754,31 @@ class BuilderPipeline:
 # --- 7 and 9: the deterministic checks ----------------------------------------------------
 
 
+def _semver(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(p) for p in str(version).split("-")[0].split("."))
+    except ValueError:
+        return (0,)
+
+
+def later(a: str, b: str) -> bool:
+    """Whether version a comes after version b."""
+    return _semver(a) > _semver(b)
+
+
+def next_free_version(draft: dict, published: dict[str, str]) -> str | None:
+    """A draft can't reuse a version its agent already has: if it would, it becomes the
+    next minor version after the latest (and the user sees which in the Publish tab).
+    Returns the version it was moved from, if any."""
+    agent_id, version = draft.get("id"), str(draft.get("version") or "")
+    latest = published.get(agent_id) if isinstance(agent_id, str) else None
+    if latest is None or later(version, latest):
+        return None
+    major, minor = [*_semver(latest), 0, 0][:2]
+    draft["version"] = f"{major}.{minor + 1}.0"
+    return version
+
+
 def _as_yaml(draft: dict) -> str:
     import yaml
 
@@ -924,6 +966,13 @@ def summary(results: dict[str, Any]) -> str:
     dropped = (results.get("connectors") or {}).get("not_in_catalog")
     if dropped:
         lines.append(f"Not in this deployment's catalog, so left out: {', '.join(dropped)}.")
+    moved = results.get("version")
+    if moved:
+        lines.append(
+            f"{moved['agent']} {moved['from']} is already published, so this is version "
+            f"{moved['to']}: publishing it makes a new version of that agent. To make a "
+            "separate agent instead, ask me to give it a new name."
+        )
     open_questions = results.get("open_questions") or ()
     if open_questions:
         shown = "\n".join(f"- {q}" for q in open_questions)

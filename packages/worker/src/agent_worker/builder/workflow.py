@@ -113,7 +113,25 @@ class BuilderActivities:
         self.pipeline = pipeline  # a fixed pipeline (tests); else the roles, per turn
         self.catalog = catalog  # the deployment's connector catalog
 
-    def _pipeline(self, start: SessionStart) -> Any:
+    async def _published(self, tenant_id: str) -> dict[str, str]:
+        """The tenant's agents and their latest version: a draft can't reuse a version
+        (published or retired, a version is the agent's for good)."""
+        if self.db is None:
+            return {}
+        from .roles import later
+
+        latest: dict[str, str] = {}
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT agent_id, version FROM agents WHERE tenant_id = app_tenant()"
+            )
+        for row in rows:
+            known = latest.get(row["agent_id"])
+            if known is None or later(row["version"], known):
+                latest[row["agent_id"]] = row["version"]
+        return latest
+
+    def _pipeline(self, start: SessionStart, published: dict[str, str] | None = None) -> Any:
         """The nine roles (#163), with the catalog and the session's pinned rate card;
         without a catalog, the intake alone."""
         if self.pipeline is not None:
@@ -127,7 +145,9 @@ class BuilderActivities:
         from .roles import BuilderPipeline
 
         attempts = int(os.environ.get("BUILDER_REPAIR_ATTEMPTS", "3"))
-        return BuilderPipeline(self.catalog, start.rates, attempts=attempts)
+        return BuilderPipeline(
+            self.catalog, start.rates, attempts=attempts, published=published or {}
+        )
 
     @activity.defn(name="builder.turn")
     async def turn(self, req: TurnRequest) -> dict[str, Any]:
@@ -141,7 +161,8 @@ class BuilderActivities:
         rates = RateCard.parse(req.start.rates) if req.start.rates else None
         models = BuilderModels(self.agent_activities, state, rates)
         try:
-            await self._pipeline(req.start).turn(state, req.message, models)
+            published = await self._published(state.tenant_id)
+            await self._pipeline(req.start, published).turn(state, req.message, models)
         except BuilderStopped as stopped:
             state.error = {"code": stopped.code, "message": str(stopped)}
             state.messages.append({"role": "builder", "content": str(stopped)})
