@@ -172,8 +172,10 @@ async def test_each_request_is_audited_and_rate_limited_as_rest_is(a2a):
     assert int(second.headers["Retry-After"]) >= 1
 
 
-def test_the_adapter_holds_no_agent_logic():
-    source = Path(importlib.import_module("agent_gateway.a2a").__file__).read_text()
+@pytest.mark.parametrize("module", ["a2a", "a2a_tasks"])
+def test_the_adapter_holds_no_agent_logic(module):
+    """It may name the engine's errors, to answer them as REST does; nothing else."""
+    source = Path(importlib.import_module(f"agent_gateway.{module}").__file__).read_text()
     imported = {
         name
         for node in ast.walk(ast.parse(source))
@@ -182,4 +184,5 @@ def test_the_adapter_holds_no_agent_logic():
             [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
         )
     }
-    assert not {m for m in imported if m.split(".")[0] in {"agent_engine", "agent_worker"}}
+    logic = {m for m in imported if m.split(".")[0] in {"agent_engine", "agent_worker"}}
+    assert logic <= {"agent_engine.errors"}

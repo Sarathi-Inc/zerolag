@@ -192,7 +192,8 @@ class Runs:
         version: str | None = None,
         idempotency_key: str | None = None,
         wait: float | None = None,  # how long to wait for it to settle (default: sync_budget)
-        channel: str = "rest",  # where it's started from: rest or mcp (#191)
+        channel: str = "rest",  # where it's started from: rest, mcp or a2a (#191)
+        context_id: str | None = None,  # an A2A client's contextId (#206)
     ) -> dict[str, Any]:
         """Returns the settled run; raises Started if it didn't settle in time."""
         from agent_engine.errors import ConnectionRequired
@@ -241,6 +242,7 @@ class Runs:
                 deadline_at=deadline,
                 max_active=limits.max_active_runs if limits else None,
                 channel=channel,
+                context_id=context_id,
             )
 
         execution_id = await engine.admit(input, key, before_start=record)
@@ -252,8 +254,10 @@ class Runs:
             agent__version=agent.version,
             run__channel=channel,
         )
+        row = await self.index.get(identity.tenant_id, execution_id)  # a retry's, if joined
         return await self._settle(identity.tenant_id, engine, execution_id, wait) | {
-            "channel": channel
+            "channel": row.channel if row else channel,
+            "context_id": row.context_id if row else context_id,
         }
 
     async def _settle(
@@ -271,6 +275,7 @@ class Runs:
                     "status": "running",
                     "deadline_at": row.deadline_at.isoformat() if row else None,
                     "status_url": f"/v1/runs/{execution_id}",
+                    "context_id": row.context_id if row else None,
                 }
             ) from None
         return await self._view(tenant_id, record)
@@ -301,7 +306,7 @@ class Runs:
         row = await self._visible(identity, execution_id)
         engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
         view = await self._view(identity.tenant_id, await engine.get(execution_id))
-        return view | {"channel": row.channel}
+        return view | {"channel": row.channel, "context_id": row.context_id}
 
     async def wait(self, identity: Identity, execution_id: str, seconds: float) -> dict[str, Any]:
         """The run once it's no longer running, or as it stands after `seconds`: for a
