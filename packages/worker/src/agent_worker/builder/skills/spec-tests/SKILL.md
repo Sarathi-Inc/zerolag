@@ -1,13 +1,15 @@
 ---
 id: spec-tests
-version: 1.1.0
+version: 1.2.0
 kind: spec
 description: The spec's own tests, which the test runner runs with mocks.
 ---
 
 # Spec tests
 
-Each test is `{ id, kind, input, mocks, expect }`. The test runner runs the workflow with
+Each test is `{ id, kind, input, mocks, expect }`. An `id` is lowercase letters, digits
+and underscores, starting with a letter: `approved_reply_is_sent`, never
+`approved-reply` or `Test 1`. The test runner runs the workflow with
 no models and no connectors: every model, connector, approval and wait node the run
 reaches needs a mock, keyed by its node ID.
 
@@ -22,7 +24,9 @@ reaches needs a mock, keyed by its node ID.
   - an approval node: `{ decision: approved }` or `{ decision: rejected }`;
   - a wait node: `{ timeout: true }`, or `{ signal: <name>, payload: {...} }`.
 - **expect**, any of:
-  - `path`: the node IDs that run, in order, starting with `start`;
+  - `path`: the IDs of the nodes that run, in order, from `start` to the ID of the
+    `end` node the run finishes at (for example `[start, classify, route, reply_filed]`;
+    never the word `end` unless a node's ID is `end`);
   - `not_called`: connector or emit node IDs that must not run;
   - `output`: fields of the run's output and their values;
   - `status`: `succeeded` or `failed`; `error`: the error code it failed with.

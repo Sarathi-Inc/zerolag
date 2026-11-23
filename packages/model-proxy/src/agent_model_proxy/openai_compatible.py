@@ -35,6 +35,9 @@ SYSTEM_SUFFIX = (
 )
 
 
+REASONING_MIN_TOKENS = 16000  # a reasoning model's room to think, then answer
+
+
 def estimate_tokens(text: str) -> int:
     """Deliberately high: a token is rarely fewer than 3 bytes (ADR 0011 §3)."""
     return math.ceil(len(text.encode()) / 3)
@@ -72,14 +75,17 @@ def complete(
             {"role": "system", "content": instructions + SYSTEM_SUFFIX},
             {"role": "user", "content": data},
         ],
-        "max_tokens": max_output_tokens,
-        "temperature": 0,
         "response_format": {
             "type": "json_schema",
             "json_schema": {"name": "output", "schema": output_schema},
         },
         "stream": False,
     }
+    if provider.reasoning:  # thinking counts toward the limit; sampling is the model's
+        body["max_completion_tokens"] = max(max_output_tokens, REASONING_MIN_TOKENS)
+    else:
+        body["max_tokens"] = max_output_tokens
+        body["temperature"] = 0
     headers = {"Content-Type": "application/json"}
     key = api_key()
     if key:

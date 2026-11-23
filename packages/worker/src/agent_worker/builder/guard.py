@@ -17,8 +17,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from agent_spec.common import IDENTIFIER_PATTERN
+
+_VALID_ID = re.compile(IDENTIFIER_PATTERN)  # what the validator accepts as a test ID
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,8 @@ def check(before: dict | None, after: dict, asked: Asked) -> list[str]:
     for node in sorted(was.approval_nodes - now.approval_nodes):
         problems.append(f"it removes the approval step {node}")
     for test_id, expect in was.tests.items():
+        if not _VALID_ID.match(test_id):
+            continue  # a test the validator rejects never ran: fixing its ID isn't deleting it
         if test_id not in now.tests:
             problems.append(f"it deletes the test {test_id}")
             continue

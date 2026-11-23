@@ -15,6 +15,10 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Protocol
 
 BUILDER = ("builder", "builder")  # the alias a deployment maps (deploy/model-proxy)
+# What every builder call may write, thinking included (#166): Claude Sonnet 5.5 thinks
+# before it answers, and its thinking counts as output. Asking for this much means the
+# ledger holds for it too, so a long answer can never settle above its hold.
+OUTPUT_TOKENS = 32000
 SESSION_BUDGET = 5.0  # credits a session may spend, unless the deployment sets another
 
 
@@ -35,6 +39,7 @@ class SessionState:
     messages: list[dict[str, str]] = field(default_factory=list)  # {"role", "content"}
     requirements: dict[str, Any] | None = None
     questions: list[str] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)  # every question asked this session
     draft: dict[str, Any] | None = None
     results: dict[str, Any] = field(default_factory=dict)  # validation, tests, permissions
     turns: int = 0
@@ -53,11 +58,21 @@ class SessionState:
 class BuilderModels:
     """The builder's model, one role's call at a time: metered, and within budget."""
 
-    def __init__(self, activities: Any, state: SessionState, rates: Any = None) -> None:
+    def __init__(
+        self,
+        activities: Any,
+        state: SessionState,
+        rates: Any = None,
+        model: tuple[str, str] = BUILDER,
+        output_tokens: int = OUTPUT_TOKENS,
+    ) -> None:
         self.activities = activities  # agent_worker.activities.AgentActivities
         self.state = state
         self.rates = rates  # agent_engine.rates.RateCard, pinned for the session
+        self.model = model  # (provider, model_id): the builder's, unless an evaluation says
+        self.output_tokens = output_tokens
         self.calls = 0
+        self.usage = {"input_tokens": 0, "output_tokens": 0}
 
     async def ask(
         self,
@@ -78,12 +93,12 @@ class BuilderModels:
             node_id=role,
             instance=f"turn{self.state.turns}/{role}/{self.calls}",
             model="builder",
-            provider=BUILDER[0],
-            model_id=BUILDER[1],
+            provider=self.model[0],
+            model_id=self.model[1],
             instructions=instructions,
             input=input,
             output_schema=output_schema,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=max(max_output_tokens, self.output_tokens),
             attempt=1,
             tenant_id=self.state.tenant_id,
             principal_id=self.state.principal_id,
@@ -99,15 +114,24 @@ class BuilderModels:
                     f"the next step could cost up to {ceiling:.4f} credits, and this "
                     f"session has {max(left, 0):.4f} of its {self.state.budget_credits:g} left",
                 )
-        try:
-            result = await self.activities._run_model(call)
-        except ApplicationError as exc:
-            details = list(exc.details or ())
-            raise BuilderStopped(
-                str(details[0]) if details else "model_provider_error", exc.message
-            ) from None
+        for attempt in (1, 2):
+            try:
+                result = await self.activities._run_model(replace(call, attempt=attempt))
+                break
+            except ApplicationError as exc:
+                details = list(exc.details or ())
+                # An answer that isn't JSON, or doesn't match the role's schema, is worth
+                # asking for once more: the model answered, just not in the shape asked.
+                misshapen = "output schema" in exc.message or "isn't JSON" in exc.message
+                if attempt == 1 and misshapen:
+                    continue
+                raise BuilderStopped(
+                    str(details[0]) if details else "model_provider_error", exc.message
+                ) from None
         spent = self.state.cost_credits + float(result.cost_credits or 0)
         self.state.cost_credits = round(spent, 6)  # the ledger's precision
+        for key in self.usage:
+            self.usage[key] += int((result.usage or {}).get(key) or 0)
         output = result.output
         if not isinstance(output, dict):
             raise BuilderStopped("model_provider_error", f"{role} didn't answer as asked")
@@ -133,7 +157,7 @@ REQUIREMENTS = {
     "type": "object",
     "required": ["goal", "inputs", "outputs", "steps", "side_effects", "must_not", "questions"],
     "properties": {
-        "goal": {"type": "string", "maxLength": 500},
+        "goal": {"type": "string"},
         "inputs": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
         "outputs": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
         "steps": {"type": "array", "items": {"type": "string"}, "maxItems": 30},

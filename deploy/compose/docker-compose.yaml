@@ -335,6 +335,9 @@ services:
     image: openbao/openbao:2.7.2
     depends_on:
       - openbao
+    env_file:
+      - path: ../../.env # the builder's provider key (git-ignored; .env.example)
+        required: false
     volumes:
       - ../openbao:/policies:ro
     environment:
@@ -359,10 +362,17 @@ services:
         bao policy write webhooks-gateway /policies/webhooks-gateway.hcl
         bao policy write webhooks-worker /policies/webhooks-worker.hcl
         echo "webhooks mount and its policies are ready"
-        # Model providers' API keys (ADR 0011, ADR 0013 §4): empty unless a deployment
-        # adds a frontier provider. Only the model proxy reads them.
+        # Model providers' API keys (ADR 0011, ADR 0013 §4). Only the model proxy reads
+        # them. The builder's (Claude, #166) comes from the repo's .env when it's set
+        # there; it's piped in, so it never appears in a command line.
         bao secrets list | grep -q '^model-providers/' \
           || bao secrets enable -path=model-providers -version=2 kv
+        if [ -n "$${ANTHROPIC_API_KEY:-}" ]; then
+          printf '%s' "$$ANTHROPIC_API_KEY" | bao kv put model-providers/anthropic api_key=- >/dev/null
+          echo "the builder's Anthropic key is stored"
+        else
+          echo "no ANTHROPIC_API_KEY in .env: the builder can't answer until one is stored"
+        fi
         echo "model-providers mount is ready"
         # The agent package signing key (ADR 0010 §2, issue #112): not exportable.
         bao read transit/keys/agent-packages >/dev/null 2>&1 \
@@ -528,7 +538,6 @@ services:
       - ollama
     environment:
       OLLAMA_HOST: ollama:11434
-      BUILDER_MODEL: ${BUILDER_MODEL:-qwen2.5:14b-instruct-q4_K_M}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -539,13 +548,6 @@ services:
         # Apache-2.0. A real deployment lists its own models in models.yaml.
         ollama pull qwen2.5:0.5b
         echo "chat model qwen2.5:0.5b is ready"
-        # The chat builder's model (ADR 0013 §4, #165): Qwen2.5 14B Instruct, Apache-2.0,
-        # about 9 GB once. Set BUILDER_MODEL to another tag, or to "none" to skip it.
-        builder="$${BUILDER_MODEL:-qwen2.5:14b-instruct-q4_K_M}"
-        if [ "$$builder" != "none" ]; then
-          ollama pull "$$builder"
-          echo "builder model $$builder is ready"
-        fi
     restart: "no"
 
   # The only route to model providers (ADR 0011, issue #125). Agents' model steps
@@ -563,9 +565,6 @@ services:
       OPENBAO_ADDR: http://openbao:8200
       OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-      # Where the builder's model runs: the stack's Ollama, or (on a Mac, for the GPU)
-      # the host's own, http://host.docker.internal:11434/v1 (docs/operations/models.md).
-      BUILDER_MODEL_URL: ${BUILDER_MODEL_URL:-http://ollama:11434/v1}
     volumes:
       - ./../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
     ports:
