@@ -1,6 +1,6 @@
 ---
 id: approval-workflow
-version: 1.0.0
+version: 1.1.0
 kind: pattern
 description: A person approves the exact action before anything with a side effect happens.
 ---
@@ -23,3 +23,7 @@ itself, and always when the requirements say a person must approve.
 
 Never put an action with a side effect before its approval, on any path. Never let a
 condition skip the approval on the way to the action.
+
+The `approvals` list names connector actions only (`connector_id.action`, one the spec
+grants). An `emit` (an event sent out, such as a webhook) has no connector action: its
+approval step is the whole approval, with no `approvals` entry.

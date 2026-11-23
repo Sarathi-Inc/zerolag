@@ -446,7 +446,7 @@ class BuilderPipeline:
         )
         candidate, problem = parse_draft(written.get("spec_yaml", ""))
         last_text = written.get("spec_yaml", "")
-        asked = guard.Asked.from_picks(kept, self.catalog)
+        asked = guard.Asked.from_picks(kept, self.catalog, requirements)
         ctx = {"requirements": requirements, "plan": plan, "actions": actions}
         draft: dict | None = None  # the last draft the guard accepted
         results["repairs"] = []

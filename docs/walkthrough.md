@@ -18,6 +18,7 @@ The parts this walkthrough uses:
 | Gateway | `http://127.0.0.1:8480` | The API: publishing, runs, approvals (`/docs` for all of it) |
 | Worker | | Runs agents: models through the model proxy, costs through the ledger |
 | Model proxy and Ollama | | `qwen2.5:0.5b` stands in for the examples' `example_provider` models |
+| Builder UI | `http://127.0.0.1:3000` | Build agents in chat, publish and run them, and approve their actions (section 5) |
 | Temporal UI | `http://127.0.0.1:8080` | Every run's history (encrypted: decode it with `agent-worker codec-server`) |
 
 ## 2. Once: a tenant for the acme organisation
@@ -88,6 +89,45 @@ curl -s http://127.0.0.1:8480/v1/runs -H "Authorization: Bearer $SAM"      # sam
 
 `charges` comes from the ledger: what the run was charged, what's held by calls in flight, and the most it can still cost.
 
+## 5. In the UI: build an agent in chat
+
+The same kind of agent, built by describing it, with no spec written by hand (ADR 0013).
+
+**Once:** the builder's model is Claude Sonnet 5.5 ([models](operations/models.md)). Put its key in the repo's `.env` (copy `.env.example`; it's git-ignored, `chmod 600`), then restart the setup job so it stores the key in OpenBao:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yaml up -d --force-recreate openbao-setup model-proxy
+```
+
+**Sign in** at <http://127.0.0.1:3000> as alice (`alice-local-only`). The page shows your roles and your tenant's agents.
+
+**Describe the agent.** Open **Build**, then **New agent**, and write what it should do, for example:
+
+> Build an agent that drafts a short, polite reply to a customer's message (the message is its only input). A support lead (role support_lead) must approve the exact reply; once approved, send it as a webhook event. If they reject it, send nothing. It returns whether the reply was sent, and the reply.
+
+If something it needs is missing, the builder asks; answer in the chat. A turn takes a minute or two. The builder drafts the spec, writes its tests, checks it with the same strict validator publishing uses, runs the tests, and repairs what fails. You can leave the page and come back: the turn carries on.
+
+**Review it.** The tabs on the right:
+- **Draft:** the spec, with what your last message changed.
+- **Permissions:** what it may do, in plain words. Here: send a webhook event, at one step, after someone with the `support_lead` role approves the exact reply.
+- **Checks:** validation, and the agent's own tests.
+
+To change anything, say so in the chat ("send nothing if the message is empty"). The next turn edits the draft; it doesn't start over.
+
+**Publish.** On **Publish**, confirm you've reviewed the permissions, then **Publish**. The first version is stable straight away: new runs get it. A later version can be made stable, or tried on a share of runs first (a canary).
+
+**Run it.** **Run it** opens the agent's page, with its input prefilled from its contract. Write a customer's message and **Run**. The run's page follows it: here, about a minute to draft the reply on the local model, then it waits.
+
+**Approve it.** **Approvals** shows what's waiting on your approver roles: the agent, who asked, and the exact reply that will be sent. **Approve** (or **Reject**: then nothing is sent).
+
+**See what it did and what it cost.** **Runs**, then the run:
+- its status (`succeeded`);
+- its result (`"sent": true` and the reply);
+- what it was charged, its tokens and connector calls;
+- **Open in Jaeger** for its trace, across the gateway, the worker and the model proxy.
+
+The builder's own cost (its model calls) is on its session, under the chat.
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**
@@ -102,5 +142,6 @@ curl -s http://127.0.0.1:8480/v1/runs -H "Authorization: Bearer $SAM"      # sam
 **For development only:**
 - **Keycloak** runs in development mode, with known passwords.
 - **No packages are built,** so runs start from the published spec, and connector pieces run in the shared piece runtime, not in each run's sandbox. In production the gateway builds and signs a package for each version (`PackageBuilder`), and the worker runs with `SANDBOX_LAUNCHER_URL`.
+- **The builder's model is hosted** (Anthropic): your descriptions and drafts go there; nothing else does. Agents run on the models their specs name.
 - **Emit nodes are logged, not delivered.** The log has their metadata, never their payload. Webhooks (#142) will deliver them.
 - **Limits and rechecks:** runs' authorisation is rechecked after an hour (removing a member stops their runs). Limits per caller are in place (120 requests a minute per caller, 100 active runs per tenant, unless an operator sets a tenant's own: `platform-db tenant-limits`).

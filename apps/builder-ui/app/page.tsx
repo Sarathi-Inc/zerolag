@@ -55,7 +55,9 @@ function Agents() {
           <tbody>
             {agents.map((a) => (
               <tr key={a.agent_id}>
-                <td>{a.agent_id}</td>
+                <td>
+                  <a href={`/agents/${encodeURIComponent(a.agent_id)}`}>{a.agent_id}</a>
+                </td>
                 <td>{a.version}</td>
                 <td>{a.published_at ? new Date(a.published_at).toLocaleString() : "—"}</td>
               </tr>

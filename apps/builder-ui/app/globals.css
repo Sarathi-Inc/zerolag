@@ -357,7 +357,20 @@ select {
   padding: 4px;
 }
 
-.inbox .yaml {
+.inbox .yaml,
+.yaml.wrap {
   white-space: pre-wrap; /* the whole action, wrapped: nothing hidden off to the side */
   word-break: break-word;
+}
+
+textarea.json {
+  display: block;
+  width: 100%;
+  margin: 6px 0 10px;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg);
 }

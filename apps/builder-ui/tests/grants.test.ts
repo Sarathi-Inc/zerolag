@@ -27,4 +27,16 @@ describe("the permission review", () => {
     });
     expect(s.risk).toBe("unknown");
   });
+
+  it("shows events sent out and who approves, even with no connector", () => {
+    const s = explain({
+      actions: [],
+      emits: [{ step: "send", destination: "webhook" }],
+      approval_steps: [{ step: "approve", approver_roles: ["support_lead"] }],
+      side_effects: true, knowledge: "none", memory: "none",
+    });
+    expect(s.map((x) => x.what)).toEqual(["Send a webhook event", "A person approves at approve"]);
+    expect(s[0].risk).toBe("writes");
+    expect(s[1].detail).toContain("support_lead");
+  });
 });

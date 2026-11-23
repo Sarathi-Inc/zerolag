@@ -277,12 +277,41 @@ def grants(draft: dict[str, Any] | None, catalog: Any) -> dict[str, Any] | None:
                 "approved_by": approvals.get(granted, []),
             }
         )
+    nodes = _all_nodes(draft)
     return {
         "actions": actions,
+        # What leaves the platform without a connector (an emit), and who approves where:
+        # a review that showed only connector actions said "nothing" for an agent that
+        # sends a webhook event (#170).
+        "emits": [
+            {"step": n.get("id"), "destination": n.get("destination")}
+            for n in nodes
+            if n.get("type") == "emit"
+        ],
+        "approval_steps": [
+            {"step": n.get("id"), "approver_roles": list(n.get("approver_roles") or ())}
+            for n in nodes
+            if n.get("type") == "approval"
+        ],
         "side_effects": bool(permissions.get("side_effects")),
         "knowledge": permissions.get("knowledge", "none"),
         "memory": permissions.get("memory", "none"),
     }
+
+
+def _all_nodes(draft: dict[str, Any]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+
+    def walk(nodes: Any) -> None:
+        for node in nodes or ():
+            if isinstance(node, dict):
+                found.append(node)
+                walk(node.get("body"))
+                for branch in node.get("branches") or ():
+                    walk(branch.get("nodes") if isinstance(branch, dict) else None)
+
+    walk((draft.get("workflow") or {}).get("nodes"))
+    return found
 
 
 def _view(row: Any, state: dict[str, Any], catalog: Any = None) -> dict[str, Any]:

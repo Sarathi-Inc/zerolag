@@ -35,8 +35,13 @@ class Asked:
     side_effects: bool = False  # some chosen action writes
 
     @classmethod
-    def from_picks(cls, picks: list[dict[str, Any]], catalog: Any) -> Asked:
-        actions, scopes, writes = set(), set(), False
+    def from_picks(
+        cls, picks: list[dict[str, Any]], catalog: Any, requirements: dict | None = None
+    ) -> Asked:
+        """What the chosen catalog actions need, and side effects if the requirements ask
+        for any: an emit (a webhook event) is a side effect with no connector action
+        behind it (#170: a reply sent as an event was refused as unasked)."""
+        actions, scopes, writes = set(), set(), bool((requirements or {}).get("side_effects"))
         for choice in picks:
             entry = catalog.get(choice["connector_id"], choice["version"])
             for action in choice["actions"]:
@@ -99,7 +104,9 @@ def check(before: dict | None, after: dict, asked: Asked) -> list[str]:
         problems.append(f"it grants the {connector} scope {scope}, which nothing asked for needs")
     if now.side_effects and not was.side_effects and not asked.side_effects:
         problems.append("it allows side effects, which the requirements didn't ask for")
-    for action in sorted(was.approvals - now.approvals):
+    # A rule only binds an action the draft grants: removing one for anything else (an
+    # invalid rule, say for an emit) takes nothing away. Approval steps are always kept.
+    for action in sorted((was.approvals - now.approvals) & was.actions):
         problems.append(f"it removes the approval rule for {action}")
     for node in sorted(was.approval_nodes - now.approval_nodes):
         problems.append(f"it removes the approval step {node}")
