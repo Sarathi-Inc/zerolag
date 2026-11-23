@@ -561,3 +561,15 @@ async def test_the_reviewer_sees_the_flow_and_is_told_what_the_platform_guarante
     assert steps["draft"]["next"] == {"success": "approve"}
     for guarantee in ("order the workflow gives", "binds the exact action", "emit"):
         assert guarantee in roles.REVIEWER
+
+
+async def test_intake_knows_the_platforms_defaults_and_what_it_can_reach():
+    models = happy()
+    await turn(models)
+    intake = models.got("intake")
+    said = " ".join(intake["instructions"].split())  # as one line, whatever the wrapping
+    for default in ("approvals inbox", "registered webhooks", "run's input"):
+        assert default in said
+    ids = {c["id"] for c in intake["input"]["connectors"]}
+    assert {"helpdesk", "github", "slack"} <= ids  # names and descriptions, no schemas
+    assert set(intake["input"]["connectors"][0]) == {"id", "title", "description"}
