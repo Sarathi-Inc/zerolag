@@ -1,10 +1,12 @@
 """The gateway under test: a real database, a stand-in identity provider, the local catalogs."""
 
+import asyncio
 import json
 import os
 import threading
 import time
 import uuid
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -120,3 +122,60 @@ async def gateway():
 
 def bearer(token):
     return {"Authorization": f"Bearer {token}"}
+
+
+# --- MCP (ADR 0015) ----------------------------------------------------------------------
+
+MCP_AUDIENCE = "agent-builder-mcp"
+RESOURCE = "http://gw/mcp"
+
+
+@asynccontextmanager
+async def serve_mcp(gateway, server=None):
+    """The gateway's app again, with /mcp: tokens for it need the MCP audience. With no
+    server, the adapter's own (the tenant's agents as tools)."""
+    from agent_gateway.mcp import McpAdapter
+
+    db, issuer = gateway["db"], gateway["issuer"]
+    adapter = McpAdapter(
+        Authenticator(db, OidcVerifier(ISSUER, MCP_AUDIENCE, jwks_url=issuer.jwks_url)),
+        resource_url=RESOURCE,
+        authorization_servers=(ISSUER,),
+        server=server,
+    )
+    state = gateway["app"].state
+    app = create_app(state.authenticator, db, registry=state.registry, runs=state.runs, mcp=adapter)
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw")
+    # The SDK's task group must start and end in one task; pytest's setup and teardown
+    # are two. So it runs in a task of its own, as uvicorn's lifespan does.
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def serve():
+        async with adapter.run():
+            started.set()
+            await stop.wait()
+
+    task = asyncio.create_task(serve())
+    await started.wait()
+    try:
+        yield {**gateway, "app": app, "client": http, "adapter": adapter}
+    finally:
+        stop.set()
+        await task
+        await http.aclose()
+
+
+def mcp_client(app, token):
+    """The SDK's own client, in-process, speaking 2026-07-28."""
+    import httpx2
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    from agent_gateway.mcp import PROTOCOL
+
+    http = httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://gw",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    return Client(streamable_http_client(RESOURCE, http_client=http), mode=PROTOCOL)

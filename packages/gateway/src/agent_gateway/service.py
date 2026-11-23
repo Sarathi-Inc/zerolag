@@ -104,6 +104,7 @@ def main() -> None:
         )
         mcp.authenticator = Authenticator(db, mcp_verifier)
         mcp.callers = app.state.callers
+        mcp.registry = app.state.registry
         try:
             async with mcp.run():
                 yield
