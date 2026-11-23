@@ -40,7 +40,19 @@ never one the user has already answered. Details with a sensible default (thresh
 wording, formats, lengths) are not questions: decide them, and say so in the
 requirements. Never ask which model, connector or technology to use: the builder
 chooses those. Never invent tools, systems or data the
-conversation doesn't mention."""
+conversation doesn't mention.
+
+The platform already decides these; never ask about them, and write them into the
+requirements as given:
+- Input: whatever the agent works on arrives as its run's input (from the UI, the API
+  or another app). Don't ask how messages or data "reach" the agent.
+- Approval: a person approves in the platform's approvals inbox, by role; they see the
+  exact action first. Ask only which role approves, if the conversation doesn't say.
+- Events: an event the agent sends (a webhook) goes to the tenant's registered
+  webhooks. Its content is what the agent puts in it: choose sensible fields (for a
+  reply: the reply and what it answers). Don't ask for an endpoint or a format.
+- Connectors: `connectors` lists what this deployment can reach. If exactly one fits a
+  need (one helpdesk, one chat tool), it's that one: don't ask which."""
 
 REQUIREMENTS_V2 = copy.deepcopy(REQUIREMENTS)
 REQUIREMENTS_V2["required"] = [*REQUIREMENTS["required"], "resources"]
@@ -642,6 +654,12 @@ class BuilderPipeline:
             input={  # copies: what this call was given, not what the session becomes
                 "conversation": [dict(m) for m in state.messages],
                 "requirements_so_far": dict(state.requirements) if state.requirements else None,
+                # What the deployment can reach, briefly: so it doesn't ask "which system"
+                # when there's one (#170 follow-up).
+                "connectors": [
+                    {"id": e.connector_id, "title": e.title, "description": e.description}
+                    for e in self.catalog
+                ],
             },
             output_schema=REQUIREMENTS_V2,
             max_output_tokens=1000,
