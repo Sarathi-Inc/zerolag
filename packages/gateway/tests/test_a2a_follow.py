@@ -198,7 +198,7 @@ async def test_the_sdks_client_streams_a_message(gateway, temporal):
     [
         ("CreateTaskPushNotificationConfig", {"taskId": "x", "url": "https://h.example/p"}, -32003),
         ("ListTaskPushNotificationConfigs", {"taskId": "x"}, -32003),
-        ("GetExtendedAgentCard", {}, -32007),
+        ("GetExtendedAgentCard", {}, -32004),  # not declared: UnsupportedOperation
     ],
 )
 async def test_what_isnt_offered_says_so(gateway, temporal, method, params, code):

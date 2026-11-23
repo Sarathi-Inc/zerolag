@@ -52,6 +52,9 @@ async def admit(
     if not message.message_id or len(message.message_id) > MAX_MESSAGE_ID:
         raise InvalidParamsError(message=f"messageId is required, at most {MAX_MESSAGE_ID} chars")
     if message.task_id:
+        # A task this caller can't see doesn't exist for them (A2A §3.4.2, the TCK's
+        # CORE-MULTI-004, #209); one they can see takes no more input.
+        await _view(runs, identity, agent.agent_id, message.task_id)
         raise UnsupportedOperationError(
             message="a run takes one input: send a new message, without taskId"
         )

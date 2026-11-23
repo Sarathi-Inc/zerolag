@@ -46,3 +46,4 @@ out/
 .cache/
 runtime/piece-runtime/pieces/
 .conformance-results/
+.a2a-tck/

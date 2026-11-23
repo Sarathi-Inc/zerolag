@@ -97,6 +97,7 @@ MCP lets a *model* use an agent as a tool. A2A lets *another agent* hand an agen
   - Cancelling an ended run is `TaskNotCancelable`.
   - A task the caller may not see is `TaskNotFound`.
 - **`SendStreamingMessage` and `SubscribeToTask`** stream the task over SSE: the task first, then a status update each time the run's state changes, and the Artifact when it succeeds. The stream ends when the run ends, or after an hour; reconnecting resubscribes. Server-side, it's the runs view read every few seconds, so no new infrastructure.
+- *Amended in #209:* `GetExtendedAgentCard` answers `UnsupportedOperation`, as an operation a card doesn't declare does (A2A §3.3.4), not `ExtendedAgentCardNotConfigured`. A message naming a task the caller can't see is `TaskNotFound` (§3.4.2); one naming their own task is `UnsupportedOperation`. `docs/evals/a2a-tck.md` has what the TCK found. Push notifications are #214.
 - **Push notifications aren't in this phase** (`pushNotifications: false`; the config operations answer `PushNotificationNotSupported`). They'd reuse the webhook delivery from #142 and #200 (signed, retried, SSRF-checked), but A2A's per-task config, with credentials the client supplies, is its own piece of work. It's a follow-up issue (review question 3).
 
 ### 7. Errors

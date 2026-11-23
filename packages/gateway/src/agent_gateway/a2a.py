@@ -37,7 +37,6 @@ from a2a.types import (
     StringList,
 )
 from a2a.utils.errors import (
-    ExtendedAgentCardNotConfiguredError,
     PushNotificationNotSupportedError,
     TaskNotFoundError,
     UnsupportedOperationError,
@@ -182,7 +181,9 @@ class A2AAdapter:
         agent = await self.runnable(identity, agent_id)
         if agent is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return _card_response(self.agent_card(agent.agent_id, agent.spec))
+        return _card_response(
+            self.agent_card(agent.agent_id, agent.spec), last_modified=agent.published_at
+        )
 
     async def runnable(self, identity: Identity, agent_id: str) -> Any:
         """The version of this agent a new run gets, if the caller may run it."""
@@ -325,13 +326,17 @@ def text_field(schema: dict[str, Any]) -> str | None:
     return required[0] if prop.get("type") == "string" else None
 
 
-def _card_response(card: AgentCard) -> Response:
+def _card_response(card: AgentCard, last_modified: Any = None) -> Response:
     import hashlib
     import json
+    from email.utils import format_datetime
 
     body = agent_card_to_dict(card)
     etag = '"' + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:32] + '"'
-    return JSONResponse(body, headers={"ETag": etag, "Cache-Control": "private, max-age=60"})
+    headers = {"ETag": etag, "Cache-Control": "private, max-age=60"}
+    if last_modified is not None:  # when the version it describes was published (#209)
+        headers["Last-Modified"] = format_datetime(last_modified, usegmt=True)
+    return JSONResponse(body, headers=headers)
 
 
 class A2AHandler(RequestHandler):
@@ -406,8 +411,10 @@ class A2AHandler(RequestHandler):
     on_delete_task_push_notification_config = _no_push
 
     async def on_get_extended_agent_card(self, *args: Any, **kwargs: Any) -> Any:
+        """Cards say `extendedAgentCard: false`: an operation a card doesn't declare is
+        UnsupportedOperation (A2A §3.3.4; the TCK's CORE-CAP-003, #209)."""
         self._agent()
-        raise ExtendedAgentCardNotConfiguredError(message="this agent's card is all there is")
+        raise UnsupportedOperationError(message="this agent's card is all there is")
 
 
 def install(app: Any, adapter: A2AAdapter) -> None:

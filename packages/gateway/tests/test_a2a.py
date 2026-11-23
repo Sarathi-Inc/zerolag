@@ -60,6 +60,13 @@ async def test_an_agents_card_is_its_published_spec(a2a):
         f"{ISSUER}/.well-known/openid-configuration"
     )
     assert found.headers["ETag"] and "private" in found.headers["Cache-Control"]
+    from datetime import datetime
+    from email.utils import parsedate_to_datetime
+
+    agent = await a2a["client"].get("/v1/agents/reply-approval", headers=as_role(a2a, "member"))
+    published = datetime.fromisoformat(agent.json()["published_at"])
+    modified = parsedate_to_datetime(found.headers["Last-Modified"])
+    assert abs((modified - published).total_seconds()) < 1  # when this version was published
 
 
 async def test_the_sdk_reads_the_card(a2a):
