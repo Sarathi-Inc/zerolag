@@ -80,3 +80,35 @@ async def test_search_filters_and_pages_newest_first(runs):
     assert seen == ["exec_4", "exec_3", "exec_2", "exec_1", "exec_0"]
     with pytest.raises(ValueError):
         await index.search(acme, cursor="not-a-cursor")
+
+
+async def test_a_run_records_where_it_was_started_from(runs):
+    """#191: REST unless said otherwise; only the known channels."""
+    index, (acme, _) = runs
+    await admit(index, acme, "exec_rest")
+    await index.admit(
+        acme,
+        "exec_mcp",
+        agent_id="triage",
+        agent_version="1.0.0",
+        principal_id="alice",
+        principal_kind="user",
+        idempotency_key=None,
+        deadline_at=datetime.now(UTC) + timedelta(minutes=2),
+        channel="mcp",
+    )
+    assert (await index.get(acme, "exec_rest")).channel == "rest"
+    found = await index.get(acme, "exec_mcp")
+    assert found.channel == "mcp" and found.public()["channel"] == "mcp"
+    with pytest.raises(Exception, match="check"):
+        await index.admit(
+            acme,
+            "exec_fax",
+            agent_id="triage",
+            agent_version="1.0.0",
+            principal_id="alice",
+            principal_kind="user",
+            idempotency_key=None,
+            deadline_at=datetime.now(UTC) + timedelta(minutes=2),
+            channel="fax",
+        )

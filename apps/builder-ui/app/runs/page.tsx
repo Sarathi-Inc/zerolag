@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import type { RunSummary } from "@/lib/api";
+import { channelName } from "@/lib/channel";
 import { Header } from "../header";
 import { Status } from "../status";
 import { Session, useSession } from "../session";
@@ -64,6 +65,7 @@ function RunList() {
               <th>Run</th>
               <th>Agent</th>
               <th>Status</th>
+              <th>From</th>
               <th>Started</th>
               <th>Deadline</th>
             </tr>
@@ -80,6 +82,7 @@ function RunList() {
                 <td>
                   <Status status={r.status} reason={r.reason} />
                 </td>
+                <td>{channelName(r.channel)}</td>
                 <td>{new Date(r.created_at).toLocaleString()}</td>
                 <td>{new Date(r.deadline_at).toLocaleString()}</td>
               </tr>

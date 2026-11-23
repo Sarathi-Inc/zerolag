@@ -87,6 +87,7 @@ async def _list(runs: Any, identity: Identity, arguments: dict[str, Any]) -> typ
                 "version": r["agent_version"],
                 "status": r["status"],
                 "reason": r.get("reason"),
+                "channel": r.get("channel"),
                 "created_at": r.get("created_at"),
             }
             for r in found["runs"]
@@ -105,6 +106,7 @@ def run_summary(view: dict[str, Any]) -> dict[str, Any]:
         "reason": view.get("reason"),
         "started_at": view.get("started_at"),
         "deadline_at": view.get("deadline_at"),
+        "channel": view.get("channel"),
         "tokens": (view.get("usage") or {}).get("tokens"),
         "cost_credits": (view.get("usage") or {}).get("cost_credits"),
     }

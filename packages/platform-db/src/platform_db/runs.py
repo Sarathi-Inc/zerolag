@@ -28,6 +28,7 @@ class RunRow:
     deadline_at: datetime
     created_at: datetime
     finished_at: datetime | None
+    channel: str = "rest"  # where it was started from: rest, mcp or a2a (#191)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -40,6 +41,7 @@ class RunRow:
             "deadline_at": self.deadline_at.isoformat(),
             "created_at": self.created_at.isoformat(),
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "channel": self.channel,
         }
 
 
@@ -59,6 +61,7 @@ class RunIndex:
         idempotency_key: str | None,
         deadline_at: datetime,
         max_active: int | None = None,
+        channel: str = "rest",
     ) -> None:
         """Record a run the gateway is starting. A retry with the same idempotency key
         joins the same run, and the same row.
@@ -91,8 +94,8 @@ class RunIndex:
                         )
             await conn.execute(
                 """INSERT INTO runs (tenant_id, execution_id, agent_id, agent_version,
-                       principal_id, principal_kind, idempotency_key, deadline_at)
-                   VALUES (app_tenant(), $1, $2, $3, $4, $5, $6, $7)
+                       principal_id, principal_kind, idempotency_key, deadline_at, channel)
+                   VALUES (app_tenant(), $1, $2, $3, $4, $5, $6, $7, $8)
                    ON CONFLICT (tenant_id, execution_id) DO NOTHING""",
                 execution_id,
                 agent_id,
@@ -101,6 +104,7 @@ class RunIndex:
                 principal_kind,
                 idempotency_key,
                 deadline_at,
+                channel,
             )
 
     async def observe(
@@ -212,6 +216,7 @@ def _row(row: Any) -> RunRow:
         deadline_at=row["deadline_at"],
         created_at=row["created_at"],
         finished_at=row["finished_at"],
+        channel=row["channel"],
     )
 
 

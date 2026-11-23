@@ -49,7 +49,9 @@ async def call_agent(
         raise unknown_tool(name)  # not offered to this caller, so not there at all
     key = idempotency_key(meta)
     try:
-        view = await runs.create(identity, name, arguments or {}, idempotency_key=key, wait=wait)
+        view = await runs.create(
+            identity, name, arguments or {}, idempotency_key=key, wait=wait, channel="mcp"
+        )
     except AgentNotFound:
         raise unknown_tool(name) from None
     except Started as started:

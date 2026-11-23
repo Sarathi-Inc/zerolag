@@ -160,6 +160,7 @@ export interface RunSummary {
   deadline_at: string;
   created_at: string;
   finished_at: string | null;
+  channel?: "rest" | "mcp" | "a2a"; // where it was started from (#191)
 }
 
 export interface PendingStep {
@@ -183,6 +184,7 @@ export interface RunView {
   reason: string | null;
   started_at: string;
   deadline_at: string;
+  channel?: "rest" | "mcp" | "a2a";
   pending: PendingStep[];
   usage: { cost_credits: number; tokens: number; connector_calls: number };
   charges?: { charged: string; held: string; pending: string; at_most: string };
