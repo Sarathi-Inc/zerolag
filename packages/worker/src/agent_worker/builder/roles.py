@@ -36,8 +36,10 @@ named things it works with (`resources`: repositories, channels, mailboxes, role
 people who approve). Start from `requirements_so_far` and keep everything the
 conversation still says. Ask a question only for something the conversation hasn't
 answered and the agent can't work without: at most three, the most important first, and
-never one the user has already answered. Never ask which model, connector or
-technology to use: the builder chooses those. Never invent tools, systems or data the
+never one the user has already answered. Details with a sensible default (thresholds,
+wording, formats, lengths) are not questions: decide them, and say so in the
+requirements. Never ask which model, connector or technology to use: the builder
+chooses those. Never invent tools, systems or data the
 conversation doesn't mention."""
 
 REQUIREMENTS_V2 = copy.deepcopy(REQUIREMENTS)
@@ -82,7 +84,7 @@ PICKS = {
                             "required": ["name", "reason"],
                             "properties": {
                                 "name": {"type": "string"},
-                                "reason": {"type": "string", "maxLength": 300},
+                                "reason": {"type": "string"},
                             },
                         },
                     },
@@ -114,7 +116,7 @@ PLAN = {
                 "properties": {
                     "id": {"type": "string"},
                     "kind": {"type": "string"},
-                    "does": {"type": "string", "maxLength": 300},
+                    "does": {"type": "string"},
                     "action": {"type": "string"},
                     "next": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
                 },
@@ -134,7 +136,7 @@ and only models from `models`. Leave out `tests`. Answer with the YAML alone in 
 SPEC = {
     "type": "object",
     "required": ["spec_yaml"],
-    "properties": {"spec_yaml": {"type": "string", "maxLength": 60000}},
+    "properties": {"spec_yaml": {"type": "string"}},
 }
 
 SPEC_REPAIR = """You fix an agent spec. You get the spec as YAML, and the exact problems
@@ -162,7 +164,7 @@ PROMPTS = {
                 "required": ["node_id", "instructions", "output_schema", "max_output_tokens"],
                 "properties": {
                     "node_id": {"type": "string"},
-                    "instructions": {"type": "string", "maxLength": 4000},
+                    "instructions": {"type": "string"},
                     "output_schema": {"type": "object"},
                     "max_output_tokens": {"type": "integer", "minimum": 50, "maximum": 4000},
                 },
@@ -193,11 +195,11 @@ REVIEW = {
                 "properties": {
                     "severity": {"type": "string", "enum": ["info", "warning", "problem"]},
                     "about": {"type": "string"},
-                    "finding": {"type": "string", "maxLength": 500},
+                    "finding": {"type": "string"},
                 },
             },
         },
-        "explanation": {"type": "string", "maxLength": 2000},
+        "explanation": {"type": "string"},
     },
 }
 
@@ -205,7 +207,9 @@ REVIEW = {
 
 TEST_WRITER = """You write an agent's own tests, following the guidance in `skills`. You
 get its requirements and its spec. Use only node IDs the spec has; every model,
-connector, approval and wait a test's run reaches needs a mock."""
+connector, approval and wait a test's run reaches needs a mock, shaped exactly as
+`mock_shapes` says for that node: a mock is the node's output itself, with exactly
+its schema's fields."""
 
 TESTS = {
     "type": "object",
@@ -374,11 +378,18 @@ class BuilderPipeline:
     async def turn(self, state: SessionState, message: str, models: BuilderModels) -> None:
         state.messages.append({"role": "user", "content": message})
         requirements = await self.intake(state, models)
-        if state.questions:
+        # At most one round of questions a session, and never the same one twice: once
+        # the user has answered, the builder drafts with what it knows (#166: a model
+        # can ask the same question forever).
+        fresh = [q for q in state.questions if q not in state.asked]
+        if fresh and not state.asked:
+            state.questions = fresh
+            state.asked.extend(fresh)
             state.messages.append(
-                {"role": "builder", "content": "\n".join(f"- {q}" for q in state.questions)}
+                {"role": "builder", "content": "\n".join(f"- {q}" for q in fresh)}
             )
             return
+        open_questions, state.questions = fresh, []
         results: dict[str, Any] = {}
 
         picks = await models.ask(
@@ -438,6 +449,7 @@ class BuilderPipeline:
                     await self.write_prompts(candidate, requirements, models)
                     await self.write_tests(candidate, requirements, models)
                 candidate["skills_used"] = [s.use() for s in self._used()]  # never a model's
+                results["pruned"] = prune_unused(candidate)  # grants no step uses
                 refused = guard.check(draft, candidate, asked)
                 if not refused:
                     draft = candidate
@@ -473,6 +485,7 @@ class BuilderPipeline:
                 failure, draft, last_text, ctx, models
             )
         results["unresolved"] = failure["problems"] if failure else []
+        results["open_questions"] = open_questions
         self._finish(state, draft, results)
 
     def _failure(self, draft, problem, refused, results, test_repairs) -> dict | None:
@@ -487,12 +500,13 @@ class BuilderPipeline:
             return {"role": "spec_writer", "problems": [problem["message"]] if problem else []}
         validation = results.get("validation") or {}
         if not validation.get("ok"):
-            errors = [
-                f"{i['path']}: {i['message']}"
-                for i in validation.get("issues", ())
-                if i.get("severity", "error") == "error"
-            ]
-            return {"role": "spec_writer", "problems": errors}
+            issues = list(validation.get("issues", ()))  # publishing refuses warnings too
+            in_tests = [i for i in issues if str(i.get("path", "")).startswith("tests")]
+            elsewhere = [i for i in issues if i not in in_tests]
+            # The spec writer can't change the tests, and the test writer can't change
+            # anything else: each gets the errors in what it wrote.
+            role, chosen = ("spec_writer", elsewhere) if elsewhere else ("test_writer", in_tests)
+            return {"role": role, "problems": [f"{i['path']}: {i['message']}" for i in chosen]}
         tests = results.get("tests") or {}
         if not tests.get("ok"):
             failing = [
@@ -530,6 +544,7 @@ class BuilderPipeline:
                 input={
                     "requirements": ctx["requirements"],
                     "spec": copy.deepcopy({k: v for k, v in draft.items() if k != "tests"}),
+                    "mock_shapes": mock_shapes(draft),
                     "tests": copy.deepcopy(draft.get("tests")),
                     "failures": problems,
                     "skills": skillset.as_input(self._skills("test_writer")),
@@ -652,6 +667,7 @@ class BuilderPipeline:
             input={
                 "requirements": requirements,
                 "spec": copy.deepcopy({k: v for k, v in draft.items() if k != "tests"}),
+                "mock_shapes": mock_shapes(draft),
                 "skills": skillset.as_input(self._skills("test_writer")),
             },
             output_schema=TESTS,
@@ -687,23 +703,84 @@ def parse_draft(text: str) -> tuple[dict | None, dict | None]:
 
 
 def validate(draft: dict, catalog: Any) -> tuple[dict[str, Any], Any]:
-    """The strict validator, the same one publishing uses (#138)."""
+    """The strict validator, exactly as publishing applies it (#138): a warning is refused
+    there too, so it isn't "valid" here (#166: a draft passed here and was refused there)."""
     from agent_spec.loader import parse_spec
     from agent_spec.validation import validate_data
 
     report = validate_data(draft, catalog)
+    strict_ok = report.ok and not report.warnings
     issues = [
         {"code": i.code, "path": i.path, "message": i.message, "severity": i.severity.value}
         for i in report.issues
     ]
-    spec = parse_spec(draft) if report.ok else None
-    return {"ok": report.ok, "issues": issues}, spec
+    spec = parse_spec(draft) if strict_ok else None
+    return {"ok": strict_ok, "issues": issues}, spec
 
 
 def run_tests(spec: Any, catalog: Any) -> dict[str, Any]:
     from agent_engine.spec_tests import run_spec_tests
 
     return run_spec_tests(spec, catalog).as_dict()
+
+
+def prune_unused(draft: dict) -> list[str]:
+    """Remove every connector action the draft grants but no step uses, with its approval
+    rule, and any connector left with none (#166: models grant one action too many).
+    Narrowing only: nothing is ever added. Returns what was removed."""
+    connectors = draft.get("connectors")
+    permissions = draft.get("permissions")
+    if not isinstance(connectors, dict) or not isinstance(permissions, dict):
+        return []
+    used: set[str] = set()
+    for node in _nodes(draft):
+        use = connectors.get(node.get("connector")) if node.get("type") == "connector" else None
+        if isinstance(use, dict) and node.get("action"):
+            used.add(f"{use.get('connector_id')}.{node['action']}")
+    granted = [str(a) for a in permissions.get("connector_actions") or ()]
+    removed = [a for a in granted if a not in used]
+    if not removed:
+        return []
+    permissions["connector_actions"] = [a for a in granted if a in used]
+    for name in list(connectors):
+        use = connectors[name]
+        if not isinstance(use, dict):
+            continue
+        actions = [a for a in use.get("actions") or () if f"{use.get('connector_id')}.{a}" in used]
+        if actions:
+            use["actions"] = actions
+        else:
+            del connectors[name]
+    if isinstance(draft.get("approvals"), list):
+        draft["approvals"] = [
+            r
+            for r in draft["approvals"]
+            if not isinstance(r, dict) or r.get("connector_action") in used
+        ]
+    return removed
+
+
+def mock_shapes(draft: dict) -> dict[str, Any]:
+    """What each mock must look like, by node ID: a model or connector step's own output
+    schema, an approval's decision, a wait's outcome. A test writer that has to find these
+    in the spec gets them wrong most often (#166: extra fields, too-short arrays)."""
+    shapes: dict[str, Any] = {}
+    for node in _nodes(draft):
+        kind, node_id = node.get("type"), node.get("id")
+        if kind in ("model", "connector") and node.get("output_schema"):
+            shapes[node_id] = {
+                "output_schema": copy.deepcopy(node["output_schema"]),
+                "or_to_fail": {
+                    "error": "connector_error" if kind == "connector" else "model_provider_error"
+                },
+            }
+        elif kind == "approval":
+            shapes[node_id] = {"one_of": [{"decision": "approved"}, {"decision": "rejected"}]}
+        elif kind == "wait":
+            shapes[node_id] = {
+                "one_of": [{"timeout": True}, {"signal": node.get("signal"), "payload": {}}]
+            }
+    return shapes
 
 
 def grants(draft: dict) -> dict[str, Any]:
@@ -745,7 +822,7 @@ def summary(results: dict[str, Any]) -> str:
     """The builder's reply: what it made, what it repaired, and what it needs from you."""
     lines = []
     validation = results.get("validation") or {}
-    errors = [i for i in validation.get("issues", ()) if i.get("severity") != "warning"]
+    errors = list(validation.get("issues", ()))  # warnings block publishing too
     unreadable = [i for i in errors if i.get("code") in ("not_yaml", "not_a_spec")]
     if unreadable:
         lines.append(f"I couldn't write a readable draft this time: {unreadable[0]['message']}")
@@ -769,6 +846,10 @@ def summary(results: dict[str, Any]) -> str:
     dropped = (results.get("connectors") or {}).get("not_in_catalog")
     if dropped:
         lines.append(f"Not in this deployment's catalog, so left out: {', '.join(dropped)}.")
+    open_questions = results.get("open_questions") or ()
+    if open_questions:
+        shown = "\n".join(f"- {q}" for q in open_questions)
+        lines.append(f"I went ahead without these; tell me if I guessed wrong:\n{shown}")
     unresolved = results.get("unresolved") or ()
     if unresolved:
         shown = "\n".join(f"- {p}" for p in unresolved[:5])

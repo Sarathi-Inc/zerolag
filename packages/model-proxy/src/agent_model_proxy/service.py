@@ -32,6 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from .anthropic_messages import complete as anthropic_complete
 from .catalog import ModelCatalog
 from .openai_compatible import complete
 
@@ -92,7 +93,8 @@ def run_call(catalog: ModelCatalog, secrets: Secrets, body: dict[str, Any]) -> d
         else:
             provider, model = found
             try:
-                result = complete(
+                adapter = anthropic_complete if provider.type == "anthropic" else complete
+                result = adapter(
                     provider,
                     model,
                     instructions=str(body["instructions"]),

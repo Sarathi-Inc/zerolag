@@ -53,7 +53,7 @@ async def tenancy():
     db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
     tenant = await db.create_tenant("Acme")
     ledger = Ledger(db)
-    await ledger.grant(tenant, 100, reason="tests")
+    await ledger.grant(tenant, 10_000, reason="tests")  # a call holds for 32k output tokens
     yield {"db": db, "tenant": tenant, "ledger": ledger}
     await db.close()
     conn = await connect(DATABASE_URL)
@@ -76,7 +76,7 @@ async def worker(env, tenancy, models, queue):
         yield
 
 
-async def start(env, tenancy, queue, budget_credits=50.0):
+async def start(env, tenancy, queue, budget_credits=1000.0):
     session = scoped_id("bld", tenancy["tenant"], uuid.uuid4().hex)
     async with tenancy["db"].tenant(tenancy["tenant"]) as conn:
         await conn.execute(

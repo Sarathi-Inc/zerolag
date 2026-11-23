@@ -77,12 +77,23 @@ def run_spec_tests(spec: Any, catalog: Any = None) -> TestReport:
 
 
 def _answers(mocks: dict[str, Any]) -> dict[str, Any]:
-    def answer(mock: Any) -> Any:
+    """Each node's scripted answer. A mocked failure must name a real error code: a test
+    that names another fails, saying so, rather than stopping the run (#166)."""
+    from .errors import CanonicalError
+
+    codes = {c.value for c in CanonicalError}
+
+    def answer(node: str, mock: Any) -> Any:
         if isinstance(mock, dict) and set(mock) == {"error"}:
+            if str(mock["error"]) not in codes:
+                raise _Unanswered(
+                    f"the mock for {node} fails with {mock['error']!r}, which isn't an error "
+                    f"code (use one of: {', '.join(sorted(codes))})"
+                )
             return NodeError(str(mock["error"]), "mocked failure")
         return StepResult(mock)
 
-    return {node: answer(m) for node, m in mocks.items()}
+    return {node: answer(node, m) for node, m in mocks.items()}
 
 
 def _run_one(spec: Any, test: Any, catalog: Any) -> TestResult:
@@ -92,7 +103,10 @@ def _run_one(spec: Any, test: Any, catalog: Any) -> TestResult:
     if unknown:
         return TestResult(test.id, False, (f"unknown expectations: {sorted(unknown)}",))
     clock = FakeClock()
-    answers = _answers(dict(test.mocks))
+    try:
+        answers = _answers(dict(test.mocks))
+    except _Unanswered as exc:
+        return TestResult(test.id, False, (str(exc),))
     models, connectors, emitter = Fake(answers), Fake(answers), Fake(answers, default={})
     try:
         engine = Engine(

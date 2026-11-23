@@ -33,6 +33,8 @@ from typing import Any
 
 import yaml
 
+TYPES = ("openai_compatible", "anthropic")  # anthropic: Claude, opt-in (#166)
+
 
 class CatalogError(ValueError):
     pass
@@ -45,6 +47,9 @@ class Provider:
     base_url: str
     api_key_secret: str | None = None
     timeout_seconds: float = 120.0
+    # A reasoning model's API (OpenAI's current models): `max_completion_tokens`, no
+    # `temperature`, and room to think. Self-hosted servers keep the classic form (#166).
+    reasoning: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,9 +103,10 @@ class ModelCatalog:
     def parse(cls, data: dict[str, Any]) -> ModelCatalog:
         providers = {}
         for name, p in (data.get("providers") or {}).items():
-            if p.get("type") != "openai_compatible":
+            if p.get("type") not in TYPES:
                 raise CatalogError(f"provider {name}: unsupported type {p.get('type')!r}")
-            url = _expand(str(p.get("base_url") or ""))
+            default = "https://api.anthropic.com" if p["type"] == "anthropic" else ""
+            url = _expand(str(p.get("base_url") or default))
             if not url.startswith(("http://", "https://")):
                 raise CatalogError(f"provider {name}: base_url must be http(s)")
             providers[name] = Provider(
@@ -109,6 +115,7 @@ class ModelCatalog:
                 base_url=url.rstrip("/"),
                 api_key_secret=p.get("api_key_secret"),
                 timeout_seconds=float(p.get("timeout_seconds", 120)),
+                reasoning=bool(p.get("reasoning", False)),
             )
         models = {}
         for m in data.get("models") or []:

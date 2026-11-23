@@ -11,27 +11,15 @@ providers:
     type: openai_compatible
     base_url: http://ollama:11434/v1
     timeout_seconds: 120
-  # The chat builder's model (ADR 0013 §4, #165). The builder always asks for
-  # builder/builder; this is where a deployment decides what answers. By default an
-  # open model on the stack's own Ollama: Qwen2.5 14B Instruct (Apache-2.0), 9 GB.
-  # On a Mac, containers get no GPU: run Ollama natively and set BUILDER_MODEL_URL to
-  # http://host.docker.internal:11434/v1 (docs/operations/models.md).
+  # The chat builder's model (ADR 0013 §4, #166): Claude Sonnet 5.5, chosen by the
+  # builder evaluation (docs/evals/builder.md: 19 of 20 in its best round, at about
+  # 20 cents an agent). The builder always asks for builder/builder. Its conversations
+  # and drafts go to Anthropic; its key is in OpenBao at model-providers/anthropic
+  # (docs/operations/models.md). The agents it builds run on whatever models they name.
   builder:
-    type: openai_compatible
-    base_url: "${BUILDER_MODEL_URL:-http://ollama:11434/v1}"
-    timeout_seconds: 600 # a 14B model on a laptop takes its time
-  # A frontier model instead, if this deployment chooses (it's off by default). Any
-  # OpenAI-compatible endpoint that supports structured outputs; its key lives in
-  # OpenBao (bao kv put model-providers/builder api_key=...). The builder's
-  # conversations and drafts then go to that provider. Replace the provider above with:
-  #
-  # builder:
-  #   type: openai_compatible
-  #   base_url: https://api.openai.com/v1
-  #   api_key_secret: model-providers/builder
-  #   timeout_seconds: 120
-  #
-  # and the model's served_model below with the provider's model name.
+    type: anthropic
+    api_key_secret: model-providers/anthropic
+    timeout_seconds: 600
 models:
   - provider: local
     model_id: qwen2.5:0.5b
@@ -49,6 +37,6 @@ models:
     max_output_tokens: 2048
   - provider: builder
     model_id: builder
-    served_model: qwen2.5:14b-instruct-q4_K_M
-    context_window: 32768
-    max_output_tokens: 4096
+    served_model: claude-sonnet-5-5
+    context_window: 1000000
+    max_output_tokens: 32000 # thinking counts toward it

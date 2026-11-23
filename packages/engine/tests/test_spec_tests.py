@@ -113,3 +113,15 @@ def test_a_missing_mock_says_which_step_needs_one():
         "the run failed at classify: the test has no mock for classify: every step the run "
         "reaches needs one"
     )
+
+
+def test_a_mock_with_an_unknown_error_code_fails_the_test_not_the_run():
+    [first, *_] = own_tests("support-triage")
+    bad = {
+        **first,
+        "id": "bad_mock",
+        "mocks": {**first["mocks"], "classify": {"error": "model_error"}},
+    }
+    report = run_spec_tests(spec("support-triage", tests=[bad, first]), CATALOG)
+    assert [r.passed for r in report.results] == [False, True]  # the other test still runs
+    assert "'model_error', which isn't an error code" in report.results[0].failures[0]

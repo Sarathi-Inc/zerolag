@@ -343,3 +343,171 @@ def test_the_spec_writer_isnt_shown_regex_patterns_to_copy():
     assert "pattern" in str(CATALOG.get("github", "1.0.0").actions["issues.get"].input_schema)
     assert "pattern" not in str(github)
     assert github["actions"][0]["input_schema"]["properties"]  # the rest of the schema stays
+
+
+async def test_after_one_round_of_questions_the_builder_drafts_and_says_what_it_assumed():
+    asks = {**REQUIREMENTS, "questions": ["What counts as urgent?"]}
+    models = happy(intake=asks)
+    s = state()
+    pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
+    await pipeline.turn(s, "Triage support messages.", models)
+    assert s.questions == ["What counts as urgent?"] and s.draft is None
+    await pipeline.turn(s, "Anything about billing.", models)  # it asks again: it drafts
+    assert s.draft is not None and s.questions == []
+    assert s.results["open_questions"] == []  # the same question isn't asked twice
+    assert roles.BuilderPipeline is not None and "spec_writer" in [a["role"] for a in models.asked]
+
+
+async def test_new_questions_after_the_round_are_listed_not_asked():
+    first = {**REQUIREMENTS, "questions": ["What counts as urgent?"]}
+    then = {**REQUIREMENTS, "questions": ["Which queue?"]}
+    models = happy(intake=first)
+    s = state()
+    pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
+    await pipeline.turn(s, "Triage support messages.", models)
+    models.answers["intake"] = then
+    await pipeline.turn(s, "Anything about billing.", models)
+    assert s.draft is not None and s.results["open_questions"] == ["Which queue?"]
+    assert "I went ahead without these" in s.messages[-1]["content"]
+    assert "Which queue?" in s.messages[-1]["content"]
+
+
+async def test_a_misshapen_answer_is_asked_for_once_more_then_stops():
+    from temporalio.exceptions import ApplicationError
+
+    from agent_engine.executors import StepResult
+    from agent_worker.builder.session import BuilderModels, BuilderStopped
+
+    class Flaky:
+        def __init__(self, failures):
+            self.failures, self.attempts = failures, []
+
+        async def _run_model(self, call):
+            self.attempts.append(call.attempt)
+            if len(self.attempts) <= self.failures:
+                raise ApplicationError(
+                    "the model's answer doesn't match the output schema: x", "model_provider_error"
+                )
+            return StepResult({"ok": True})
+
+    once = Flaky(1)
+    answer = await BuilderModels(once, state()).ask(
+        "planner", instructions="x", input={}, output_schema={}
+    )
+    assert answer == {"ok": True} and once.attempts == [1, 2]  # a new attempt: its own hold
+    always = Flaky(5)
+    with pytest.raises(BuilderStopped):
+        await BuilderModels(always, state()).ask(
+            "planner", instructions="x", input={}, output_schema={}
+        )
+    assert always.attempts == [1, 2]
+
+
+async def test_the_test_writer_is_told_each_mocks_exact_shape():
+    models = happy()
+    await turn(models)
+    shapes = models.got("test_writer")["input"]["mock_shapes"]
+    nodes = {n["id"]: n for n in TRIAGE["workflow"]["nodes"]}
+    assert shapes["classify"]["output_schema"] == nodes["classify"]["output_schema"]
+    assert shapes["file_ticket"]["or_to_fail"] == {"error": "connector_error"}
+    assert set(shapes) == {"classify", "file_ticket"}  # only nodes that need a mock
+
+
+def test_grants_no_step_uses_are_removed_and_nothing_is_added():
+    import copy
+
+    draft = copy.deepcopy({k: v for k, v in TRIAGE.items() if k != "tests"})
+    draft["permissions"]["connector_actions"] += ["slack.channels.find", "notes.notes.add"]
+    draft["connectors"]["slack"] = {
+        "connector_id": "slack",
+        "version": "1.0.0",
+        "actions": ["channels.find"],
+        "scopes": ["channels:read"],
+    }
+    draft["connectors"]["notes"] = {
+        "connector_id": "notes",
+        "version": "1.0.0",
+        "actions": ["notes.add"],
+    }
+    draft["approvals"] = [
+        {
+            "connector_action": "notes.notes.add",
+            "approver_roles": ["x"],
+            "expires_after_seconds": 60,
+        }
+    ]
+    removed = roles.prune_unused(draft)
+    assert removed == ["slack.channels.find", "notes.notes.add"]
+    assert draft["permissions"]["connector_actions"] == ["helpdesk.tickets.create"]
+    assert set(draft["connectors"]) == {"helpdesk"} and draft["approvals"] == []
+    assert roles.prune_unused(draft) == []  # already least: unchanged
+    assert draft["connectors"]["helpdesk"] == TRIAGE["connectors"]["helpdesk"]
+
+
+async def test_a_turn_removes_an_unused_grant_and_says_so():
+    extra = yaml.safe_load(draft_yaml())
+    extra["permissions"]["connector_actions"].append("slack.channels.find")
+    extra["connectors"]["slack"] = {
+        "connector_id": "slack",
+        "version": "1.0.0",
+        "actions": ["channels.find"],
+    }
+    s = await turn(happy(spec_writer={"spec_yaml": yaml.safe_dump(extra)}))
+    assert s.results["pruned"] == ["slack.channels.find"]
+    assert "slack" not in s.draft["connectors"] and s.results["validation"]["ok"]
+
+
+async def test_every_builder_call_holds_for_the_models_full_output():
+    from agent_engine.executors import StepResult
+    from agent_engine.rates import RateCard
+    from agent_worker.builder.session import OUTPUT_TOKENS, BuilderModels
+
+    seen = []
+
+    class Recording:
+        async def _run_model(self, call):
+            seen.append(call)
+            return StepResult({"ok": True})
+
+    rates = RateCard.parse(
+        {
+            "version": "t",
+            "models": [
+                {
+                    "provider": "builder",
+                    "model_id": "builder",
+                    "input_per_1k": 0.002,
+                    "output_per_1k": 0.01,
+                }
+            ],
+            "connectors": {"default_per_call": 0, "per_call": {}},
+        }
+    )
+    await BuilderModels(Recording(), state(), rates).ask(
+        "intake", instructions="x", input={}, output_schema={}, max_output_tokens=900
+    )
+    [call] = seen
+    assert call.max_output_tokens == OUTPUT_TOKENS  # room to think, and held for
+    assert call.billing["max_cost"] >= OUTPUT_TOKENS / 1000 * 0.01
+
+
+async def test_a_draft_with_only_a_warning_isnt_valid_because_publishing_refuses_it():
+    warned = yaml.safe_load(draft_yaml())
+    warned["workflow"]["nodes"][1]["output_schema"]["properties"]["note"] = {"type": "string"}
+    warned["workflow"]["nodes"][3]["input"]["body"] = {"ref": "nodes.classify.output.note"}
+    schema = warned["workflow"]["nodes"][1]["output_schema"]
+    prompts = {
+        "steps": [
+            {
+                "node_id": "classify",
+                "instructions": "Classify it.",
+                "output_schema": schema,
+                "max_output_tokens": 200,
+            }
+        ]
+    }
+    s = await turn(happy(spec_writer={"spec_yaml": yaml.safe_dump(warned)}, prompt_writer=prompts))
+    validation = s.results["validation"]
+    assert not validation["ok"] and "tests" not in s.results
+    assert [i["code"] for i in validation["issues"]] == ["optional_reference_unchecked"]
+    assert "the validator found 1 problem" in s.messages[-1]["content"]

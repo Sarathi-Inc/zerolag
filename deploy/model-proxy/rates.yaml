@@ -7,7 +7,8 @@ models:
   - { provider: example_provider, model_id: example-small-2026-01-01, input_per_1k: 0.001, output_per_1k: 0.002 }
   - { provider: example_provider, model_id: example-medium-2026-01-01, input_per_1k: 0.002, output_per_1k: 0.004 }
   # The chat builder's model (ADR 0013 §4): metered like any other, on the builder budget.
-  - { provider: builder, model_id: builder, input_per_1k: 0.004, output_per_1k: 0.008 }
+  # The builder: Claude Sonnet 5.5 at Anthropic's list price, 1 credit = 1 USD.
+  - { provider: builder, model_id: builder, input_per_1k: 0.002, output_per_1k: 0.01 }
 connectors:
   default_per_call: 0.0005
   per_call: {}

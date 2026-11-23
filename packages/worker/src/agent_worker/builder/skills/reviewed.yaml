@@ -15,12 +15,12 @@ skills:
     review: approved
     sha256: "sha256:4b2552258f409c8fa520ea84a5e1a3aefb581a3f72c6b70d5c17c18b61df9c49"
   - id: spec-format
-    version: 1.1.0
+    version: 1.3.0
     owner: platform-team
     review: approved
-    sha256: "sha256:cf65074594b2cc9be1c082f5d6297608cda0ccb34524a4fc7ee9b80dba65d63c"
+    sha256: "sha256:bd0756fa680ccff84a5b050850befdca4b5fac78fe755d18524e242c5a089165"
   - id: spec-tests
-    version: 1.1.0
+    version: 1.2.0
     owner: platform-team
     review: approved
-    sha256: "sha256:3a00030313a360634f9b286d59875b1716a5b7618a6b18039995c238542b1c01"
+    sha256: "sha256:bb1dbfb22067ef767fb96eec44b1d7422e8092a1265faacf45a50c7a022bde0a"

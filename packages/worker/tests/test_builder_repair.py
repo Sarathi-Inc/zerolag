@@ -210,6 +210,21 @@ async def test_an_unreadable_draft_is_repaired_too():
 async def test_a_repair_that_grants_more_is_refused_and_the_draft_kept():
     widened = yaml.safe_load(draft_yaml())
     widened["permissions"]["connector_actions"].append("billing.refunds.create")
+    # A step uses it, so it isn't just an unused grant (those are removed): a real widening.
+    widened["connectors"]["billing"] = {
+        "connector_id": "billing",
+        "version": "1.2.0",
+        "actions": ["refunds.create"],
+    }
+    widened["workflow"]["nodes"].append(
+        {
+            "id": "refund",
+            "type": "connector",
+            "connector": "billing",
+            "action": "refunds.create",
+            "output_schema": {"type": "object"},
+        }
+    )
     models = scripted(
         spec_writer=[{"spec_yaml": broken_yaml()}, {"spec_yaml": yaml.safe_dump(widened)}]
     )
@@ -333,3 +348,39 @@ async def test_a_wrong_path_goes_to_the_test_writer_then_the_spec_writer():
         "spec_writer",
         "spec_writer",
     ]
+
+
+async def test_a_validation_error_in_the_tests_goes_to_the_test_writer():
+    first = TRIAGE["tests"][0]
+    bad_id = [{**first, "id": "has-hyphens"}]
+    models = scripted(test_writer=[{"tests": bad_id}, {"tests": TRIAGE["tests"]}])
+    s = await turn(models)
+    [repair] = s.results["repairs"]
+    assert repair["role"] == "test_writer" and repair["fixing"][0].startswith("tests[0].id")
+    assert s.results["validation"]["ok"] and s.results["tests"]["ok"]
+
+
+async def test_errors_elsewhere_go_to_the_spec_writer_first():
+    bad_id = [{**TRIAGE["tests"][0], "id": "has-hyphens"}]
+    models = scripted(
+        spec_writer=[{"spec_yaml": broken_yaml()}, {"spec_yaml": draft_yaml()}],
+        test_writer=[{"tests": bad_id}, {"tests": TRIAGE["tests"]}],
+    )
+    s = await turn(models)
+    assert [r["role"] for r in s.results["repairs"]] == ["spec_writer", "test_writer"]
+    assert all(not p.startswith("tests") for p in s.results["repairs"][0]["fixing"])
+
+
+def test_fixing_an_invalid_test_id_isnt_deleting_a_test():
+    first = TRIAGE["tests"][0]
+    before = triage(tests=[{**first, "id": "has-hyphens"}])
+    assert guard.check(before, triage(tests=[first]), ASKED) == []
+
+
+async def test_a_test_repair_is_told_the_mock_shapes_too():
+    first = TRIAGE["tests"][0]
+    wrong = [{**first, "mocks": {**first["mocks"], "file_ticket": {"output": {}}}}]
+    models = scripted(test_writer=[{"tests": wrong}, {"tests": TRIAGE["tests"]}])
+    await turn(models)
+    fix = [a for a in models.asked if a["role"] == "test_writer"][1]
+    assert fix["instructions"] == roles.TEST_REPAIR and "file_ticket" in fix["input"]["mock_shapes"]

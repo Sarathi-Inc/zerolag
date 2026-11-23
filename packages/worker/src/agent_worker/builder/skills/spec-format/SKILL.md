@@ -1,6 +1,6 @@
 ---
 id: spec-format
-version: 1.1.0
+version: 1.3.0
 kind: spec
 description: How to write an agent spec (schema 0.2.0) that the strict validator accepts.
 ---
@@ -38,7 +38,11 @@ must be reachable from `start`, and every path must reach an `end`.
 A value is `{ ref: input.<field> }`, `{ ref: nodes.<node_id>.output.<field> }` (or
 `.error.code` after a failure), or `{ const: <value> }`. A condition's `when` is a CEL
 expression over the same names, without braces: `nodes.classify.output.urgent`,
-`nodes.check.output.amount > 100`, `input.priority == "express"`. Never put a secret,
+`nodes.check.output.amount > 100`, `input.priority == "express"`. Refer only to fields a
+node's `output_schema` lists in `required`. A field that may be absent (optional in the
+catalog's output schema, like a GitHub issue's `body`) can't be referred to on its own:
+pass the node's whole output instead, `issue: { ref: nodes.get_issue.output }`, and the
+step that reads it handles the missing field. Never put a secret,
 token, password or API key in a spec, and never map who the caller is (identity comes
 from the platform, not the data).
 
@@ -58,6 +62,33 @@ and nothing else. Set `permissions.side_effects: true` if any
 node has side effects. Every catalog action with `requires_approval: true` needs an
 approval node before it on every path and an entry in `approvals`:
 `{ connector_action: <connector_id>.<action>, approver_roles: [...], expires_after_seconds: N }`.
+
+## Knowledge and memory
+
+Both go through the built-in `platform` connector (catalog version 1.0.0), with actions
+`knowledge.search`, `memory.read` and `memory.write`; list the ones used, as for any
+connector. Then, only if they are used:
+
+```yaml
+permissions:
+  connector_actions: [platform.knowledge.search, platform.memory.read, platform.memory.write]
+  knowledge: read          # none | read
+  memory: read_write       # none | read | read_write
+knowledge:                 # where knowledge.search looks
+  sources:
+    - source_id: employee-handbook   # each source is just its ID
+  top_k: 5
+memory:                    # what may be remembered, and for how long
+  categories: [answer_preferences]
+  retention_days: 180
+  max_records_per_retrieval: 5
+```
+
+These are top-level sections: never on a node, never under `connectors`, and there is
+no `memory_policy`. A `knowledge.search` node takes `input: { query: ... }`; a
+`memory.read` node `input: { categories: { const: [...] } }`; a `memory.write` node
+`input: { category, content, confidence }`, with a category from `memory.categories`.
+Reading memory or knowledge has no side effects; only `memory.write` does.
 
 ## Models and limits
 

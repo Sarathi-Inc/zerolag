@@ -2,45 +2,32 @@
 
 Which models the local stack runs, and how a deployment changes them (ADR 0011, ADR 0013 §4). Every model call goes through the model proxy, which allows only what [`deploy/model-proxy/models.yaml`](../../deploy/model-proxy/models.yaml) lists. Every call is priced by [`rates.yaml`](../../deploy/model-proxy/rates.yaml) and metered by the ledger.
 
-| Model | For | Licence | Size |
-| --- | --- | --- | --- |
-| Qwen2.5 0.5B Instruct (`qwen2.5:0.5b`) | The examples' agents, and CI | Apache-2.0 | ~400 MB |
-| **Qwen2.5 14B Instruct** (`qwen2.5:14b-instruct-q4_K_M`) | **The chat builder**, behind the alias `builder/builder` | Apache-2.0 | 9.0 GB |
-| nomic-embed-text v1.5 | Knowledge search's embeddings | Apache-2.0 | ~270 MB |
-
-The stack's `ollama-models` job pulls them once. Set `BUILDER_MODEL` to pull another builder model (for example `qwen2.5:32b-instruct-q4_K_M`, 20 GB), or to `none` to skip it.
-
-## On a Mac: the builder's model runs natively
-
-Docker on macOS runs containers in a Linux VM **with no GPU**, so the stack's Ollama runs a model on the CPU alone. A 14B model there takes minutes per answer: too slow to build with. Run Ollama natively instead, where it uses the Mac's GPU, and point the model proxy at it:
-
-```bash
-ollama pull qwen2.5:14b-instruct-q4_K_M            # once, 9 GB, into the native Ollama
-cat >> deploy/compose/.env <<'ENV'
-BUILDER_MODEL_URL=http://host.docker.internal:11434/v1
-BUILDER_MODEL=none
-ENV
-docker compose -f deploy/compose/docker-compose.yaml up -d --force-recreate model-proxy
-```
-
-`BUILDER_MODEL=none` stops the stack pulling a second copy into its own Ollama. On a Linux host with a GPU, the stack's Ollama is fine as it is.
+| Model | For | Where it runs |
+| --- | --- | --- |
+| **Claude Sonnet 5.5** (`claude-sonnet-5-5`) | **The chat builder**, behind the alias `builder/builder` | Anthropic's API (hosted) |
+| Qwen2.5 0.5B Instruct (`qwen2.5:0.5b`, Apache-2.0) | The examples' agents, and CI | The stack's Ollama |
+| nomic-embed-text v1.5 (Apache-2.0) | Knowledge search's embeddings | The stack's Ollama |
 
 ## The builder's model
 
-The builder always asks for `builder/builder`, and the deployment decides what answers. To use another open model, change the `served_model` of the `builder` model in `models.yaml` (and pull it), then restart the model proxy. The evaluation (`evals/builder/`, #166) shows how well each candidate builds agents. The default is the smallest model that clears its bar.
+The builder always asks for `builder/builder`, and the deployment decides what answers. It's **Claude Sonnet 5.5**, chosen by the builder evaluation ([`docs/evals/builder.md`](../evals/builder.md)): 19 of 20 in its best round, with every draft valid, for about 20 cents per agent built. The open models tried scored far lower, and running a large model well is a deployment of its own. Revisit the choice when the evaluation is rerun.
+
+**Its key** is in OpenBao, at `model-providers/anthropic`, and only the model proxy reads it.
+- **Locally:** put `ANTHROPIC_API_KEY` in the repo's `.env` (git-ignored, `chmod 600`; copy `.env.example`). The stack's `openbao-setup` job stores it in OpenBao each time it runs, piping it in so it never appears in a command line.
+- **In production:** store it in OpenBao yourself, then restart the model proxy:
+
+```bash
+printf '%s' "$KEY" | bao kv put model-providers/anthropic api_key=-
+```
+
+Without a key, the builder answers every turn with "the builder has no key".
+
+**What leaves your infrastructure:** the builder's conversations and the drafts it writes go to Anthropic. Published agents, their runs and their data don't, unless their own specs name a hosted model. The builder UI will say so (#168).
+
+**Changing it:** the proxy speaks two kinds of provider:
+- `type: anthropic`, Claude through Anthropic's own SDK;
+- `type: openai_compatible`, which covers OpenAI and self-hosted servers. Add `reasoning: true` for OpenAI's current models, which take `max_completion_tokens` and no `temperature`.
+
+To switch, change the `builder` provider and model in `models.yaml`, price it in `rates.yaml`, store its key, and restart the proxy. Run the evaluation first (`uv run python scripts/builder_eval.py --model <provider>/<model>`): a model that misses the bar builds worse agents.
 
 **An agent's own models are separate.** Each spec names the models its steps run on, so the builder's model never decides what a published agent uses.
-
-## A frontier model, if you choose
-
-Open, self-hosted models are the default, and the platform never needs anything else. A deployment *may* point the builder at a frontier model, through any OpenAI-compatible endpoint that supports structured outputs:
-
-1. Store its key in OpenBao. Only the model proxy reads this mount:
-
-   ```bash
-   bao kv put model-providers/builder api_key=<the provider's key>
-   ```
-2. In `models.yaml`, replace the `builder` provider with the commented example in that file (its `base_url` and `api_key_secret`), and set the `builder` model's `served_model` to the provider's model name.
-3. Price it in `rates.yaml`, then restart the model proxy.
-
-**What leaves your infrastructure when it's on:** the builder's conversations and the drafts it writes go to that provider. Published agents, their runs and their data don't, unless their own specs name that provider. The builder UI will say when a frontier model is on (#168).
