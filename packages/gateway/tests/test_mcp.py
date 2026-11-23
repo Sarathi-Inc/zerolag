@@ -165,7 +165,7 @@ async def test_each_request_is_audited_and_rate_limited_as_rest_is(mcp_gateway):
     assert rest.status_code == 429
 
 
-@pytest.mark.parametrize("module", ["mcp", "mcp_tools", "mcp_calls"])
+@pytest.mark.parametrize("module", ["mcp", "mcp_tools", "mcp_calls", "mcp_runs"])
 def test_the_adapter_holds_no_agent_logic(module):
     """It calls the gateway's registry and runs, never the engine or a worker. It may
     name the engine's errors, to answer them as REST does."""
