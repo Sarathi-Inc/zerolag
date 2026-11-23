@@ -2,3 +2,7 @@ Agent Builder
 Copyright 2026 Sarathi Inc. and contributors
 
 This product is licensed under the Apache License, Version 2.0.
+
+The builder UI (apps/builder-ui) is built with caniuse-lite, browser-support data
+from the Can I Use project by Alexis Deveria, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/).

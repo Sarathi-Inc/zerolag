@@ -27,6 +27,7 @@ jobs:
       gvisor: ${{ steps.decide.outputs.gvisor }}
       model: ${{ steps.decide.outputs.model }}
       compose: ${{ steps.decide.outputs.compose }}
+      ui: ${{ steps.decide.outputs.ui }}
       pythons: ${{ steps.decide.outputs.pythons }}
     steps:
       - uses: actions/checkout@v7
@@ -36,6 +37,34 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+
+  # The builder UI (apps/builder-ui, #167): types, tests, its dependencies' licences
+  # (ADR 0014) and a production build, only when it or its licence policy changes.
+  builder-ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/builder-ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/builder-ui/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: apps/builder-ui/pnpm-lock.yaml
+      - uses: astral-sh/setup-uv@v7
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: uv run --no-project python ../../scripts/check_ui_licenses.py --app .
+      - run: pnpm build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
 
   python:
     needs: changes

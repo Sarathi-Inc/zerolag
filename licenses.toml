@@ -15,6 +15,7 @@ allowed = [
   "PSF-2.0",
   "Python-2.0",
   "MPL-2.0",
+  "0BSD", # ADR 0014: BSD without the attribution clause; more permissive than MIT
 ]
 
 # Packages whose metadata doesn't state a licence clearly, with the licence
@@ -30,3 +31,8 @@ allowed = [
 # Format: "name@version" = { license = "SPDX-ID", source = "URL", verified = "YYYY-MM-DD" }
 [npm-overrides]
 "url-template@2.0.8" = { license = "BSD-3-Clause", source = "https://github.com/bramstein/url-template/blob/v2.0.8/LICENSE", verified = "2026-11-18" }
+
+# npm packages in the builder UI allowed despite the policy, by name and licence: a change
+# of licence fails the check again (scripts/check_ui_licenses.py). Each cites its ADR.
+[npm-exceptions]
+"caniuse-lite" = { license = "CC-BY-4.0", adr = "0014", reason = "browser-support data read at build time; attribution in NOTICE" }

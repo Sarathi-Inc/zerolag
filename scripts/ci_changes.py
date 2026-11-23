@@ -62,6 +62,7 @@ MODEL = (
     "packages/worker/tests/test_real_models.py",
 )
 COMPOSE = ("deploy/",)
+UI = ("apps/builder-ui/", "scripts/check_ui_licenses.py", "licenses.toml")
 
 ALL_PYTHONS = ["3.12", "3.13"]
 PR_PYTHONS = ["3.13"]
@@ -84,6 +85,7 @@ def decide(event: str, files: Iterable[str]) -> dict[str, str]:
         "gvisor": "true",
         "model": "true",
         "compose": "true",
+        "ui": "true",
         "pythons": json.dumps(ALL_PYTHONS),
     }
     if event == "workflow_dispatch":
@@ -99,12 +101,14 @@ def decide(event: str, files: Iterable[str]) -> dict[str, str]:
     # A pull request.
     if _touches(files, CI_ITSELF):
         return everything
+    python_code = [f for f in files if not _docs_only(f) and not f.startswith("apps/builder-ui/")]
     return {
-        "code": str(any(not _docs_only(f) for f in files)).lower(),
+        "code": str(bool(python_code)).lower(),
         "piece_runtime": str(_touches(files, PIECE_RUNTIME)).lower(),
         "gvisor": str(_touches(files, GVISOR)).lower(),
         "model": str(_touches(files, MODEL)).lower(),
         "compose": str(_touches(files, COMPOSE)).lower(),
+        "ui": str(_touches(files, UI)).lower(),
         "pythons": json.dumps(PR_PYTHONS),
     }
 
