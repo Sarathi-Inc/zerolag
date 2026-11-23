@@ -29,7 +29,7 @@ Adopted so far: `resend`, `gmail`, `slack` and `github`, all from the same commi
 
 1. Read the piece's source at the commit you pin, especially its HTTP calls (hosts, paths built from input) and what it does with `context`.
 2. Add `piece.json`, then run `scripts/build_pieces.py --update <piece>`. Review the lockfile, the SBOM and the licence report.
-3. Add the catalog entry in [`../catalog/`](../catalog/): our action names, each with the piece action as its `binding`, closed and bounded input schemas, `writes`, `requires_approval` and the connector's `egress` hosts. Use the piece's `classification` and `aiMetadata.idempotent` as a starting point, not as the answer. Watch for inputs the piece puts into URL paths unencoded, like Resend's `email_id`, and constrain them with a `pattern`.
+3. Add the catalog entry in [`../catalog/`](../catalog/), starting from a draft (`uv run python scripts/catalog_draft.py piece <name>`, see [`../drafts/`](../drafts/)): our action names, each with the piece action as its `binding`, closed and bounded input schemas, `writes`, `requires_approval` and the connector's `egress` hosts. Use the piece's `classification` and `aiMetadata.idempotent` as a starting point, not as the answer. Watch for inputs the piece puts into URL paths unencoded, like Resend's `email_id`, and constrain them with a `pattern`.
 4. Add conformance cases for every catalog action: a success case whose output matches the catalog's output schema, plus the error cases that matter (401, 429, a 4xx). `scripts/test_pieces.py` runs them and checks:
    - every binding exists in the bundle;
    - the piece's required props are required by the catalog;

@@ -123,6 +123,30 @@ async def call_tool(
     return {"ok": True, "output": output}
 
 
+async def list_tools(server: McpServer, secret: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every tool the server offers, as the protocol's JSON (for drafting a catalog
+    entry, #217): name, description, inputSchema, outputSchema and annotations."""
+    import anyio
+
+    tools: list[dict[str, Any]] = []
+    with anyio.fail_after(server.timeout_seconds):
+        async with _session(server, secret) as session:
+            await session.initialize()
+            cursor = None
+            while True:
+                page = (
+                    await session.list_tools(cursor=cursor)
+                    if cursor
+                    else await session.list_tools()
+                )
+                tools += [
+                    t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in page.tools
+                ]
+                cursor = page.next_cursor
+                if not cursor:
+                    return tools
+
+
 def _session(server: McpServer, secret: dict[str, Any]) -> Any:
     from contextlib import asynccontextmanager
 
@@ -160,6 +184,8 @@ def _session(server: McpServer, secret: dict[str, Any]) -> Any:
 def _headers(secret: dict[str, Any]) -> dict[str, str]:
     import base64
 
+    if secret["type"] == "none":  # listing a server's tools without signing in (#217)
+        return {}
     if secret["type"] == "api_key":
         return {"Authorization": f"Bearer {secret['api_key']}"}
     if secret["type"] == "oauth2":

@@ -18,6 +18,10 @@ Every call opens its own session. Over stdio that means one process per call, st
 
 **Results are data, never instructions.** A tool's result becomes the node's output, checked against its output schema. Nothing in it is followed, so a result saying "ignore your instructions" is just a string.
 
+## Its catalog entry
+
+Start from a draft: `uv run python scripts/catalog_draft.py mcp --id <id> --title <title> --url <its endpoint>` (or `--command` for a stdio server). If the server needs a credential to list its tools, put it in `MCP_DRAFT_TOKEN`. The draft goes to [`../drafts/`](../drafts/) for review (#217).
+
 ## Deploying one
 
 The catalog says what a connector is; the deployment says where its server is:

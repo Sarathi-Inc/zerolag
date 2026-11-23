@@ -25,6 +25,10 @@ uv run agent-spec validate --catalog connectors/catalog my-agent.yaml
 
 Without `--catalog`, `agent-spec validate` uses `$AGENT_BUILDER_CATALOG` (directories separated by `:`), or `connectors/catalog` when run from the repo root.
 
+## Drafting an entry
+
+`scripts/catalog_draft.py` drafts an entry from what a source says about itself: an MCP server's `tools/list`, or a built piece's actions, props and auth (#217). It writes the draft to [`../drafts/`](../drafts/), with what to review listed at its top. A person reviews it and moves it here; nothing is usable before that.
+
 ## An entry
 
 ```yaml
