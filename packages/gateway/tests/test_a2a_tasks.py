@@ -281,3 +281,36 @@ async def test_the_sdks_own_client_sends_a_message(gateway, temporal):
         assert task.status.state == TaskState.TASK_STATE_COMPLETED
         assert json_format.MessageToDict(task.artifacts[0].parts[0].data) == TRIAGE_OUT
         await http.aclose()
+
+
+async def test_an_a2a_request_is_traced_with_what_it_asked(gateway, temporal):
+    """#208: the request's span names the A2A method and the agent, and the run's channel;
+    an unknown method is 'unknown', never a caller's own string."""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from agent_telemetry import setup
+
+    exporter = InMemorySpanExporter()
+    setup("agent-builder-tests", exporter=exporter)
+    await published(gateway, "support-triage")
+    async with stack(gateway, temporal):
+        gw = served(gateway)
+        task = (await send(gw, "support-triage", message(TRIAGE)))["result"]["task"]
+        await rpc(gw, "support-triage", "GetTask", {"id": task["id"]})
+        await rpc(gw, "support-triage", "DropTables; --", {})
+        await gw["client"].get("/a2a/agents/support-triage/.well-known/agent-card.json",
+                               headers=bearer(token(gw)))  # fmt: skip
+    finished = [s for s in exporter.get_finished_spans() if "a2a.method" in s.attributes]
+    # Named by template, never by ID (#38); the agent is an attribute.
+    assert {s.name for s in finished} == {
+        "POST /a2a/agents/{agent_id}",
+        "GET /a2a/agents/{agent_id}/.well-known/agent-card.json",
+    }
+    assert all(s.attributes["http.route"].startswith("/a2a/agents/{agent_id}") for s in finished)
+    spans = [s.attributes for s in finished]
+    by_method = {a["a2a.method"]: a for a in spans}
+    sent = by_method["SendMessage"]
+    assert sent["agent.id"] == "support-triage" and sent["a2a.version"] == "1.0"
+    assert sent["run.channel"] == "a2a" and sent["execution.id"] == task["id"]
+    assert "GetTask" in by_method and "GetAgentCard" in by_method
+    assert "unknown" in by_method and "DropTables; --" not in str(spans)
