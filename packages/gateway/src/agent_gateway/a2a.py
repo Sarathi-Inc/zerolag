@@ -36,7 +36,7 @@ from a2a.types import (
     SecurityScheme,
     StringList,
 )
-from a2a.utils.errors import UnsupportedOperationError
+from a2a.utils.errors import TaskNotFoundError, UnsupportedOperationError
 from google.protobuf import struct_pb2
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -112,6 +112,10 @@ class A2AAdapter:
             await response(scope, receive, send)
             return
         if rest not in ("", "/") or request.method != "POST":
+            await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
+            return
+        if agent_id is not None and await self.runnable(identity, agent_id) is None:  # type: ignore[arg-type]
+            # As for its card: nobody learns that an agent they can't run exists.
             await JSONResponse({"error": "not found"}, status_code=404)(scope, receive, send)
             return
         token = CALL.set(Call(identity, agent_id))  # type: ignore[arg-type]
@@ -300,8 +304,8 @@ def _card_response(card: AgentCard) -> Response:
 
 
 class A2AHandler(RequestHandler):
-    """What each A2A operation does (ADR 0016 §4-7). #205 serves the cards; the
-    operations come with #206 and #207, and until then they're unsupported."""
+    """What each A2A operation does (ADR 0016 §4-7): over the gateway's runs, as REST.
+    Streaming and the rest come with #207."""
 
     def __init__(self, adapter: A2AAdapter) -> None:
         self.adapter = adapter
@@ -311,9 +315,34 @@ class A2AHandler(RequestHandler):
             raise UnsupportedOperationError(
                 message=f"this is the platform's card: each agent is at {PREFIX}{{agent_id}}"
             )
-        raise UnsupportedOperationError(message="not yet: this operation comes with #206/#207")
+        raise UnsupportedOperationError(message="not yet: this operation comes with #207")
 
-    on_get_task = on_list_tasks = on_cancel_task = on_message_send = _unsupported
+    def _agent(self) -> tuple[Identity, str]:
+        c = call()
+        if c.agent_id is None:
+            raise UnsupportedOperationError(
+                message=f"this is the platform's card: each agent is at {PREFIX}{{agent_id}}"
+            )
+        return c.identity, c.agent_id
+
+    async def on_message_send(self, params: Any, context: Any) -> Any:
+        """A message starts a run; the task is the run (ADR 0016 §4)."""
+        from .a2a_tasks import admit
+
+        identity, agent_id = self._agent()
+        agent = await self.adapter.runnable(identity, agent_id)
+        if agent is None:  # checked before dispatch; a release could change in between
+            raise TaskNotFoundError(message="no such agent")
+        wait = 0.0 if params.configuration.return_immediately else self.adapter.sync_seconds
+        return await admit(self.adapter.runs, identity, agent, params.message, wait=wait)
+
+    async def on_get_task(self, params: Any, context: Any) -> Any:
+        from .a2a_tasks import task
+
+        identity, agent_id = self._agent()
+        return await task(self.adapter.runs, identity, agent_id, params.id)
+
+    on_list_tasks = on_cancel_task = _unsupported
     on_create_task_push_notification_config = _unsupported
     on_get_task_push_notification_config = _unsupported
     on_list_task_push_notification_configs = _unsupported

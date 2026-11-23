@@ -104,6 +104,7 @@ MCP lets a *model* use an agent as a tool. A2A lets *another agent* hand an agen
 - **A2A's own codes where they fit:** `TaskNotFound`, `TaskNotCancelable`, `ContentTypeNotSupported`, `UnsupportedOperation`, `PushNotificationNotSupported` and `VersionNotSupported`.
 - **Admission refusals** are JSON-RPC errors carrying the canonical error in `data`, as REST gives it (`invalid_input` with the path, `budget_exceeded`, `rate_limited` with its retry time, `connection_required`, `not_authorized`). No task is created for them.
 - **A failed run** is a `FAILED` task, whose status message and metadata carry the canonical error.
+- *Amended in #206:* in A2A 1.0 an error's `data` is a list of typed details, the first a `google.rpc.ErrorInfo`. The canonical error is that detail's `metadata`, **all strings** (ErrorInfo's map is string to string: `"retryable": "false"`). The SDK maps an error by its exact class, so refusals other than `invalid_input` (`InvalidParams`, −32602) are `InvalidRequest` (−32600), with the canonical code saying which.
 
 ### 8. Metering and observability
 
