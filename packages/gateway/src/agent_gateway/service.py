@@ -13,6 +13,10 @@ Settings (environment):
                                  http://127.0.0.1:8480/mcp)
     MCP_SYNC_SECONDS             how long an MCP call waits for its run before answering
                                  with its handle (default 20)
+    MCP_ALLOWED_HOSTS            Host values /mcp serves besides its URL's own (and any
+                                 port on loopback, when served there); `host:*` for any port
+    MCP_ALLOWED_ORIGINS          browser origins /mcp accepts besides its own; requests
+                                 without an Origin (apps, not browsers) are unaffected
     GATEWAY_HOST / GATEWAY_PORT  default 127.0.0.1:8480
     GATEWAY_CATALOG              connector catalog directories, comma-separated
                                  (default connectors/catalog)
@@ -121,6 +125,8 @@ def main() -> None:
         None,  # type: ignore[arg-type]
         resource_url=os.environ.get("MCP_RESOURCE_URL", "http://127.0.0.1:8480/mcp"),
         sync_seconds=float(os.environ.get("MCP_SYNC_SECONDS", "20")),
+        allowed_hosts=_listed("MCP_ALLOWED_HOSTS"),
+        allowed_origins=_listed("MCP_ALLOWED_ORIGINS"),
         authorization_servers=(issuer,) if issuer else (),
     )
     uvicorn.run(
@@ -130,6 +136,10 @@ def main() -> None:
         proxy_headers=True,
         log_level="info",
     )
+
+
+def _listed(name: str) -> tuple[str, ...]:
+    return tuple(v.strip() for v in os.environ.get(name, "").split(",") if v.strip())
 
 
 def registry_from_env(db):  # type: ignore[no-untyped-def]

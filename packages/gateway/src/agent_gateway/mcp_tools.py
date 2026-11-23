@@ -68,7 +68,11 @@ RUN_TOOLS: tuple[types.Tool, ...] = (
     types.Tool(
         name=GET_RESULT,
         title="Get a run's result",
-        description="The result of a run that succeeded, as its agent's output schema says.",
+        description=(
+            "A run's result. It waits for an unfinished run, up to a while, then answers "
+            "with the result or what the run is still waiting on: call it again until it's "
+            "done."
+        ),
         input_schema=_HANDLE,
         annotations=types.ToolAnnotations(
             read_only_hint=True, idempotent_hint=True, open_world_hint=False
@@ -154,7 +158,7 @@ def describe(spec: dict[str, Any]) -> str:
         lines.append("It only reads and answers.")
     lines.append(
         f"It answers with the run's handle and status; once it succeeded, its result is in "
-        f"`output`. A run still going says what it's waiting on: check it with {GET_RUN}, "
-        f"then get the result with {GET_RESULT}."
+        f"`output`. A run still going says what it's waiting on: get its result with "
+        f"{GET_RESULT}, which waits for it; {GET_RUN} shows its status at once."
     )
     return "\n\n".join(line for line in lines if line)

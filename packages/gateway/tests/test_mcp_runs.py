@@ -76,7 +76,7 @@ async def test_a_handle_is_followed_with_the_run_tools(gateway, temporal):
         gw["adapter"].sync_seconds = 0.2
         run = (await tool(gw, "support-triage", TRIAGE)).structured_content["run"]
         early = (await tool(gw, "runs.result", {"run": run})).structured_content
-        assert early["status"] == "running" and early["check_with"] == "runs.get"
+        assert early["status"] == "running" and early["check_with"] == "runs.result"
         for _ in range(100):
             got = (await tool(gw, "runs.get", {"run": run})).structured_content
             if got["status"] != "running":
@@ -256,3 +256,37 @@ async def test_a_task_is_only_its_callers(gateway, temporal):
         assert unknown["error"]["message"] == "Unknown task: exec_nope"
         mine = (await rpc(gw, "tasks/get", {"taskId": run}))["result"]
         assert mine["status"] == "completed"
+
+
+async def test_tasks_methods_need_the_extension_declared(gateway, temporal):
+    """The extension's rule (#192, conformance sep-2663-tasks-methods-non-declaring): a
+    client that didn't declare it gets 'missing capability', never a task's state."""
+    import mcp_types as types
+
+    await published(gateway, "support-triage")
+    async with stack(gateway, temporal), serve_mcp(gateway) as gw:
+        run = (await tool(gw, "support-triage", TRIAGE)).structured_content["run"]
+        for method in ("tasks/get", "tasks/cancel", "tasks/update"):
+            refused = await rpc(gw, method, {"taskId": run, "inputResponses": {}}, tasks=False)
+            assert refused["error"]["code"] == types.MISSING_REQUIRED_CLIENT_CAPABILITY, method
+            assert refused["error"]["data"] == {"requiredCapabilities": {"extensions": {TASKS: {}}}}
+            assert refused["id"] == 7
+
+
+async def test_runs_result_waits_for_the_run_so_a_model_needn_t(gateway, temporal):
+    """#192, live: a model in an MCP app can't wait between checks, so it asked again
+    and again, and gave up. runs.result waits for the run, up to the call's budget."""
+    await published(gateway, "support-triage")
+    async with stack(gateway, temporal, models=slow_models(1.0)), serve_mcp(gateway) as gw:
+        gw["adapter"].sync_seconds = 0.2
+        run = (await tool(gw, "support-triage", TRIAGE)).structured_content["run"]
+        gw["adapter"].sync_seconds = 5.0
+        started = time.monotonic()
+        done = (await tool(gw, "runs.result", {"run": run})).structured_content
+        assert done["status"] == "succeeded", done  # one call, not a loop
+        assert time.monotonic() - started < 4.5
+        # It waits only so long: a run still going answers what it waits on.
+        gw["adapter"].sync_seconds = 0.2
+        slow = (await tool(gw, "support-triage", TRIAGE)).structured_content["run"]
+        early = (await tool(gw, "runs.result", {"run": slow})).structured_content
+        assert early["status"] == "running" and early["check_with"] == "runs.result"

@@ -303,6 +303,17 @@ class Runs:
         view = await self._view(identity.tenant_id, await engine.get(execution_id))
         return view | {"channel": row.channel}
 
+    async def wait(self, identity: Identity, execution_id: str, seconds: float) -> dict[str, Any]:
+        """The run once it's no longer running, or as it stands after `seconds`: for a
+        caller that can't wait between checks itself (a model, over MCP; #192)."""
+        row = await self._visible(identity, execution_id)
+        engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
+        try:
+            record = await engine.settled(execution_id, timeout=seconds)
+        except TimeoutError:
+            record = await engine.get(execution_id)
+        return await self._view(identity.tenant_id, record) | {"channel": row.channel}
+
     async def result(self, identity: Identity, execution_id: str) -> dict[str, Any]:
         _, record = await self._record(identity, execution_id)
         view = await self._view(identity.tenant_id, record)

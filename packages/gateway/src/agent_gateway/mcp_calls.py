@@ -9,7 +9,7 @@ so it always validates (a client rejects a result that doesn't match):
 
     {"run": "<handle>", "status": "succeeded", "output": {... the agent's result ...}}
     {"run": "<handle>", "status": "waiting", "waiting_on": "a support_lead to approve ...",
-     "check_with": "runs.get"}
+     "check_with": "runs.result"}
 
 A failed or cancelled run, and anything that stopped the call, is an error result
 (`isError`) carrying the canonical error, which a model can read and act on. Only what
@@ -113,10 +113,13 @@ def envelope(
         body["output"] = output
     else:
         body["waiting_on"] = waiting_on or "the agent to finish"
-        body["check_with"] = GET_RUN
+        body["check_with"] = GET_RESULT  # it waits for the run, so asking again is fine
     text = json.dumps(body, ensure_ascii=False)
     if status != "succeeded":
-        text += f"\n\nCheck it with {GET_RUN}, then get its result with {GET_RESULT}."
+        text += (
+            f"\n\nGet its result with {GET_RESULT}: it waits for the run, up to a while, "
+            f"so call it again until the run is done. {GET_RUN} shows the status at once."
+        )
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=text)], structured_content=body
     )

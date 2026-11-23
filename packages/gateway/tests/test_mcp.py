@@ -81,6 +81,7 @@ async def test_a_token_for_rest_isnt_accepted_here_and_one_for_mcp_isnt_accepted
         'error="invalid_token"'
     )
     assert refused.json()["error"]["message"] == "the token isn't valid here"
+    assert refused.json()["id"] == 1  # a refusal names the request it refuses (#192)
     mcp_token = issuer.token(aud=MCP_AUDIENCE)
     assert (await http.get("/v1/whoami", headers=bearer(mcp_token))).status_code == 401
     assert (await http.get("/v1/whoami", headers=bearer(rest_token))).status_code == 200
@@ -127,6 +128,7 @@ async def test_only_2026_07_28_is_served(mcp_gateway, version):
     )
     assert refused.status_code == 400
     error = refused.json()["error"]
+    assert refused.json()["id"] == 1
     assert error["code"] == types.UNSUPPORTED_PROTOCOL_VERSION
     assert error["data"] == {"supported": [PROTOCOL], "requested": version or ""}
 
@@ -159,6 +161,7 @@ async def test_each_request_is_audited_and_rate_limited_as_rest_is(mcp_gateway):
     first = await http.post("/mcp", json=rpc(), headers=headers(token))
     second = await http.post("/mcp", json=rpc(), headers=headers(token))
     assert first.status_code == 200 and second.status_code == 429
+    assert second.json()["id"] == 1
     assert int(second.headers["Retry-After"]) >= 1
     # One bucket per caller, shared with REST: REST is over the limit now too.
     rest = await http.get("/v1/whoami", headers=bearer(mcp_gateway["issuer"].token()))
@@ -182,3 +185,60 @@ def test_the_adapter_holds_no_agent_logic(module):
     }
     logic = {m for m in imported if m.split(".")[0] in {"agent_engine", "agent_worker"}}
     assert logic <= {"agent_engine.errors"}
+
+
+async def test_a_refusal_names_its_request_when_it_can(mcp_gateway):
+    """2026-07-28: an error answers with the request's id (#192, the conformance suite's
+    sep-2575-http-server-error-jsonrpc-id). One that can't be read gets null."""
+    http = mcp_gateway["client"]
+    named = await http.post("/mcp", json={**rpc(), "id": "req-301"}, headers=headers())
+    assert named.status_code == 401 and named.json()["id"] == "req-301"
+    unreadable = await http.post("/mcp", content=b"{not json", headers=headers())
+    assert unreadable.status_code == 401 and unreadable.json()["id"] is None
+
+
+async def test_a_body_over_the_limit_is_refused_before_anyone_signs_in(mcp_gateway):
+    from agent_gateway.mcp import MAX_BODY
+
+    refused = await mcp_gateway["client"].post(
+        "/mcp", content=b"x" * (MAX_BODY + 1), headers=headers()
+    )
+    assert refused.status_code == 413
+    assert refused.json()["error"]["code"] == -32600
+
+
+async def test_a_rebound_host_or_a_foreign_origin_is_refused_before_anything_else(mcp_gateway):
+    """DNS rebinding (#192): a page that renamed itself to this address. MCP: servers
+    MUST validate the Origin header."""
+    http, token = mcp_gateway["client"], mcp_gateway["issuer"].token(aud=MCP_AUDIENCE)
+    rebound = await http.post(
+        "/mcp", json=rpc(), headers={**headers(token), "Host": "evil.example:8480"}
+    )
+    assert rebound.status_code == 421 and rebound.json()["id"] == 1
+    foreign = await http.post(
+        "/mcp", json=rpc(), headers={**headers(token), "Origin": "http://evil.example"}
+    )
+    assert foreign.status_code == 403
+    own = await http.post("/mcp", json=rpc(), headers={**headers(token), "Origin": "http://gw"})
+    assert own.status_code == 200  # the resource's own origin
+    app = await http.post("/mcp", json=rpc(), headers=headers(token))
+    assert app.status_code == 200  # an app, not a browser: no Origin at all
+
+
+def test_loopback_serves_any_port_and_an_operator_adds_more():
+    from agent_gateway.mcp import _matches, _rebinding_rules
+
+    hosts, origins = _rebinding_rules("http://127.0.0.1:8480/mcp", (), ())
+    for host in ("127.0.0.1:8480", "127.0.0.1:8499", "localhost:3000", "[::1]:8480"):
+        assert _matches(host, hosts), host
+    for host in ("evil.example:8480", "127.0.0.1.evil.example:80", "127.0.0.1:abc"):
+        assert not _matches(host, hosts), host
+    assert _matches("http://localhost:6274", origins)  # e.g. the MCP Inspector, locally
+    assert not _matches("http://evil.example", origins)
+    hosts, origins = _rebinding_rules(
+        "https://agents.example.com/mcp", ("mcp.internal:*",), ("https://app.example.com",)
+    )
+    assert _matches("agents.example.com", hosts) and _matches("mcp.internal:9000", hosts)
+    assert not _matches("127.0.0.1:8480", hosts)  # loopback only when served on loopback
+    assert _matches("https://app.example.com", origins)
+    assert not _matches("http://localhost:3000", origins)

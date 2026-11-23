@@ -64,6 +64,9 @@ A canary release is used as REST uses it: the release picks the version. A calle
   - *Amended in #189:* **no key is derived when none is sent.** A run's ID comes from its key for good, and clients restart JSON-RPC request IDs, so a hash including the request ID would hand a new call, with the same arguments, someone's earlier run: an answer weeks old, or an action silently not taken. Without a key, a transport retry can start a second run; for an agent with side effects, a person still approves each one.
 - **Agent output is data.** A calling model reads it as a tool result, which is what MCP intends; the platform adds nothing to it, so a document an agent summarised can't add instructions of ours.
 
+- *Amended in #192:* **`runs.result` waits for an unfinished run**, up to the call's budget, and unfinished answers point to it (`check_with: runs.result`). Live, Claude Code couldn't wait between checks: it asked `runs.get` ten times in seconds and gave up on a run that took 86. `runs.get` still answers at once.
+- *Amended in #192:* **DNS rebinding:** `/mcp` refuses a `Host` it doesn't serve (421) and a browser `Origin` it doesn't allow (403), first (MCP: servers MUST validate `Origin`). It serves its URL's own host and origin, any port on loopback when served there, and `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS`. A refusal names the request's id. `docs/evals/mcp-conformance.md` has what the suite found.
+
 ### 5. Approvals stay with people
 
 - A run that pauses for approval reports `status: "waiting"`, with **who approves and where**: "waiting for a support_lead to approve in the approvals inbox". The MCP client can't approve or reject. That's a person's decision in the inbox (ADR 0013 §7), and a model calling a tool must not be able to approve its own action.

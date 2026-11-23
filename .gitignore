@@ -45,3 +45,4 @@ out/
 # Adopted connector pieces, built by scripts/build_pieces.py
 .cache/
 runtime/piece-runtime/pieces/
+.conformance-results/

@@ -79,7 +79,7 @@ async def test_a_run_waiting_for_approval_says_on_whom_and_nothing_happens(gatew
         body = result.structured_content
         assert body["status"] == "waiting"
         assert body["waiting_on"] == "a finance_manager to approve it in the approvals inbox"
-        assert body["check_with"] == "runs.get" and "output" not in body
+        assert body["check_with"] == "runs.result" and "output" not in body
         assert ex["connectors"].calls_for("send") == []
 
 
@@ -96,7 +96,7 @@ async def test_a_slow_run_answers_at_once_with_its_handle(gateway, temporal):
         assert time.monotonic() - started < 1.4
         body = result.structured_content
         assert result.is_error is False and body["status"] == "running" and body["run"]
-        assert body["check_with"] == "runs.get"
+        assert body["check_with"] == "runs.result"
 
 
 async def test_a_failed_run_is_an_error_result_with_its_reason(gateway, temporal):
