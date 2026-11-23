@@ -189,6 +189,6 @@ It runs `@modelcontextprotocol/conformance` at its 2026-07-28 requirements again
 **For development only:**
 - **Keycloak** runs in development mode, with known passwords.
 - **No packages are built,** so runs start from the published spec, and connector pieces run in the shared piece runtime, not in each run's sandbox. In production the gateway builds and signs a package for each version (`PackageBuilder`), and the worker runs with `SANDBOX_LAUNCHER_URL`.
-- **The builder's model is hosted** (Anthropic): your descriptions and drafts go there; nothing else does. Agents run on the models their specs name.
-- **Emit nodes are logged, not delivered.** The log has their metadata, never their payload. Webhooks (#142) will deliver them.
+- **The builder's model is hosted** (Anthropic): your descriptions and drafts go there. **Agents run on Claude Haiku 5.5 by default** (#199): the builder picks it unless you ask for another model, so their model steps' inputs go to Anthropic too. Qwen2.5 0.5B still runs in the stack, for working offline.
+- **Emit nodes are logged, not delivered.** The log has their metadata, never their payload. Webhooks (#142) deliver a run's events (finished, waiting for approval), but not yet an emit's: #200.
 - **Limits and rechecks:** runs' authorisation is rechecked after an hour (removing a member stops their runs). Limits per caller are in place (120 requests a minute per caller, 100 active runs per tenant, unless an operator sets a tenant's own: `platform-db tenant-limits`).

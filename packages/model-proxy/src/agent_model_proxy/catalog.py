@@ -16,6 +16,14 @@
         served_model: qwen2.5:0.5b              # what the server calls it (default: model_id)
         context_window: 32768
         max_output_tokens: 2048
+      - provider: anthropic                     # a Claude model (type: anthropic)
+        model_id: claude-haiku-5-5
+        context_window: 100000
+        max_output_tokens: 4096
+        effort: low                             # how hard it thinks (default: high)
+        thinking: disabled                      # adaptive (default) or disabled
+        min_output_tokens: 0                    # room to think (default: 32000)
+        fallbacks: false                        # server-side fallbacks (default: true)
 
 A spec names a provider and an exact model ID (ADR 0011 §1). Only pairs listed here
 can be called; anything else is refused before a request is sent. The same file is
@@ -34,6 +42,7 @@ from typing import Any
 import yaml
 
 TYPES = ("openai_compatible", "anthropic")  # anthropic: Claude, opt-in (#166)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 class CatalogError(ValueError):
@@ -59,6 +68,12 @@ class Model:
     context_window: int
     max_output_tokens: int
     served_model: str = ""
+    # Claude only (type: anthropic). The defaults are the builder's: it thinks hard and
+    # long. A model agents run on is told otherwise in the catalog (#199).
+    effort: str = "high"  # low | medium | high | xhigh | max
+    thinking: str = "adaptive"  # adaptive | disabled
+    min_output_tokens: int = 32000  # room to think, whatever a node asks for
+    fallbacks: bool = True  # server-side fallbacks, where the model has them
 
     @property
     def served(self) -> str:
@@ -127,6 +142,18 @@ class ModelCatalog:
                 context_window=int(m["context_window"]),
                 max_output_tokens=int(m["max_output_tokens"]),
                 served_model=str(m.get("served_model") or ""),
+                effort=str(m.get("effort", "high")),
+                thinking=str(m.get("thinking", "adaptive")),
+                min_output_tokens=int(m.get("min_output_tokens", 32000)),
+                fallbacks=bool(m.get("fallbacks", True)),
             )
+            if model.effort not in EFFORTS:
+                raise CatalogError(f"model {model.model_id}: effort must be one of {EFFORTS}")
+            if model.thinking not in ("adaptive", "disabled"):
+                raise CatalogError(f"model {model.model_id}: thinking is adaptive or disabled")
+            if model.thinking == "disabled" and model.effort in ("xhigh", "max"):
+                raise CatalogError(  # the API takes thinking off only at high or below
+                    f"model {model.model_id}: thinking can't be disabled at effort {model.effort}"
+                )
             models[(model.provider, model.model_id)] = model
         return cls(providers, models)

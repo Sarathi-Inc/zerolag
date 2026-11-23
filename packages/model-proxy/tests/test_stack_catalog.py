@@ -22,17 +22,40 @@ def test_the_builder_is_claude_sonnet_priced_with_its_key_in_openbao():
     assert (rate["input_per_1k"], rate["output_per_1k"]) == (0.002, 0.01)  # $2 / $10 per M
 
 
-def test_every_model_is_priced_and_only_the_builder_leaves_the_stack():
+HOSTED = {"builder", "anthropic"}  # by choice: the builder's model (#166), agents' (#199)
+
+
+def test_every_model_is_priced_and_only_the_chosen_ones_leave_the_stack():
     catalog = yaml.safe_load((DEPLOY / "models.yaml").read_text())
     rates = yaml.safe_load((DEPLOY / "rates.yaml").read_text())
     priced = {(m["provider"], m["model_id"]) for m in rates["models"]}
     for model in catalog["models"]:
         assert (model["provider"], model["model_id"]) in priced, model  # nothing unmetered
     for provider in ModelCatalog.load(DEPLOY / "models.yaml").providers.values():
-        if provider.name == "builder":
-            continue  # the builder's model is hosted, by choice (#166)
-        assert provider.api_key_secret is None, provider.name  # agents' models: in the stack
+        if provider.name in HOSTED:
+            assert provider.type == "anthropic", provider.name
+            assert provider.api_key_secret == "model-providers/anthropic", provider.name
+            continue
+        assert provider.api_key_secret is None, provider.name  # everything else: in the stack
         assert provider.base_url.startswith("http://ollama:"), provider.name
+
+
+def test_agents_run_on_claude_haiku_by_default_at_its_list_price():
+    """#199: low effort, no thinking, no fallbacks; its window held to 100K, where its
+    lower rate applies, so the rate card's one price is the price."""
+    catalog = ModelCatalog.load(DEPLOY / "models.yaml")
+    _, model = catalog.get("anthropic", "claude-haiku-5-5")
+    assert (model.effort, model.thinking, model.min_output_tokens, model.fallbacks) == (
+        "low",
+        "disabled",
+        0,
+        False,
+    )
+    assert model.context_window == 100_000
+    rates = yaml.safe_load((DEPLOY / "rates.yaml").read_text())
+    first = rates["models"][0]  # the builder's default for agents
+    assert (first["provider"], first["model_id"]) == ("anthropic", "claude-haiku-5-5")
+    assert (first["input_per_1k"], first["output_per_1k"]) == (0.0001, 0.0005)  # $0.10/$0.50
 
 
 def test_a_base_url_may_name_where_a_provider_runs(monkeypatch):
