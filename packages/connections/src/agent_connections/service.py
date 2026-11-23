@@ -131,9 +131,16 @@ class Connection:
             return self.owner_principal_id == principal_id
         return self.shared_with is None or principal_id in self.shared_with
 
-    def manageable_by(self, principal_id: str) -> bool:
-        # Tenant roles (admins) arrive with the gateway, phase 6.
-        return (self.owner_principal_id or self.created_by) == principal_id
+    def visible_to(self, principal_id: str, *, admin: bool = False) -> bool:
+        """Who may see it: those who may use it, and admins for every shared one."""
+        return self.usable_by(principal_id) or (admin and self.shared)
+
+    def manageable_by(self, principal_id: str, *, admin: bool = False) -> bool:
+        """A personal connection: only its owner. A shared one: whoever set it up, or a
+        tenant admin. Admins can't manage another person's own connection."""
+        if self.owner_principal_id is not None:
+            return self.owner_principal_id == principal_id
+        return admin or self.created_by == principal_id
 
 
 @dataclass(frozen=True)
@@ -262,15 +269,21 @@ class ConnectionService:
         return _connection(row), url
 
     async def reauthorize(
-        self, tenant_id: str, principal_id: str, connection_id: str, *, redirect_uri: str
+        self,
+        tenant_id: str,
+        principal_id: str,
+        connection_id: str,
+        *,
+        redirect_uri: str,
+        admin: bool = False,
     ) -> tuple[Connection, str]:
         """Authorise an existing OAuth connection again (after `needs_reauth`)."""
         state, verifier = new_state(), new_verifier()
         async with self.db.tenant(tenant_id) as conn:
             current = await self._locked(conn, connection_id)
-            if current is None or not current.usable_by(principal_id):
+            if current is None or not current.visible_to(principal_id, admin=admin):
                 raise ConnectionNotFound(f"no connection {connection_id}")
-            if not current.manageable_by(principal_id):
+            if not current.manageable_by(principal_id, admin=admin):
                 raise NotPermitted("only the connection's owner can authorise it again")
             if current.auth_type != AuthType.OAUTH2.value or current.status == "revoked":
                 raise ConnectionNotUsable(current.status, "this connection can't be reauthorised")
@@ -438,37 +451,52 @@ class ConnectionService:
 
     # --- reading -----------------------------------------------------------------------------
 
-    async def get(self, tenant_id: str, principal_id: str, connection_id: str) -> Connection:
+    async def get(
+        self, tenant_id: str, principal_id: str, connection_id: str, *, admin: bool = False
+    ) -> Connection:
+        """`admin` also shows shared connections the principal isn't among the users of,
+        to manage them; using one still needs `usable_by`."""
         async with self.db.tenant(tenant_id) as conn:
             current = await self._get(conn, connection_id)
-        if current is None or not current.usable_by(principal_id):
+        if current is None or not current.visible_to(principal_id, admin=admin):
             raise ConnectionNotFound(f"no connection {connection_id}")
         return current
 
     async def list_usable(
-        self, tenant_id: str, principal_id: str, connector_id: str | None = None
+        self,
+        tenant_id: str,
+        principal_id: str,
+        connector_id: str | None = None,
+        *,
+        admin: bool = False,
     ) -> list[Connection]:
-        """Connections the principal may use (revoked ones left out)."""
+        """Connections the principal may use (revoked ones left out); with `admin`, every
+        shared one too. Never another person's own connection."""
         async with self.db.tenant(tenant_id) as conn:
             rows = await conn.fetch(
                 f"SELECT {_COLUMNS} FROM connections WHERE status <> 'revoked' "
                 "AND ($1::text IS NULL OR connector_id = $1) "
                 "AND (owner_principal_id = $2 OR (owner_principal_id IS NULL "
-                "AND (shared_with IS NULL OR $2 = ANY (shared_with)))) ORDER BY created_at",
+                "AND ($3 OR shared_with IS NULL OR $2 = ANY (shared_with)))) ORDER BY created_at",
                 connector_id,
                 principal_id,
+                admin,
             )
         return [_connection(r) for r in rows]
 
     # --- ending ------------------------------------------------------------------------------
 
-    async def revoke(self, tenant_id: str, principal_id: str, connection_id: str) -> Connection:
+    async def revoke(
+        self, tenant_id: str, principal_id: str, connection_id: str, *, admin: bool = False
+    ) -> Connection:
         """Revoke at the provider where it supports it, delete the secret, keep the record."""
         async with self.db.tenant(tenant_id) as conn:
             current = await self._locked(conn, connection_id)
-            if current is None or not current.usable_by(principal_id):
+            if current is None or not current.visible_to(principal_id, admin=admin):
                 raise ConnectionNotFound(f"no connection {connection_id}")
-            if not current.manageable_by(principal_id):
+            if current.status == "revoked":
+                return current
+            if not current.manageable_by(principal_id, admin=admin):
                 raise NotPermitted("only the connection's owner can revoke it")
             reason = await self._end(tenant_id, current)
             row = await conn.fetchrow(

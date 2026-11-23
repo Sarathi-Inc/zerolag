@@ -9,6 +9,7 @@ from .oauth import (
     OAuthUnavailable,
     SecretOAuthApps,
 )
+from .ops import ConnectionOpFailed, connection_dict, run_op
 from .secrets import (
     InMemorySecretStore,
     OpenBaoKV,
@@ -35,6 +36,7 @@ __all__ = [
     "Connection",
     "ConnectionNotFound",
     "ConnectionNotUsable",
+    "ConnectionOpFailed",
     "ConnectionService",
     "ConnectionServiceError",
     "Credential",
@@ -54,4 +56,6 @@ __all__ = [
     "SecretStore",
     "SecretStoreError",
     "SecretStoreUnavailable",
+    "connection_dict",
+    "run_op",
 ]

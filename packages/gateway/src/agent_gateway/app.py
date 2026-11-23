@@ -14,6 +14,13 @@
     POST   /v1/runs/{id}/cancel       cancel_run
     POST   /v1/runs/{id}/approvals/{instance}   resume_run: decide an approval
     POST   /v1/runs/{id}/signals/{instance}     resume_run: deliver a wait's signal
+    GET    /v1/connectors             what can be connected: the catalog's connectors
+    POST   /v1/connections            connect: an OAuth sign-in to start, or an API key (#216)
+    POST   /v1/connections/callback   finish a sign-in: the provider's state and code
+    GET    /v1/connections            yours, and the shared ones you may use (all, for admins)
+    GET    /v1/connections/{id}
+    POST   /v1/connections/{id}/reauthorize   sign in again (after needs_reauth)
+    DELETE /v1/connections/{id}       revoke: at the provider too, where it supports it
     POST   /v1/api-keys               (admin, owner) a key, shown once
     GET    /v1/api-keys               (admin, owner) the tenant's keys, without secrets
     DELETE /v1/api-keys/{id}          (admin, owner) revoke one
@@ -117,6 +124,21 @@ class SignalBody(BaseModel):
     payload: dict[str, Any] | None = None
 
 
+class ConnectionRequest(BaseModel):
+    connector: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=200)
+    shared: bool = False  # owners and admins: for the tenant, or `shared_with` only
+    shared_with: list[str] | None = Field(default=None, max_length=1000)
+    scopes: list[str] | None = None  # the catalog's default scopes, if left out
+    # An API-key connector's key ({"api_key": ...}): written to OpenBao, never shown again.
+    credential: dict[str, str] | None = Field(default=None, repr=False)
+
+
+class ConnectionCallback(BaseModel):
+    state: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=1, max_length=4096, repr=False)
+
+
 class KeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     roles: list[str] = Field(min_length=1)
@@ -135,6 +157,7 @@ def create_app(
     runs: Any = None,
     callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
     webhooks: Any = None,  # hooks.Webhooks (#142)
+    connections: Any = None,  # connections.Connections (#216)
     builder: Any = None,  # builder.BuilderSessions (#162)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
@@ -154,6 +177,7 @@ def create_app(
     app.state.runs = runs
     app.state.callers = callers
     app.state.webhooks = webhooks
+    app.state.connections = connections
     app.state.builder = builder
     if mcp is not None:
         from .mcp import install
@@ -388,6 +412,71 @@ def create_app(
             raise GatewayError(422, "invalid_input", "limit must be between 1 and 100")
         found = await request.app.state.webhooks.deliveries(me, webhook_id, limit=limit)
         return {"deliveries": found}
+
+    from .connections import ConnectionRefused
+
+    @app.exception_handler(ConnectionRefused)
+    async def connection_refused(_: Request, exc: ConnectionRefused) -> JSONResponse:
+        code = {
+            "not_found": "not_found",
+            "not_permitted": "not_authorized",
+            "authorization_invalid": "invalid_input",
+            "invalid": "invalid_input",
+            "not_usable": "connection_required",
+            "app_missing": "connection_required",
+            "provider_error": "connector_error",
+        }.get(exc.code, "invalid_input")
+        return error(exc.status, code, str(exc))
+
+    def _connections(request: Request) -> Any:
+        found = request.app.state.connections
+        if found is None:
+            raise GatewayError(503, "unavailable", "connections aren't set up on this gateway")
+        return found
+
+    @app.get("/v1/connectors")
+    async def connectors(request: Request, me: Me) -> dict[str, Any]:
+        return {"connectors": _connections(request).connectors(me)}
+
+    @app.post("/v1/connections", status_code=201)
+    async def connect(body: ConnectionRequest, request: Request, me: Me) -> dict[str, Any]:
+        """An OAuth connector answers `authorize_url`: send the person there. They come
+        back to the deployment's callback page, which posts to /v1/connections/callback."""
+        return await _connections(request).create(
+            me,
+            connector=body.connector,
+            display_name=body.display_name,
+            shared=body.shared,
+            shared_with=body.shared_with,
+            scopes=body.scopes,
+            credential=body.credential,
+        )
+
+    @app.post("/v1/connections/callback")
+    async def connection_callback(
+        body: ConnectionCallback, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await _connections(request).complete(me, state=body.state, code=body.code)
+
+    @app.get("/v1/connections")
+    async def list_connections(
+        request: Request, me: Me, connector: str | None = None
+    ) -> dict[str, Any]:
+        return {"connections": await _connections(request).list(me, connector)}
+
+    @app.get("/v1/connections/{connection_id}")
+    async def get_connection(connection_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _connections(request).get(me, connection_id)
+
+    @app.post("/v1/connections/{connection_id}/reauthorize")
+    async def reauthorize_connection(
+        connection_id: str, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await _connections(request).reauthorize(me, connection_id)
+
+    @app.delete("/v1/connections/{connection_id}")
+    async def revoke_connection(connection_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _connections(request).revoke(me, connection_id)
 
     @app.get("/v1/api-keys")
     async def keys(request: Request, me: Me) -> dict[str, Any]:

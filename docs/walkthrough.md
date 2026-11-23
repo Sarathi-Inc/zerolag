@@ -214,6 +214,41 @@ docker compose up -d --force-recreate gateway                        # the limit
 
 [`evals/a2a-tck.md`](evals/a2a-tck.md) has the result, and why each expected failure is expected.
 
+## 8. Connect accounts: Gmail, Slack, GitHub, API keys
+
+Agents reach other services through **connections**: an account someone signed in to, or an API key. Open **Connections** in the UI, choose the service, and either sign in at the provider or paste the key. Owners and admins can tick **Shared** to connect an account for the whole tenant. The token or key goes to OpenBao and is never shown again (ADR 0009, amended for #216).
+
+Then, on an agent's page, an owner or admin picks the connection each of its connectors uses (**Connections it uses**). Runs use those bindings, and the run form says when one is missing.
+
+**Signing in to Google, Slack or GitHub needs the provider's OAuth client.** You create it at the provider, once per deployment:
+1. Create an OAuth client at the provider. For Gmail, that's Google Cloud Console → APIs & Services → Credentials → OAuth client ID, type *Web application*.
+2. Add `http://localhost:3000/connections/callback` as an authorised redirect URI.
+3. For Gmail, also enable the Gmail API. While the app is in testing, add yourself as a test user.
+4. Store the client:
+
+```bash
+OPENBAO_TOKEN=dev-root-token-local-only uv run agent-connections oauth-app gmail \
+  --client-id <the client ID>          # then paste the client secret when asked
+```
+
+The provider sends you back to `http://localhost:3000/connections/callback`. If another app on your machine also listens on port 3000, `localhost` may reach it instead of the UI. In that case, set `CONNECTIONS_REDIRECT_URI` on the gateway to the address that reaches the UI, and register that address at the provider too.
+
+API-key connectors (Resend, and the notes example) need nothing more.
+
+From the API, the same steps (with `$ALICE` from §4):
+
+```bash
+GW=http://127.0.0.1:8480
+curl -s -X POST $GW/v1/connections -H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json' \
+  -d '{"connector": "gmail", "display_name": "Support inbox"}'
+# → {"connection": {..., "status": "pending"}, "authorize_url": "https://accounts.google.com/..."}
+# Open authorize_url; Google sends you back to the UI's callback page, which finishes it.
+curl -s $GW/v1/connections -H "Authorization: Bearer $ALICE"
+curl -s -X PUT $GW/v1/agents/<agent>/bindings -H "Authorization: Bearer $ALICE" \
+  -H 'Content-Type: application/json' -d '{"bindings": {"mail": "<connection id>"}}'
+curl -s -X DELETE $GW/v1/connections/<connection id> -H "Authorization: Bearer $ALICE"
+```
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**

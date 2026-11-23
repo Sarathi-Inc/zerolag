@@ -6,6 +6,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/api";
+import { specConnectors, unbound, type Connection } from "@/lib/connections";
 import { sampleInput } from "@/lib/sample";
 import { Header } from "../../header";
 import { Session, useSession } from "../../session";
@@ -31,6 +32,7 @@ interface AgentView {
     permissions?: { connector_actions?: string[]; side_effects?: boolean };
     approvals?: { connector_action: string; approver_roles: string[] }[];
     workflow?: { nodes?: { id: string; type: string; approver_roles?: string[] }[] };
+    connectors?: Record<string, { connector_id?: string }>;
   };
 }
 
@@ -41,6 +43,7 @@ function AgentDetails() {
   const [input, setInput] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [bindings, setBindings] = useState<Record<string, string>>({});
 
   useEffect(() => {
     api
@@ -106,7 +109,13 @@ function AgentDetails() {
           </li>
         ))}
       </ul>
+      <Bindings agentId={agent.agent_id} spec={agent.spec} onChange={setBindings} />
       <h2>Run it</h2>
+      {unbound(specConnectors(agent.spec), bindings).length > 0 && (
+        <p role="note" className="muted">
+          Not every connector has a connection yet, so a run would be refused.
+        </p>
+      )}
       <label className="small muted" htmlFor="input">
         Its input, as JSON
       </label>
@@ -122,5 +131,113 @@ function AgentDetails() {
         {starting ? "Starting…" : "Run"}
       </button>
     </section>
+  );
+}
+
+// Which connection each of the agent's connectors uses (#216). Owners and admins choose,
+// from shared connections and their own; everyone sees what's chosen.
+function Bindings({
+  agentId,
+  spec,
+  onChange,
+}: {
+  agentId: string;
+  spec: AgentView["spec"];
+  onChange: (b: Record<string, string>) => void;
+}) {
+  const { api, me } = useSession();
+  const needed = specConnectors(spec);
+  const names = Object.keys(needed).sort();
+  const [bound, setBound] = useState<Record<string, string>>({});
+  const [connections, setConnections] = useState<Connection[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const canBind = me.roles.includes("owner") || me.roles.includes("admin");
+  const path = `/v1/agents/${encodeURIComponent(agentId)}/bindings`;
+
+  useEffect(() => {
+    if (names.length === 0) return;
+    Promise.all([
+      api.get<{ bindings: Record<string, string> }>(path),
+      api.get<{ connections: Connection[] }>("/v1/connections"),
+    ])
+      .then(([b, c]) => {
+        setBound(b.bindings);
+        onChange(b.bindings);
+        setConnections(c.connections);
+      })
+      .catch((err) => setProblem(err instanceof Error ? err.message : String(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, path, names.length]);
+
+  if (names.length === 0) return null;
+
+  async function save() {
+    setProblem(null);
+    setSaved(false);
+    try {
+      const chosen = Object.fromEntries(Object.entries(bound).filter(([, id]) => id));
+      const done = await api.put<{ bindings: Record<string, string> }>(path, {
+        bindings: chosen,
+      });
+      setBound(done.bindings);
+      onChange(done.bindings);
+      setSaved(true);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const label = (id: string) => connections.find((c) => c.id === id)?.display_name ?? id;
+  return (
+    <>
+      <h2>Connections it uses</h2>
+      <ul>
+        {names.map((name) => {
+          const choices = connections.filter(
+            (c) =>
+              c.connector_id === needed[name] &&
+              c.status === "active" &&
+              (c.shared || c.owner_principal_id === me.principal_id),
+          );
+          return (
+            <li key={name}>
+              <code>{name}</code> ({needed[name]}):{" "}
+              {canBind ? (
+                <select
+                  value={bound[name] ?? ""}
+                  onChange={(e) => setBound({ ...bound, [name]: e.target.value })}
+                >
+                  <option value="">None</option>
+                  {choices.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.display_name}
+                      {c.shared ? "" : " (yours)"}
+                    </option>
+                  ))}
+                </select>
+              ) : bound[name] ? (
+                label(bound[name])
+              ) : (
+                <span className="badge bad">none yet</span>
+              )}
+              {canBind && choices.length === 0 && (
+                <span className="muted small">
+                  {" "}
+                  No {needed[name]} connection yet: <a href="/connections">connect one</a>.
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {canBind && (
+        <p>
+          <button onClick={save}>Save connections</button>
+          {saved && <span className="muted small"> Saved.</span>}
+        </p>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </>
   );
 }

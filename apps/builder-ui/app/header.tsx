@@ -15,6 +15,7 @@ export function Header() {
         <a href="/builder">Build</a>
         <a href="/runs">Runs</a>
         <a href="/approvals">Approvals</a>
+        <a href="/connections">Connections</a>
       </nav>
       <span className="who">
         {name} · <span title="Your roles in this tenant">{me.roles.join(", ") || "no roles"}</span>

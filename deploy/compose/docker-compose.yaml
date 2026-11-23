@@ -355,7 +355,8 @@ services:
         bao secrets list | grep -q '^connections/' \
           || bao secrets enable -path=connections -version=2 kv
         bao policy write connections-worker /policies/connections-worker.hcl
-        echo "connections mount and connections-worker policy are ready"
+        bao policy write connections-gateway /policies/connections-gateway.hcl
+        echo "connections mount and its policies are ready"
         # Webhook signing secrets (ADR 0012 §7, issue #142): the gateway writes, workers read.
         bao secrets list | grep -q '^webhooks/' \
           || bao secrets enable -path=webhooks -version=2 kv
