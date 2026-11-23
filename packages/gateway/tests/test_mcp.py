@@ -5,27 +5,17 @@ app would send.
 """
 
 import ast
-import asyncio
 from pathlib import Path
 
-import httpx
-import httpx2
 import mcp_types as types
 import pytest
 import pytest_asyncio
-from mcp import Client
-from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel.server import Server
 
 from agent_gateway import mcp as adapter_module
-from agent_gateway.app import create_app
-from agent_gateway.identity import Authenticator, OidcVerifier
-from agent_gateway.mcp import PROTOCOL, McpAdapter, caller
+from agent_gateway.mcp import PROTOCOL, caller
 
-from .conftest import ISSUER, bearer
-
-MCP_AUDIENCE = "agent-builder-mcp"
-RESOURCE = "http://gw/mcp"
+from .conftest import ISSUER, MCP_AUDIENCE, RESOURCE, bearer, mcp_client, serve_mcp
 
 
 async def who(ctx, params):
@@ -38,41 +28,9 @@ async def who(ctx, params):
 
 @pytest_asyncio.fixture
 async def mcp_gateway(gateway):
-    """The gateway's app again, with /mcp: tokens for it need the MCP audience."""
-    db, issuer = gateway["db"], gateway["issuer"]
-    adapter = McpAdapter(
-        Authenticator(db, OidcVerifier(ISSUER, MCP_AUDIENCE, jwks_url=issuer.jwks_url)),
-        resource_url=RESOURCE,
-        authorization_servers=(ISSUER,),
-        server=Server("agent-builder", on_list_tools=who),
-    )
-    rest = gateway["app"].state.authenticator
-    app = create_app(rest, db, registry=gateway["app"].state.registry, mcp=adapter)
-    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gw")
-    # The SDK's task group must start and end in one task; pytest's setup and teardown
-    # are two. So it runs in a task of its own, as uvicorn's lifespan does.
-    started, stop = asyncio.Event(), asyncio.Event()
-
-    async def serve():
-        async with adapter.run():
-            started.set()
-            await stop.wait()
-
-    task = asyncio.create_task(serve())
-    await started.wait()
-    yield {**gateway, "app": app, "client": http, "adapter": adapter}
-    stop.set()
-    await task
-    await http.aclose()
-
-
-def mcp_client(app, token):
-    http = httpx2.AsyncClient(
-        transport=httpx2.ASGITransport(app=app),
-        base_url="http://gw",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    return Client(streamable_http_client(f"{RESOURCE}", http_client=http), mode=PROTOCOL)
+    """/mcp with a stand-in tool list that says who's calling."""
+    async with serve_mcp(gateway, Server("agent-builder", on_list_tools=who)) as served:
+        yield served
 
 
 def rpc(method="tools/list", **params):

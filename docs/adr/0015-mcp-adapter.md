@@ -47,8 +47,8 @@ With MCP, other AI apps (Claude Code, Claude Desktop, IDEs, other agents) can us
 `tools/list` returns, for the caller's tenant:
 - **one tool per published agent with a stable release** the caller may run. Its name is the agent ID (`support-triage`); its title and description come from the spec's metadata; `inputSchema` is the contract's input; `outputSchema` its output;
 - **annotations from the spec, not from the model:** `readOnlyHint` when the agent has no side effects; `destructiveHint` and `openWorldHint` when it does; and a line in the description naming who approves, if anyone ("A support lead approves before anything is sent");
-- **four platform tools** for the canonical operations by handle: `get_run`, `get_result`, `cancel_run` and `list_runs`. `resume_run` isn't a tool (§5);
-- **in a deterministic order** (agents by ID, then platform tools), with `cacheScope: "user"` and `ttlMs: 60000`, so a newly published agent appears within a minute.
+- **four run tools** for the canonical operations by handle: `runs.get`, `runs.result`, `runs.cancel` and `runs.list` (`get_run`, `get_result`, `cancel_run` and `list_runs`). `resume_run` isn't a tool (§5). *Amended in #188:* the names have a dot because an agent ID can't, so no agent can take or shadow one; `get_run` is a valid agent ID;
+- **in a deterministic order** (agents by ID, then platform tools), with `cacheScope: "private"` (the caller's own) and `ttlMs: 60000`, so a newly published agent appears within a minute.
 
 A canary release is used as REST uses it: the release picks the version. A caller can't pick a version over MCP (review question 3).
 
@@ -57,7 +57,7 @@ A canary release is used as REST uses it: the release picks the version. A calle
 `tools/call` on an agent tool admits a run (`create_run`, with the usual validation, budget and rate limits), then:
 - **if it finishes within the synchronous budget** (default 20 s, `MCP_SYNC_SECONDS`), returns its result as `structuredContent`, matching `outputSchema`, with the same JSON as text for clients that don't read structured content;
 - **otherwise, if the client negotiated `io.modelcontextprotocol/tasks`,** returns a task whose ID is the run's handle. `tasks/get` maps to `get_run`, the task's result to `get_result`, cancelling to `cancel_run`. We implement the extension with the SDK's `MethodBinding`s;
-- **otherwise,** returns at once a **server-minted handle** (`{"run": "<handle>", "status": "running", "check_with": "get_run"}`), which the model passes to `get_run` and `get_result`. The handle is the run's ID: authorization is checked on every use, as in REST, so knowing a handle grants nothing.
+- **otherwise,** returns at once a **server-minted handle** (`{"run": "<handle>", "status": "running", "check_with": "runs.get"}`), which the model passes to `runs.get` and `runs.result`. The handle is the run's ID: authorization is checked on every use, as in REST, so knowing a handle grants nothing.
 - **Idempotency:** a client retrying the same call mustn't start a second run. The idempotency key is `_meta["io.sarathi/idempotency-key"]` when the client sends one; otherwise a hash of the principal, the tool, its arguments and the JSON-RPC request ID. Admission already dedupes keys per principal.
 - **Agent output is data.** A calling model reads it as a tool result, which is what MCP intends; the platform adds nothing to it, so a document an agent summarised can't add instructions of ours.
 

@@ -17,6 +17,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import mcp_types as types
+from mcp.server.caching import CacheHint
 from mcp.server.lowlevel.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp_types import UNSUPPORTED_PROTOCOL_VERSION, UnsupportedProtocolVersionErrorData
@@ -24,7 +26,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 
-from .identity import Authenticator, Identity, NotAuthenticated
+from .identity import Authenticator, Identity, NotAuthenticated, NotAuthorized
+from .mcp_tools import RUN_TOOLS, agent_tool
 
 log = logging.getLogger(__name__)
 
@@ -52,13 +55,22 @@ class McpAdapter:
         resource_url: str,
         authorization_servers: tuple[str, ...] = (),
         callers: Any = None,  # platform_db.callers.CallerLimits: the same buckets as REST
+        registry: Any = None,  # registry.Registry: what the caller may run
         server: Server[Any] | None = None,
     ) -> None:
         self.authenticator = authenticator
         self.resource_url = resource_url.rstrip("/")
         self.authorization_servers = authorization_servers
         self.callers = callers
-        self.server = server or Server("agent-builder", version="1", title="Agent Builder")
+        self.registry = registry
+        self.server = server or Server(
+            "agent-builder",
+            version="1",
+            title="Agent Builder",
+            # A new agent shows within a minute; one caller's list is never another's.
+            cache_hints={"tools/list": CacheHint(ttl_ms=60_000, scope="private")},
+            on_list_tools=self._list_tools,
+        )
         self.manager: StreamableHTTPSessionManager | None = None
 
     @asynccontextmanager
@@ -70,6 +82,20 @@ class McpAdapter:
         async with self.manager.run():
             yield
         self.manager = None
+
+    # --- discovery (#188) ----------------------------------------------------------------
+
+    async def tools(self, identity: Identity) -> list[types.Tool]:
+        """The caller's agents in ID order, then the run tools. Nothing for a caller who
+        may not run agents."""
+        try:
+            agents = await self.registry.runnable(identity)
+        except NotAuthorized:
+            return []
+        return [agent_tool(a.agent_id, a.spec) for a in agents] + list(RUN_TOOLS)
+
+    async def _list_tools(self, ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=await self.tools(caller()))
 
     # --- the protected-resource metadata (RFC 9728) -------------------------------------
 
@@ -178,6 +204,8 @@ def install(app: Any, adapter: McpAdapter) -> None:
     from starlette.routing import Route
 
     app.state.mcp = adapter
+    if adapter.registry is None:
+        adapter.registry = app.state.registry
     app.router.routes.append(Route(PATH, endpoint=adapter, include_in_schema=False))
     suffix = adapter.resource_url.partition("://")[2].partition("/")[2]
 

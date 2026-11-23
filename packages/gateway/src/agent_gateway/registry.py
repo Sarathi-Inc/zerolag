@@ -260,6 +260,28 @@ class Registry:
             a.public() for a in agents if identity.agents is None or a.agent_id in identity.agents
         ]
 
+    async def runnable(self, identity: Identity) -> list[Published]:
+        """Each agent this caller may run, as a new run gets it: its stable release, or
+        without one its latest published version. In agent-ID order (MCP discovery,
+        ADR 0015 §3). A canary isn't described: the stable version is the agent's face."""
+        require(identity, "read_agents")
+        require(identity, "run")
+        async with self.db.tenant(identity.tenant_id) as conn:
+            rows = await conn.fetch(
+                """SELECT DISTINCT ON (a.agent_id) a.*
+                   FROM agents a
+                   LEFT JOIN agent_releases r
+                     ON r.tenant_id = a.tenant_id AND r.agent_id = a.agent_id
+                   WHERE a.tenant_id = app_tenant() AND a.status = 'published'
+                     AND (r.stable_version IS NULL OR a.version = r.stable_version)
+                   ORDER BY a.agent_id, a.published_at DESC"""
+            )
+        return [
+            _published(r)
+            for r in rows
+            if identity.agents is None or r["agent_id"] in identity.agents
+        ]
+
     # --- bindings -----------------------------------------------------------------------
 
     async def set_bindings(
