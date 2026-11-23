@@ -192,6 +192,7 @@ class Runs:
         version: str | None = None,
         idempotency_key: str | None = None,
         wait: float | None = None,  # how long to wait for it to settle (default: sync_budget)
+        channel: str = "rest",  # where it's started from: rest or mcp (#191)
     ) -> dict[str, Any]:
         """Returns the settled run; raises Started if it didn't settle in time."""
         from agent_engine.errors import ConnectionRequired
@@ -239,15 +240,21 @@ class Runs:
                 idempotency_key=idempotency_key,
                 deadline_at=deadline,
                 max_active=limits.max_active_runs if limits else None,
+                channel=channel,
             )
 
         execution_id = await engine.admit(input, key, before_start=record)
         from agent_telemetry import annotate_request
 
         annotate_request(  # the gateway's request span, for this run (#38)
-            execution__id=execution_id, agent__id=agent.agent_id, agent__version=agent.version
+            execution__id=execution_id,
+            agent__id=agent.agent_id,
+            agent__version=agent.version,
+            run__channel=channel,
         )
-        return await self._settle(identity.tenant_id, engine, execution_id, wait)
+        return await self._settle(identity.tenant_id, engine, execution_id, wait) | {
+            "channel": channel
+        }
 
     async def _settle(
         self, tenant_id: str, engine: Any, execution_id: str, wait: float | None = None
@@ -291,8 +298,10 @@ class Runs:
         return engine, await engine.get(execution_id)
 
     async def get(self, identity: Identity, execution_id: str) -> dict[str, Any]:
-        _, record = await self._record(identity, execution_id)
-        return await self._view(identity.tenant_id, record)
+        row = await self._visible(identity, execution_id)
+        engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
+        view = await self._view(identity.tenant_id, await engine.get(execution_id))
+        return view | {"channel": row.channel}
 
     async def result(self, identity: Identity, execution_id: str) -> dict[str, Any]:
         _, record = await self._record(identity, execution_id)

@@ -162,9 +162,12 @@ async def test_a_member_runs_an_agent_and_reads_its_result(gateway, temporal):
         run = made.json()
         assert (run["status"], run["reason"], run["agent_version"]) == ("succeeded", None, "1.0.0")
         assert run["deadline_at"] and run["started_at"] and run["principal_id"] == "alice-subject"
+        assert run["channel"] == "rest"  # #191
         member = as_role(gateway, "member")
         got = await gateway["client"].get(f"/v1/runs/{run['id']}", headers=member)
-        assert got.json()["status"] == "succeeded"
+        assert got.json()["status"] == "succeeded" and got.json()["channel"] == "rest"
+        listed = (await gateway["client"].get("/v1/runs", headers=member)).json()["runs"]
+        assert [r["channel"] for r in listed] == ["rest"]
         result = await gateway["client"].get(f"/v1/runs/{run['id']}/result", headers=member)
         assert result.json() == {
             "id": run["id"],

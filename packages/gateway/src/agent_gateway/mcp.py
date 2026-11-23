@@ -169,6 +169,15 @@ class McpAdapter:
             await response(scope, receive, send)
             return
         identity = request.state.identity
+        from agent_telemetry import annotate_request
+
+        # What was asked, from the headers 2026-07-28 requires (no body parsing): the
+        # gateway's request span, and so Jaeger, can be searched by them (#191).
+        annotate_request(
+            mcp__method=request.headers.get("Mcp-Method"),
+            mcp__name=request.headers.get("Mcp-Name"),
+            mcp__protocol__version=PROTOCOL,
+        )
         token = CALLER.set(identity)
         try:
             if self.manager is None:

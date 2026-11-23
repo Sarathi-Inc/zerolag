@@ -564,6 +564,8 @@ table runs owner agent_builder_owner (row level security, forced)
   column created_at timestamp with time zone not null default now()
   column updated_at timestamp with time zone not null default now()
   column finished_at timestamp with time zone
+  column channel text not null default 'rest'::text
+  constraint runs_channel_check CHECK ((channel = ANY (ARRAY['rest'::text, 'mcp'::text, 'a2a'::text])))
   constraint runs_execution_id_check CHECK (((length(execution_id) >= 1) AND (length(execution_id) <= 200)))
   constraint runs_idempotency_key_check CHECK ((length(idempotency_key) <= 200))
   constraint runs_pkey PRIMARY KEY (tenant_id, execution_id)

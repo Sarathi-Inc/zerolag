@@ -63,6 +63,11 @@ async def test_a_quick_run_answers_with_its_result(gateway, temporal):
         )
         assert rest.json()["status"] == "succeeded"
         assert rest.json()["principal_id"] == "alice-subject"
+        assert rest.json()["channel"] == "mcp"  # where it was started from (#191)
+        got = await call(gw, "runs.get", {"run": body["run"]})
+        assert got.structured_content["channel"] == "mcp"
+        listed = await call(gw, "runs.list", {})
+        assert [r["channel"] for r in listed.structured_content["runs"]] == ["mcp"]
 
 
 async def test_a_run_waiting_for_approval_says_on_whom_and_nothing_happens(gateway, temporal):
@@ -229,3 +234,33 @@ async def test_a_caller_who_may_not_run_agents_is_refused(gateway, temporal):
     assert result.is_error is True
     assert result.structured_content["error"]["code"] == "not_authorized"
     assert ex["models"].calls == []
+
+
+async def test_an_mcp_request_is_traced_with_what_it_asked(gateway, temporal):
+    """#191: the request's span says the MCP method and tool, from the headers, and the
+    run's channel; so Jaeger can find every call of one agent."""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from agent_telemetry import setup
+
+    exporter = InMemorySpanExporter()
+    setup("agent-builder-tests", exporter=exporter)
+    await published(gateway, "support-triage")
+    async with stack(gateway, temporal), serve_mcp(gateway) as gw:
+        result = await call(gw, "support-triage", TRIAGE)
+    run = result.structured_content["run"]
+    requests = [
+        s.attributes
+        for s in exporter.get_finished_spans()
+        if s.name == "POST /mcp" and s.attributes.get("mcp.method") == "tools/call"
+    ]
+    assert len(requests) == 1
+    attributes = requests[0]
+    assert attributes["mcp.name"] == "support-triage"
+    assert attributes["mcp.protocol.version"] == "2026-07-28"
+    assert attributes["run.channel"] == "mcp" and attributes["execution.id"] == run
+    listed = [
+        s.attributes for s in exporter.get_finished_spans()
+        if s.name == "POST /mcp" and s.attributes.get("mcp.method") == "tools/list"
+    ]  # fmt: skip
+    assert listed and "mcp.name" not in listed[0]  # no name for a list

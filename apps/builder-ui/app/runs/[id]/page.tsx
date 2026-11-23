@@ -6,6 +6,7 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type { RunView } from "@/lib/api";
+import { channelName } from "@/lib/channel";
 import { traceUrl } from "@/lib/traces";
 import { Header } from "../../header";
 import { Session, useSession } from "../../session";
@@ -86,6 +87,10 @@ function RunDetails() {
           <tr>
             <th>By</th>
             <td>{run.principal_id}</td>
+          </tr>
+          <tr>
+            <th>Started from</th>
+            <td>{channelName(run.channel)}</td>
           </tr>
           <tr>
             <th>Cost</th>
