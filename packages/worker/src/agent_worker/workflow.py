@@ -28,7 +28,12 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlreadyStartedError
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    CancelledError,
+    WorkflowAlreadyStartedError,
+)
 from temporalio.workflow import ParentClosePolicy
 
 with workflow.unsafe.imports_passed_through():
@@ -81,6 +86,8 @@ RUN_FINISHED_PATCH = "run-finished-v1"
 AUTHORIZATION_RENEWAL_PATCH = "authorization-renewal-v1"
 WEBHOOKS_PATCH = "webhooks-v1"
 EMIT_WEBHOOKS_PATCH = "emit-webhooks-v1"  # an emit is an agent.emit webhook event (#200)
+# A run cancelled while a step runs is cancelled, not failed (#207).
+CANCEL_MID_STEP_PATCH = "cancel-mid-step-v1"
 WEBHOOK_ATTEMPTS = 8  # 30s, 1m, 2m, ... an hour at most between them: about an hour in all
 
 
@@ -228,6 +235,15 @@ class TemporalRuntime:
                 code = details[0] if details else CanonicalError.INTERNAL_ERROR.value
                 retry_after = details[1] if len(details) > 1 else None
                 raise NodeError(code, cause.message, retry_after=retry_after) from None
+            if (
+                isinstance(cause, CancelledError)
+                and not side_effects
+                and workflow.patched(CANCEL_MID_STEP_PATCH)
+            ):
+                # The run is being cancelled while this step runs: it changes nothing
+                # outside, so the run is cancelled, not failed (#207). A step that writes
+                # is never assumed undone: it falls through to Uncertain, below.
+                raise asyncio.CancelledError() from None
             if side_effects:
                 # The provider may or may not have acted (§10): never guess.
                 raise Uncertain(call.instance) from None

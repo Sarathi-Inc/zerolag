@@ -36,7 +36,12 @@ from a2a.types import (
     SecurityScheme,
     StringList,
 )
-from a2a.utils.errors import TaskNotFoundError, UnsupportedOperationError
+from a2a.utils.errors import (
+    ExtendedAgentCardNotConfiguredError,
+    PushNotificationNotSupportedError,
+    TaskNotFoundError,
+    UnsupportedOperationError,
+)
 from google.protobuf import struct_pb2
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -310,13 +315,6 @@ class A2AHandler(RequestHandler):
     def __init__(self, adapter: A2AAdapter) -> None:
         self.adapter = adapter
 
-    async def _unsupported(self, *args: Any, **kwargs: Any) -> Any:
-        if call().agent_id is None:
-            raise UnsupportedOperationError(
-                message=f"this is the platform's card: each agent is at {PREFIX}{{agent_id}}"
-            )
-        raise UnsupportedOperationError(message="not yet: this operation comes with #207")
-
     def _agent(self) -> tuple[Identity, str]:
         c = call()
         if c.agent_id is None:
@@ -342,20 +340,48 @@ class A2AHandler(RequestHandler):
         identity, agent_id = self._agent()
         return await task(self.adapter.runs, identity, agent_id, params.id)
 
-    on_list_tasks = on_cancel_task = _unsupported
-    on_create_task_push_notification_config = _unsupported
-    on_get_task_push_notification_config = _unsupported
-    on_list_task_push_notification_configs = _unsupported
-    on_delete_task_push_notification_config = _unsupported
-    on_get_extended_agent_card = _unsupported
+    async def on_cancel_task(self, params: Any, context: Any) -> Any:
+        from .a2a_tasks import cancel
 
-    async def on_message_send_stream(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        raise UnsupportedOperationError(message="not yet: streaming comes with #207")
-        yield  # pragma: no cover
+        identity, agent_id = self._agent()
+        return await cancel(self.adapter.runs, identity, agent_id, params.id)
 
-    async def on_subscribe_to_task(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        raise UnsupportedOperationError(message="not yet: streaming comes with #207")
-        yield  # pragma: no cover
+    async def on_list_tasks(self, params: Any, context: Any) -> Any:
+        from .a2a_tasks import listing
+
+        identity, agent_id = self._agent()
+        return await listing(self.adapter.runs, identity, agent_id, params)
+
+    async def on_message_send_stream(self, params: Any, context: Any) -> Any:  # type: ignore[override]
+        from .a2a_tasks import stream
+
+        identity, agent_id = self._agent()
+        agent = await self.adapter.runnable(identity, agent_id)
+        if agent is None:
+            raise TaskNotFoundError(message="no such agent")
+        async for event in stream(self.adapter.runs, identity, agent, params.message):
+            yield event
+
+    async def on_subscribe_to_task(self, params: Any, context: Any) -> Any:  # type: ignore[override]
+        from .a2a_tasks import subscribe
+
+        identity, agent_id = self._agent()
+        async for event in subscribe(self.adapter.runs, identity, agent_id, params.id):
+            yield event
+
+    async def _no_push(self, *args: Any, **kwargs: Any) -> Any:
+        """Push notifications are a follow-up (ADR 0016 §6): `pushNotifications: false`."""
+        self._agent()
+        raise PushNotificationNotSupportedError(message="push notifications aren't offered yet")
+
+    on_create_task_push_notification_config = _no_push
+    on_get_task_push_notification_config = _no_push
+    on_list_task_push_notification_configs = _no_push
+    on_delete_task_push_notification_config = _no_push
+
+    async def on_get_extended_agent_card(self, *args: Any, **kwargs: Any) -> Any:
+        self._agent()
+        raise ExtendedAgentCardNotConfiguredError(message="this agent's card is all there is")
 
 
 def install(app: Any, adapter: A2AAdapter) -> None:

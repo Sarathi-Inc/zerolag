@@ -337,3 +337,43 @@ async def test_a_cancelled_run_from_a_package_releases_its_sandbox(env):
         await env.client.get_workflow_handle(run.execution_id).result()  # released, ended
     assert run.status is RunStatus.CANCELLED
     assert sandboxes.released == [(tenant, run.execution_id)]
+
+
+async def test_a_run_cancelled_while_a_step_runs_is_cancelled_not_failed(env):
+    """#207, found live: cancelled while its model call ran, a run ended failed
+    ('internal_error: Cancelled'). A step that changes nothing outside passes the
+    cancellation on."""
+    import asyncio
+    import time
+
+    def slow(call):
+        time.sleep(1.5)
+        return {"category": "billing", "urgent": True}
+
+    async with running(env, spec_of("support-triage"), **triage_executors(classify=slow)) as engine:
+        execution_id = await engine.admit(TRIAGE_INPUT)
+        await asyncio.sleep(0.5)  # the classify step is running
+        run = await engine.cancel(execution_id)
+    assert run.status is RunStatus.CANCELLED, run.error
+    assert run.error["reason"] == "cancelled"
+
+
+async def test_a_run_cancelled_while_a_write_runs_is_never_assumed_undone(env):
+    """A write cancelled mid-flight may still have happened: the run needs
+    reconciliation, never 'cancelled' as though nothing were done (§10)."""
+    import asyncio
+    import time
+
+    def slow_send(call):
+        time.sleep(1.5)
+        return {"ticket_id": "T-1"}
+
+    executors = triage_executors(file_ticket=slow_send)
+    async with running(env, spec_of("support-triage"), **executors) as engine:
+        execution_id = await engine.admit(TRIAGE_INPUT)
+        await asyncio.sleep(0.6)  # past classify (instant), into file_ticket (a write)
+        run = await engine.cancel(execution_id)
+    # And the caller isn't left waiting for a run that waits for reconciliation.
+    assert run.status is RunStatus.NEEDS_RECONCILIATION, run.status
+    assert "reconcile" in run.error["message"]
+    assert len(executors["connectors"].calls_for("file_ticket")) == 1
