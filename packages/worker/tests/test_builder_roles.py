@@ -548,3 +548,16 @@ async def test_a_later_turn_edits_the_previous_draft_rather_than_starting_over()
     assert later["latest_message"] == "Don't file tickets for billing questions."
     previous = yaml.safe_load(later["previous_draft"])
     assert previous["id"] == TRIAGE["id"] and "tests" not in previous
+
+
+async def test_the_reviewer_sees_the_flow_and_is_told_what_the_platform_guarantees():
+    spec = yaml.safe_load((skills.HERE / "spec-format" / "example.yaml").read_text())
+    shown = roles.grants(spec)
+    steps = {st["id"]: st for st in shown["steps"]}
+    assert steps["approve"]["next"] == {"success": "send", "rejected": "rejected"}
+    assert steps["approve"]["approver_roles"] == ["support_lead"]
+    assert steps["approve"]["approver_sees"] == ["reply"]
+    assert steps["send"]["destination"] == "webhook" and steps["send"]["side_effects"]
+    assert steps["draft"]["next"] == {"success": "approve"}
+    for guarantee in ("order the workflow gives", "binds the exact action", "emit"):
+        assert guarantee in roles.REVIEWER
