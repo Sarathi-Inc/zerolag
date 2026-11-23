@@ -128,6 +128,53 @@ To change anything, say so in the chat ("send nothing if the message is empty").
 
 The builder's own cost (its model calls) is on its session, under the chat.
 
+## 6. From an MCP app: your agents as tools
+
+Any app that speaks MCP 2026-07-28 can use the tenant's published agents as tools at `http://127.0.0.1:8480/mcp` ([ADR 0015](adr/0015-mcp-adapter.md)). Each agent is a tool, with its input and output from its spec and a description that says who approves, if anyone. The four run tools come after the agents: `runs.get`, `runs.result`, `runs.cancel` and `runs.list` (some apps show them as `runs_get` and so on).
+
+### Claude Code
+
+**Sign in through Keycloak** (OAuth, with the pre-registered `mcp-clients` client):
+
+```bash
+claude mcp add --transport http --client-id mcp-clients --callback-port 33418 \
+  agent-builder http://127.0.0.1:8480/mcp
+```
+
+Then, in Claude Code, run `/mcp`, choose **agent-builder** and authenticate. A browser opens on Keycloak: sign in as `alice` (password `alice-local-only`). The token is for `/mcp` only (audience `agent-builder-mcp`): it doesn't work on REST, and a REST token doesn't work here.
+
+*Checked on the local stack (#192):* the 401 names the metadata, which names Keycloak; Keycloak publishes its metadata where MCP clients look, supports PKCE (S256) and `iss`, and shows its sign-in page to `mcp-clients` with PKCE and a `resource`. The browser step itself needs a person.
+
+**Or with a token, for a quick try** (it expires in a few minutes):
+
+```bash
+TOKEN=$(curl -s http://127.0.0.1:8180/realms/agent-builder/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=mcp-clients -d username=alice \
+  -d password=alice-local-only -d scope=openid | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+claude mcp add --transport http agent-builder http://127.0.0.1:8480/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+For an app with no person signing in, use an API key the same way (`Authorization: Bearer abk_…`).
+
+### What to try
+
+- *"What tools does agent-builder have?"*: the tenant's agents, then the run tools.
+- *"Classify this feedback with feedback-sentiment-classifier: The new dashboard is fast, but exporting to CSV fails every time."* On the local CPU model the run takes about a minute and a half. The call answers within 20 seconds with the run's handle, and `runs.result` waits for the run, so the app asks a few times and gets the label.
+- *"Draft a reply with customer-reply-webhook to: my order arrived damaged."* The run waits for a `support_lead`, and the app says so: **it can't approve**. Approve or reject it in the UI's **Approvals**, as alice.
+- In the UI's **Runs**, these runs show **From: MCP**. In Jaeger, search the `agent-gateway` service by the tag `mcp.method=tools/call`.
+
+*Checked live with Claude Code (#192):* it listed the 11 tools, ran the classifier through to its result (one call, then `runs.result` three times, about 90 seconds), and reported a run waiting on a `support_lead` without trying to approve it.
+
+### The conformance suite
+
+```bash
+GATEWAY_CALLER_RPM=0 docker compose up -d --force-recreate gateway   # the suite is fast
+uv run python scripts/mcp_conformance.py
+docker compose up -d --force-recreate gateway                        # the limit back
+```
+
+It runs `@modelcontextprotocol/conformance` at its 2026-07-28 requirements against `/mcp`, with the expected failures in `deploy/mcp/conformance-baseline.yml`; [`evals/mcp-conformance.md`](evals/mcp-conformance.md) has the result and why each expected failure is expected.
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**

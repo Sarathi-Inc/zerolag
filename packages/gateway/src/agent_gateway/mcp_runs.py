@@ -40,7 +40,7 @@ UNFINISHED = {"running", "waiting", "needs_reconciliation"}
 
 
 async def call_run_tool(
-    runs: Any, identity: Identity, name: str, arguments: dict[str, Any] | None
+    runs: Any, identity: Identity, name: str, arguments: dict[str, Any] | None, *, wait: float
 ) -> types.CallToolResult:
     arguments = arguments or {}
     try:
@@ -54,7 +54,9 @@ async def call_run_tool(
         if name == GET_RUN:
             return _view_result(await runs.get(identity, run))
         if name == GET_RESULT:
-            return await settled(runs, identity, await runs.get(identity, run))
+            # It waits for the run, up to the call's own budget: a model can't wait between
+            # checks, and would otherwise ask again at once, and again (#192, live).
+            return await settled(runs, identity, await runs.wait(identity, run, wait))
         if name == CANCEL_RUN:
             return _view_result(await runs.cancel(identity, run))
     except ExecutionNotFound:
@@ -161,6 +163,18 @@ def created(result: types.CallToolResult, started_at: str | None = None) -> dict
         "ttlMs": None,  # a run is kept as runs are; its handle doesn't expire
         "pollIntervalMs": POLL_MS,
     }
+
+
+def declared(params: Any) -> None:
+    """A tasks/* request must come from a client that declares the extension in it:
+    otherwise it's refused as a missing capability (the extension's rule)."""
+    meta = params.meta if isinstance(params.meta, dict) else None
+    if not wants_tasks(meta):
+        raise MCPError(
+            types.MISSING_REQUIRED_CLIENT_CAPABILITY,
+            f"this request needs the {TASKS} extension in its client capabilities",
+            {"requiredCapabilities": {"extensions": {TASKS: {}}}},  # what it needs, by name
+        )
 
 
 class TaskParams(types.RequestParams):
