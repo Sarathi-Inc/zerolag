@@ -130,15 +130,19 @@ def input_of(message: Message, schema: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-async def as_task(runs: Any, identity: Identity, view: dict[str, Any]) -> Task:
-    """The task a run is now."""
+async def as_task(
+    runs: Any, identity: Identity, view: dict[str, Any], *, artifacts: bool = True
+) -> Task:
+    """The task a run is now. `artifacts`: ListTasks leaves them out unless asked."""
     run, status = view["id"], view["status"]
     context = view.get("context_id") or run
-    artifacts: list[Artifact] = []
+    found: list[Artifact] = []
     metadata = struct_pb2.Struct()
-    if status == "succeeded":
+    if status == "succeeded" and not artifacts:
+        said = "the run succeeded"
+    elif status == "succeeded":
         output = (await runs.result(identity, run)).get("output")
-        artifacts.append(
+        found.append(
             Artifact(
                 artifact_id=f"{run}:result",
                 name=view.get("agent_id") or "result",
@@ -168,7 +172,7 @@ async def as_task(runs: Any, identity: Identity, view: dict[str, Any]) -> Task:
             ),
             timestamp=_now(),
         ),
-        artifacts=artifacts,
+        artifacts=found,
         metadata=metadata,
     )
 
@@ -202,3 +206,120 @@ def _now() -> Any:
     stamp = timestamp_pb2.Timestamp()
     stamp.FromDatetime(datetime.now(UTC))
     return stamp
+
+
+# --- #207: cancel, list, stream ---------------------------------------------------------
+
+TERMINAL = {"succeeded", "failed", "cancelled"}
+WORKING_STATUSES = {"running", "waiting", "needs_reconciliation"}
+BY_STATE = {  # ListTasks' status filter, as run statuses
+    TaskState.TASK_STATE_COMPLETED: {"succeeded"},
+    TaskState.TASK_STATE_FAILED: {"failed"},
+    TaskState.TASK_STATE_CANCELED: {"cancelled"},
+    TaskState.TASK_STATE_WORKING: WORKING_STATUSES,
+}
+STREAM_POLL_SECONDS = 2.0
+STREAM_SECONDS = 3600.0  # a stream ends after an hour; subscribing again picks it up
+
+
+async def _view(runs: Any, identity: Identity, agent_id: str, task_id: str) -> dict[str, Any]:
+    try:
+        view = await runs.get(identity, task_id)
+    except (ExecutionNotFound, NotAuthorized):
+        raise TaskNotFoundError() from None
+    if view.get("agent_id") != agent_id:
+        raise TaskNotFoundError()
+    return view
+
+
+async def cancel(runs: Any, identity: Identity, agent_id: str, task_id: str) -> Task:
+    """CancelTask: a task still going is cancelled; one that ended can't be."""
+    from a2a.utils.errors import TaskNotCancelableError
+
+    view = await _view(runs, identity, agent_id, task_id)
+    if view["status"] in TERMINAL:
+        raise TaskNotCancelableError(message=f"the task already ended: {view['status']}")
+    try:
+        view = await runs.cancel(identity, task_id) | {"context_id": view.get("context_id")}
+    except NotAuthorized:  # someone else's run: only operators cancel it
+        raise TaskNotFoundError() from None
+    return await as_task(runs, identity, view)
+
+
+async def listing(runs: Any, identity: Identity, agent_id: str, params: Any) -> Any:
+    """ListTasks: this agent's tasks the caller may see, newest first, a page at a time
+    (50 by default, 100 at most). Scoped before any query, by Runs.list."""
+    from a2a.types import ListTasksResponse
+
+    size = params.page_size or 50
+    if not 1 <= size <= 100:
+        raise InvalidParamsError(message="pageSize is 1 to 100")
+    wanted = BY_STATE.get(params.status) if params.status else None
+    if params.status and wanted is None:
+        raise InvalidParamsError(message=f"tasks are never {TaskState.Name(params.status)} here")
+    one = next(iter(wanted)) if wanted and len(wanted) == 1 else None
+    page = await runs.list(
+        identity, agent_id=agent_id, status=one, limit=size, cursor=params.page_token or None
+    )
+    rows = [
+        r
+        for r in page["runs"]
+        if (wanted is None or r["status"] in wanted)
+        and (not params.context_id or (r.get("context_id") or r["id"]) == params.context_id)
+    ]
+    tasks = []
+    for row in rows:
+        view = {"id": row["id"], "agent_id": row["agent_id"], "status": row["status"],
+                "context_id": row.get("context_id"), "pending": []}  # fmt: skip
+        if row["status"] in WORKING_STATUSES:
+            view = await runs.get(identity, row["id"])  # what it waits on
+        task_ = await as_task(runs, identity, view, artifacts=params.include_artifacts)
+        tasks.append(task_)
+    return ListTasksResponse(
+        tasks=tasks, next_page_token=page.get("next") or "", page_size=size, total_size=len(tasks)
+    )
+
+
+async def follow(runs: Any, identity: Identity, view: dict[str, Any]) -> Any:
+    """The task, then an update each time its state changes, then its result: until it
+    ends, or an hour (ADR 0016 §6). Server-side it's the run read every few seconds."""
+    import asyncio
+    import time
+
+    from a2a.types import TaskArtifactUpdateEvent, TaskStatusUpdateEvent
+
+    task_ = await as_task(runs, identity, view)
+    yield task_
+    last, run = (view["status"], waiting_on(view)), view["id"]
+    deadline = time.monotonic() + STREAM_SECONDS
+    while view["status"] not in TERMINAL and time.monotonic() < deadline:
+        await asyncio.sleep(STREAM_POLL_SECONDS)
+        view = await runs.get(identity, run)
+        now = (view["status"], waiting_on(view))
+        if now == last:
+            continue
+        last = now
+        task_ = await as_task(runs, identity, view)
+        if task_.artifacts:
+            yield TaskArtifactUpdateEvent(
+                task_id=run, context_id=task_.context_id, artifact=task_.artifacts[0],
+                last_chunk=True,
+            )  # fmt: skip
+        yield TaskStatusUpdateEvent(task_id=run, context_id=task_.context_id, status=task_.status)
+
+
+async def stream(runs: Any, identity: Identity, agent: Any, message: Message) -> Any:
+    """SendStreamingMessage: the run admitted at once, then followed."""
+    first = await admit(runs, identity, agent, message, wait=0.0)
+    view = await runs.get(identity, first.id)
+    async for event in follow(runs, identity, view):
+        yield event
+
+
+async def subscribe(runs: Any, identity: Identity, agent_id: str, task_id: str) -> Any:
+    """SubscribeToTask: a task still going, followed; one that ended has nothing more."""
+    view = await _view(runs, identity, agent_id, task_id)
+    if view["status"] in TERMINAL:
+        raise UnsupportedOperationError(message=f"the task already ended: {view['status']}")
+    async for event in follow(runs, identity, view):
+        yield event

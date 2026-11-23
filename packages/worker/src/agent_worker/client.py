@@ -19,7 +19,6 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonValidationError
 from temporalio.client import (
     Client,
-    WorkflowFailureError,
     WorkflowHandle,
     WorkflowUpdateFailedError,
 )
@@ -315,10 +314,9 @@ class TemporalEngine:
         if record.status.terminal:
             return record
         await handle.cancel()
-        try:
-            return _record(await handle.result())  # type: ignore[return-value]
-        except WorkflowFailureError:
-            return await self.get(execution_id)
+        # Settled, not finished: a run cancelled mid-write needs reconciliation, and
+        # waits for it; waiting for the workflow to end would hang the caller (#207).
+        return await self.settled(execution_id)
 
     # --- helpers --------------------------------------------------------------------
 
