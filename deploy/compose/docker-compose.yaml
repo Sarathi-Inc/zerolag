@@ -574,6 +574,26 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # --- The builder UI (ADR 0013 §7, issue #167) -----------------------------------------
+
+  # The chat builder's web app: sign in with Keycloak, then build, publish and operate.
+  # It serves pages and forwards /api/* to the gateway; it holds no data of its own.
+  builder-ui:
+    build:
+      context: ../../apps/builder-ui
+    image: agent-builder-ui:local
+    depends_on:
+      gateway:
+        condition: service_started
+    ports:
+      - "127.0.0.1:3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   # --- Connectors (ADR 0009, issue #100) ---------------------------------------------
 
   # Runs vetted Activepieces piece actions, one per request. Built here from
