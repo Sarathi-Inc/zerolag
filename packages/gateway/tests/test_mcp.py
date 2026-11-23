@@ -12,7 +12,6 @@ import pytest
 import pytest_asyncio
 from mcp.server.lowlevel.server import Server
 
-from agent_gateway import mcp as adapter_module
 from agent_gateway.mcp import PROTOCOL, caller
 
 from .conftest import ISSUER, MCP_AUDIENCE, RESOURCE, bearer, mcp_client, serve_mcp
@@ -166,15 +165,20 @@ async def test_each_request_is_audited_and_rate_limited_as_rest_is(mcp_gateway):
     assert rest.status_code == 429
 
 
-def test_the_adapter_holds_no_agent_logic():
-    """It calls the gateway's registry and runs, never the engine or a worker."""
-    tree = ast.parse(Path(adapter_module.__file__).read_text())
+@pytest.mark.parametrize("module", ["mcp", "mcp_tools", "mcp_calls"])
+def test_the_adapter_holds_no_agent_logic(module):
+    """It calls the gateway's registry and runs, never the engine or a worker. It may
+    name the engine's errors, to answer them as REST does."""
+    import importlib
+
+    source = Path(importlib.import_module(f"agent_gateway.{module}").__file__).read_text()
     imported = {
         name
-        for node in ast.walk(tree)
+        for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Import | ast.ImportFrom)
         for name in (
             [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
         )
     }
-    assert not {m for m in imported if m.split(".")[0] in {"agent_engine", "agent_worker"}}
+    logic = {m for m in imported if m.split(".")[0] in {"agent_engine", "agent_worker"}}
+    assert logic <= {"agent_engine.errors"}

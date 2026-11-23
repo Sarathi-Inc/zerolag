@@ -191,6 +191,7 @@ class Runs:
         *,
         version: str | None = None,
         idempotency_key: str | None = None,
+        wait: float | None = None,  # how long to wait for it to settle (default: sync_budget)
     ) -> dict[str, Any]:
         """Returns the settled run; raises Started if it didn't settle in time."""
         from agent_engine.errors import ConnectionRequired
@@ -246,11 +247,15 @@ class Runs:
         annotate_request(  # the gateway's request span, for this run (#38)
             execution__id=execution_id, agent__id=agent.agent_id, agent__version=agent.version
         )
-        return await self._settle(identity.tenant_id, engine, execution_id)
+        return await self._settle(identity.tenant_id, engine, execution_id, wait)
 
-    async def _settle(self, tenant_id: str, engine: Any, execution_id: str) -> dict[str, Any]:
+    async def _settle(
+        self, tenant_id: str, engine: Any, execution_id: str, wait: float | None = None
+    ) -> dict[str, Any]:
         try:
-            record = await engine.settled(execution_id, timeout=self.sync_budget)
+            record = await engine.settled(
+                execution_id, timeout=self.sync_budget if wait is None else wait
+            )
         except TimeoutError:
             row = await self.index.get(tenant_id, execution_id)
             raise Started(

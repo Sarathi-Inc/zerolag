@@ -11,6 +11,8 @@ Settings (environment):
                                  agent-builder-mcp): never the REST audience (ADR 0015)
     MCP_RESOURCE_URL             /mcp's public URL, as clients reach it (default:
                                  http://127.0.0.1:8480/mcp)
+    MCP_SYNC_SECONDS             how long an MCP call waits for its run before answering
+                                 with its handle (default 20)
     GATEWAY_HOST / GATEWAY_PORT  default 127.0.0.1:8480
     GATEWAY_CATALOG              connector catalog directories, comma-separated
                                  (default connectors/catalog)
@@ -105,6 +107,7 @@ def main() -> None:
         mcp.authenticator = Authenticator(db, mcp_verifier)
         mcp.callers = app.state.callers
         mcp.registry = app.state.registry
+        mcp.runs = app.state.runs
         try:
             async with mcp.run():
                 yield
@@ -117,6 +120,7 @@ def main() -> None:
     mcp = McpAdapter(
         None,  # type: ignore[arg-type]
         resource_url=os.environ.get("MCP_RESOURCE_URL", "http://127.0.0.1:8480/mcp"),
+        sync_seconds=float(os.environ.get("MCP_SYNC_SECONDS", "20")),
         authorization_servers=(issuer,) if issuer else (),
     )
     uvicorn.run(
