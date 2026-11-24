@@ -1,0 +1,109 @@
+{{/* Tika parses and ClamAV scans uploaded documents (ADR 0008): only workers reach them. */}}
+{{- if .Values.tika.enabled }}
+{{- $c := dict "root" . "component" "tika" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-tika
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tika
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: tika
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 35002, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: tika
+          image: {{ include "ab.image" .Values.images.tika }}
+          imagePullPolicy: {{ .Values.images.tika.pullPolicy }}
+          ports: [{ name: http, containerPort: 9998 }]
+          readinessProbe: { httpGet: { path: /tika, port: http }, periodSeconds: 10 }
+          resources: {{- toYaml .Values.tika.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 1Gi } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-tika
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ab.selector" $c | nindent 4 }}
+  ports: [{ name: http, port: 9998, targetPort: http }]
+---
+{{- end }}
+{{- if .Values.clamav.enabled }}
+{{- $c := dict "root" . "component" "clamav" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-clamav
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clamav
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: clamav
+    spec:
+      automountServiceAccountToken: false
+      # ClamAV's own programs as its own user (clamav, 1000), not the image's entry
+      # script, which needs root to chown: signatures fetched once before clamd starts,
+      # then kept current by a freshclam sidecar that tells clamd to reload (#222).
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      initContainers:
+        - name: signatures
+          image: {{ include "ab.image" .Values.images.clamav }}
+          imagePullPolicy: {{ .Values.images.clamav.pullPolicy }}
+          command: [freshclam, --foreground, --stdout]
+          resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: &clamavMounts
+            - { name: signatures, mountPath: /var/lib/clamav }
+            - { name: logs, mountPath: /var/log/clamav }
+            - { name: tmp, mountPath: /tmp }
+      containers:
+        - name: clamd
+          image: {{ include "ab.image" .Values.images.clamav }}
+          imagePullPolicy: {{ .Values.images.clamav.pullPolicy }}
+          command: [clamd, --foreground]
+          ports: [{ name: clamd, containerPort: 3310 }]
+          # Loading the signatures takes a minute or two.
+          startupProbe: { tcpSocket: { port: clamd }, periodSeconds: 10, failureThreshold: 60 }
+          readinessProbe: { tcpSocket: { port: clamd }, periodSeconds: 15 }
+          resources: {{- toYaml .Values.clamav.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: *clamavMounts
+        - name: freshclam
+          image: {{ include "ab.image" .Values.images.clamav }}
+          imagePullPolicy: {{ .Values.images.clamav.pullPolicy }}
+          command: [freshclam, --daemon, --foreground, --stdout, --checks=12]
+          resources: { requests: { cpu: 10m, memory: 128Mi }, limits: { memory: 1Gi } }
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: *clamavMounts
+      volumes:
+        - { name: signatures, emptyDir: { sizeLimit: 2Gi } }
+        - { name: logs, emptyDir: { sizeLimit: 256Mi } }
+        - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-clamav
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ab.selector" $c | nindent 4 }}
+  ports: [{ name: clamd, port: 3310, targetPort: clamd }]
+{{- end }}

@@ -25,6 +25,16 @@ RUN python -m pip uninstall --yes --quiet pip setuptools wheel 2>/dev/null || tr
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     GATEWAY_HOST=0.0.0.0 GATEWAY_PORT=8480
+# The reviewed connector catalog, the pieces lock, models and rates, as defaults the
+# gateway and workers read: a deployment may mount its own over them (ADR 0017, #222).
+COPY connectors/catalog /etc/agent-builder/catalog
+COPY connectors/pieces.lock /etc/agent-builder/pieces.lock
+COPY deploy/model-proxy/models.yaml deploy/model-proxy/rates.yaml /etc/agent-builder/
+ENV GATEWAY_CATALOG=/etc/agent-builder/catalog \
+    CONNECTOR_CATALOG=/etc/agent-builder/catalog \
+    PIECES_LOCK=/etc/agent-builder/pieces.lock \
+    GATEWAY_RATES=/etc/agent-builder/rates.yaml \
+    GATEWAY_MODELS=/etc/agent-builder/models.yaml
 RUN useradd --system --uid 10001 --no-create-home agent-builder
 USER 10001
 EXPOSE 8480

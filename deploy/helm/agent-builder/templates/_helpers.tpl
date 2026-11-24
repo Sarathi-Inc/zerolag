@@ -1,0 +1,104 @@
+{{/* Names, labels and the pieces every pod shares (ADR 0017). */}}
+
+{{- define "ab.name" -}}{{ .Release.Name }}{{- end -}}
+
+{{- define "ab.labels" -}}
+app.kubernetes.io/part-of: agent-builder
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end -}}
+
+{{- define "ab.selector" -}}
+app.kubernetes.io/instance: {{ .root.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+{{- end -}}
+
+{{- define "ab.image" -}}
+{{ .repository }}:{{ .tag }}
+{{- end -}}
+
+{{/* Which Secret holds what: the operator's, or the evaluation release's own. */}}
+{{- define "ab.secret" -}}
+{{- if .root.Values.evaluation.enabled -}}{{ .root.Release.Name }}-evaluation{{- else -}}{{ required (printf "%s.existingSecret is required (or evaluation.enabled)" .what) .name }}{{- end -}}
+{{- end -}}
+
+{{- define "ab.modelProxyTokenSecret" -}}
+{{- if .Values.modelProxy.existingSecret -}}{{ .Values.modelProxy.existingSecret }}{{- else -}}{{ .Release.Name }}-model-proxy{{- end -}}
+{{- end -}}
+
+{{/* The baseline every container runs under: non-root, read-only, nothing extra. */}}
+{{- define "ab.containerSecurity" -}}
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: [ALL] }
+  seccompProfile: { type: RuntimeDefault }
+{{- end -}}
+
+{{- define "ab.podSecurity" -}}
+securityContext:
+  runAsNonRoot: true
+  seccompProfile: { type: RuntimeDefault }
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets: {{ toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "ab.spread" -}}
+{{- if .root.Values.topologySpread }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        {{- include "ab.selector" . | nindent 8 }}
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        {{- include "ab.selector" . | nindent 8 }}
+{{- end }}
+{{- end -}}
+
+{{/* Settings the gateway and workers share: database, Temporal, S3, OpenBao, traces. */}}
+{{- define "ab.commonEnv" -}}
+- name: AGENT_BUILDER_DATABASE_URL
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.database.existingSecret "what" "database") }}, key: {{ .Values.database.urlKey }} } }
+- name: TEMPORAL_ADDRESS
+  value: {{ if .Values.evaluation.enabled }}{{ .Release.Name }}-temporal:7233{{ else }}{{ .Values.temporal.address | quote }}{{ end }}
+- name: TEMPORAL_NAMESPACE
+  value: {{ if .Values.evaluation.enabled }}default{{ else }}{{ .Values.temporal.namespace | quote }}{{ end }}
+- name: S3_ENDPOINT
+  value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-seaweedfs:8333{{ else }}{{ required "objectStorage.endpoint is required" .Values.objectStorage.endpoint | quote }}{{ end }}
+- name: PAYLOAD_BUCKET
+  value: {{ .Values.objectStorage.bucket | quote }}
+- name: S3_ACCESS_KEY
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.accessKeyKey }} } }
+- name: S3_SECRET_KEY
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.secretKeyKey }} } }
+- name: OPENBAO_ADDR
+  value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-openbao:8200{{ else }}{{ .Values.openbao.address | quote }}{{ end }}
+- name: OPENBAO_TOKEN
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.openbao.existingSecret "what" "openbao") }}, key: {{ .Values.openbao.tokenKey }} } }
+{{- with .Values.observability.otlpEndpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/* Apps start only once the migrations Job has applied what their image expects. */}}
+{{- define "ab.waitForMigrations" -}}
+- name: wait-for-migrations
+  image: {{ include "ab.image" .Values.images.platform }}
+  imagePullPolicy: {{ .Values.images.platform.pullPolicy }}
+  command: ["platform-db", "wait", "--timeout", {{ .Values.migrations.timeoutSeconds | quote }}]
+  env:
+    - name: AGENT_BUILDER_DATABASE_URL
+      valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.database.existingSecret "what" "database") }}, key: {{ .Values.database.urlKey }} } }
+  resources: { requests: { cpu: 10m, memory: 64Mi }, limits: { memory: 256Mi } }
+  {{- include "ab.containerSecurity" . | nindent 2 }}
+{{- end -}}

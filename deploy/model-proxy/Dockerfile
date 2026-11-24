@@ -25,6 +25,8 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     MODEL_PROXY_HOST=0.0.0.0 MODEL_PROXY_PORT=8487 \
     MODEL_CATALOG=/etc/agent-builder/models.yaml
+# The reviewed model catalog, as a default: a deployment may mount its own (ADR 0017).
+COPY deploy/model-proxy/models.yaml /etc/agent-builder/models.yaml
 RUN useradd --system --uid 10001 --no-create-home modelproxy
 USER 10001
 EXPOSE 8487

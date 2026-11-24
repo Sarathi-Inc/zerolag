@@ -1,0 +1,64 @@
+{{- $c := dict "root" . "component" "worker" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels: {{- include "ab.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# One worker for every queue, for now; #230 splits them by queue, scaled by KEDA.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-worker
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ .Release.Name }}-worker
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120 # finishes in-flight activities
+      {{- include "ab.podSecurity" . | nindent 6 }}
+      {{- include "ab.spread" $c | nindent 6 }}
+      initContainers: {{- include "ab.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "ab.image" .Values.images.platform }}
+          imagePullPolicy: {{ .Values.images.platform.pullPolicy }}
+          command: ["agent-worker", "serve"]
+          env:
+            {{- include "ab.commonEnv" . | nindent 12 }}
+            - { name: MODEL_PROXY_URL, value: "http://{{ .Release.Name }}-model-proxy:8487" }
+            - name: MODEL_PROXY_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "ab.modelProxyTokenSecret" . }}, key: {{ .Values.modelProxy.tokenKey }} } }
+            {{- with .Values.embeddings.url }}
+            - { name: EMBEDDINGS_URL, value: {{ . | quote }} }
+            {{- end }}
+            {{- if .Values.tika.enabled }}
+            - { name: TIKA_URL, value: "http://{{ .Release.Name }}-tika:9998" }
+            {{- end }}
+            {{- if .Values.clamav.enabled }}
+            - { name: CLAMAV_ADDR, value: "{{ .Release.Name }}-clamav:3310" }
+            {{- end }}
+            {{- if .Values.pieceRuntime.enabled }}
+            - { name: PIECE_RUNTIME_URL, value: "http://{{ .Release.Name }}-piece-runtime:8484" }
+            - name: PIECE_RUNTIME_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.pieceRuntime.existingSecret "what" "pieceRuntime") }}, key: {{ .Values.pieceRuntime.tokenKey }} } }
+            {{- else }}
+            - { name: PIECE_RUNTIME_URL, value: none } # pieces need the launcher (#232)
+            {{- end }}
+            {{- range $k, $v := .Values.worker.env }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 1Gi } }]

@@ -1,0 +1,62 @@
+{{- $c := dict "root" . "component" "model-proxy" }}
+{{- if not .Values.modelProxy.existingSecret }}
+# The token workers present to the proxy: generated once, kept across upgrades.
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (printf "%s-model-proxy" .Release.Name) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-model-proxy
+  labels: {{- include "ab.labels" . | nindent 4 }}
+type: Opaque
+data:
+  {{ .Values.modelProxy.tokenKey }}: {{ if $existing }}{{ index $existing.data .Values.modelProxy.tokenKey }}{{ else }}{{ randAlphaNum 48 | b64enc }}{{ end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-model-proxy
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: model-proxy
+spec:
+  replicas: {{ .Values.modelProxy.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: model-proxy
+    spec:
+      automountServiceAccountToken: false
+      {{- include "ab.podSecurity" . | nindent 6 }}
+      {{- include "ab.spread" $c | nindent 6 }}
+      containers:
+        - name: model-proxy
+          image: {{ include "ab.image" .Values.images.modelProxy }}
+          imagePullPolicy: {{ .Values.images.modelProxy.pullPolicy }}
+          ports: [{ name: http, containerPort: 8487 }]
+          env:
+            - name: MODEL_PROXY_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "ab.modelProxyTokenSecret" . }}, key: {{ .Values.modelProxy.tokenKey }} } }
+            - name: OPENBAO_ADDR
+              value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-openbao:8200{{ else }}{{ .Values.openbao.address | quote }}{{ end }}
+            - name: OPENBAO_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.openbao.existingSecret "what" "openbao") }}, key: {{ .Values.openbao.tokenKey }} } }
+            {{- with .Values.observability.otlpEndpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          resources: {{- toYaml .Values.modelProxy.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 64Mi } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-model-proxy
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ab.selector" $c | nindent 4 }}
+  ports: [{ name: http, port: 8487, targetPort: http }]

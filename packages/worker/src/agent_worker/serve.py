@@ -16,7 +16,8 @@ Everything comes from the environment:
     SANDBOX_LAUNCHER_URL, LAUNCHER_TOKEN    pieces run in each run's own sandbox, from its
                                             signed package (production)
     PIECE_RUNTIME_URL, PIECE_RUNTIME_TOKEN  without a launcher: one shared piece runtime,
-                                            for development only
+                                            for development only. PIECE_RUNTIME_URL=none:
+                                            no pieces here (they fail as connector errors)
     MAX_CONCURRENT_ACTIVITIES               default 16
     WEBHOOK_ALLOW_HTTP, WEBHOOK_ALLOWED_NETWORKS   where webhooks may go (as the gateway's)
     AUTHORIZATION_SECONDS                   how long a recheck renews a run's authorisation
@@ -70,6 +71,8 @@ def missing_settings(env: dict[str, str] | None = None) -> list[str]:
     missing = [name for name in REQUIRED if not env.get(name)]
     if env.get("SANDBOX_LAUNCHER_URL"):
         missing += [] if env.get("LAUNCHER_TOKEN") else ["LAUNCHER_TOKEN"]
+    elif env.get("PIECE_RUNTIME_URL") == "none":
+        pass  # said explicitly: no piece runtime (a cluster before its launcher, #232)
     elif not env.get("PIECE_RUNTIME_TOKEN"):
         missing.append("PIECE_RUNTIME_TOKEN (or SANDBOX_LAUNCHER_URL and LAUNCHER_TOKEN)")
     return missing
@@ -127,6 +130,9 @@ async def serve() -> int:
         sandboxes = SandboxLauncher(os.environ["SANDBOX_LAUNCHER_URL"], _env("LAUNCHER_TOKEN"))
         runtime = None
         mode = "each run's own sandbox"
+    elif os.environ.get("PIECE_RUNTIME_URL") == "none":
+        runtime = None
+        mode = "none: piece connectors are unavailable here"
     else:
         runtime = PieceRuntimeClient(
             _env("PIECE_RUNTIME_URL", "http://127.0.0.1:8484"), _env("PIECE_RUNTIME_TOKEN")

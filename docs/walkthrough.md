@@ -271,6 +271,10 @@ curl -s $GW/v1/knowledge/sources/<id> -H "Authorization: Bearer $ALICE"     # th
 curl -s $GW/v1/memories -H "Authorization: Bearer $ALICE"
 ```
 
+## 10. On Kubernetes
+
+[`deploy/helm/agent-builder`](../deploy/helm/agent-builder/README.md) runs the platform on a cluster (ADR 0017). It has three profiles (multi-tenant, single-tenant and HA) against your own Postgres, Temporal, OpenBao, S3 and OIDC. An evaluation profile brings its own state for trying it on kind. On a cluster, piece connectors wait for the sandbox launcher's Kubernetes backend (#232).
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**

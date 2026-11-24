@@ -1,0 +1,15 @@
+{{- if .Values.podDisruptionBudgets.enabled }}
+{{- range $component := list "gateway" "worker" "ui" "model-proxy" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels: {{- include "ab.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ab.selector" (dict "root" $ "component" $component) | nindent 6 }}
+{{- end }}
+{{- end }}

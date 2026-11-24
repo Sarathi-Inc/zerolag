@@ -28,6 +28,7 @@ def test_every_missing_setting_is_reported_at_once():
         "PIECE_RUNTIME_TOKEN (or SANDBOX_LAUNCHER_URL and LAUNCHER_TOKEN)",
     ]
     assert missing_settings({**BASE, "PIECE_RUNTIME_TOKEN": "p"}) == []
+    assert missing_settings({**BASE, "PIECE_RUNTIME_URL": "none"}) == []  # said explicitly
     assert missing_settings({**BASE, "SANDBOX_LAUNCHER_URL": "http://l"}) == ["LAUNCHER_TOKEN"]
     assert (
         missing_settings({**BASE, "SANDBOX_LAUNCHER_URL": "http://l", "LAUNCHER_TOKEN": "x"}) == []

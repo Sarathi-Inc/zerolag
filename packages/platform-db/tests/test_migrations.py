@@ -170,3 +170,25 @@ async def test_schema_snapshot_is_up_to_date():
     assert await build(DATABASE_URL) == stored, (
         "schema.snapshot is out of date: run `uv run platform-db snapshot --write`"
     )
+
+
+async def test_wait_returns_once_nothing_is_pending(schema, capsys):
+    """`platform-db wait` (#222): the apps' init containers wait for the migrations Job."""
+    from platform_db.cli import _wait
+
+    assert await _wait(DATABASE_URL, schema, timeout=0.1, interval=0.05) == 1  # all pending
+    assert "pending migrations" in capsys.readouterr().out
+    waiting = asyncio.create_task(_wait(DATABASE_URL, schema, timeout=30, interval=0.05))
+    await asyncio.sleep(0.2)
+    assert not waiting.done()
+    await migrate(DATABASE_URL, schema=schema)  # the Job runs
+    assert await asyncio.wait_for(waiting, 10) == 0
+    assert "up to date" in capsys.readouterr().out
+
+
+async def test_wait_gives_up_on_a_database_that_never_answers(capsys):
+    from platform_db.cli import _wait
+
+    nowhere = "postgresql://nobody:x@127.0.0.1:1/none"
+    assert await _wait(nowhere, None, timeout=0.2, interval=0.05) == 1
+    assert "waiting for the database" in capsys.readouterr().out
