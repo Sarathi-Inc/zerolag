@@ -11,7 +11,8 @@ idle, expired and orphaned sandboxes every SANDBOX_COLLECT_SECONDS.
 Settings (environment):
     LAUNCHER_TOKEN                 required
     LAUNCHER_HOST / LAUNCHER_PORT  default 0.0.0.0:8485
-    SANDBOX_PUBLIC_KEY             the package signing key's public key (PEM), or a file path
+    SANDBOX_PUBLIC_KEY             the package signing key's public key: PEM, a file, or
+                                   openbao://<transit key> (with OPENBAO_ADDR and a login)
     SANDBOX_RUNTIME                runsc (default) | runc
     SANDBOX_MULTI_TENANT           1 (default) | 0
     SANDBOX_ACCEPT_SHARED_KERNEL   1 to allow runc in multi-tenant mode (a risk acceptance)
@@ -47,7 +48,6 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 from .docker import DockerError
 from .kube import KubeError
@@ -137,10 +137,21 @@ def make_handler(launcher: Launcher, token: str) -> type[BaseHTTPRequestHandler]
     return Handler
 
 
+def public_key_from_env() -> str:
+    """SANDBOX_PUBLIC_KEY: the PEM, a file holding it, or openbao://<transit key>, read
+    with this launcher's OpenBao login (OPENBAO_ADDR, and OPENBAO_K8S_ROLE or a token:
+    the agent-packages-verify policy, which can't sign) (#235)."""
+    from agent_openbao import token_source
+    from agent_packaging import load_public_key
+
+    address = os.environ.get("OPENBAO_ADDR")
+    return load_public_key(
+        os.environ["SANDBOX_PUBLIC_KEY"], address=address, token=token_source(address=address)
+    )
+
+
 def config_from_env() -> LauncherConfig:
-    key = os.environ["SANDBOX_PUBLIC_KEY"]
-    if not key.startswith("-----BEGIN"):
-        key = Path(key).read_text()
+    key = public_key_from_env()
     return LauncherConfig(
         public_key=key,
         gateway_container=os.environ["SANDBOX_GATEWAY_CONTAINER"],
@@ -170,9 +181,7 @@ def _pairs(text: str) -> dict[str, str]:
 def kube_config_from_env():  # type: ignore[no-untyped-def]
     from .kubernetes import KubeLauncherConfig
 
-    key = os.environ["SANDBOX_PUBLIC_KEY"]
-    if not key.startswith("-----BEGIN"):
-        key = Path(key).read_text()
+    key = public_key_from_env()
 
     def listed(name: str) -> tuple[str, ...]:
         return tuple(x.strip() for x in os.environ.get(name, "").split(",") if x.strip())
@@ -218,22 +227,28 @@ def resolved(targets: dict[str, str]) -> dict[str, str]:
 
 
 def kubernetes_launcher():  # type: ignore[no-untyped-def]
-    """The Kubernetes launcher, after its isolation self-test (multi-tenant: always)."""
+    """The Kubernetes launcher, after its isolation self-test (multi-tenant: always). With
+    the self-test, every sandbox also starts behind the isolation gate (#235), checking
+    the same targets."""
+    import dataclasses
+
     from .kube import Kube
     from .kubernetes import KubernetesLauncher
 
     config = kube_config_from_env()
+    if os.environ.get("SANDBOX_SELF_TEST", "1" if config.multi_tenant else "0") != "1":
+        return KubernetesLauncher(config, kube=Kube.in_cluster())
+    targets = _pairs(os.environ.get("SANDBOX_SELF_TEST_TARGETS", ""))
+    targets["api-server"] = (
+        f"{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ['KUBERNETES_SERVICE_PORT']}"
+    )
+    if os.environ.get("POD_IP"):
+        targets["launcher"] = f"{os.environ['POD_IP']}:{os.environ.get('LAUNCHER_PORT', '8485')}"
+    targets = resolved(targets)
+    image = os.environ["SANDBOX_PROBE_IMAGE"]
+    config = dataclasses.replace(config, gate_image=image, gate_targets=targets)
     launcher = KubernetesLauncher(config, kube=Kube.in_cluster())
-    if os.environ.get("SANDBOX_SELF_TEST", "1" if config.multi_tenant else "0") == "1":
-        targets = _pairs(os.environ.get("SANDBOX_SELF_TEST_TARGETS", ""))
-        targets["api-server"] = (
-            f"{os.environ['KUBERNETES_SERVICE_HOST']}:{os.environ['KUBERNETES_SERVICE_PORT']}"
-        )
-        if os.environ.get("POD_IP"):
-            targets["launcher"] = (
-                f"{os.environ['POD_IP']}:{os.environ.get('LAUNCHER_PORT', '8485')}"
-            )
-        launcher.self_test(os.environ["SANDBOX_PROBE_IMAGE"], resolved(targets))
+    launcher.self_test(image, targets)
     return launcher
 
 

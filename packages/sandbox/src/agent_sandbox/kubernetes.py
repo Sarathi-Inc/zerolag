@@ -103,6 +103,11 @@ class KubeLauncherConfig:
     registry_user: str | None = None
     registry_password: str | None = None
     insecure_registries: tuple[str, ...] = ()
+    # The isolation gate (#235): an init container (this image's probe) that holds each
+    # sandbox's workload until what it mustn't reach (host:port by name) times out and
+    # its proxy answers. None: no gate (single-tenant without the self-test).
+    gate_image: str | None = None
+    gate_targets: dict[str, str] = field(default_factory=dict)
 
 
 class KubernetesLauncher:
@@ -378,6 +383,8 @@ class KubernetesLauncher:
         }
         if self.config.runtime_class:
             pod["runtimeClassName"] = self.config.runtime_class
+        if self.config.gate_image:
+            pod["initContainers"] = [self._gate(proxy, pod["containers"][0]["securityContext"])]
         if self.config.image_pull_secret:
             pod["imagePullSecrets"] = [{"name": self.config.image_pull_secret}]
         return {
@@ -393,6 +400,28 @@ class KubernetesLauncher:
                 "failedPodPolicy": "Retain",  # a crashed sandbox isn't restarted: it's replaced
                 "podTemplate": {"metadata": {"labels": labels}, "spec": pod},
             },
+        }
+
+    def _gate(self, proxy: str, security: dict[str, Any]) -> dict[str, Any]:
+        """Nothing of the package runs until its isolation is in force (agent_sandbox.probe):
+        a CNI may let a new pod's first connections through before applying its policies."""
+        return {
+            "name": "isolation-gate",
+            "image": self.config.gate_image,
+            "imagePullPolicy": "IfNotPresent",
+            "command": ["python", "-m", "agent_sandbox.probe"],
+            "args": [
+                f"--proxy={proxy.removeprefix('http://')}",
+                "--gvisor=0",
+                "--timeout=1",
+                f"--wait={self.config.start_timeout:.0f}",
+                *(f"--forbidden={n}={t}" for n, t in sorted(self.config.gate_targets.items())),
+            ],
+            "resources": {
+                "limits": {"cpu": "250m", "memory": "128Mi"},
+                "requests": {"cpu": "10m", "memory": "32Mi"},
+            },
+            "securityContext": dict(security),
         }
 
     def _egress_pod(
@@ -636,7 +665,9 @@ class KubernetesLauncher:
                 self.kube.create(self._policies(), policy)
             self.kube.create(self._pods(), self._egress_pod(sid, (), "self-test", "probe"))
             proxy_ip = self._wait_pod_ip(EGR + sid)
-            spec = self._sandbox_spec(sid, probe_image, "probe", notes, f"http://{proxy_ip}")
+            spec = self._sandbox_spec(
+                sid, probe_image, "probe", notes, f"http://{proxy_ip}:{EGRESS_PORT}"
+            )
             container = spec["spec"]["podTemplate"]["spec"]["containers"][0]
             container["command"] = ["python", "-m", "agent_sandbox.probe"]
             container["args"] = [

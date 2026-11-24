@@ -217,9 +217,12 @@ spec:
                   token_policies=$2 >/dev/null
                 echo "role {{ $n }}-$1: $2"
               }
-              role gateway connections-gateway,webhooks-gateway,payload-codec
+              role gateway connections-gateway,webhooks-gateway,payload-codec{{ if .Values.sandbox.launcher.enabled }},agent-packages-signer,agent-packages-verify{{ end }}
               role worker connections-worker,webhooks-worker,payload-codec
               role model-proxy model-providers-read
+              {{- if .Values.sandbox.launcher.enabled }}
+              role launcher agent-packages-verify
+              {{- end }}
               {{- end }}
               echo "openbao is ready"; sleep infinity
           volumeMounts: [{ name: policies, mountPath: /policies, readOnly: true }]

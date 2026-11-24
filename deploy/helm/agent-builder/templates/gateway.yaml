@@ -1,3 +1,4 @@
+{{- $l := .Values.sandbox.launcher }}
 {{- $c := dict "root" . "component" "gateway" }}
 apiVersion: v1
 kind: ServiceAccount
@@ -52,6 +53,18 @@ spec:
             - { name: OIDC_ROLES_CLAIM, value: {{ .Values.oidc.rolesClaim | quote }} }
             - { name: MCP_RESOURCE_URL, value: {{ printf "%s/mcp" (trimSuffix "/" .Values.publicUrls.gateway) | quote }} }
             - { name: A2A_BASE_URL, value: {{ trimSuffix "/" .Values.publicUrls.gateway | quote }} }
+            {{- if $l.enabled }}
+            # Each published version's package, built, pushed and signed here (#235);
+            # runs start from it, verified with the same key as the launcher's.
+            {{- $registry := include "ab.packageRegistry" . }}
+            - { name: PACKAGE_REGISTRY, value: {{ $registry | quote }} }
+            - { name: PACKAGE_BASE, value: {{ .Values.packages.base | quote }} }
+            - { name: PACKAGE_PLATFORM, value: {{ .Values.packages.platform | quote }} }
+            - { name: PACKAGE_SIGNING_KEY, value: {{ .Values.packages.signingKey | quote }} }
+            - { name: PACKAGE_INSECURE_REGISTRIES, value: {{ if include "ab.packagesInsecure" . }}{{ $registry | quote }}{{ else }}""{{ end }} }
+            - { name: PACKAGE_PUBLIC_KEY, value: {{ include "ab.packagePublicKey" . | quote }} }
+            {{- include "ab.registryCredentials" . | nindent 12 }}
+            {{- end }}
             - { name: CONNECTIONS_REDIRECT_URI, value: {{ printf "%s/connections/callback" (trimSuffix "/" .Values.publicUrls.ui) | quote }} }
             {{- range $k, $v := .Values.gateway.env }}
             - { name: {{ $k }}, value: {{ $v | quote }} }
@@ -63,9 +76,15 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             {{- include "ab.openbaoMount" . | nindent 12 }}
+            {{- if and $l.enabled (ne $l.packagePublicKey "openbao") }}
+            - { name: package-key, mountPath: /etc/agent-builder/package.pub, subPath: package.pub, readOnly: true }
+            {{- end }}
       volumes:
         - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
         {{- include "ab.openbaoVolume" . | nindent 8 }}
+        {{- if and $l.enabled (ne $l.packagePublicKey "openbao") }}
+        - { name: package-key, configMap: { name: {{ .Release.Name }}-package-key } }
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

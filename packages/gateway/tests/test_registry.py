@@ -257,3 +257,42 @@ def test_the_deployments_first_model_for_agents_is_claude_haiku():
     assert models[0] == {"provider": "anthropic", "model_id": "claude-haiku-5-5"}
     assert {"provider": "local", "model_id": "qwen2.5:0.5b"} in models  # offline, still
     assert all(m["provider"] != "builder" for m in models)  # never the builder's own
+
+
+async def test_a_package_that_cant_be_built_publishes_nothing(gateway, registry_for):
+    from agent_gateway.identity import Identity
+    from agent_gateway.registry import PackageBuildFailed
+
+    calls = []
+
+    async def failing(tenant_id, spec):
+        calls.append(spec["version"])
+        raise OSError("the registry is down")
+
+    registry = registry_for(gateway["db"], builder=failing)
+    publisher = Identity(gateway["acme"], "pat", "user", frozenset({"publisher"}), "oidc")
+    spec = example("support-triage.yaml")
+    with pytest.raises(PackageBuildFailed, match="couldn't be built and signed"):
+        await registry.publish(publisher, spec)
+    assert await registry.version(gateway["acme"], "support-triage", "1.0.0") is None
+
+    async def working(tenant_id, spec):
+        calls.append(spec["version"])
+        return f"registry.local/agents/{tenant_id}/support-triage@sha256:" + "b" * 64
+
+    registry.builder = working
+    published = await registry.publish(publisher, spec)  # the same version: a retry
+    assert published.package.endswith("b" * 64) and calls == ["1.0.0", "1.0.0"]
+
+
+async def test_a_failed_build_is_a_retryable_503(gateway, monkeypatch):
+    from agent_gateway.registry import PackageBuildFailed
+
+    async def failing(identity, spec):
+        raise PackageBuildFailed("support-triage 9.9.9's package couldn't be built and signed")
+
+    monkeypatch.setattr(gateway["app"].state.registry, "publish", failing)
+    answer = await publish(gateway, example("support-triage.yaml"))
+    assert answer.status_code == 503
+    error = answer.json()["error"]
+    assert error["retryable"] is True and "nothing was published" in error["message"]

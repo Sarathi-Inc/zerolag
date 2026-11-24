@@ -50,8 +50,21 @@ Settings (environment):
     TEMPORAL_NAMESPACE           default: dev (the local stack's; the workers' must match)
     AGENT_TASK_QUEUE             the workers' task queue (default: agents-standard)
     S3_ENDPOINT, OPENBAO_ADDR    the payload store and keys: the same as the workers'
-    PACKAGE_PUBLIC_KEY           a file holding the key packages are signed with; unset,
-                                 runs start from the published spec (development)
+    PACKAGE_PUBLIC_KEY           the key packages are signed with: a file, the PEM, or
+                                 openbao://<transit key> (read with this gateway's OpenBao
+                                 login); unset, runs start from the published spec
+                                 (development)
+    PACKAGE_REGISTRY             host[:port]: build, push and sign each published version's
+                                 package there (ADR 0010, #235); unset, nothing is built
+    PACKAGE_BASE                 the sandbox runtime base, by digest (any registry it can read)
+    PACKAGE_SIGNING_KEY          the OpenBao transit key that signs (default: agent-packages);
+                                 this gateway's OpenBao login needs agent-packages-signer
+    PACKAGE_PLATFORM             default linux/amd64: the cluster's nodes'
+    PACKAGE_INSECURE_REGISTRIES  registries reached over plain HTTP (an in-cluster evaluation
+                                 one), comma-separated; never by default
+    AGENT_BUILDER_REGISTRY_USER, AGENT_BUILDER_REGISTRY_PASSWORD   for PACKAGE_REGISTRY
+    PIECES_LOCK, PACKAGE_PIECES_DIR, PACKAGE_PIECES_META   the vetted piece bundles and their
+                                 provenance (the image's, by default)
 """
 
 from __future__ import annotations
@@ -194,7 +207,75 @@ def registry_from_env(db):  # type: ignore[no-untyped-def]
 
         models = ModelCatalog.load(os.environ["GATEWAY_MODELS"])
     catalog = load_catalog(*os.environ.get("GATEWAY_CATALOG", "connectors/catalog").split(","))
-    return Registry(db, catalog, rates=rates, models=models)
+    return Registry(db, catalog, rates=rates, models=models, builder=package_builder(catalog))
+
+
+def package_builder(catalog, env=None):  # type: ignore[no-untyped-def]
+    """Builds each published version's package, when the deployment has a registry (#235)."""
+    from pathlib import Path
+
+    env = os.environ if env is None else env
+    host = env.get("PACKAGE_REGISTRY")
+    if not host:
+        return None
+    from agent_openbao import token_source
+    from agent_packaging import ImageRef, OpenBaoKey
+
+    from .packages import PackageBuilder
+
+    base = env.get("PACKAGE_BASE", "")
+    try:
+        if ImageRef.parse(base).digest is None:
+            raise ValueError("not by digest")
+    except ValueError as exc:
+        raise SystemExit(f"PACKAGE_BASE must be the runtime base by digest ({exc})") from None
+    address = env.get("OPENBAO_ADDR", "")
+    token = token_source(env, address=address)
+    if not address or token is None:
+        raise SystemExit(
+            "PACKAGE_REGISTRY needs OpenBao to sign with: set OPENBAO_ADDR and a login"
+        )
+    root = Path(env.get("PACKAGE_PIECES_ROOT", "/etc/agent-builder"))
+    return PackageBuilder(
+        catalog=catalog,
+        registry_host=host,
+        base=base,
+        pieces_lock=Path(env.get("PIECES_LOCK", root / "pieces.lock")),
+        pieces_dir=Path(env.get("PACKAGE_PIECES_DIR", root / "pieces")),
+        pieces_meta=Path(env.get("PACKAGE_PIECES_META", root / "pieces-meta")),
+        signing_key=OpenBaoKey(env.get("PACKAGE_SIGNING_KEY", "agent-packages"), address, token),
+        platform=env.get("PACKAGE_PLATFORM", "linux/amd64"),
+        registry_user=env.get("AGENT_BUILDER_REGISTRY_USER"),
+        registry_password=env.get("AGENT_BUILDER_REGISTRY_PASSWORD"),
+        insecure_registries=tuple(
+            x.strip() for x in env.get("PACKAGE_INSECURE_REGISTRIES", "").split(",") if x.strip()
+        ),
+    )
+
+
+def package_verification(env=None):  # type: ignore[no-untyped-def]
+    """(public key, registry, cosign) runs' packages are verified with, or Nones."""
+    env = os.environ if env is None else env
+    value = env.get("PACKAGE_PUBLIC_KEY")
+    if not value:
+        return None, None, None
+    from agent_openbao import token_source
+    from agent_packaging import Cosign, Registry, load_public_key, tools
+
+    address = env.get("OPENBAO_ADDR")
+    key = load_public_key(value, address=address, token=token_source(env, address=address))
+    insecure = tuple(
+        x.strip() for x in env.get("PACKAGE_INSECURE_REGISTRIES", "").split(",") if x.strip()
+    )
+    registry = None
+    if env.get("PACKAGE_REGISTRY"):
+        registry = Registry(
+            env["PACKAGE_REGISTRY"],
+            username=env.get("AGENT_BUILDER_REGISTRY_USER"),
+            password=env.get("AGENT_BUILDER_REGISTRY_PASSWORD"),
+            insecure=env["PACKAGE_REGISTRY"] in insecure,
+        )
+    return key, registry, Cosign(tools.cosign(), insecure_registries=insecure)
 
 
 class _NoSecrets:
@@ -295,7 +376,7 @@ async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-
         s3_endpoint=os.environ.get("S3_ENDPOINT"),
         openbao_addr=os.environ.get("OPENBAO_ADDR"),
     )
-    key_file = os.environ.get("PACKAGE_PUBLIC_KEY")
+    package_key, package_registry, package_cosign = package_verification()
     return Runs(
         registry,
         client,
@@ -305,7 +386,9 @@ async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-
         rate_card=registry.rates,
         connections=ConnectionService(db, _NoSecrets(), registry.catalog),
         ledger=Ledger(db),
-        package_key=open(key_file).read() if key_file else None,
+        package_key=package_key,
+        package_registry=package_registry,
+        package_cosign=package_cosign,
         callers=callers,
         sync_budget=float(os.environ.get("GATEWAY_SYNC_SECONDS", "10")),
         authorization_seconds=float(os.environ.get("GATEWAY_AUTHORIZATION_SECONDS", "3600")),

@@ -227,11 +227,15 @@ name = "agent-sandbox"
 version = "0.0.1"
 source = { editable = "packages/sandbox" }
 dependencies = [
+    { name = "agent-openbao" },
     { name = "agent-packaging" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "agent-packaging", editable = "packages/packaging" }]
+requires-dist = [
+    { name = "agent-openbao", editable = "packages/openbao" },
+    { name = "agent-packaging", editable = "packages/packaging" },
+]
 
 [[package]]
 name = "agent-spec"
