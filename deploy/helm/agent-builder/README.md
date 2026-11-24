@@ -71,6 +71,24 @@ Workers run in three groups (`workers` in values), each a Deployment polling its
 
 Install KEDA once per cluster (`helm install keda kedacore/keda -n keda --create-namespace`). With `keda.enabled=false`, each group runs a fixed `max(1, minReplicas)`.
 
+### Dedicated worker pools
+
+A tenant can have workers of its own (ADR 0017 §4). Each pool in `workerPools` is a Deployment, `worker-pool-<name>`, that polls only its own queue, `<temporal.runsQueue>.<name>`, and is scaled on that queue's backlog:
+
+```yaml
+workerPools:
+  acme: { minReplicas: 1, maxReplicas: 5, targetQueueSize: 5 }
+```
+
+An operator then gives the tenant the pool, with the database's owner login:
+
+```bash
+platform-db tenant-pool <tenant-id> acme      # its new runs go to the acme pool
+platform-db tenant-pool <tenant-id> --shared  # back to the shared workers
+```
+
+From then on, the tenant's new runs go only to its pool. They never run on shared workers. While the pool is down, they wait in its queue (reading one answers 503, retryable), and they run when it's back. Runs that started before a change finish where they began. Like `worker-runs`, a pool needs `minReplicas: 1` for its runs to be read while they're running. Builder sessions stay on the shared workers. A tenant's own admins can't choose a pool: it's an operator's setting, like its plan.
+
 ## Install against your own state
 
 1. **Postgres 18 with pgvector.** One database, and two logins:

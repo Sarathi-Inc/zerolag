@@ -639,11 +639,13 @@ table tenant_limits owner agent_builder_owner (row level security, forced)
   column max_active_runs integer
   column plan jsonb not null default '{}'::jsonb
   column updated_at timestamp with time zone not null default now()
+  column worker_pool text
   constraint tenant_limits_max_active_runs_check CHECK ((max_active_runs > 0))
   constraint tenant_limits_pkey PRIMARY KEY (tenant_id)
   constraint tenant_limits_plan_check CHECK ((jsonb_typeof(plan) = 'object'::text))
   constraint tenant_limits_requests_per_minute_check CHECK ((requests_per_minute > (0)::double precision))
   constraint tenant_limits_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  constraint tenant_limits_worker_pool_check CHECK ((worker_pool ~ '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'::text))
   index CREATE UNIQUE INDEX tenant_limits_pkey ON tenant_limits USING btree (tenant_id)
   policy tenant_isolation permissive for all to public
     using (tenant_id = app_tenant())

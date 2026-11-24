@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,11 +41,15 @@ def check_plan(plan: dict[str, Any]) -> dict[str, float | int]:
     return {n: (v if n == "max_cost_credits" else int(v)) for n, v in plan.items()}
 
 
+POOL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")
+
+
 @dataclass(frozen=True)
 class TenantLimits:
     requests_per_minute: float | None
     max_active_runs: int | None
     plan: dict[str, Any] = field(default_factory=dict)
+    worker_pool: str | None = None  # a dedicated pool's name (#223); None: shared workers
 
 
 class CallerLimits:
@@ -62,8 +67,8 @@ class CallerLimits:
     async def limits(self, tenant_id: str) -> TenantLimits:
         async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
-                """SELECT requests_per_minute, max_active_runs, plan FROM tenant_limits
-                   WHERE tenant_id = app_tenant()"""
+                """SELECT requests_per_minute, max_active_runs, plan, worker_pool
+                   FROM tenant_limits WHERE tenant_id = app_tenant()"""
             )
         if row is None:
             return self.default
@@ -72,6 +77,7 @@ class CallerLimits:
             row["requests_per_minute"] or self.default.requests_per_minute,
             row["max_active_runs"] or self.default.max_active_runs,
             json.loads(plan) if isinstance(plan, str) else dict(plan or {}),
+            row["worker_pool"],
         )
 
     async def take(self, tenant_id: str, caller: str, limits: TenantLimits | None = None) -> None:
@@ -105,6 +111,18 @@ class CallerLimits:
                 """UPDATE caller_buckets SET tokens = tokens - 1
                    WHERE tenant_id = app_tenant() AND caller = $1""",
                 caller,
+            )
+
+    async def set_pool(self, tenant_id: str, pool: str | None) -> None:
+        """An operator gives a tenant a dedicated worker pool, or (None) shared workers
+        again (#223). New runs go there; runs already started stay where they are."""
+        if pool is not None and not POOL.match(pool):
+            raise ValueError(f"not a pool name: {pool!r} (a DNS label, up to 32 characters)")
+        async with self.db.tenant(tenant_id) as conn:
+            await conn.execute(
+                """INSERT INTO tenant_limits (tenant_id, worker_pool) VALUES (app_tenant(), $1)
+                   ON CONFLICT (tenant_id) DO UPDATE SET worker_pool = $1, updated_at = now()""",
+                pool,
             )
 
     async def set(
