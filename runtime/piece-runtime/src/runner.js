@@ -466,17 +466,56 @@ function load(source, filename) {
   return piece;
 }
 
+// What a piece offers, for the catalog's checks and for drafting entries (#217): plain
+// data only. Dynamic dropdowns' options come from a call, so only static ones are listed.
 function describe(piece) {
+  const text = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const authOf = (a) =>
+    a && {
+      type: a.type ?? null,
+      authUrl: text(a.authUrl),
+      tokenUrl: text(a.tokenUrl),
+      scope: Array.isArray(a.scope) ? a.scope.filter((s) => typeof s === 'string') : [],
+      pkce: typeof a.pkce === 'boolean' ? a.pkce : null,
+      authorizationMethod: text(a.authorizationMethod),
+      extra: a.extra && typeof a.extra === 'object' ? a.extra : null,
+    };
+  const options = (p) =>
+    Array.isArray(p.options?.options)
+      ? p.options.options.map((o) => ({ label: String(o.label ?? o.value), value: o.value }))
+      : null;
   return {
     displayName: piece.displayName,
+    description: text(piece.description),
     auth: Array.isArray(piece.auth) ? piece.auth.map((a) => a?.type) : piece.auth?.type ?? null,
+    authDetails: Array.isArray(piece.auth) ? piece.auth.map(authOf) : piece.auth ? [authOf(piece.auth)] : [],
     actions: Object.values(piece.actions()).map((a) => ({
       name: a.name,
+      displayName: text(a.displayName),
+      description: text(a.aiMetadata?.description) ?? text(a.description),
       classification: a.classification ?? null,
       requireAuth: a.requireAuth,
       idempotent: a.aiMetadata?.idempotent ?? null,
+      outputFields: Array.isArray(a.outputSchema?.fields)
+        ? a.outputSchema.fields.map((f) => ({
+            key: String(f.key),
+            label: text(f.label),
+            description: text(f.description),
+            format: text(f.format),
+            list: Array.isArray(f.listItems),
+          }))
+        : [],
       props: Object.fromEntries(
-        Object.entries(a.props ?? {}).map(([k, p]) => [k, { type: p.type, required: !!p.required }]),
+        Object.entries(a.props ?? {}).map(([k, p]) => [
+          k,
+          {
+            type: p.type,
+            required: !!p.required,
+            displayName: text(p.displayName),
+            description: text(p.description),
+            options: options(p),
+          },
+        ]),
       ),
     })),
   };
