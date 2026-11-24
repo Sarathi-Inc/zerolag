@@ -131,6 +131,22 @@ async def test_a_real_model_ranks_the_relevant_text_first():
     assert cosine(query, docs[0]) > cosine(query, docs[1])
 
 
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "http://ollama:11434",
+        "http://ollama:11434/",
+        "http://ollama:11434/v1",
+        "http://ollama:11434/v1/",
+    ],
+)
+def test_the_server_root_or_its_v1_url_both_work(configured):
+    """#219: the stack set EMBEDDINGS_URL to .../v1, and every request 404ed."""
+    from agent_worker.knowledge.embeddings import OpenAIEmbeddings
+
+    assert OpenAIEmbeddings(configured).base_url == "http://ollama:11434"
+
+
 def test_fake_embeddings_are_deterministic_and_meaningful():
     fake = FakeEmbeddings(TINY)
     assert fake._vector("refund policy") == fake._vector("refund policy")

@@ -251,6 +251,26 @@ curl -s -X PUT $GW/v1/agents/<agent>/bindings -H "Authorization: Bearer $ALICE" 
 curl -s -X DELETE $GW/v1/connections/<connection id> -H "Authorization: Bearer $ALICE"
 ```
 
+## 9. Knowledge and memory
+
+**Knowledge:** documents agents search.
+1. On the **Knowledge** page, an owner or admin creates a source. Give it a key, such as `policies`, so specs can name it (`knowledge.sources: [{source_id: policies}]`), and choose who may read it.
+2. Upload a PDF, Word or text document. It's scanned for malware, parsed and indexed in the background, and its status updates on the page until it's *Ready*.
+3. Searches by an agent return only passages the person it runs for may read. [`examples/policy-answers.yaml`](../examples/policy-answers.yaml) is a spec that uses knowledge.
+
+**Memory:** what agents remember about you. The **Memory** page shows everything agents stored about you. You confirm pending memories, correct ones that are wrong, and delete one or all. Only you see them: admins see only how many there are.
+
+From the API (with `$ALICE` from §4):
+
+```bash
+curl -s -X POST $GW/v1/knowledge/sources -H "Authorization: Bearer $ALICE" -H 'content-type: application/json' \
+  -d '{"name": "Policies", "key": "policies", "everyone": true}'
+curl -s -X POST "$GW/v1/knowledge/sources/<id>/documents?filename=refunds.pdf" -H "Authorization: Bearer $ALICE" \
+  -H 'content-type: application/pdf' --data-binary @refunds.pdf
+curl -s $GW/v1/knowledge/sources/<id> -H "Authorization: Bearer $ALICE"     # the version's status
+curl -s $GW/v1/memories -H "Authorization: Bearer $ALICE"
+```
+
 ## What's real here, and what's for development only
 
 **Real, as in production:**

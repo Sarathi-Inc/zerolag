@@ -159,6 +159,42 @@ class KnowledgeStore:
             raise SourceNotFound(source_id)
         return _source(row)
 
+    async def list_sources(self, tenant_id: str, *, readable_by: str | None = None) -> list[Source]:
+        """Live sources (not being deleted). `readable_by`: only those a principal may
+        read, as retrieval decides (their ID or everyone); None: all (for admins)."""
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                f"""SELECT {_SOURCE} FROM knowledge_sources
+                    WHERE status = 'active'
+                      AND ($1::text IS NULL OR allowed_principals && ARRAY[$1, '{EVERYONE}'])
+                    ORDER BY created_at DESC, id DESC""",  # noqa: S608 - constants
+                readable_by,
+            )
+        return [_source(r) for r in rows]
+
+    async def mark_deleting(self, tenant_id: str, source_id: str) -> Source:
+        """Stop serving a source at once; its deletion workflow removes the rest."""
+        async with self.db.tenant(tenant_id) as conn:
+            row = await conn.fetchrow(
+                f"""UPDATE knowledge_sources SET status = 'deleting', updated_at = now()
+                    WHERE id = $1::uuid AND status <> 'deleted' RETURNING {_SOURCE}""",  # noqa: S608
+                _uuid(source_id),
+            )
+        if row is None:
+            raise SourceNotFound(source_id)
+        return _source(row)
+
+    async def versions(self, tenant_id: str, source_id: str, *, limit: int = 20) -> list[Version]:
+        """A source's versions, newest first."""
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                f"""SELECT {_VERSION} FROM knowledge_versions WHERE source_id = $1::uuid
+                    ORDER BY version DESC LIMIT $2""",  # noqa: S608
+                _uuid(source_id),
+                limit,
+            )
+        return [_version(r) for r in rows]
+
     async def set_access(
         self, tenant_id: str, source_id: str, allowed_principals: Sequence[str]
     ) -> Source:

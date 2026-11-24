@@ -212,11 +212,17 @@ async def serve() -> int:
     from .connection_ops import ConnectionActivities, build_connections_worker
 
     connection_steps = build_connections_worker(client, ConnectionActivities(connections))
+    ingestion = knowledge_worker(client, db, objects)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    async with worker, connection_steps, deletions or contextlib.nullcontext():
+    async with (
+        worker,
+        connection_steps,
+        deletions or contextlib.nullcontext(),
+        ingestion or contextlib.nullcontext(),
+    ):
         log.info(
             json.dumps(
                 {
@@ -226,6 +232,7 @@ async def serve() -> int:
                     "pieces": mode,
                     "deletions": "platform-maintenance" if deletions else "off (no S3_ENDPOINT)",
                     "connections": "connections",
+                    "knowledge": "knowledge-ingestion" if ingestion else "off (see TIKA_URL)",
                 }
             )
         )
@@ -233,3 +240,40 @@ async def serve() -> int:
         log.info(json.dumps({"event": "worker_stopping"}))  # finishes in-flight tasks
     await db.close()
     return 0
+
+
+def knowledge_worker(client, db, objects):  # type: ignore[no-untyped-def]
+    """Document ingestion (ADR 0008, #219): scan, parse, chunk and embed uploads, on the
+    `knowledge-ingestion` queue. Needs object storage, Tika and ClamAV; embeddings too,
+    if EMBEDDINGS_URL is set (else documents are searched by text only)."""
+    tika, clamav = os.environ.get("TIKA_URL"), os.environ.get("CLAMAV_ADDR")
+    if objects is None or not tika or not clamav:
+        return None
+    from platform_db.index import IndexStore
+    from platform_db.knowledge import KnowledgeStore
+
+    from .knowledge.activities import KnowledgeActivities, build_knowledge_worker
+    from .knowledge.parser import TikaParser
+    from .knowledge.scanner import ClamdScanner
+
+    host, _, port = clamav.rpartition(":")
+    index, indexer = None, None
+    if os.environ.get("EMBEDDINGS_URL"):
+        from .knowledge.chunker import CHUNKER_VERSION
+        from .knowledge.embeddings import NOMIC_EMBED_TEXT, GenerationIndexer, OpenAIEmbeddings
+
+        index = IndexStore(db)
+        models = {NOMIC_EMBED_TEXT.name: OpenAIEmbeddings(os.environ["EMBEDDINGS_URL"],
+                                                          NOMIC_EMBED_TEXT)}  # fmt: skip
+        indexer = GenerationIndexer(index, models, chunker_version=CHUNKER_VERSION)
+    return build_knowledge_worker(
+        client,
+        KnowledgeActivities(
+            store=KnowledgeStore(db),
+            objects=objects,
+            scanner=ClamdScanner(host or "127.0.0.1", int(port or 3310)),
+            parser=TikaParser(tika),
+            indexer=indexer,
+            index=index,
+        ),
+    )

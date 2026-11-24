@@ -254,6 +254,9 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
       EMBEDDINGS_URL: http://ollama:11434/v1
+      # Document ingestion (#219): ClamAV scans, Tika parses, then chunks are embedded.
+      TIKA_URL: http://tika:9998
+      CLAMAV_ADDR: clamav:3310
       PIECE_RUNTIME_URL: http://piece-runtime:8484
       PIECE_RUNTIME_TOKEN: ${PIECE_RUNTIME_TOKEN:-piece-runtime-local-only-token}
       CONNECTOR_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
