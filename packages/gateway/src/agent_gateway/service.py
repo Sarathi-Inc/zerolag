@@ -121,6 +121,7 @@ def main() -> None:
         app.state.webhooks = webhooks_from_env(db)
         app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
         app.state.connections = connections_from_env(db, app.state.registry, app.state.runs)
+        app.state.memories, app.state.knowledge = memory_and_knowledge(db, app.state.runs)
         from .builder import BuilderSessions
 
         app.state.builder = BuilderSessions(  # the chat builder (ADR 0013, #162)
@@ -246,6 +247,27 @@ def connections_from_env(db, registry, runs):  # type: ignore[no-untyped-def]
         ),
         key_secrets=keys,
     )
+
+
+def memory_and_knowledge(db, runs):  # type: ignore[no-untyped-def]
+    """#219. Uploads go to object storage (the payload store's S3, under the tenant's
+    prefix) and are ingested by workers; without S3_ENDPOINT, sources can be listed
+    and managed but not uploaded to or deleted."""
+    from agent_worker.cli import _store
+    from agent_worker.deletion import delete_source
+    from agent_worker.knowledge.activities import Ingestion
+    from platform_db.knowledge import KnowledgeStore
+
+    from .knowledge import Knowledge
+    from .memory import Memories
+
+    objects = _store(os.environ.get("S3_ENDPOINT"))
+    ingestion = Ingestion(runs.client, KnowledgeStore(db), objects) if objects else None
+
+    async def delete(tenant_id: str, source_id: str):  # type: ignore[no-untyped-def]
+        return await delete_source(runs.client, tenant_id, source_id)
+
+    return Memories(db), Knowledge(db, ingestion=ingestion, delete=delete if objects else None)
 
 
 def callers_from_env(db):  # type: ignore[no-untyped-def]

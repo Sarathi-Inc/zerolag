@@ -21,6 +21,17 @@
     GET    /v1/connections/{id}
     POST   /v1/connections/{id}/reauthorize   sign in again (after needs_reauth)
     DELETE /v1/connections/{id}       revoke: at the provider too, where it supports it
+    GET    /v1/memories               what agents remember about you (?agent=)
+    POST   /v1/memories/{id}/confirm  let agents use a pending memory
+    PATCH  /v1/memories/{id}          correct it
+    DELETE /v1/memories/{id}          delete it; DELETE /v1/memories (?agent=) forgets all
+    GET    /v1/memories/summary       (owner, admin) counts by agent and category, no content
+    GET    /v1/knowledge/sources      the sources you may read (all of them, for admins)
+    POST   /v1/knowledge/sources      (owner, admin) a source, and who may read it
+    GET    /v1/knowledge/sources/{id} with its documents' versions and their ingestion
+    PUT    /v1/knowledge/sources/{id}/access     (owner, admin)
+    POST   /v1/knowledge/sources/{id}/documents  (owner, admin) the file as the body
+    DELETE /v1/knowledge/sources/{id} (owner, admin) unserved at once, then removed
     POST   /v1/api-keys               (admin, owner) a key, shown once
     GET    /v1/api-keys               (admin, owner) the tenant's keys, without secrets
     DELETE /v1/api-keys/{id}          (admin, owner) revoke one
@@ -124,6 +135,22 @@ class SignalBody(BaseModel):
     payload: dict[str, Any] | None = None
 
 
+class MemoryCorrection(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class SourceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    key: str | None = Field(default=None, max_length=63)  # a stable name specs can use
+    everyone: bool = False
+    readers: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class AccessRequest(BaseModel):
+    everyone: bool = False
+    readers: list[str] = Field(default_factory=list, max_length=1000)
+
+
 class ConnectionRequest(BaseModel):
     connector: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=200)
@@ -158,6 +185,8 @@ def create_app(
     callers: Any = None,  # platform_db.callers.CallerLimits: requests a minute (#140)
     webhooks: Any = None,  # hooks.Webhooks (#142)
     connections: Any = None,  # connections.Connections (#216)
+    memories: Any = None,  # memory.Memories (#219)
+    knowledge: Any = None,  # knowledge.Knowledge (#219)
     builder: Any = None,  # builder.BuilderSessions (#162)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
@@ -178,6 +207,8 @@ def create_app(
     app.state.callers = callers
     app.state.webhooks = webhooks
     app.state.connections = connections
+    app.state.memories = memories
+    app.state.knowledge = knowledge
     app.state.builder = builder
     if mcp is not None:
         from .mcp import install
@@ -477,6 +508,100 @@ def create_app(
     @app.delete("/v1/connections/{connection_id}")
     async def revoke_connection(connection_id: str, request: Request, me: Me) -> dict[str, Any]:
         return await _connections(request).revoke(me, connection_id)
+
+    from .knowledge import KnowledgeRefused
+    from .memory import MemoryRefused
+
+    @app.exception_handler(MemoryRefused)
+    async def memory_refused(_: Request, exc: MemoryRefused) -> JSONResponse:
+        return error(exc.status, exc.code, str(exc))
+
+    @app.exception_handler(KnowledgeRefused)
+    async def knowledge_refused(_: Request, exc: KnowledgeRefused) -> JSONResponse:
+        return error(exc.status, exc.code, str(exc))
+
+    def _state(request: Request, name: str) -> Any:
+        found = getattr(request.app.state, name, None)
+        if found is None:
+            raise GatewayError(503, "unavailable", f"{name} isn't set up on this gateway")
+        return found
+
+    @app.get("/v1/memories")
+    async def my_memories(request: Request, me: Me, agent: str | None = None) -> dict[str, Any]:
+        return {"memories": await _state(request, "memories").mine(me, agent)}
+
+    @app.get("/v1/memories/summary")
+    async def memory_summary(request: Request, me: Me) -> dict[str, Any]:
+        return {"summary": await _state(request, "memories").summary(me)}
+
+    @app.post("/v1/memories/{memory_id}/confirm")
+    async def confirm_memory(memory_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "memories").confirm(me, memory_id)
+
+    @app.patch("/v1/memories/{memory_id}")
+    async def correct_memory(
+        memory_id: str, body: MemoryCorrection, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await _state(request, "memories").correct(me, memory_id, body.content)
+
+    @app.delete("/v1/memories/{memory_id}")
+    async def delete_memory(memory_id: str, request: Request, me: Me) -> dict[str, Any]:
+        await _state(request, "memories").delete(me, memory_id)
+        return {"id": memory_id, "deleted": True}
+
+    @app.delete("/v1/memories")
+    async def forget_memories(request: Request, me: Me, agent: str | None = None) -> dict[str, Any]:
+        return {"deleted": await _state(request, "memories").forget(me, agent)}
+
+    @app.get("/v1/knowledge/sources")
+    async def knowledge_sources(request: Request, me: Me) -> dict[str, Any]:
+        return {"sources": await _state(request, "knowledge").list(me)}
+
+    @app.post("/v1/knowledge/sources", status_code=201)
+    async def new_source(body: SourceRequest, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "knowledge").create(
+            me, name=body.name, key=body.key, everyone=body.everyone, readers=body.readers
+        )
+
+    @app.get("/v1/knowledge/sources/{source_id}")
+    async def knowledge_source(source_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "knowledge").get(me, source_id)
+
+    @app.put("/v1/knowledge/sources/{source_id}/access")
+    async def source_access(
+        source_id: str, body: AccessRequest, request: Request, me: Me
+    ) -> dict[str, Any]:
+        return await _state(request, "knowledge").set_access(
+            me, source_id, everyone=body.everyone, readers=body.readers
+        )
+
+    @app.post("/v1/knowledge/sources/{source_id}/documents", status_code=202)
+    async def upload_document(
+        source_id: str, request: Request, me: Me, filename: str | None = None
+    ) -> dict[str, Any]:
+        """The document is the request body, with its Content-Type. Ingestion goes on
+        after the answer: follow the version's status on the source."""
+        knowledge = _state(request, "knowledge")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > knowledge.max_bytes:
+            raise GatewayError(
+                413, "invalid_input", f"documents are at most {knowledge.max_bytes} bytes"
+            )
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > knowledge.max_bytes:
+                raise GatewayError(
+                    413, "invalid_input", f"documents are at most {knowledge.max_bytes} bytes"
+                )
+        return await knowledge.upload(
+            me, source_id, bytes(data), filename=filename,
+            media_type=request.headers.get("content-type"),
+        )  # fmt: skip
+
+    @app.delete("/v1/knowledge/sources/{source_id}", status_code=202)
+    async def delete_source(source_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "knowledge").delete(me, source_id)
 
     @app.get("/v1/api-keys")
     async def keys(request: Request, me: Me) -> dict[str, Any]:

@@ -73,6 +73,12 @@ class PrincipalDeletionInput:
 
 
 @dataclass
+class SourceDeletionInput:
+    tenant_id: str
+    source_id: str
+
+
+@dataclass
 class RetentionInput:
     superseded_versions: int = 30
     failed_versions: int = 30
@@ -125,6 +131,16 @@ class PrincipalDeletionWorkflow:
     @workflow.run
     async def run(self, inp: PrincipalDeletionInput) -> dict[str, int]:
         return await _step("deletion.principal_forget", inp)
+
+
+@workflow.defn(name="KnowledgeSourceDeletion")
+class SourceDeletionWorkflow:
+    """One knowledge source, when an admin deletes it (#219): its files, then its rows
+    (versions, chunks, vectors). Retrieval stops serving it as soon as it's marked."""
+
+    @workflow.run
+    async def run(self, inp: SourceDeletionInput) -> dict[str, int]:
+        return await _step("deletion.source", inp)
 
 
 @workflow.defn(name="Retention")
@@ -214,6 +230,15 @@ class DeletionActivities:
         await self.deletion.finish_tenant(inp.tenant_id)
         await asyncio.to_thread(record_deletion, self.objects, inp.tenant_id)
 
+    @activity.defn(name="deletion.source")
+    async def source(self, inp: SourceDeletionInput) -> dict[str, int]:
+        files = await asyncio.to_thread(
+            self.objects.delete_prefix,
+            f"{tenant_prefix(inp.tenant_id)}knowledge/{inp.source_id}/",
+        )
+        await self.deletion.delete_source_rows(inp.tenant_id, inp.source_id)
+        return {"files": files}
+
     @activity.defn(name="deletion.principal_forget")
     async def principal_forget(self, inp: PrincipalDeletionInput) -> dict[str, int]:
         private = await self.deletion.private_sources(inp.tenant_id, inp.principal_id)
@@ -284,6 +309,7 @@ class DeletionActivities:
             self.tenant_verify,
             self.tenant_finish,
             self.principal_forget,
+            self.source,
             self.retention,
         ]
 
@@ -376,7 +402,12 @@ def build_deletion_worker(
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[TenantDeletionWorkflow, PrincipalDeletionWorkflow, RetentionWorkflow],
+        workflows=[
+            TenantDeletionWorkflow,
+            PrincipalDeletionWorkflow,
+            SourceDeletionWorkflow,
+            RetentionWorkflow,
+        ],
         activities=activities.all(),
         workflow_runner=workflow_runner(),
         max_cached_workflows=max_cached_workflows,
@@ -424,5 +455,22 @@ async def forget_principal(
         PrincipalDeletionWorkflow.run,
         PrincipalDeletionInput(tid, principal_id),
         scoped_id("forget", tid, digest),  # the ID doesn't reveal who
+        task_queue,
+    )
+
+
+async def delete_source(
+    client: Client, tenant_id: str, source_id: str, *, task_queue: str = TASK_QUEUE
+) -> Any:
+    """Start (or join) deleting one knowledge source (#219). Mark it `deleting` first
+    (`KnowledgeStore.mark_deleting`), so retrieval stops serving it at once."""
+    from platform_db import tenant_uuid
+
+    tid = tenant_uuid(tenant_id)
+    return await _start(
+        client,
+        SourceDeletionWorkflow.run,
+        SourceDeletionInput(tid, source_id),
+        scoped_id("dropsource", tid, source_id.replace("-", "")),
         task_queue,
     )

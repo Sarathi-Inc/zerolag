@@ -64,7 +64,10 @@ class OpenAIEmbeddings:
         api_key: str | None = None,
         timeout: float = 60.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        # The server's root; `.../v1` is accepted too, as OpenAI-style settings often give
+        # it (the stack did: every embedding went to /v1/v1/embeddings, a 404, #219).
+        base = base_url.rstrip("/")
+        self.base_url = base[: -len("/v1")] if base.endswith("/v1") else base
         self.profile = profile
         self.api_key = api_key
         self.timeout = timeout

@@ -21,15 +21,21 @@ export type TokenSource = () => Promise<string | null>;
 type Fetch = typeof fetch;
 
 export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fetch) {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    raw?: { data: Blob; type: string },
+  ): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     const access = await token();
     if (access) headers.Authorization = `Bearer ${access}`;
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (raw) headers["Content-Type"] = raw.type;
+    else if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetchImpl(`${base}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: raw ? raw.data : body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
     const data = text ? safeJson(text) : null;
@@ -50,6 +56,10 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
     post: <T>(path: string, body?: unknown) => call<T>("POST", path, body ?? {}),
     put: <T>(path: string, body: unknown) => call<T>("PUT", path, body),
     del: <T>(path: string) => call<T>("DELETE", path),
+    patch: <T>(path: string, body: unknown) => call<T>("PATCH", path, body),
+    /** A file as the request body, with its own Content-Type (#219). */
+    upload: <T>(path: string, data: Blob, type: string) =>
+      call<T>("POST", path, undefined, { data, type }),
   };
 }
 

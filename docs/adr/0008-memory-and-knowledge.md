@@ -105,3 +105,19 @@ New node types would duplicate all of that. The validator gains rules tying thes
 - Untrusted documents are parsed and scanned outside platform processes.
 - Changing the embedding model or chunker never needs a big-bang reindex: generations are built side by side and switched.
 - Retrieval quality depends on the chosen model and parser. Both sit behind interfaces, so they can be upgraded per deployment.
+
+## Amendment (2026-11-24, #219): memory and knowledge from the API and the UI
+
+- **Memories belong to the person they're about.** `/v1/memories` and the UI's **Memory** page let a person:
+  - see everything agents stored about them, pending memories included;
+  - confirm a pending memory, so agents may use it;
+  - correct a memory, which becomes user-sourced and active;
+  - delete one memory, all of one agent's, or all of them.
+
+  No one else sees the content, admins included. Their summary (`/v1/memories/summary`) counts memories by agent, category and status, with no content and no IDs. Another person's memory answers 404, as a missing one does.
+- **Knowledge sources are managed by owners and admins:**
+  - they create sources (with an optional key specs can use), upload documents, set who may read them (everyone, or named people) and delete sources;
+  - everyone else sees the sources they may read, by the same rule retrieval applies;
+  - a source a person may not read answers 404.
+- **Uploads go to object storage** under the tenant's prefix, in the deployment's own S3 bucket. A short list of document types is allowed (PDF, Word, ODT, RTF, text, Markdown, HTML, CSV), and size is capped. The existing ingestion workflow then runs on the workers: ClamAV, Tika, chunking, embedding. The worker process now runs ingestion whenever `TIKA_URL`, `CLAMAV_ADDR` and object storage are set.
+- **Deleting a source** marks it `deleting`, so retrieval stops serving it in the same request. A `KnowledgeSourceDeletion` workflow then removes its files, versions, chunks and vectors.

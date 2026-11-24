@@ -201,6 +201,47 @@ async def test_forgetting_a_user_removes_their_private_documents_and_memories(en
         assert await s["memory"].list_memories(acme, principal_id="alice") == []
 
 
+async def test_deleting_one_source_removes_its_files_and_rows_only(env):
+    """#219: an admin deletes a source. Retrieval stops at once; then it's all gone."""
+    from agent_worker.deletion import delete_source
+    from platform_db.knowledge import SourceNotFound
+    from platform_db.retrieval import KnowledgeRetriever
+
+    async with stack(env) as s:
+        acme, kept = await tenant_with_data(env, s, "Acme")
+        gone = await s["knowledge"].create_source(
+            acme, name="Old policies", created_by="admin", allowed_principals=["*"]
+        )
+        for text in (b"# Old\nRefunds take 90 days.\n", b"# Old\nRefunds take 60 days.\n"):
+            v = await s["ingestion"].upload(acme, gone.id, text)
+            await env.client.get_workflow_handle(s["ingestion"].workflow_id(v)).result()
+        search = KnowledgeRetriever(s["db"])
+        found = await search.search(acme, principal_id="alice", query="Refunds")
+        assert gone.id in {h.source_id for h in found.hits}
+
+        await s["knowledge"].mark_deleting(acme, gone.id)  # what the gateway does first
+        found = await search.search(acme, principal_id="alice", query="Refunds")
+        assert gone.id not in {h.source_id for h in found.hits}  # unserved at once
+
+        handle = await delete_source(env.client, acme, gone.id, task_queue=s["queue"])
+        assert await handle.result() == {"files": 2}
+        assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{gone.id}/") == []
+        with pytest.raises(SourceNotFound):
+            await s["knowledge"].get_source(acme, gone.id)
+        async with s["db"].tenant(acme) as conn:
+            for table in ("knowledge_versions", "knowledge_chunks", "knowledge_embeddings"):
+                left = await conn.fetchval(
+                    f"SELECT count(*) FROM {table} WHERE source_id = $1::uuid",  # noqa: S608
+                    gone.id,
+                )
+                assert left == 0, table
+        # The other source is untouched.
+        assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{kept.id}/")) == 1
+        assert (await s["knowledge"].get_source(acme, kept.id)).status == "active"
+        again = await delete_source(env.client, acme, gone.id, task_queue=s["queue"])
+        assert again.id == handle.id  # joined, never run twice
+
+
 async def test_retention_removes_expired_data_everywhere(env):
     async with stack(env) as s:
         acme, src = await tenant_with_data(env, s, "Acme")

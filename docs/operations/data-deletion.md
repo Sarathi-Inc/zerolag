@@ -53,6 +53,10 @@ await (await forget_principal(client, tenant_id, principal_id)).result()
 
 The workflow ID is a hash, so Temporal's UI doesn't show who was deleted.
 
+## Deleting a knowledge source
+
+An owner or admin deletes a source with `DELETE /v1/knowledge/sources/{id}` or on the Knowledge page (#219). It's marked `deleting` straight away, so searches stop returning it. A `KnowledgeSourceDeletion` workflow on the `platform-maintenance` queue then removes its files (`tenants/<tenant>/knowledge/<source>/`), then its versions, chunks and vectors. Starting it again joins the same workflow.
+
 ## Retention
 
 The `Retention` workflow (schedule it, for example hourly) deletes data no longer in use:
