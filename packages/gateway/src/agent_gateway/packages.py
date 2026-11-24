@@ -5,6 +5,10 @@ packages: it builds the version's OCI package on the slim runtime base, pushes i
 it and attests its SBOM with the package key (cosign, an OpenBao transit key). The
 registry records the signed reference, by digest. Runs then start from it
 (`TemporalEngine.from_package`).
+
+The base may live in another registry (a published one: #235), read anonymously. A
+registry is reached over plain HTTP only when it's loopback or named in
+`insecure_registries` (an in-cluster evaluation one).
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ class PackageBuilder:
         mcp_images: dict[str, str] | None = None,
         registry_user: str | None = None,
         registry_password: str | None = None,
+        insecure_registries: tuple[str, ...] = (),
+        cosign: Any = None,  # agent_packaging.Cosign; by default the pinned binary
     ) -> None:
         self.catalog = catalog
         self.registry_host = registry_host
@@ -38,6 +44,8 @@ class PackageBuilder:
         self.platform = platform
         self.mcp_images = mcp_images or {}
         self.registry_user, self.registry_password = registry_user, registry_password
+        self.insecure_registries = tuple(insecure_registries)
+        self.cosign = cosign
 
     async def __call__(self, tenant_id: str, spec: dict[str, Any]) -> str:
         return await asyncio.to_thread(self._build, tenant_id, spec)
@@ -47,8 +55,18 @@ class PackageBuilder:
         immutable, so a shared one would let one tenant's publish block another's."""
         from agent_packaging import Cosign, ImageRef, Registry, build, push, tools
 
+        insecure = set(self.insecure_registries)
         registry = Registry(
-            self.registry_host, username=self.registry_user, password=self.registry_password
+            self.registry_host,
+            username=self.registry_user,
+            password=self.registry_password,
+            insecure=self.registry_host in insecure,
+        )
+        base = ImageRef.parse(self.base)
+        base_registry = (
+            None
+            if base.host == self.registry_host
+            else Registry(base.host, insecure=base.host in insecure)
         )
         used = {use.get("connector_id") for use in (spec.get("connectors") or {}).values()}
         images = {
@@ -62,14 +80,15 @@ class PackageBuilder:
             pieces_lock=self.pieces_lock,
             pieces_dir=self.pieces_dir,
             pieces_meta=self.pieces_meta,
-            base=ImageRef.parse(self.base),
+            base=base,
+            base_registry=base_registry,
             target=ImageRef(self.registry_host, f"agents/{tenant_id}/{spec['id']}"),
             registry=registry,
             platform=self.platform,
             mcp_images=images or None,
         )
         ref = push(package, registry)
-        cosign = Cosign(tools.cosign())
+        cosign = self.cosign or Cosign(tools.cosign(), insecure_registries=self.insecure_registries)
         cosign.sign(ref, self.signing_key)
         cosign.attest_sbom(ref, self.signing_key, package.sbom)
         return str(ref)

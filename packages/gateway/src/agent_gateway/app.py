@@ -619,7 +619,17 @@ def create_app(
             raise GatewayError(404, "not_found", "no such key, or it's already revoked")
         return {"revoked": key_id}
 
-    from .registry import AgentNotFound, AlreadyPublished, BindingRefused, PublishRefused
+    from .registry import (
+        AgentNotFound,
+        AlreadyPublished,
+        BindingRefused,
+        PackageBuildFailed,
+        PublishRefused,
+    )
+
+    @app.exception_handler(PackageBuildFailed)
+    async def not_built(_: Request, exc: PackageBuildFailed) -> JSONResponse:
+        return error(503, "unavailable", f"{exc}; nothing was published: try again", retryable=True)
 
     @app.exception_handler(PublishRefused)
     async def refused(_: Request, exc: PublishRefused) -> JSONResponse:

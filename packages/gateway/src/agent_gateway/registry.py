@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 from dataclasses import dataclass
 from typing import Any
 
 from .identity import Identity, NotAuthorized
+
+log = logging.getLogger("agent_gateway.registry")
 
 ALLOWED: dict[str, tuple[str, ...]] = {
     "publish": ("owner", "publisher"),
@@ -124,6 +127,11 @@ def canonical(data: dict[str, Any]) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
+class PackageBuildFailed(Exception):
+    """The version's package couldn't be built, pushed or signed (#235): nothing was
+    published, and publishing it again tries again."""
+
+
 class Registry:
     def __init__(
         self,
@@ -195,11 +203,15 @@ class Registry:
         if taken:
             raise AlreadyPublished(f"{spec.id} {spec.version} is already published")
         digest = "sha256:" + hashlib.sha256(canonical(dict(spec_data))).hexdigest()
-        package = (
-            await self.builder(identity.tenant_id, dict(spec_data))
-            if self.builder is not None
-            else None
-        )
+        package = None
+        if self.builder is not None:
+            try:
+                package = await self.builder(identity.tenant_id, dict(spec_data))
+            except Exception as exc:  # nothing is recorded: publishing again retries it
+                log.exception("building %s %s's package failed", spec.id, spec.version)
+                raise PackageBuildFailed(
+                    f"{spec.id} {spec.version}'s package couldn't be built and signed"
+                ) from exc
         try:
             async with self.db.tenant(identity.tenant_id) as conn:
                 row = await conn.fetchrow(

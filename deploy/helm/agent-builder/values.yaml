@@ -58,7 +58,10 @@ openbao:
     #   <release>-gateway      connections-gateway, webhooks-gateway, payload-codec
     #   <release>-worker       connections-worker, webhooks-worker, payload-codec
     #   <release>-model-proxy  model-providers-read
+    #   <release>-launcher     agent-packages-verify (packagePublicKey: openbao)
+    #   and, with sandboxes, the gateway also agent-packages-signer, agent-packages-verify
     roles:
+      launcher: agent-builder-launcher
       gateway: agent-builder-gateway
       worker: agent-builder-worker
       modelProxy: agent-builder-model-proxy
@@ -143,6 +146,17 @@ clamav:
 migrations:
   timeoutSeconds: 600 # how long apps wait for the migrations Job
 
+# Agent packages (ADR 0010, #235): with sandboxes on, the gateway builds, pushes and signs
+# each published version's package, and runs start from it. The registry is the
+# operator's (Harbor, zot, ...); evaluation brings its own zot when none is set.
+packages:
+  registry: "" # host[:port], as nodes pull from it
+  base: "" # the sandbox runtime base, by digest: host/repo@sha256:... (any registry)
+  platform: linux/amd64 # the nodes'
+  signingKey: agent-packages # the OpenBao transit key; the gateway's role signs with it
+  insecure: false # plain HTTP, no TLS: an in-cluster registry only
+  existingSecret: "" # keys username and password, for the gateway and the launcher
+
 # Sandboxes (ADR 0017 §3, #232): each run's pieces in its own sandbox, an Agent Sandbox
 # pod (gVisor in multi-tenant mode) with its own egress proxy and NetworkPolicies, made by
 # the launcher. Needs Agent Sandbox (kubernetes-sigs, v1.0+) installed, a CNI that
@@ -156,9 +170,11 @@ sandbox:
     enabled: false
     namespace: agent-sandboxes # created by the chart, Pod Security restricted
     createNamespace: true
-    packagePublicKey: "" # PEM: the key packages are signed with (ADR 0010)
+    # The key packages are signed with (ADR 0010): its PEM, or "openbao" to read it from
+    # OpenBao (packages.signingKey), with the launcher's own read-only login.
+    packagePublicKey: ""
     imagePullSecret: "" # in the sandboxes namespace, for the packages' registry
-    insecureRegistries: [] # registries without TLS (in-cluster, evaluation): never by default
+    insecureRegistries: [] # registries without TLS, besides packages.registry if insecure
     egressDenyRanges: [] # the cluster's own public addresses, say
     selfTest: true # always in multi-tenant mode
     idleSeconds: 600
@@ -199,3 +215,8 @@ evaluation:
     openbao: { repository: openbao/openbao, tag: "2.7.2" }
     seaweedfs: { repository: chrislusf/seaweedfs, tag: "4.53" }
     keycloak: { repository: quay.io/keycloak/keycloak, tag: "26.8.2" }
+    registry: { repository: ghcr.io/project-zot/zot, tag: v2.1.23 }
+  # With sandboxes and no packages.registry: zot in the release. Nodes pull from it at
+  # localhost:<registryNodePort>; each node's containerd must map the registry's name
+  # there (the README has kind's).
+  registryNodePort: 30500

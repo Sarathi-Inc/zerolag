@@ -47,6 +47,41 @@ class OpenBaoKey:
         return f"openbao://{self.name}"
 
 
+def load_public_key(value: str, *, address: str | None = None, token: Any = None) -> str:
+    """The key packages are verified with, as PEM, from a setting that is the PEM itself,
+    a file holding it, or `openbao://<transit key>` (#235): the signing key's public half,
+    read from OpenBao with `token` (a string or an agent_openbao source), so a deployment
+    that makes its key in OpenBao needn't copy it anywhere. The key's latest version: a
+    rotated key verifies only what it signed after it rotated."""
+    if value.startswith("-----BEGIN"):
+        return value
+    if not value.startswith("openbao://"):
+        return Path(value).read_text()
+    import urllib.parse
+    import urllib.request
+
+    from agent_openbao import current
+
+    name = value.removeprefix("openbao://")
+    if not name or "/" in name or not address or token is None:
+        raise SignatureError(f"can't read {value}: it needs a key name, OPENBAO_ADDR and a token")
+    request = urllib.request.Request(  # noqa: S310 - the deployment's OpenBao
+        f"{address.rstrip('/')}/v1/transit/keys/{urllib.parse.quote(name)}",
+        headers={"X-Vault-Token": current(token)},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:  # noqa: S310
+            data = json.loads(answer.read())["data"]
+        latest = data["keys"][str(data["latest_version"])]
+    except (OSError, ValueError, KeyError) as exc:
+        raise SignatureError(f"can't read the public key of {value}: {exc}") from None
+    # A symmetric key's versions are only timestamps: it has no public half.
+    pem = latest.get("public_key", "") if isinstance(latest, dict) else ""
+    if not pem.startswith("-----BEGIN PUBLIC KEY-----"):
+        raise SignatureError(f"{value} has no public key (is it an asymmetric key?)")
+    return pem
+
+
 class Cosign:
     def __init__(
         self,

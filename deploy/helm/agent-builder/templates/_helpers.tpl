@@ -126,6 +126,31 @@ topologySpreadConstraints:
 {{- end }}
 {{- end -}}
 
+{{/* Where published versions' packages go (#235): the operator's, or evaluation's own. */}}
+{{- define "ab.packageRegistry" -}}
+{{- if .Values.packages.registry -}}{{ .Values.packages.registry }}
+{{- else if .Values.evaluation.enabled -}}{{ .Release.Name }}-registry.{{ .Release.Namespace }}.svc.cluster.local:5000
+{{- end -}}
+{{- end -}}
+
+{{- define "ab.packagesInsecure" -}}
+{{- if or .Values.packages.insecure (and .Values.evaluation.enabled (not .Values.packages.registry)) -}}1{{- end -}}
+{{- end -}}
+
+{{/* The public key's setting: openbao://<key>, or the ConfigMap's file. */}}
+{{- define "ab.packagePublicKey" -}}
+{{- if eq .Values.sandbox.launcher.packagePublicKey "openbao" -}}openbao://{{ .Values.packages.signingKey }}{{- else -}}/etc/agent-builder/package.pub{{- end -}}
+{{- end -}}
+
+{{- define "ab.registryCredentials" -}}
+{{- with .Values.packages.existingSecret }}
+- name: AGENT_BUILDER_REGISTRY_USER
+  valueFrom: { secretKeyRef: { name: {{ . }}, key: username } }
+- name: AGENT_BUILDER_REGISTRY_PASSWORD
+  valueFrom: { secretKeyRef: { name: {{ . }}, key: password } }
+{{- end }}
+{{- end -}}
+
 {{/* Apps start only once the migrations Job has applied what their image expects. */}}
 {{- define "ab.waitForMigrations" -}}
 - name: wait-for-migrations

@@ -25,7 +25,39 @@ Piece connectors (Gmail, Slack, …) and stdio MCP servers run in a sandbox per 
 
 Before it serves, the launcher runs an isolation self-test: a probe sandbox, made exactly as a run's, must fail to reach the API server, the gateway, the launcher, the metadata address and the internet directly; must reach its own proxy; and must be running on gVisor. If any check fails, the launcher refuses to start, and its log says which check. In multi-tenant mode the self-test always runs.
 
-Packages are pulled by digest from your registry (`sandbox.launcher.imagePullSecret`). Building them at publish time comes with #235. Until then, build them with `agent-package build --push --sign`. Without the launcher, workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors over HTTP and platform actions (memory, knowledge) work either way.
+Every sandbox then starts behind an **isolation gate**: an init container that checks the same targets until isolation is in force, so the package starts only then. Some CNIs let a new pod's first connections through before they apply its policies (kindnet does, for about a second); the gate waits that out, and a sandbox whose isolation never comes fails to start. It adds about a second to a sandbox's start.
+
+### Packages
+
+With sandboxes on, the gateway builds, pushes and signs each published version's package (ADR 0010), and runs start from it, verified by digest. Publishing waits for this (about a second). If it fails, nothing is published, and the gateway answers 503, retryable.
+
+| Value | |
+| --- | --- |
+| `packages.registry` | Where packages go, as nodes pull from it (`host[:port]`). Required, except in evaluation |
+| `packages.base` | The sandbox runtime base, by digest (`host/repo@sha256:…`), in any registry the gateway can read |
+| `packages.platform` | The nodes' platform (default `linux/amd64`) |
+| `packages.signingKey` | The OpenBao transit key that signs (default `agent-packages`) |
+| `packages.existingSecret` | The registry's `username` and `password`, for the gateway and the launcher |
+| `sandbox.launcher.imagePullSecret` | For nodes pulling packages: a Secret in the sandboxes namespace |
+| `packages.insecure` | Plain HTTP, for a registry without TLS. Never for a real one |
+| `sandbox.launcher.packagePublicKey` | The key's PEM, or `openbao` to read it from OpenBao |
+
+The OpenBao roles need, besides those above: the gateway, `agent-packages-signer` and `agent-packages-verify`; with `packagePublicKey: openbao`, a `launcher` role (`openbao.kubernetes.roles.launcher`) with `agent-packages-verify`. Both policies are in `files/openbao/`.
+
+**Evaluation** brings its own registry (zot) when `packages.registry` is empty. Pods reach it by its Service name, `<release>-registry.<namespace>.svc.cluster.local:5000`, and nodes at `localhost:30500` (`evaluation.registryNodePort`). A node's containerd has to be told that the name is there. On kind, before installing:
+
+```bash
+R=ab-registry.agent-builder.svc.cluster.local:5000
+docker exec agent-builder-control-plane sh -c "
+  grep -q config_path /etc/containerd/config.toml || printf '\n[plugins.\"io.containerd.grpc.v1.cri\".registry]\n  config_path = \"/etc/containerd/certs.d\"\n' >> /etc/containerd/config.toml
+  mkdir -p /etc/containerd/certs.d/$R
+  printf 'server = \"http://$R\"\n\n[host.\"http://localhost:30500\"]\n  capabilities = [\"pull\", \"resolve\"]\n' > /etc/containerd/certs.d/$R/hosts.toml
+  systemctl restart containerd"
+```
+
+Then push the runtime base there (`kubectl port-forward svc/ab-registry 15000:5000`, `docker push 127.0.0.1:15000/agent-builder/sandbox-runtime:<tag>`), and install with `packages.base=$R/agent-builder/sandbox-runtime@<its digest>`. This works where a NodePort answers on the node's localhost (kube-proxy in iptables mode, as on kind). Elsewhere, use a registry with a real name.
+
+Without the launcher, workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors over HTTP and platform actions (memory, knowledge) work either way.
 
 ## Workers and scaling
 

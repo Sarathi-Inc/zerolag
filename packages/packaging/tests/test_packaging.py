@@ -24,6 +24,7 @@ from agent_packaging import (
     OpenBaoKey,
     PackagingError,
     Registry,
+    RegistryError,
     SignatureError,
     build,
     oci,
@@ -467,3 +468,101 @@ def test_cosign_uses_plain_http_only_for_loopback_and_named_registries(monkeypat
         )
     plain = ["--allow-http-registry" in argv for argv in seen]
     assert plain == [True, True, False, False]
+
+
+class MemoryRegistry:
+    """A registry in memory, under its own name: nothing shared with another."""
+
+    def __init__(self, host):
+        self.host, self.blobs, self.manifests, self.reads = host, {}, {}, []
+
+    def has_blob(self, repository, digest):
+        return (repository, digest) in self.blobs
+
+    def get_blob(self, repository, digest):
+        self.reads.append((repository, digest))
+        try:
+            return self.blobs[(repository, digest)]
+        except KeyError:
+            raise RegistryError(f"{self.host}: no blob {digest} in {repository}") from None
+
+    def put_blob(self, repository, blob):
+        self.blobs[(repository, blob.digest)] = blob.data
+
+    def mount_blob(self, repository, digest, source):
+        if (source, digest) not in self.blobs:
+            return False
+        self.blobs[(repository, digest)] = self.blobs[(source, digest)]
+        return True
+
+    def get_manifest(self, ref):
+        try:
+            data, media_type = self.manifests[(ref.repository, ref.reference)]
+        except KeyError:
+            raise RegistryError(f"{self.host}: GET {ref}: 404 not found") from None
+        return data, media_type, oci.sha256(data)
+
+    def put_manifest(self, repository, reference, blob):
+        self.manifests[(repository, reference)] = (blob.data, blob.media_type)
+        return blob.digest
+
+
+def test_the_base_can_live_in_another_registry():
+    """A published base (ghcr.io, say) and the deployment's own registry (#235)."""
+    pieces_built()
+    published, ours = MemoryRegistry("ghcr.example"), MemoryRegistry("registry.example")
+    base = push_base(published, "runtime")
+    built = package(ours, "agents/acme", base, name="issue-escalation", base_registry=published)
+    ref = push(built, ours)
+    for layer in json.loads(built.manifest.data)["layers"]:
+        assert ours.has_blob("agents/acme/issue-escalation", layer["digest"])  # copied over
+    assert published.reads  # read from where the base lives
+    assert open_package(ours, ref).agent_id == "issue-escalation"
+    with pytest.raises(PackagingError, match=r"base_registry is registry\.example"):
+        package(ours, "agents/acme", base, name="wrong", base_registry=ours)
+    import dataclasses
+
+    other = package(ours, "agents/acme", base, name="other", base_registry=published)
+    empty = dataclasses.replace(other, base_registry=MemoryRegistry("ghcr.example"))
+    with pytest.raises(RegistryError, match="no blob"):  # read from the base's registry only
+        push(empty, ours)
+
+
+@needs_registry
+def test_the_public_key_can_come_from_openbao(registry, scope, signing, tmp_path):
+    """openbao://<key> (#235): under the verify policy, which can read the key but not
+    sign with it; and the key it reads verifies what that key signed."""
+    from agent_packaging import load_public_key
+
+    pieces_built()
+    cosign, key, public = signing
+    policy = (ROOT / "deploy" / "openbao" / "agent-packages-verify.hcl").read_text()
+    verify = f"{key.name}-verify"
+    bao("PUT", f"sys/policies/acl/{verify}", {"policy": policy.replace("agent-packages", key.name)})
+    grant = {"policies": [verify], "no_default_policy": True, "ttl": "5m"}
+    reader = bao("POST", "auth/token/create", grant)
+    token = reader["auth"]["client_token"]
+    loaded = load_public_key(f"openbao://{key.name}", address=OPENBAO, token=token)
+    ref = push(package(registry, scope, push_base(registry, scope)), registry)
+    cosign.sign(ref, key)
+    cosign.verify(ref, loaded)
+    with pytest.raises(SignatureError):  # it can read, not sign
+        cosign.sign(ref, OpenBaoKey(key.name, OPENBAO, token))
+    with pytest.raises(SignatureError, match="can't read the public key"):
+        load_public_key("openbao://agent-packages-nope", address=OPENBAO, token=token)
+    with pytest.raises(SignatureError, match="needs a key name"):
+        load_public_key("openbao://", address=OPENBAO, token=token)
+    (tmp_path / "package.pub").write_text(public)
+    assert load_public_key(str(tmp_path / "package.pub")) == public == load_public_key(public)
+    # A rotated key: its latest version, which signs from then on.
+    bao("POST", f"transit/keys/{key.name}/rotate", {})
+    rotated = load_public_key(f"openbao://{key.name}", address=OPENBAO, token=token)
+    assert rotated != loaded
+    after = push(package(registry, scope, push_base(registry, scope), name="rotated"), registry)
+    cosign.sign(after, key)
+    cosign.verify(after, rotated)
+    # A key that can't sign has no public half to read.
+    symmetric = f"{key.name}-aes"
+    bao("POST", f"transit/keys/{symmetric}", {"type": "aes256-gcm96"})
+    with pytest.raises(SignatureError, match="has no public key"):
+        load_public_key(f"openbao://{symmetric}", address=OPENBAO, token=OPENBAO_TOKEN)

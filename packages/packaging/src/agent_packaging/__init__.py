@@ -1,6 +1,6 @@
 """Agent packages: one signed, reproducible OCI image per agent version (ADR 0010)."""
 
-from .cosign import Cosign, OpenBaoKey, SignatureError
+from .cosign import Cosign, OpenBaoKey, SignatureError, load_public_key
 from .packager import (
     Opened,
     Package,
@@ -23,6 +23,7 @@ __all__ = [
     "RegistryError",
     "SignatureError",
     "build",
+    "load_public_key",
     "open_package",
     "push",
     "verified_package",

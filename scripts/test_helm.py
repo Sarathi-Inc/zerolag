@@ -250,8 +250,13 @@ def test_evaluation_openbao_creates_a_role_per_service():
     }
 
 
-SANDBOXES = ("sandbox.launcher.enabled=true",
-             "sandbox.launcher.packagePublicKey=-----BEGIN PUBLIC KEY-----")  # fmt: skip
+BASE = "registry.example/agent-builder/sandbox-runtime@sha256:" + "a" * 64
+SANDBOXES = (
+    "sandbox.launcher.enabled=true",
+    "sandbox.launcher.packagePublicKey=-----BEGIN PUBLIC KEY-----",
+    "packages.registry=registry.example",
+    f"packages.base={BASE}",
+)
 
 
 def env_refs(deployment):
@@ -330,3 +335,79 @@ def test_workers_call_the_launcher_when_sandboxes_are_on():
     assert env["SANDBOX_LAUNCHER_URL"] == "http://ab-launcher:8485"
     assert env["LAUNCHER_TOKEN"] == {"secretKeyRef": {"name": "ab-launcher", "key": "token"}}
     assert "PIECE_RUNTIME_URL" not in env
+
+
+def test_sandboxes_need_a_registry_and_a_pinned_base():
+    tools()
+    for sets, needs in (
+        (SANDBOXES[:2], "packages.registry is required"),
+        (SANDBOXES[:3], "packages.base is required"),
+    ):
+        args = ["helm", "template", "ab", str(CHART), "-f", str(CHART / "ci" / "external.yaml")]
+        for item in sets:
+            flag = "--set-string" if "PublicKey" in item else "--set"
+            args += [flag, item]
+        answer = subprocess.run(args, capture_output=True, text=True)  # noqa: S603
+        assert answer.returncode != 0 and needs in answer.stderr, answer.stderr
+
+
+def test_the_gateway_builds_and_verifies_packages():
+    tools()
+    docs = render("multi-tenant", sets=(*SANDBOXES, "packages.existingSecret=registry"))
+    deployments = by_kind(docs, "Deployment")
+    env = env_refs(deployments["ab-gateway"])
+    assert env["PACKAGE_REGISTRY"] == "registry.example"
+    assert env["PACKAGE_BASE"] == BASE and env["PACKAGE_SIGNING_KEY"] == "agent-packages"
+    assert env["PACKAGE_INSECURE_REGISTRIES"] == ""  # TLS unless said otherwise
+    assert env["PACKAGE_PUBLIC_KEY"] == "/etc/agent-builder/package.pub"
+    assert env["AGENT_BUILDER_REGISTRY_USER"] == {
+        "secretKeyRef": {"name": "registry", "key": "username"}
+    }
+    mounts = deployments["ab-gateway"]["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+    assert {"name": "package-key", "mountPath": "/etc/agent-builder/package.pub",
+            "subPath": "package.pub", "readOnly": True} in mounts  # fmt: skip
+    launcher = env_refs(deployments["ab-launcher"])
+    assert launcher["SANDBOX_INSECURE_REGISTRIES"] == ""
+    assert "AGENT_BUILDER_REGISTRY_PASSWORD" in launcher
+    off = env_refs(by_kind(render("multi-tenant"), "Deployment")["ab-gateway"])
+    assert "PACKAGE_REGISTRY" not in off and "PACKAGE_PUBLIC_KEY" not in off
+
+
+def test_the_public_key_can_come_from_openbao():
+    tools()
+    sets = (SANDBOXES[0], "sandbox.launcher.packagePublicKey=openbao", *SANDBOXES[2:])
+    docs = render("multi-tenant", sets=sets)
+    assert "ab-package-key" not in by_kind(docs, "ConfigMap")
+    deployments = by_kind(docs, "Deployment")
+    launcher = env_refs(deployments["ab-launcher"])
+    assert launcher["SANDBOX_PUBLIC_KEY"] == "openbao://agent-packages"
+    assert launcher["OPENBAO_K8S_ROLE"] == "agent-builder-launcher"  # its own, read-only
+    assert env_refs(deployments["ab-gateway"])["PACKAGE_PUBLIC_KEY"] == "openbao://agent-packages"
+    volumes = deployments["ab-launcher"]["spec"]["template"]["spec"]["volumes"]
+    assert [v["name"] for v in volumes] == ["tmp", "openbao-token"]
+
+
+def test_evaluation_brings_a_registry_for_packages():
+    tools()
+    sets = (SANDBOXES[0], "sandbox.launcher.packagePublicKey=openbao", f"packages.base={BASE}")
+    docs = render("single-tenant", "evaluation", external=False, sets=sets)
+    name = "ab-registry.default.svc.cluster.local:5000"
+    deployments = by_kind(docs, "Deployment")
+    gateway, launcher = env_refs(deployments["ab-gateway"]), env_refs(deployments["ab-launcher"])
+    assert gateway["PACKAGE_REGISTRY"] == name and gateway["PACKAGE_INSECURE_REGISTRIES"] == name
+    assert launcher["SANDBOX_INSECURE_REGISTRIES"] == name
+    registry = deployments["ab-registry"]["spec"]["template"]["spec"]
+    assert registry["securityContext"]["runAsUser"] == 1000  # not zot's default root
+    [service] = [
+        d for d in docs if d["kind"] == "Service" and d["metadata"]["name"] == "ab-registry"
+    ]
+    assert (
+        service["spec"]["type"] == "NodePort" and service["spec"]["ports"][0]["nodePort"] == 30500
+    )
+    setup = next(c for c in deployments["ab-openbao"]["spec"]["template"]["spec"]["containers"]
+                 if c["name"] != "openbao")["args"][0]  # fmt: skip
+    gateway_role = "connections-gateway,webhooks-gateway,payload-codec,agent-packages-signer"
+    assert f"role gateway {gateway_role},agent-packages-verify" in setup
+    assert "role launcher agent-packages-verify" in setup
+    plain = by_kind(render("single-tenant", "evaluation", external=False), "Deployment")
+    assert "ab-registry" not in plain  # only with sandboxes

@@ -94,6 +94,7 @@ class Runs:
         ledger: Any = None,  # platform_db.ledger.Ledger
         package_key: str | None = None,  # the cosign public key packages are signed with
         package_registry: Any = None,
+        package_cosign: Any = None,  # agent_packaging.Cosign, for an insecure registry
         callers: Any = None,  # platform_db.callers.CallerLimits: active runs, the plan (#140)
         sync_budget: float = 10.0,
         authorization_seconds: float = 3600.0,  # then rechecked before a connector call (#26)
@@ -106,6 +107,7 @@ class Runs:
         self.ledger = ledger
         self.package_key = package_key
         self.package_registry = package_registry
+        self.package_cosign = package_cosign
         self.sync_budget = sync_budget
         self.callers = callers
         self.authorization_seconds = authorization_seconds
@@ -156,6 +158,7 @@ class Runs:
                 agent.package,
                 public_key=self.package_key,
                 registry=self.package_registry,
+                cosign=self.package_cosign,
                 **kwargs,
             )
         return TemporalEngine(self.client, parse_spec(agent.spec), **kwargs)

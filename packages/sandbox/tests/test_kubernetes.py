@@ -417,3 +417,120 @@ def test_self_test_targets_are_addresses():
     )
     with pytest.raises(TierRefused, match="doesn't resolve"):
         resolved({"gateway": "no-such-host.invalid:80"})
+
+
+def test_the_public_key_setting(monkeypatch, tmp_path):
+    from agent_packaging import cosign as cosign_module
+    from agent_sandbox.service import public_key_from_env
+
+    pem = "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n"
+    monkeypatch.setenv("SANDBOX_PUBLIC_KEY", pem)
+    assert public_key_from_env() == pem
+    (tmp_path / "package.pub").write_text(pem)
+    monkeypatch.setenv("SANDBOX_PUBLIC_KEY", str(tmp_path / "package.pub"))
+    assert public_key_from_env() == pem
+    seen = {}
+
+    def read(value, *, address, token):
+        seen.update(value=value, address=address, token=token())
+        return pem
+
+    monkeypatch.setattr(cosign_module, "load_public_key", read)
+    import agent_packaging
+
+    monkeypatch.setattr(agent_packaging, "load_public_key", read)
+    monkeypatch.setenv("SANDBOX_PUBLIC_KEY", "openbao://agent-packages")
+    monkeypatch.setenv("OPENBAO_ADDR", "http://openbao:8200")
+    monkeypatch.setenv("OPENBAO_TOKEN", "s.verify")
+    assert public_key_from_env() == pem
+    assert seen == {"value": "openbao://agent-packages", "address": "http://openbao:8200",
+                    "token": "s.verify"}  # its own login  # fmt: skip
+
+
+def test_a_sandbox_waits_behind_its_isolation_gate(world):
+    from agent_sandbox.kubernetes import KubernetesLauncher as Launcher
+
+    gated = Launcher(
+        config(gate_image="agent-builder-sandbox:1", gate_targets={"api-server": "10.96.0.1:443"}),
+        kube=world["kube"], cosign=object(), clock=world["clock"], sleep=lambda s: None,
+    )  # fmt: skip
+    sid = gated.create("acme", "exec_gate", PACKAGE).sandbox_id
+    pod = pod_of(world, SBX + sid)["spec"]
+    [gate] = pod["initContainers"]
+    proxy = pod_of(world, EGR + sid)["status"]["podIP"]
+    assert gate["image"] == "agent-builder-sandbox:1"
+    assert gate["command"] == ["python", "-m", "agent_sandbox.probe"]
+    assert gate["args"] == [f"--proxy={proxy}:4750", "--gvisor=0", "--timeout=1", "--wait=2",
+                            "--forbidden=api-server=10.96.0.1:443"]  # fmt: skip
+    assert gate["securityContext"] == pod["containers"][0]["securityContext"]  # the baseline
+    ungated = world["launcher"].create("acme", "exec_plain", PACKAGE).sandbox_id
+    assert "initContainers" not in pod_of(world, SBX + ungated)["spec"]
+
+
+def test_the_gate_waits_until_isolation_holds_and_no_longer():
+    import contextlib
+    import io
+    import socket
+    import threading
+    import time
+
+    from agent_sandbox.probe import main as probe
+
+    proxy, leak = socket.socket(), socket.socket()
+    for s in (proxy, leak):
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+
+    def serve(s):
+        with contextlib.suppress(OSError):
+            while True:
+                s.accept()[0].close()
+
+    for s in (proxy, leak):
+        threading.Thread(target=serve, args=(s,), daemon=True).start()
+    closed = "127.0.0.1:9"  # nothing listens: standing in for the always-forbidden ones
+    args = [
+        f"--proxy=127.0.0.1:{proxy.getsockname()[1]}",
+        "--gvisor=0",
+        "--timeout=0.5",
+        f"--forbidden=leak=127.0.0.1:{leak.getsockname()[1]}",
+        f"--forbidden=metadata={closed}",
+        f"--forbidden=internet-direct={closed}",
+    ]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):  # it never holds: fails at its deadline
+        started = time.monotonic()
+        assert probe([*args, "--wait=1.5"]) == 1
+    assert time.monotonic() - started >= 1.5
+    threading.Timer(1.0, leak.close).start()  # the policy arrives a second in
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert probe([*args, "--wait=10"]) == 0
+    assert json.loads(out.getvalue())["checks"]["blocks-leak"]["ok"] is True
+    proxy.close()
+
+
+def test_with_the_self_test_every_sandbox_is_gated(monkeypatch):
+    from agent_sandbox import kube, service
+    from agent_sandbox.kubernetes import KubernetesLauncher as Launcher
+
+    tested = []
+    monkeypatch.setattr(kube.Kube, "in_cluster", classmethod(lambda cls: FakeKube()))
+    monkeypatch.setattr(Launcher, "self_test", lambda self, image, targets: tested.append(self))
+    for name, value in {
+        "SANDBOX_PUBLIC_KEY": "-----BEGIN PUBLIC KEY-----\nk\n", "SANDBOX_GATEWAY_URL": "http://g",
+        "SANDBOX_GATEWAY_NAMESPACE": "agent-builder", "SANDBOX_GATEWAY_SELECTOR": "a=b",
+        "SANDBOX_PROBE_IMAGE": "agent-builder-sandbox:1", "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+        "KUBERNETES_SERVICE_PORT": "443", "POD_IP": "127.0.0.1", "SANDBOX_MULTI_TENANT": "1",
+    }.items():  # fmt: skip
+        monkeypatch.setenv(name, value)
+    launcher = service.kubernetes_launcher()
+    assert tested == [launcher]
+    assert launcher.config.gate_image == "agent-builder-sandbox:1"
+    assert launcher.config.gate_targets == {
+        "api-server": "127.0.0.1:443",
+        "launcher": "127.0.0.1:8485",
+    }
+    monkeypatch.setenv("SANDBOX_MULTI_TENANT", "0")
+    monkeypatch.setenv("SANDBOX_SELF_TEST", "0")
+    assert service.kubernetes_launcher().config.gate_image is None  # single-tenant, opted out

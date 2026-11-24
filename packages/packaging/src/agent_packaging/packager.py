@@ -57,6 +57,8 @@ class Package:
     config: oci.Blob
     manifest: oci.Blob
     files: dict[str, bytes] = field(repr=False)
+    # Where the base's layers are read from, when it isn't the package's registry.
+    base_registry: Registry | None = field(default=None, repr=False)
 
     @property
     def digest(self) -> str:
@@ -83,13 +85,17 @@ def build(
     registry: Registry,
     platform: str = "linux/amd64",
     mcp_images: Mapping[str, ImageRef] | None = None,
+    base_registry: Registry | None = None,
 ) -> Package:
     """Package one agent version. `target` is host/repository; the tag is the version.
 
     `mcp_images` maps an MCP connector's `source` to its stdio server's image, by
     digest (#115). Those servers run in the run's sandbox; the package pins them, so
     its signature covers which server code runs. MCP connectors not listed are HTTP
-    servers the deployment reaches directly."""
+    servers the deployment reaches directly.
+
+    The base may be in another registry (a published one, say: #235); `base_registry`
+    reaches it, with whatever credentials it needs. By default it's reached anonymously."""
     report = validate_data(spec_data, catalog)
     if not report.ok or report.warnings:
         problems = [f"{i.code} at {i.path}" for i in [*report.errors, *report.warnings]]
@@ -149,7 +155,13 @@ def build(
         index["mcp_servers"] = dict(sorted(mcp_servers.items()))
     files["agent/package.json"] = oci.canonical(index)
 
-    base_manifest, base_config, platform_ref = _base(registry, base, platform)
+    if base.host == registry.host:
+        source = registry
+    else:
+        source = base_registry if base_registry is not None else Registry(base.host)
+        if source.host != base.host:
+            raise PackagingError(f"base_registry is {source.host}, but the base is on {base.host}")
+    base_manifest, base_config, platform_ref = _base(source, base, platform)
     labels = {
         f"{ANNOTATION}.agent.id": spec.id,
         f"{ANNOTATION}.agent.version": spec.version,
@@ -176,6 +188,7 @@ def build(
         config=config,
         manifest=manifest,
         files=files,
+        base_registry=None if source is registry else source,
     )
 
 
@@ -200,7 +213,10 @@ def push(package: Package, registry: Registry) -> ImageRef:
         ):
             continue
         if not registry.has_blob(repo, digest):
-            data = registry.get_blob(package.base.repository, digest)
+            source = registry if package.base.host == registry.host else package.base_registry
+            if source is None:
+                source = Registry(package.base.host)
+            data = source.get_blob(package.base.repository, digest)
             registry.put_blob(repo, oci.Blob(descriptor["mediaType"], data))
     registry.put_blob(repo, package.layer)
     registry.put_blob(repo, package.config)
@@ -279,9 +295,8 @@ def verified_package(registry: Registry, ref: ImageRef, cosign: Any, public_key:
 
 
 def _base(
-    registry: Registry, base: ImageRef, platform: str
+    source: Registry, base: ImageRef, platform: str
 ) -> tuple[dict[str, Any], dict[str, Any], ImageRef]:
-    source = registry if base.host == registry.host else Registry(base.host)
     data, media_type, digest = source.get_manifest(base)
     if media_type in oci.INDEXES:
         os_name, _, arch = platform.partition("/")
