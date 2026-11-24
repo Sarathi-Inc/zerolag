@@ -132,8 +132,12 @@ class Runs:
         agent: Published,
         bindings: dict[str, str],
         plan: dict[str, Any] | None = None,
+        pool: str | None = None,
     ):
-        """The engine that starts this caller's run: its context is the trusted envelope."""
+        """The engine that starts this caller's run: its context is the trusted envelope.
+        A tenant with a dedicated pool (#223) has its runs admitted to that pool's queue,
+        which only the pool's workers poll: never shared ones, and while the pool is down,
+        the run waits there."""
         from agent_engine import RunContext
         from agent_spec import parse_spec
         from agent_worker import TemporalEngine
@@ -152,6 +156,10 @@ class Runs:
             "connections": self.connections,
             "plan_limits": plan or None,  # only tightens the spec's limits
         }
+        if pool:
+            from agent_worker import DEFAULT_TASK_QUEUE
+
+            kwargs["task_queue"] = f"{self.task_queue or DEFAULT_TASK_QUEUE}.{pool}"
         if agent.package and self.package_key:
             return await TemporalEngine.from_package(
                 self.client,
@@ -227,7 +235,13 @@ class Runs:
             balance = await self.ledger.balance(identity.tenant_id)
             if balance.available <= 0:
                 raise BudgetExceeded("the tenant has no credit left to start a run")
-        engine = await self._runner(identity, agent, bindings, limits.plan if limits else None)
+        engine = await self._runner(
+            identity,
+            agent,
+            bindings,
+            limits.plan if limits else None,
+            limits.worker_pool if limits else None,
+        )
         # A retry joins the same run, but one caller's key never joins another's run.
         key = f"{identity.principal_id}:{idempotency_key}" if idempotency_key else None
         # The run's own limits: the spec's, tightened by the plan.

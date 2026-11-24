@@ -8,7 +8,23 @@ metadata:
   name: {{ .Release.Name }}-worker
   labels: {{- include "ab.labels" . | nindent 4 }}
 automountServiceAccountToken: false
-{{- range $group, $w := .Values.workers }}
+{{- /* The groups, and a runs group per dedicated pool (#223), each with its runs queue. */}}
+{{- $groups := dict }}
+{{- range $g, $w := .Values.workers }}
+{{- $_ := set $groups $g (merge (dict "queue" $root.Values.temporal.runsQueue) $w) }}
+{{- end }}
+{{- range $pool, $p := .Values.workerPools }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$" $pool) }}{{ fail (printf "workerPools: %q isn't a pool name (a DNS label, up to 32 characters)" $pool) }}{{ end }}
+{{- $p = $p | default dict }}
+{{- $_ := set $groups (printf "pool-%s" $pool) (dict
+      "work" (list "runs")
+      "queue" (printf "%s.%s" $root.Values.temporal.runsQueue $pool)
+      "minReplicas" (hasKey $p "minReplicas" | ternary $p.minReplicas 1)
+      "maxReplicas" ($p.maxReplicas | default 5)
+      "targetQueueSize" ($p.targetQueueSize | default 5)
+      "pool" $pool) }}
+{{- end }}
+{{- range $group, $w := $groups }}
 {{- $component := printf "worker-%s" $group }}
 {{- $c := dict "root" $root "component" $component }}
 ---
@@ -29,6 +45,9 @@ spec:
     metadata:
       labels: {{- include "ab.labels" $root | nindent 8 }}
         app.kubernetes.io/component: {{ $component }}
+        {{- with $w.pool }}
+        agent-builder.dev/worker-pool: {{ . }}
+        {{- end }}
     spec:
       serviceAccountName: {{ $root.Release.Name }}-worker
       automountServiceAccountToken: false
@@ -43,7 +62,7 @@ spec:
           command: ["agent-worker", "serve"]
           env:
             - { name: WORKER_QUEUES, value: {{ join "," $w.work | quote }} }
-            {{- include "ab.commonEnv" $root | nindent 12 }}
+            {{- include "ab.commonEnvFor" (dict "root" $root "queue" $w.queue) | nindent 12 }}
             {{- include "ab.openbaoEnv" (dict "root" $root "service" "worker" "key" "worker") | nindent 12 }}
             - { name: MODEL_PROXY_URL, value: "http://{{ $root.Release.Name }}-model-proxy:8487" }
             - name: MODEL_PROXY_TOKEN
@@ -95,7 +114,7 @@ spec:
   cooldownPeriod: {{ $root.Values.keda.cooldownPeriod }}
   triggers:
     {{- range $work := $w.work }}
-    {{- range $queue := index $queues $work }}
+    {{- range $queue := (eq $work "runs") | ternary (list $w.queue) (index $queues $work) }}
     - type: temporal
       metadata:
         # KEDA runs in its own namespace: a service's short name wouldn't resolve there.

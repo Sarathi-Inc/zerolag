@@ -113,6 +113,13 @@ workers:
     maxReplicas: 5
     targetQueueSize: 2
 
+# Dedicated worker pools (ADR 0017 §4, #223): a Deployment per pool, polling only its
+# own queue (<temporal.runsQueue>.<name>), scaled on that queue's backlog. An operator
+# gives a tenant a pool with `platform-db tenant-pool TENANT NAME`: its new runs then run
+# only there, and wait while the pool is down. Names are DNS labels (up to 32).
+workerPools: {}
+#  acme: { minReplicas: 1, maxReplicas: 5, targetQueueSize: 5 }
+
 keda:
   # Needs KEDA (2.17 or later: its Temporal scaler) installed in the cluster.
   enabled: true

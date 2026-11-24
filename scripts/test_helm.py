@@ -411,3 +411,37 @@ def test_evaluation_brings_a_registry_for_packages():
     assert "role launcher agent-packages-verify" in setup
     plain = by_kind(render("single-tenant", "evaluation", external=False), "Deployment")
     assert "ab-registry" not in plain  # only with sandboxes
+
+
+def test_each_dedicated_pool_runs_only_its_own_queue():
+    tools()
+    docs = render("multi-tenant", sets=("workerPools.acme.maxReplicas=3",
+                                        "workerPools.eu-1.minReplicas=0"))  # fmt: skip
+    deployments = by_kind(docs, "Deployment")
+    for pool, low in (("acme", 1), ("eu-1", 0)):
+        worker = deployments[f"ab-worker-pool-{pool}"]
+        env = env_of(worker)
+        assert env["AGENT_TASK_QUEUE"] == f"agents-standard.{pool}"  # never the shared one
+        assert env["WORKER_QUEUES"] == "runs"
+        labels = worker["spec"]["template"]["metadata"]["labels"]
+        assert labels["agent-builder.dev/worker-pool"] == pool
+        scaled = by_kind(docs, "ScaledObject")[f"ab-worker-pool-{pool}"]
+        assert [t["metadata"]["taskQueue"] for t in scaled["spec"]["triggers"]] == [
+            f"agents-standard.{pool}"
+        ]
+        assert scaled["spec"]["minReplicaCount"] == low
+    assert by_kind(docs, "ScaledObject")["ab-worker-pool-acme"]["spec"]["maxReplicaCount"] == 3
+    shared = env_of(deployments["ab-worker-runs"])
+    assert shared["AGENT_TASK_QUEUE"] == "agents-standard"  # the shared workers are unchanged
+    triggers = by_kind(docs, "ScaledObject")["ab-worker-runs"]["spec"]["triggers"]
+    assert [t["metadata"]["taskQueue"] for t in triggers] == ["agents-standard"]
+    assert env_of(deployments["ab-gateway"])["AGENT_TASK_QUEUE"] == "agents-standard"
+
+
+def test_a_pool_needs_a_dns_label_name():
+    tools()
+    answer = subprocess.run(  # noqa: S603
+        ["helm", "template", "ab", str(CHART), "-f", str(CHART / "ci" / "external.yaml"),  # noqa: S607
+         "--set", "workerPools.Acme_EU.maxReplicas=2"], capture_output=True, text=True,
+    )  # fmt: skip
+    assert answer.returncode != 0 and "isn't a pool name" in answer.stderr

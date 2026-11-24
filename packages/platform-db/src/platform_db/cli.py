@@ -12,6 +12,7 @@
     platform-db create-tenant NAME                       # prints the new tenant's ID
     platform-db grant TENANT CREDITS                     # add credits to its account
     platform-db tenant-limits TENANT [--rpm X] [--max-active-runs N] [--plan NAME=VALUE ...]
+    platform-db tenant-pool TENANT (POOL | --shared)  # a dedicated worker pool, or shared
     platform-db map-identity TENANT ISSUER ORGANIZATION  # an identity provider's org -> tenant
     platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
     platform-db budget TENANT [--daily X] [--monthly X]              # a tenant's spending limits
@@ -77,6 +78,14 @@ def main(argv: list[str] | None = None) -> int:
     plim.add_argument("provider")
     plim.add_argument("--concurrent", type=int, help="calls in flight at once")
     plim.add_argument("--rpm", type=float, help="requests per minute")
+    tp = commands.add_parser(
+        "tenant-pool",
+        help="run a tenant's new runs on a dedicated worker pool, or on shared workers (#223)",
+    )
+    tp.add_argument("tenant")
+    which = tp.add_mutually_exclusive_group(required=True)
+    which.add_argument("pool", nargs="?", help="the pool's name: the chart's workers.pools key")
+    which.add_argument("--shared", action="store_true", help="back to the shared workers")
     tl = commands.add_parser(
         "tenant-limits",
         help="set a tenant's requests a minute per caller, active runs, and plan (ADR 0012 §6)",
@@ -142,6 +151,21 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     if args.command in ("settle-overdue", "pending", "reconcile", "budget", "grant"):
         return await _ledger(args)
+    if args.command == "tenant-pool":
+        from .callers import CallerLimits
+        from .database import Database
+
+        db = await Database.connect(args.dsn, schema=args.schema, max_size=2)  # an operator
+        try:
+            await CallerLimits(db).set_pool(args.tenant, None if args.shared else args.pool)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        finally:
+            await db.close()
+        where = "shared workers" if args.shared else f"the {args.pool} pool"
+        print(f"{args.tenant}: new runs go to {where}")
+        return 0
     if args.command == "tenant-limits":
         from .callers import CallerLimits
         from .database import Database

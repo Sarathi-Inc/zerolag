@@ -66,23 +66,28 @@ topologySpreadConstraints:
 
 {{/* Settings the gateway and workers share: database, Temporal, S3, OpenBao, traces. */}}
 {{- define "ab.commonEnv" -}}
+{{ include "ab.commonEnvFor" (dict "root" . "queue" .Values.temporal.runsQueue) }}
+{{- end -}}
+
+{{/* The same, with the runs queue a process uses: a worker pool's own (#223). */}}
+{{- define "ab.commonEnvFor" -}}
 - name: AGENT_BUILDER_DATABASE_URL
-  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.database.existingSecret "what" "database") }}, key: {{ .Values.database.urlKey }} } }
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" .root "name" .root.Values.database.existingSecret "what" "database") }}, key: {{ .root.Values.database.urlKey }} } }
 - name: TEMPORAL_ADDRESS
-  value: {{ if .Values.evaluation.enabled }}{{ .Release.Name }}-temporal:7233{{ else }}{{ .Values.temporal.address | quote }}{{ end }}
+  value: {{ if .root.Values.evaluation.enabled }}{{ .root.Release.Name }}-temporal:7233{{ else }}{{ .root.Values.temporal.address | quote }}{{ end }}
 - name: TEMPORAL_NAMESPACE
-  value: {{ if .Values.evaluation.enabled }}default{{ else }}{{ .Values.temporal.namespace | quote }}{{ end }}
+  value: {{ if .root.Values.evaluation.enabled }}default{{ else }}{{ .root.Values.temporal.namespace | quote }}{{ end }}
 - name: AGENT_TASK_QUEUE
-  value: {{ .Values.temporal.runsQueue | quote }}
+  value: {{ .queue | quote }}
 - name: S3_ENDPOINT
-  value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-seaweedfs:8333{{ else }}{{ required "objectStorage.endpoint is required" .Values.objectStorage.endpoint | quote }}{{ end }}
+  value: {{ if .root.Values.evaluation.enabled }}http://{{ .root.Release.Name }}-seaweedfs:8333{{ else }}{{ required "objectStorage.endpoint is required" .root.Values.objectStorage.endpoint | quote }}{{ end }}
 - name: PAYLOAD_BUCKET
-  value: {{ .Values.objectStorage.bucket | quote }}
+  value: {{ .root.Values.objectStorage.bucket | quote }}
 - name: S3_ACCESS_KEY
-  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.accessKeyKey }} } }
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" .root "name" .root.Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .root.Values.objectStorage.accessKeyKey }} } }
 - name: S3_SECRET_KEY
-  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.secretKeyKey }} } }
-{{- with .Values.observability.otlpEndpoint }}
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" .root "name" .root.Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .root.Values.objectStorage.secretKeyKey }} } }
+{{- with .root.Values.observability.otlpEndpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ . | quote }}
 {{- end }}
