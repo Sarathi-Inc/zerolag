@@ -442,3 +442,28 @@ def test_no_secret_in_the_environment_reaches_a_package_image(registry, scope, m
     )
     found = [name for name, value in canaries.items() if value.encode() in everything]
     assert found == []
+
+
+def test_cosign_uses_plain_http_only_for_loopback_and_named_registries(monkeypatch):
+    """An in-cluster registry without TLS (#232) is named; nothing else is reached over HTTP."""
+    import subprocess
+
+    from agent_packaging import Cosign, ImageRef
+
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    digest = "@sha256:" + "a" * 64
+    cosign = Cosign("cosign", insecure_registries=("10.0.0.9:30500",))
+    for host in ("127.0.0.1:5050", "10.0.0.9:30500", "registry.example", "10.0.0.10:30500"):
+        cosign._run(
+            ["verify", f"{host}/acme/agent{digest}"],
+            None,
+            ref=ImageRef.parse(f"{host}/acme/agent{digest}"),
+        )
+    plain = ["--allow-http-registry" in argv for argv in seen]
+    assert plain == [True, True, False, False]

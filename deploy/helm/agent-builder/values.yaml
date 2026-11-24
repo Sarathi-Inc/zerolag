@@ -11,6 +11,8 @@ images:
   ui: { repository: ghcr.io/sarathi-inc/agent-builder-ui, tag: "0.1.0", pullPolicy: IfNotPresent }
   modelProxy: { repository: ghcr.io/sarathi-inc/agent-builder-model-proxy, tag: "0.1.0", pullPolicy: IfNotPresent }
   pieceRuntime: { repository: ghcr.io/sarathi-inc/agent-builder-piece-runtime, tag: "0.1.0", pullPolicy: IfNotPresent }
+  sandbox: { repository: ghcr.io/sarathi-inc/agent-builder-sandbox, tag: "0.1.0", pullPolicy: IfNotPresent }
+  egress: { repository: ghcr.io/sarathi-inc/agent-builder-egress, tag: "0.1.0", pullPolicy: IfNotPresent }
   tika: { repository: apache/tika, tag: "4.2.0", pullPolicy: IfNotPresent }
   clamav: { repository: clamav/clamav, tag: "1.5.4-debian13-slim", pullPolicy: IfNotPresent }
 imagePullSecrets: []
@@ -141,12 +143,26 @@ clamav:
 migrations:
   timeoutSeconds: 600 # how long apps wait for the migrations Job
 
-# Sandboxes (ADR 0017 §3). The Kubernetes launcher arrives with #232; until then pieces
-# run nowhere on a cluster (PIECE_RUNTIME_URL=none) unless pieceRuntime is enabled.
+# Sandboxes (ADR 0017 §3, #232): each run's pieces in its own sandbox, an Agent Sandbox
+# pod (gVisor in multi-tenant mode) with its own egress proxy and NetworkPolicies, made by
+# the launcher. Needs Agent Sandbox (kubernetes-sigs, v1.0+) installed, a CNI that
+# enforces NetworkPolicy (the launcher's self-test refuses to start otherwise), and
+# packages: built at publish (#235). Off: pieces run nowhere (PIECE_RUNTIME_URL=none).
 sandbox:
   runtimeClassName: gvisor # multi-tenant: required
   multiTenant: true
   acceptSharedKernel: false
+  launcher:
+    enabled: false
+    namespace: agent-sandboxes # created by the chart, Pod Security restricted
+    createNamespace: true
+    packagePublicKey: "" # PEM: the key packages are signed with (ADR 0010)
+    imagePullSecret: "" # in the sandboxes namespace, for the packages' registry
+    insecureRegistries: [] # registries without TLS (in-cluster, evaluation): never by default
+    egressDenyRanges: [] # the cluster's own public addresses, say
+    selfTest: true # always in multi-tenant mode
+    idleSeconds: 600
+    maxLifetimeSeconds: 21600
 
 pieceRuntime:
   # The shared piece runtime: development and evaluation only (ADR 0010).

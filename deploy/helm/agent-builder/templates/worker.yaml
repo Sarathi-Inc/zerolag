@@ -57,7 +57,12 @@ spec:
             {{- if $root.Values.clamav.enabled }}
             - { name: CLAMAV_ADDR, value: "{{ $root.Release.Name }}-clamav:3310" }
             {{- end }}
-            {{- if $root.Values.pieceRuntime.enabled }}
+            {{- if $root.Values.sandbox.launcher.enabled }}
+            # Each run's pieces in its own sandbox (ADR 0017 §3, #232).
+            - { name: SANDBOX_LAUNCHER_URL, value: "http://{{ $root.Release.Name }}-launcher:8485" }
+            - name: LAUNCHER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $root.Release.Name }}-launcher, key: token } }
+            {{- else if $root.Values.pieceRuntime.enabled }}
             - { name: PIECE_RUNTIME_URL, value: "http://{{ $root.Release.Name }}-piece-runtime:8484" }
             - name: PIECE_RUNTIME_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" $root "name" $root.Values.pieceRuntime.existingSecret "what" "pieceRuntime") }}, key: {{ $root.Values.pieceRuntime.tokenKey }} } }
