@@ -238,7 +238,9 @@ for hit in result.hits:
 from agent_worker.platform_actions import PlatformActions
 
 platform = PlatformActions(
-    memory=MemoryStore(db), search=KnowledgeSearch(KnowledgeRetriever(db), index_store, models)
+    memory=MemoryStore(db),
+    search=KnowledgeSearch(KnowledgeRetriever(db), index_store, models),
+    embeddings=OpenAIEmbeddings(url, NOMIC_EMBED_TEXT),  # memory.read with a query (#220)
 )
 async with build_worker(client, models=my_models, platform=platform):
     ...

@@ -54,12 +54,19 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             created_by,
         )
-        await conn.execute(
+        memory = await conn.fetchval(
             "INSERT INTO memories (tenant_id, principal_id, agent_id, category, content, source,"
             " expires_at) VALUES ($1, $2, 'a', 'preferences', 'likes tea', 'agent',"
-            " now() + interval '1 day')",
+            " now() + interval '1 day') RETURNING id",
             tenant,
             principal,
+        )
+        await conn.execute(  # its vector (#220)
+            "INSERT INTO memory_embeddings (tenant_id, memory_id, model, dimensions,"
+            " content_sha256, embedding) VALUES ($1, $2, 'm', 3, $3, '[1,0,0]')",
+            tenant,
+            memory,
+            "0" * 64,
         )
         source = await conn.fetchval(
             "INSERT INTO knowledge_sources (tenant_id, name, created_by, allowed_principals,"
@@ -239,8 +246,10 @@ async def test_tenant_tables_are_found_and_ordered_children_first(db):
         "knowledge_chunks",
         "index_generations",
         "knowledge_embeddings",
+        "memory_embeddings",
     }
     pos = {t: i for i, t in enumerate(tables)}
+    assert pos["memory_embeddings"] < pos["memories"]
     assert pos["knowledge_embeddings"] < pos["knowledge_chunks"] < pos["knowledge_versions"]
     assert pos["knowledge_versions"] < pos["knowledge_sources"]
     assert pos["knowledge_embeddings"] < pos["index_generations"]
