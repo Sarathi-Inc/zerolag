@@ -1,0 +1,141 @@
+# Agent Builder on Kubernetes (ADR 0017). These defaults are the multi-tenant profile;
+# profiles/ holds single-tenant, multi-tenant, ha and evaluation overrides.
+#
+# State is the operator's: point the chart at your Postgres (with pgvector), Temporal,
+# OpenBao, S3-compatible storage and OIDC issuer, with Secrets for credentials. Only
+# `evaluation.enabled` runs any of them here, and that's for trying it out.
+
+images:
+  # One image for the gateway, the workers and migrations (deploy/platform/Dockerfile).
+  platform: { repository: ghcr.io/sarathi-inc/agent-builder, tag: "0.1.0", pullPolicy: IfNotPresent }
+  ui: { repository: ghcr.io/sarathi-inc/agent-builder-ui, tag: "0.1.0", pullPolicy: IfNotPresent }
+  modelProxy: { repository: ghcr.io/sarathi-inc/agent-builder-model-proxy, tag: "0.1.0", pullPolicy: IfNotPresent }
+  pieceRuntime: { repository: ghcr.io/sarathi-inc/agent-builder-piece-runtime, tag: "0.1.0", pullPolicy: IfNotPresent }
+  tika: { repository: apache/tika, tag: "4.2.0", pullPolicy: IfNotPresent }
+  clamav: { repository: clamav/clamav, tag: "1.5.4-debian13-slim", pullPolicy: IfNotPresent }
+imagePullSecrets: []
+
+# Where people and clients reach the platform. The gateway's URL is in agents' A2A cards
+# and is MCP's resource URL; providers send people back to the UI after a sign-in.
+publicUrls:
+  gateway: https://agents.example.com
+  ui: https://builder.example.com
+
+# --- the operator's state ---------------------------------------------------------------
+
+database:
+  # A Secret with the app's DSN (a login that may SET ROLE agent_builder_app) and the
+  # migrations' DSN (the owner role, ADR 0007). Only the migrations Job sees the second.
+  existingSecret: ""
+  urlKey: url
+  migrationUrlKey: migrationUrl
+
+temporal:
+  address: temporal-frontend.temporal:7233
+  namespace: default # register the AgentTenantId keyword search attribute in it
+
+objectStorage:
+  endpoint: "" # S3 API, e.g. https://s3.example.internal
+  bucket: agent-payloads
+  existingSecret: ""
+  accessKeyKey: accessKey
+  secretKeyKey: secretKey
+
+openbao:
+  address: http://openbao.openbao:8200
+  # Until OpenBao's Kubernetes auth (#231): a Secret with a token for these services.
+  existingSecret: ""
+  tokenKey: token
+
+oidc:
+  issuer: "" # e.g. https://id.example.com/realms/agent-builder
+  jwksUrl: "" # default: Keycloak's path under the issuer
+  audience: agent-builder
+  mcpAudience: agent-builder-mcp
+  a2aAudience: agent-builder-a2a
+  uiClientId: agent-builder # a public client, PKCE
+  organizationClaim: organization
+  rolesClaim: realm_access.roles
+
+# --- the platform -------------------------------------------------------------------------
+
+gateway:
+  replicas: 1
+  resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+  env: {} # extra settings (service.py documents them), e.g. GATEWAY_CALLER_RPM
+  service: { port: 8480 }
+
+worker:
+  replicas: 1
+  resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 2Gi } }
+  env: {}
+
+ui:
+  enabled: true
+  replicas: 1
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+  service: { port: 3000 }
+
+modelProxy:
+  replicas: 1
+  # A Secret with the token workers use to call the proxy (generated if empty).
+  existingSecret: ""
+  tokenKey: token
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+
+embeddings:
+  url: "" # an OpenAI-compatible embeddings server (e.g. Ollama); empty: text search only
+
+tika:
+  enabled: true
+  resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2Gi } }
+
+clamav:
+  enabled: true
+  resources: { requests: { cpu: 100m, memory: 1536Mi }, limits: { memory: 3Gi } }
+
+migrations:
+  timeoutSeconds: 600 # how long apps wait for the migrations Job
+
+# Sandboxes (ADR 0017 §3). The Kubernetes launcher arrives with #232; until then pieces
+# run nowhere on a cluster (PIECE_RUNTIME_URL=none) unless pieceRuntime is enabled.
+sandbox:
+  runtimeClassName: gvisor # multi-tenant: required
+  multiTenant: true
+  acceptSharedKernel: false
+
+pieceRuntime:
+  # The shared piece runtime: development and evaluation only (ADR 0010).
+  enabled: false
+  existingSecret: ""
+  tokenKey: token
+
+observability:
+  otlpEndpoint: "" # e.g. http://otel-collector.observability:4318
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  tls: [] # [{ secretName, hosts }]
+
+podDisruptionBudgets:
+  enabled: false # the ha profile turns them on
+
+# Spread replicas across zones (the ha profile).
+topologySpread: false
+
+# --- evaluation only ------------------------------------------------------------------------
+
+# Runs Postgres, Temporal, OpenBao, SeaweedFS and Keycloak in the release, single
+# replicas with known passwords. For trying the platform out, never for production.
+evaluation:
+  enabled: false
+  storageClass: "" # the cluster's default
+  keycloakPublicUrl: http://127.0.0.1:18180 # where browsers reach Keycloak (port-forward)
+  images:
+    postgres: { repository: pgvector/pgvector, tag: "0.8.7-pg18" }
+    temporal: { repository: temporalio/admin-tools, tag: "1.32.2" }
+    openbao: { repository: openbao/openbao, tag: "2.7.2" }
+    seaweedfs: { repository: chrislusf/seaweedfs, tag: "4.53" }
+    keycloak: { repository: quay.io/keycloak/keycloak, tag: "26.8.2" }

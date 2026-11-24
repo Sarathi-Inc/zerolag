@@ -2,6 +2,7 @@
 
     platform-db migrate              # apply pending migrations
     platform-db status               # applied and pending migrations
+    platform-db wait [--timeout S]   # until the database is up and nothing is pending
     platform-db snapshot --check     # fail if schema.snapshot is out of date
     platform-db snapshot --write     # regenerate schema.snapshot
     platform-db expire-memories      # delete memories past their retention (schedule it)
@@ -40,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="apply pending migrations")
     commands.add_parser("status", help="list applied and pending migrations")
+    wait = commands.add_parser(
+        "wait", help="wait until the database is reachable and no migration is pending"
+    )
+    wait.add_argument("--timeout", type=float, default=600.0, help="seconds (default 600)")
     expire = commands.add_parser("expire-memories", help="delete expired memories")
     expire.add_argument("--role", help="SET ROLE to this platform role first (local use)")
     overdue = commands.add_parser(
@@ -116,6 +121,8 @@ async def _run(args: argparse.Namespace) -> int:
         if not done:
             print("up to date")
         return 0
+    if args.command == "wait":
+        return await _wait(args.dsn, args.schema, args.timeout)
     if args.command == "status":
         done, pending = await status(args.dsn, schema=args.schema)
         for row in done:
@@ -271,3 +278,34 @@ async def _ledger(args: argparse.Namespace) -> int:
     finally:
         await db.close()
     return 0
+
+
+async def _wait(dsn: str, schema: str | None, timeout: float, interval: float = 3.0) -> int:
+    """For a pod's init container (ADR 0017, #222): the app starts only once the
+    migrations Job has applied everything this image expects. A migration that fails
+    (or checksums that disagree) is an error, not something to wait out."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    said = None
+    while True:
+        try:
+            _, pending = await status(dsn, schema=schema)
+            if not pending:
+                print("migrations are up to date")
+                return 0
+            news = f"waiting for {len(pending)} pending migrations ({pending[0].filename}, ...)"
+        except MigrationError as exc:
+            print(f"the database's migrations disagree with this image: {exc}", file=sys.stderr)
+            return 1
+        except (OSError, ConnectionError) as exc:  # not up yet
+            news = f"waiting for the database: {type(exc).__name__}"
+        except Exception as exc:  # asyncpg's own errors, while it starts
+            news = f"waiting for the database: {type(exc).__name__}"
+        if news != said:
+            print(news, flush=True)
+            said = news
+        if time.monotonic() >= deadline:
+            print(f"gave up after {timeout:.0f} s: {news}", file=sys.stderr)
+            return 1
+        await asyncio.sleep(interval)

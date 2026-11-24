@@ -1,0 +1,6 @@
+# One organisation's own install (ADR 0017 §1): sandboxes on hardened runc, the shared
+# kernel accepted in writing here (docs/operations/isolation-tier.md).
+sandbox:
+  runtimeClassName: ""
+  multiTenant: false
+  acceptSharedKernel: true

@@ -21,16 +21,34 @@ export function settings(origin: string, env: Record<string, string | undefined>
   };
 }
 
-let manager: UserManager | null = null;
+let manager: Promise<UserManager> | null = null;
 
-/** The one UserManager for this tab. Browser only. */
-export function userManager(): UserManager {
-  if (manager) return manager;
-  const s = settings(window.location.origin, {
+/** The deployment's sign-in settings, from /runtime-config (ADR 0017, #222). */
+async function runtimeSettings(): Promise<Record<string, string | undefined>> {
+  try {
+    const answer = await fetch("/runtime-config", { cache: "no-store" });
+    if (answer.ok) {
+      const c = (await answer.json()) as { authority?: string; clientId?: string };
+      return { NEXT_PUBLIC_OIDC_AUTHORITY: c.authority, NEXT_PUBLIC_OIDC_CLIENT_ID: c.clientId };
+    }
+  } catch {
+    // the build's defaults, below
+  }
+  return {
     NEXT_PUBLIC_OIDC_AUTHORITY: process.env.NEXT_PUBLIC_OIDC_AUTHORITY,
     NEXT_PUBLIC_OIDC_CLIENT_ID: process.env.NEXT_PUBLIC_OIDC_CLIENT_ID,
-  });
-  manager = new UserManager({
+  };
+}
+
+/** The one UserManager for this tab. Browser only. */
+export function userManager(): Promise<UserManager> {
+  if (!manager) manager = runtimeSettings().then(create);
+  return manager;
+}
+
+function create(env: Record<string, string | undefined>): UserManager {
+  const s = settings(window.location.origin, env);
+  return new UserManager({
     authority: s.authority,
     client_id: s.clientId,
     redirect_uri: s.redirectUri,
@@ -41,25 +59,24 @@ export function userManager(): UserManager {
     userStore: new WebStorageStateStore({ store: window.sessionStorage }),
     automaticSilentRenew: true,
   });
-  return manager;
 }
 
 export async function currentUser(): Promise<User | null> {
-  const user = await userManager().getUser();
+  const user = await (await userManager()).getUser();
   return user && !user.expired ? user : null;
 }
 
 export async function signIn(returnTo = "/"): Promise<void> {
-  await userManager().signinRedirect({ state: { returnTo } });
+  await (await userManager()).signinRedirect({ state: { returnTo } });
 }
 
 export async function signOut(): Promise<void> {
-  await userManager().signoutRedirect();
+  await (await userManager()).signoutRedirect();
 }
 
 /** Finishes the redirect from Keycloak; returns where the user was going. */
 export async function completeSignIn(): Promise<string> {
-  const user = await userManager().signinRedirectCallback();
+  const user = await (await userManager()).signinRedirectCallback();
   const state = user.state as { returnTo?: string } | undefined;
   return safeReturn(state?.returnTo);
 }

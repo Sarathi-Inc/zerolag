@@ -1,0 +1,10 @@
+# Example settings for an install against the operator's own state: what CI renders and
+# validates every production profile with (scripts/test_helm.py).
+database: { existingSecret: agent-builder-db }
+objectStorage: { endpoint: https://s3.example.internal, existingSecret: agent-builder-s3 }
+openbao: { address: https://openbao.example.internal, existingSecret: agent-builder-openbao }
+oidc: { issuer: https://id.example.com/realms/agent-builder }
+temporal: { address: temporal-frontend.temporal:7233, namespace: agent-builder }
+embeddings: { url: http://ollama.ml:11434 }
+observability: { otlpEndpoint: http://otel-collector.observability:4318 }
+ingress: { enabled: true, className: nginx, tls: [{ secretName: agent-builder-tls, hosts: [agents.example.com, builder.example.com] }] }

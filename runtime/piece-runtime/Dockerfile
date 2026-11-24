@@ -38,7 +38,8 @@ ENV PIECES_LOCK=/agent/pieces.lock \
     PIECE_RUNTIME_HOST=0.0.0.0 \
     PIECE_RUNTIME_PORT=8484 \
     NODE_ENV=production
-USER node
+# node, by number: Kubernetes can only verify a numeric user isn't root (#222).
+USER 1000:1000
 EXPOSE 8484
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:8484/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

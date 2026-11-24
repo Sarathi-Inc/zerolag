@@ -1,0 +1,97 @@
+# Agent Builder on Kubernetes
+
+One chart for the platform's own components ([ADR 0017](../../../docs/adr/0017-deployment-profiles.md)):
+- gateway, workers and builder UI;
+- model proxy;
+- Tika and ClamAV, for documents;
+- a migrations Job.
+
+**Your state stays yours.** The chart connects to your Postgres (with pgvector), Temporal, OpenBao, S3-compatible storage and OIDC issuer.
+
+| Profile | File | Sandboxes |
+| --- | --- | --- |
+| Multi-tenant (default) | `profiles/multi-tenant.yaml` | gVisor, required |
+| Single-tenant | `profiles/single-tenant.yaml` | Hardened runc, with the shared kernel accepted ([isolation tier](../../../docs/operations/isolation-tier.md)) |
+| High availability | `profiles/ha.yaml`, on top of either | 2–3 replicas, PodDisruptionBudgets, spread across zones |
+| Evaluation | `profiles/evaluation.yaml`, with single-tenant | State in the release, known passwords. **Never for production** |
+
+## Not yet on a cluster
+
+These arrive with their issues:
+- **Piece connectors (Gmail, Slack, …).** They need the sandbox launcher's Kubernetes backend (#232). Until then the workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors and platform actions (memory, knowledge) work.
+- **One worker Deployment polls every queue.** Splitting by queue, with KEDA scaling, is #230.
+- **Services authenticate to OpenBao with a token from a Secret.** Kubernetes auth per ServiceAccount is #231.
+
+## Install against your own state
+
+1. **Postgres 18 with pgvector.** One database, and two logins:
+   - the **owner**: migrations run as it, and only the migrations Job ever sees its DSN;
+   - an **app login** that may `SET ROLE agent_builder_app` (ADR 0007).
+
+   Then put both DSNs in a Secret:
+
+   ```bash
+   kubectl create secret generic agent-builder-db \
+     --from-literal=url='postgresql://app:…@pg.internal:5432/agent_builder' \
+     --from-literal=migrationUrl='postgresql://owner:…@pg.internal:5432/agent_builder'
+   ```
+2. **Temporal.** A namespace with the `AgentTenantId` search attribute:
+
+   ```bash
+   temporal operator search-attribute create --namespace agent-builder --name AgentTenantId --type Keyword
+   ```
+3. **S3.** A bucket (default `agent-payloads`), with its keys in a Secret (`accessKey`, `secretKey`).
+4. **OpenBao.** Write the policies in `files/openbao/`, and enable:
+   - the `transit` keys `payload-codec` (aes256-gcm96) and `agent-packages` (ecdsa-p256, not exportable);
+   - the KV v2 mounts `connections`, `webhooks` and `model-providers`.
+
+   Put the model providers' keys in `model-providers/<provider>`. The setup in `templates/evaluation/state.yaml` shows every step. Then create a Secret with a token for the services (`token`); #231 replaces it.
+5. **OIDC.** An issuer whose tokens carry an organisation claim and realm roles. `deploy/keycloak/agent-builder-realm.json` is a working Keycloak realm, with clients for the UI, MCP and A2A.
+6. **Install:**
+
+   ```bash
+   helm install agent-builder deploy/helm/agent-builder -n agent-builder --create-namespace \
+     -f deploy/helm/agent-builder/profiles/multi-tenant.yaml -f my-values.yaml
+   ```
+
+   `my-values.yaml` sets `publicUrls`, `database.existingSecret`, `objectStorage`, `openbao`, `oidc`, `temporal` and `ingress`. [`ci/external.yaml`](ci/external.yaml) is an example. Without them the chart refuses to render and names what's missing.
+7. **Once, a tenant:**
+
+   ```bash
+   kubectl -n agent-builder exec deploy/agent-builder-gateway -- platform-db create-tenant Acme
+   kubectl -n agent-builder exec deploy/agent-builder-gateway -- platform-db map-identity <tenant> <issuer> <organisation>
+   ```
+
+   Label the namespace for Pod Security: `kubectl label ns agent-builder pod-security.kubernetes.io/enforce=restricted`. Every platform pod meets `restricted`.
+
+## Try it on kind (evaluation)
+
+```bash
+kind create cluster --name agent-builder --kubeconfig ./kind.kubeconfig
+export KUBECONFIG=./kind.kubeconfig            # never your other clusters
+docker compose -f deploy/compose/docker-compose.yaml build gateway model-proxy builder-ui piece-runtime
+kind load docker-image --name agent-builder agent-builder:local agent-builder-ui:local \
+  agent-builder-model-proxy:local agent-builder-piece-runtime:local
+helm install ab deploy/helm/agent-builder -n agent-builder --create-namespace \
+  -f deploy/helm/agent-builder/profiles/single-tenant.yaml -f deploy/helm/agent-builder/profiles/evaluation.yaml
+```
+
+The install prints how to port-forward. Sign in as `alice` / `alice-local-only` at http://127.0.0.1:13000.
+
+**Documents need ClamAV.** It's off in evaluation, because loading its signatures takes about 3 GB of memory. Without it, uploads are accepted and wait (their ingestion workflows are durable). Set `clamav.enabled=true` and they're processed. ClamAV runs as its own unprivileged user: an init container fetches the signatures, `clamd` serves, and a `freshclam` sidecar keeps them current.
+
+## Upgrades
+
+`helm upgrade` runs a new migrations Job, `<release>-migrate-<revision>`. The gateway and workers wait in an init container (`platform-db wait`) until it has applied everything their image expects:
+- **A failed migration stops the new pods before they start.** The old ones keep running.
+- **Two Jobs at once are safe:** migrate takes an advisory lock.
+
+Workflows that are already running replay on the new workers. Changes to workflow code are gated by `workflow.patched`, so old histories replay as they ran.
+
+## Checks
+
+`uv run pytest scripts/test_helm.py` needs `helm` and `kubeconform`, and checks that:
+- every profile renders, and validates against the Kubernetes schemas (`kubeconform -strict`);
+- the pods' hardening holds;
+- only the migrations Job sees the owner's DSN;
+- the chart's copies of the policies and the realm match the originals.

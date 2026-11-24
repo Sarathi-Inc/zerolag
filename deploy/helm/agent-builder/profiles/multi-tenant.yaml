@@ -1,0 +1,6 @@
+# Several tenants on one install (ADR 0017 §1): the chart's defaults. Sandboxes run under
+# gVisor, and the launcher refuses to start without it (#232).
+sandbox:
+  runtimeClassName: gvisor
+  multiTenant: true
+  acceptSharedKernel: false

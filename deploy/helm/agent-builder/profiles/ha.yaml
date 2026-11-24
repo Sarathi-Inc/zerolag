@@ -1,0 +1,9 @@
+# Production (ADR 0017 §1), on top of single- or multi-tenant: two or more of every
+# stateless service, PodDisruptionBudgets, spread across zones and nodes. State's HA is
+# the operator's (Postgres, Temporal, OpenBao, S3).
+gateway: { replicas: 3 }
+worker: { replicas: 2 }
+ui: { replicas: 2 }
+modelProxy: { replicas: 2 }
+podDisruptionBudgets: { enabled: true }
+topologySpread: true
