@@ -15,6 +15,10 @@ The validator checks each spec's `connectors` against these entries, and publish
 | [`slack`](slack/1.0.0.yaml) (#103) | OAuth2, bot token | `messages.post` (approval), `channels.history`, `channels.find` |
 | [`github`](github/1.0.0.yaml) (#103) | OAuth2 | `issues.create`, `issues.comment`, `issues.get`, `issues.list` |
 | [`notes`](notes/1.0.0.yaml) (#102) | API key | An example MCP connector, see [`../mcp/`](../mcp/) |
+| [`google_calendar`](google_calendar/1.0.0.yaml) (#218) | OAuth2 | `events.list`, `events.get`, `free_slots.find`, `events.create` (approval) |
+| [`google_sheets`](google_sheets/1.0.0.yaml) (#218) | OAuth2 | `values.get`, `rows.find`, `rows.add` (approval; values stored as entered, never as formulas) |
+| [`notion`](notion/1.0.0.yaml) (#218) | OAuth2, no scopes | `pages.search`, `pages.get`, `database.query`, `pages.create` (approval), `pages.append` (approval) |
+| [`linear`](linear/1.0.0.yaml) (#218) | API key | `issues.search`, `issues.get`, `issues.create` (approval), `comments.create` (approval) |
 
 GitHub stands in for X, as the ADR allowed: X's piece needs each user's own developer-app keys (OAuth 1.0a), not a sign-in. Each entry asks for fewer scopes than the piece's own default, only what its actions need. Pieces are built and verified as described in [`../pieces/`](../pieces/). The placeholder connectors the example specs use are in [`examples/catalog/`](../../examples/catalog/).
 

@@ -317,7 +317,11 @@ function guardNetwork({ egress, fake, writes, proxy = null }) {
 // with the credential masked).
 function scripted(script, requests, { method, url, headers, body }) {
   const masked = Object.fromEntries(
-    Object.entries(headers).map(([k, v]) => [k, k === 'authorization' ? `<${v.split(' ')[0]}>` : v]),
+    // "Bearer xyz" keeps its scheme; a bare key (Linear's) keeps nothing (#218).
+    Object.entries(headers).map(([k, v]) => [
+      k,
+      k === 'authorization' ? (v.trim().includes(' ') ? `<${v.trim().split(' ')[0]}>` : '<credential>') : v,
+    ]),
   );
   if (typeof body === 'string' && /x-www-form-urlencoded/.test(headers['content-type'] ?? '')) {
     body = Object.fromEntries(new URLSearchParams(body));
@@ -634,9 +638,13 @@ function normalise(error) {
     const code = error.code === 'egress_denied' ? 'connector_error' : error.code;
     return { code, message: error.message, retryable: error.retryable, kind: error.code };
   }
-  const status = error?.response?.status;
+  // axios and gaxios put the status on error.response; other clients (Notion's) on the
+  // error itself, with the body beside it (#218).
+  const own = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600;
+  const status = error?.response?.status ?? (own ? error.status : undefined);
   if (typeof status === 'number') {
-    const detail = summary(error.response.data ?? error.response.body); // gaxios: data, axios: body
+    const body = error.response ? error.response.data ?? error.response.body : error.body;
+    const detail = summary(typeof body === 'string' ? parsed(body) : body); // gaxios: data, axios: body
     const message = `the provider returned ${status}${detail ? `: ${detail}` : ''}`;
     if (status === 401) return { code: 'not_authenticated', message, retryable: false, status };
     if (status === 403) return { code: 'not_authorized', message, retryable: false, status };
@@ -659,6 +667,14 @@ function normalise(error) {
     message: cause && !message.includes(cause) ? `${message} (${cause})` : message,
     retryable: false,
   };
+}
+
+function parsed(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }
 
 // The provider's own message, short. Never the request: it may hold the input's data.

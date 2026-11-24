@@ -26,6 +26,58 @@
       "target": "node22",
       "components": 94
     },
+    "google_calendar": {
+      "package": "@activepieces/piece-google-calendar",
+      "version": "0.14.0",
+      "repository": "https://github.com/activepieces/activepieces",
+      "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+      "path": "packages/pieces/community/google-calendar",
+      "bundle": "google_calendar-0.14.0.cjs",
+      "sha256": "5b1f6fc50d10094bb485e48df0f2a0716b8c8fcf49b2ceb0d2646d015569ecb9",
+      "size": 2160561,
+      "esbuild": "0.28.2",
+      "target": "node22",
+      "components": 67
+    },
+    "google_sheets": {
+      "package": "@activepieces/piece-google-sheets",
+      "version": "0.20.2",
+      "repository": "https://github.com/activepieces/activepieces",
+      "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+      "path": "packages/pieces/community/google-sheets",
+      "bundle": "google_sheets-0.20.2.cjs",
+      "sha256": "87be4e10b7252bfdf7fd2f27de28ef5921671eee79ba1499a2a34ac90585f99f",
+      "size": 2698873,
+      "esbuild": "0.28.2",
+      "target": "node22",
+      "components": 73
+    },
+    "linear": {
+      "package": "@activepieces/piece-linear",
+      "version": "0.9.3",
+      "repository": "https://github.com/activepieces/activepieces",
+      "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+      "path": "packages/pieces/community/linear",
+      "bundle": "linear-0.9.3.cjs",
+      "sha256": "7784ed7a5828be7029012ee901cca919a4eaa37d5a4d7225e8c443b9b2f72492",
+      "size": 2371193,
+      "esbuild": "0.28.2",
+      "target": "node22",
+      "components": 30
+    },
+    "notion": {
+      "package": "@activepieces/piece-notion",
+      "version": "0.8.3",
+      "repository": "https://github.com/activepieces/activepieces",
+      "commit": "c4cd95e7193005429f98734ec9a8615c5ed78ea5",
+      "path": "packages/pieces/community/notion",
+      "bundle": "notion-0.8.3.cjs",
+      "sha256": "8418e5d8b31f3bac9dc51deeea3729885b8f94580b2e6d6d83b3570e62ccb8db",
+      "size": 1974049,
+      "esbuild": "0.28.2",
+      "target": "node22",
+      "components": 75
+    },
     "resend": {
       "package": "@activepieces/piece-resend",
       "version": "0.6.2",

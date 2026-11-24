@@ -233,7 +233,9 @@ OPENBAO_TOKEN=dev-root-token-local-only uv run agent-connections oauth-app gmail
 
 The provider sends you back to `http://localhost:3000/connections/callback`. If another app on your machine also listens on port 3000, `localhost` may reach it instead of the UI. In that case, set `CONNECTIONS_REDIRECT_URI` on the gateway to the address that reaches the UI, and register that address at the provider too.
 
-API-key connectors (Resend, and the notes example) need nothing more.
+Google Calendar and Google Sheets use the same Google client: store it for each (`oauth-app google_calendar …`, `oauth-app google_sheets …`) and enable their APIs. For **Notion**, create a *public* integration at notion.so/my-integrations with the same redirect URI, and give it only the *Read content* and *Insert content* capabilities: Notion has no OAuth scopes, so that's where its access is limited. Revoking a Notion connection deletes it here; remove it in Notion's settings too.
+
+API-key connectors need nothing more: Resend, **Linear** (a personal API key from Linear's Settings → Security & access), and the notes example.
 
 From the API, the same steps (with `$ALICE` from §4):
 

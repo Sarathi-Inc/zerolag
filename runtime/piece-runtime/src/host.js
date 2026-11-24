@@ -2,6 +2,11 @@
 
 import { Worker } from 'node:worker_threads';
 
+// Pieces run in UTC whatever the host's time zone. Some format times in local time and
+// label them UTC (Google Calendar's 'YYYY-MM-DDTHH:mm:ssZ', #218); in UTC they're right.
+// The process's zone is shared by its worker threads.
+process.env.TZ = 'UTC';
+
 const RUNNER = new URL('./runner.js', import.meta.url);
 
 // In a sandbox (ADR 0010 §6) nothing leaves except through the sandbox's egress proxy,

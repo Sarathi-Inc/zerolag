@@ -1,0 +1,733 @@
+{
+  "connector": "linear",
+  "cases": [
+    {
+      "name": "search issues by text in one team",
+      "action": "issues.search",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "term": "login timeout safari",
+        "team_id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+        "limit": 10
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "searchIssues": {
+                "totalCount": 1,
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f"
+                },
+                "nodes": [
+                  {
+                    "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                    "identifier": "ENG-42",
+                    "number": 42,
+                    "title": "Login page times out on Safari",
+                    "description": "Steps: open /login in Safari 17.",
+                    "url": "https://linear.app/example/issue/ENG-42/login-page-times-out-on-safari",
+                    "priority": 2,
+                    "priorityLabel": "High",
+                    "estimate": null,
+                    "dueDate": null,
+                    "branchName": "eng-42-login-page-times-out-on-safari",
+                    "createdAt": "2026-11-20T10:00:00.000Z",
+                    "updatedAt": "2026-11-20T10:00:00.000Z",
+                    "startedAt": null,
+                    "completedAt": null,
+                    "canceledAt": null,
+                    "archivedAt": null,
+                    "trashed": null,
+                    "state": {
+                      "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+                      "name": "Triage",
+                      "type": "triage"
+                    },
+                    "team": {
+                      "id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+                      "key": "ENG",
+                      "name": "Engineering"
+                    },
+                    "assignee": null,
+                    "creator": {
+                      "id": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+                      "name": "Triage Bot",
+                      "email": "bot@example.com"
+                    },
+                    "project": null,
+                    "projectMilestone": null,
+                    "cycle": null,
+                    "parent": null,
+                    "labels": {
+                      "pageInfo": {
+                        "hasNextPage": false,
+                        "endCursor": null
+                      },
+                      "nodes": [
+                        {
+                          "id": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+                          "name": "Bug"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "output": {
+          "/count": 1,
+          "/total_count": 1,
+          "/items/0/identifier": "ENG-42",
+          "/items/0/label_ids": [
+            "aa11bb22-cc33-4d44-8e55-ff6677889900"
+          ],
+          "/items/0/labels_complete": true
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "headers": {
+              "authorization": "<credential>"
+            },
+            "body": {
+              "query": "\n  query LinearSearchIssues($term: String!, $filter: IssueFilter, $first: Int, $after: String, $includeArchived: Boolean, $includeComments: Boolean) {\n    searchIssues(term: $term, filter: $filter, first: $first, after: $after, includeArchived: $includeArchived, includeComments: $includeComments) {\n      totalCount\n      pageInfo { hasNextPage endCursor }\n      nodes { \n  id\n  identifier\n  number\n  title\n  description\n  url\n  priority\n  priorityLabel\n  estimate\n  dueDate\n  branchName\n  createdAt\n  updatedAt\n  startedAt\n  completedAt\n  canceledAt\n  archivedAt\n  trashed\n  state { id name type }\n  team { id key name }\n  assignee { id name email }\n  creator { id name email }\n  project { id name }\n  projectMilestone { id name }\n  cycle { id number name }\n  parent { id identifier title }\n  labels(first: 20) {\n    pageInfo { hasNextPage endCursor }\n    nodes { id name }\n  }\n }\n    }\n  }\n",
+              "variables": {
+                "term": "login timeout safari",
+                "filter": {
+                  "team": {
+                    "id": {
+                      "eq": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c"
+                    }
+                  }
+                },
+                "first": 10,
+                "includeComments": false,
+                "includeArchived": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "get an issue by identifier",
+      "action": "issues.get",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "eng-42"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                "identifier": "ENG-42",
+                "number": 42,
+                "title": "Login page times out on Safari",
+                "description": "Steps: open /login in Safari 17.",
+                "url": "https://linear.app/example/issue/ENG-42/login-page-times-out-on-safari",
+                "priority": 2,
+                "priorityLabel": "High",
+                "estimate": null,
+                "dueDate": null,
+                "branchName": "eng-42-login-page-times-out-on-safari",
+                "createdAt": "2026-11-20T10:00:00.000Z",
+                "updatedAt": "2026-11-20T10:00:00.000Z",
+                "startedAt": null,
+                "completedAt": null,
+                "canceledAt": null,
+                "archivedAt": null,
+                "trashed": null,
+                "state": {
+                  "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+                  "name": "Triage",
+                  "type": "triage"
+                },
+                "team": {
+                  "id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+                  "key": "ENG",
+                  "name": "Engineering"
+                },
+                "assignee": null,
+                "creator": {
+                  "id": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+                  "name": "Triage Bot",
+                  "email": "bot@example.com"
+                },
+                "project": null,
+                "projectMilestone": null,
+                "cycle": null,
+                "parent": null,
+                "labels": {
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  },
+                  "nodes": [
+                    {
+                      "id": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+                      "name": "Bug"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "output": {
+          "/id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+          "/state_name": "Triage",
+          "/team_key": "ENG"
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "body": {
+              "query": "\n  query LinearGetIssue($id: String!) {\n    issue(id: $id) { \n  id\n  identifier\n  number\n  title\n  description\n  url\n  priority\n  priorityLabel\n  estimate\n  dueDate\n  branchName\n  createdAt\n  updatedAt\n  startedAt\n  completedAt\n  canceledAt\n  archivedAt\n  trashed\n  state { id name type }\n  team { id key name }\n  assignee { id name email }\n  creator { id name email }\n  project { id name }\n  projectMilestone { id name }\n  cycle { id number name }\n  parent { id identifier title }\n  labels(first: 20) {\n    pageInfo { hasNextPage endCursor }\n    nodes { id name }\n  }\n }\n  }\n",
+              "variables": {
+                "id": "ENG-42"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "create an issue as a sub-issue (the parent's identifier is looked up first)",
+      "action": "issues.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "team_id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+        "title": "Checkout fails with a 500",
+        "description": "Seen in the logs at 10:02.",
+        "state_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "priority": 1,
+        "label_ids": [
+          "aa11bb22-cc33-4d44-8e55-ff6677889900"
+        ],
+        "parent_id": "ENG-42",
+        "due_date": "2026-12-01"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f"
+              }
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "issueCreate": {
+                "success": true,
+                "issue": {
+                  "id": "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b",
+                  "identifier": "ENG-43",
+                  "number": 43,
+                  "title": "Checkout fails with a 500",
+                  "description": "Seen in the logs at 10:02.",
+                  "url": "https://linear.app/example/issue/ENG-43/checkout-fails-with-a-500",
+                  "priority": 1,
+                  "priorityLabel": "Urgent",
+                  "estimate": null,
+                  "dueDate": null,
+                  "branchName": "eng-43-checkout-fails-with-a-500",
+                  "createdAt": "2026-11-20T10:00:00.000Z",
+                  "updatedAt": "2026-11-20T10:00:00.000Z",
+                  "startedAt": null,
+                  "completedAt": null,
+                  "canceledAt": null,
+                  "archivedAt": null,
+                  "trashed": null,
+                  "state": {
+                    "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+                    "name": "Triage",
+                    "type": "triage"
+                  },
+                  "team": {
+                    "id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+                    "key": "ENG",
+                    "name": "Engineering"
+                  },
+                  "assignee": null,
+                  "creator": {
+                    "id": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+                    "name": "Triage Bot",
+                    "email": "bot@example.com"
+                  },
+                  "project": null,
+                  "projectMilestone": null,
+                  "cycle": null,
+                  "parent": {
+                    "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                    "identifier": "ENG-42",
+                    "title": "Login page times out on Safari"
+                  },
+                  "labels": {
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": null
+                    },
+                    "nodes": [
+                      {
+                        "id": "aa11bb22-cc33-4d44-8e55-ff6677889900",
+                        "name": "Bug"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "output": {
+          "/identifier": "ENG-43",
+          "/parent_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f"
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "body": {
+              "query": "\n  query LinearIssueIdLookup($id: String!) {\n    issue(id: $id) { id }\n  }\n",
+              "variables": {
+                "id": "ENG-42"
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "headers": {
+              "authorization": "<credential>"
+            },
+            "body": {
+              "query": "\n  mutation LinearAtomicIssueCreate($input: IssueCreateInput!) {\n    issueCreate(input: $input) {\n      success\n      issue { \n  id\n  identifier\n  number\n  title\n  description\n  url\n  priority\n  priorityLabel\n  estimate\n  dueDate\n  branchName\n  createdAt\n  updatedAt\n  startedAt\n  completedAt\n  canceledAt\n  archivedAt\n  trashed\n  state { id name type }\n  team { id key name }\n  assignee { id name email }\n  creator { id name email }\n  project { id name }\n  projectMilestone { id name }\n  cycle { id number name }\n  parent { id identifier title }\n  labels(first: 20) {\n    pageInfo { hasNextPage endCursor }\n    nodes { id name }\n  }\n }\n    }\n  }\n",
+              "variables": {
+                "input": {
+                  "teamId": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+                  "title": "Checkout fails with a 500",
+                  "description": "Seen in the logs at 10:02.",
+                  "stateId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+                  "priority": 1,
+                  "labelIds": [
+                    "aa11bb22-cc33-4d44-8e55-ff6677889900"
+                  ],
+                  "parentId": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                  "dueDate": "2026-12-01"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "comment on an issue",
+      "action": "comments.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+        "body": "Reproduced on Safari 17.1."
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "commentCreate": {
+                "success": true,
+                "comment": {
+                  "id": "c0ffee00-1234-4abc-9def-0123456789ab",
+                  "body": "Reproduced on Safari 17.1.",
+                  "url": "https://linear.app/example/issue/ENG-42#comment-c0ffee00",
+                  "createdAt": "2026-11-20T11:00:00.000Z",
+                  "updatedAt": "2026-11-20T11:00:00.000Z",
+                  "editedAt": null,
+                  "resolvedAt": null,
+                  "user": {
+                    "id": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+                    "name": "Triage Bot",
+                    "email": "bot@example.com"
+                  },
+                  "resolvingUser": null,
+                  "issue": {
+                    "id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                    "identifier": "ENG-42",
+                    "title": "Login page times out on Safari"
+                  },
+                  "parent": null
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "output": {
+          "/id": "c0ffee00-1234-4abc-9def-0123456789ab",
+          "/issue_identifier": "ENG-42"
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "headers": {
+              "authorization": "<credential>"
+            },
+            "body": {
+              "query": "\n  mutation LinearAtomicCommentCreate($input: CommentCreateInput!) {\n    commentCreate(input: $input) {\n      success\n      comment { \n  id\n  body\n  url\n  createdAt\n  updatedAt\n  editedAt\n  resolvedAt\n  user { id name email }\n  resolvingUser { id name }\n  issue { id identifier title }\n  parent { id }\n }\n    }\n  }\n",
+              "variables": {
+                "input": {
+                  "issueId": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+                  "body": "Reproduced on Safari 17.1."
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a revoked API key (HTTP 400, an authentication error) is not_authenticated",
+      "action": "issues.get",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "ENG-42"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 400,
+          "body": {
+            "errors": [
+              {
+                "message": "Authentication required, not authenticated",
+                "extensions": {
+                  "type": "authentication error",
+                  "code": "AUTHENTICATION_ERROR",
+                  "userPresentableMessage": "Authentication required, not authenticated",
+                  "statusCode": 401
+                }
+              }
+            ],
+            "data": null
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "not_authenticated",
+        "retryable": false
+      }
+    },
+    {
+      "name": "a revoked API key on a write (HTTP 401) is not_authenticated",
+      "action": "comments.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+        "body": "x"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 401,
+          "body": {
+            "errors": [
+              {
+                "message": "Authentication required, not authenticated",
+                "extensions": {
+                  "type": "authentication error",
+                  "code": "AUTHENTICATION_ERROR",
+                  "userPresentableMessage": "Authentication required, not authenticated",
+                  "statusCode": 401
+                }
+              }
+            ],
+            "data": null
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "not_authenticated",
+        "retryable": false
+      }
+    },
+    {
+      "name": "throttling (HTTP 429, RATELIMITED) is rate_limited and retryable",
+      "action": "issues.search",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "term": "checkout"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 429,
+          "body": {
+            "errors": [
+              {
+                "message": "Rate limit exceeded",
+                "extensions": {
+                  "type": "ratelimited",
+                  "code": "RATELIMITED",
+                  "userPresentableMessage": "Rate limit exceeded"
+                }
+              }
+            ],
+            "data": null
+          },
+          "headers": {
+            "retry-after": "30"
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "rate_limited",
+        "retryable": true,
+        "retry_after": 30
+      }
+    },
+    {
+      "name": "a write that's throttled is rate_limited, and not sent again",
+      "action": "issues.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "team_id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+        "title": "x"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 429,
+          "body": {
+            "errors": [
+              {
+                "message": "Rate limit exceeded",
+                "extensions": {
+                  "type": "ratelimited",
+                  "code": "RATELIMITED",
+                  "userPresentableMessage": "Rate limit exceeded"
+                }
+              }
+            ],
+            "data": null
+          },
+          "headers": {
+            "retry-after": "30"
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "rate_limited",
+        "retryable": true,
+        "retry_after": 30
+      }
+    },
+    {
+      "name": "an unknown team is invalid_input",
+      "action": "issues.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "team_id": "5c1b8f3e-2a4d-4e6f-9b1c-7d2e3f4a5b6c",
+        "title": "x"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 400,
+          "body": {
+            "errors": [
+              {
+                "message": "Argument Validation Error",
+                "extensions": {
+                  "type": "invalid input",
+                  "code": "INVALID_INPUT",
+                  "userPresentableMessage": "Argument Validation Error"
+                }
+              }
+            ],
+            "data": null
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "invalid_input",
+        "retryable": false
+      }
+    },
+    {
+      "name": "a referenced entity that doesn't exist is invalid_input",
+      "action": "comments.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+        "body": "x"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 400,
+          "body": {
+            "errors": [
+              {
+                "message": "Could not find referenced Issue.",
+                "extensions": {
+                  "type": "invalid input",
+                  "code": "INVALID_INPUT",
+                  "userPresentableMessage": "Could not find referenced Issue."
+                }
+              }
+            ],
+            "data": null
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "invalid_input",
+        "retryable": false
+      }
+    },
+    {
+      "name": "a key without the Write permission is not_authorized",
+      "action": "comments.create",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f",
+        "body": "x"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 400,
+          "body": {
+            "errors": [
+              {
+                "message": "Invalid scope: `write` required",
+                "extensions": {
+                  "type": "forbidden",
+                  "code": "FORBIDDEN",
+                  "userPresentableMessage": "Invalid scope: `write` required"
+                }
+              }
+            ],
+            "data": null
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "not_authorized",
+        "retryable": false
+      }
+    },
+    {
+      "name": "an issue that doesn't exist is invalid_input",
+      "action": "issues.get",
+      "credential": {
+        "type": "api_key",
+        "api_key": "lin_api_conformance0123456789abcdef"
+      },
+      "input": {
+        "issue_id": "ENG-999"
+      },
+      "network": [
+        {
+          "method": "POST",
+          "url": "https://api.linear.app/graphql",
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": null
+            }
+          }
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "invalid_input",
+        "retryable": false
+      }
+    }
+  ]
+}
