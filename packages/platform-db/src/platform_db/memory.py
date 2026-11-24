@@ -24,7 +24,7 @@ row-level security applies on top of these checks (ADR 0007).
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -40,6 +40,51 @@ _COLUMNS = (
     "node_id, operation_id, confidence, status, created_at, updated_at, corrected_at, "
     "expires_at"
 )
+
+# What an agent may recall ($1 principal, $2 agent, $3 categories, $4 how many newest):
+# the same filters as `read`, before anything is ranked.
+_RECALLABLE = f"""
+    SELECT {_COLUMNS} FROM memories
+    WHERE principal_id = $1 AND agent_id = $2 AND category = ANY($3::text[])
+      AND status = 'active' AND expires_at > now()
+    ORDER BY created_at DESC, id DESC
+    LIMIT $4
+"""  # noqa: S608 - constant column names
+
+
+@dataclass(frozen=True)
+class Embedded:
+    """A memory's content as a vector: which model made it, and from which text (#220)."""
+
+    model: str
+    content_sha256: str
+    vector: tuple[float, ...]
+
+
+def content_sha256(content: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+def _vector(values: Sequence[float]) -> str:
+    return "[" + ",".join(repr(float(v)) for v in values) + "]"
+
+
+async def _store_embeddings(conn: Any, vectors: Sequence[tuple[str, Embedded]]) -> None:
+    if not vectors:
+        return
+    await conn.executemany(
+        """
+        INSERT INTO memory_embeddings (tenant_id, memory_id, model, dimensions,
+            content_sha256, embedding)
+        VALUES (app_tenant(), $1::uuid, $2, $3, $4, $5::vector)
+        ON CONFLICT (tenant_id, memory_id, model) DO UPDATE SET
+            dimensions = EXCLUDED.dimensions, content_sha256 = EXCLUDED.content_sha256,
+            embedding = EXCLUDED.embedding, created_at = now()
+        """,
+        [(mid, e.model, len(e.vector), e.content_sha256, _vector(e.vector)) for mid, e in vectors],
+    )
 
 
 class MemoryStoreError(Exception):
@@ -109,8 +154,12 @@ class MemoryStore:
         operation_id: str | None = None,
         confidence: float | None = None,
         needs_confirmation: bool = False,
+        embedding: Embedded | None = None,
     ) -> Memory:
         """Store a memory, if the agent's policy allows its category.
+
+        With an `embedding` of its content (#220), the vector is stored in the same
+        transaction; without one (the embedding server was down), recall embeds it later.
 
         With an `operation_id`, a repeated write returns the memory stored the
         first time instead of storing a second one.
@@ -154,7 +203,94 @@ class MemoryStore:
                     f"SELECT {_COLUMNS} FROM memories WHERE operation_id = $1",  # noqa: S608
                     operation_id,
                 )
+            if embedding is not None and embedding.content_sha256 == content_sha256(row["content"]):
+                await _store_embeddings(conn, [(str(row["id"]), embedding)])
         return _memory(row)
+
+    # --- recall by meaning (#220) -----------------------------------------------------------
+
+    async def unembedded(
+        self,
+        tenant_id: str,
+        *,
+        principal_id: str,
+        agent_id: str,
+        categories: Collection[str],
+        model: str,
+        candidates: int = 200,
+    ) -> list[tuple[str, str]]:
+        """The (id, content) of recallable memories with no current vector for `model`:
+        never embedded, or corrected since. Recall embeds these before ranking."""
+        if not categories:
+            return []
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                f"""
+                WITH c AS ({_RECALLABLE})
+                SELECT c.id, c.content FROM c
+                LEFT JOIN memory_embeddings e
+                  ON e.memory_id = c.id AND e.model = $5
+                 AND e.content_sha256 = encode(sha256(convert_to(c.content, 'UTF8')), 'hex')
+                WHERE e.memory_id IS NULL
+                """,  # noqa: S608 - constant SQL
+                principal_id,
+                agent_id,
+                list(categories),
+                candidates,
+                model,
+            )
+        return [(str(r["id"]), r["content"]) for r in rows]
+
+    async def store_embeddings(
+        self, tenant_id: str, vectors: Sequence[tuple[str, Embedded]]
+    ) -> None:
+        """Store (or replace) memories' vectors."""
+        async with self.db.tenant(tenant_id) as conn:
+            await _store_embeddings(conn, vectors)
+
+    async def recall(
+        self,
+        tenant_id: str,
+        *,
+        principal_id: str,
+        agent_id: str,
+        categories: Collection[str],
+        model: str,
+        query_vector: Sequence[float],
+        limit: int = 20,
+        candidates: int = 200,
+    ) -> list[tuple[Memory, float]]:
+        """The `limit` recallable memories closest in meaning to the query, with their
+        cosine similarity. The same filters as `read`, applied first; then exact ranking
+        over the (newest `candidates`) memories that have a current vector."""
+        if limit <= 0 or not categories:
+            return []
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                f"""
+                WITH c AS ({_RECALLABLE})
+                SELECT c.*, 1 - (e.embedding <=> $6::vector) AS similarity FROM c
+                JOIN memory_embeddings e
+                  ON e.memory_id = c.id AND e.model = $5 AND e.dimensions = $7
+                 AND e.content_sha256 = encode(sha256(convert_to(c.content, 'UTF8')), 'hex')
+                ORDER BY e.embedding <=> $6::vector, c.created_at DESC
+                LIMIT $8
+                """,  # noqa: S608 - constant SQL
+                principal_id,
+                agent_id,
+                list(categories),
+                candidates,
+                model,
+                _vector(query_vector),
+                len(query_vector),
+                limit,
+            )
+        out = []
+        for r in rows:
+            data = dict(r)
+            similarity = float(data.pop("similarity"))
+            out.append((_memory(data), similarity))
+        return out
 
     async def read(
         self,

@@ -150,7 +150,7 @@ async def serve() -> int:
         search = KnowledgeSearch(
             KnowledgeRetriever(db), IndexStore(db), {NOMIC_EMBED_TEXT.name: embeddings}
         )
-        platform = PlatformActions(memory=memory, search=search)
+        platform = PlatformActions(memory=memory, search=search, embeddings=embeddings)
     else:
         platform = PlatformActions(memory=memory, search=None)
 

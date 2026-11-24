@@ -65,7 +65,7 @@ Agents use memory and knowledge through connector nodes on the built-in `platfor
 | Action | Input | Needs |
 | --- | --- | --- |
 | `knowledge.search` | `query`, optional `top_k` | `knowledge` with `sources`, and `permissions.knowledge: read` |
-| `memory.read` | optional `categories`, `limit` | `memory`, and `permissions.memory: read` or `read_write` |
+| `memory.read` | optional `categories`, `limit`, and `query` (ranks by meaning, #220; `by_meaning: false` when it couldn't) | `memory`, and `permissions.memory: read` or `read_write` |
 | `memory.write` | `category`, `content`, optional `confidence`, `needs_confirmation` | `memory`, `permissions.memory: read_write`, and a category in `memory.categories` |
 
 The security stage checks the catalog version and actions, each node's input against the action's schema (constant values included), and the rules above. `knowledge.sources` names sources by their stable key (such as `employee-handbook`) or ID. At run time, the platform takes the tenant and caller from the run's trusted context, and the agent's policy from the spec. A node can only narrow them: fewer categories, fewer results, never more.

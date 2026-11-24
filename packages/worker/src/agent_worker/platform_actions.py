@@ -36,9 +36,13 @@ def _invalid(message: str) -> NodeError:
 
 class PlatformActions:
     def __init__(
-        self, *, memory: MemoryStore | None = None, search: KnowledgeSearch | None = None
+        self,
+        *,
+        memory: MemoryStore | None = None,
+        search: KnowledgeSearch | None = None,
+        embeddings: Any = None,  # knowledge.embeddings.Embeddings: memories by meaning (#220)
     ) -> None:
-        self.memory, self.search = memory, search
+        self.memory, self.search, self.embeddings = memory, search, embeddings
 
     async def run(self, call: ConnectorCall) -> StepResult:
         policy = call.platform
@@ -110,32 +114,74 @@ class PlatformActions:
             int(call.input.get("limit") or memory["max_records_per_retrieval"]),
             memory["max_records_per_retrieval"],
         )
-        found = await self.memory.read(  # type: ignore[union-attr]
-            call.tenant_id,  # type: ignore[arg-type]
-            principal_id=call.principal_id,  # type: ignore[arg-type]
-            agent_id=policy["agent_id"],
-            categories=categories,
-            limit=limit,
+        who = {
+            "principal_id": call.principal_id,
+            "agent_id": policy["agent_id"],
+            "categories": categories,
+        }
+        query = call.input.get("query")
+        ranked: list[tuple[Any, float | None]] | None = None
+        if isinstance(query, str) and query.strip():
+            ranked = await self._recall(call.tenant_id, who, query.strip(), limit)  # type: ignore[arg-type]
+        by_meaning = ranked is not None
+        if ranked is None:  # no query, or no embeddings: newest first
+            found = await self.memory.read(call.tenant_id, limit=limit, **who)  # type: ignore[union-attr,arg-type]
+            ranked = [(m, None) for m in found]
+        out: dict[str, Any] = {
+            "memories": [
+                {
+                    "id": m.id,
+                    "category": m.category,
+                    "content": m.content,
+                    "source": m.source,
+                    "confidence": m.confidence,
+                    "created_at": m.created_at.isoformat(),
+                    **({"similarity": round(score, 4)} if score is not None else {}),
+                }
+                for m, score in ranked
+            ]
+        }
+        if query is not None:
+            out["by_meaning"] = by_meaning
+        return StepResult(out)
+
+    async def _recall(
+        self, tenant_id: str, who: dict[str, Any], query: str, limit: int
+    ) -> list[tuple[Any, float | None]] | None:
+        """Memories ranked by meaning (#220), embedding any not embedded yet (new, or
+        corrected since). None when the embedding server can't be used: the caller
+        falls back to newest first, and says so (`by_meaning: false`)."""
+        from platform_db.memory import Embedded, content_sha256
+
+        from .knowledge.embeddings import EmbeddingsUnavailable
+
+        if self.embeddings is None:
+            return None
+        model = self.embeddings.profile.name
+        store = self.memory
+        try:
+            missing = await store.unembedded(tenant_id, model=model, **who)  # type: ignore[union-attr]
+            if missing:
+                vectors = await self.embeddings.embed_documents([text for _, text in missing])
+                await store.store_embeddings(  # type: ignore[union-attr]
+                    tenant_id,
+                    [
+                        (mid, Embedded(model, content_sha256(text), tuple(v)))
+                        for (mid, text), v in zip(missing, vectors, strict=True)
+                    ],
+                )
+            query_vector = await self.embeddings.embed_query(query)
+        except EmbeddingsUnavailable:
+            return None
+        found = await store.recall(  # type: ignore[union-attr]
+            tenant_id, model=model, query_vector=query_vector, limit=limit, **who
         )
-        return StepResult(
-            {
-                "memories": [
-                    {
-                        "id": m.id,
-                        "category": m.category,
-                        "content": m.content,
-                        "source": m.source,
-                        "confidence": m.confidence,
-                        "created_at": m.created_at.isoformat(),
-                    }
-                    for m in found
-                ]
-            }
-        )
+        return [(m, score) for m, score in found]
 
     async def _memory_write(self, call: ConnectorCall, policy: Any) -> StepResult:
         memory = self._memory_policy(policy, write=True)
         req = request_hash(call.connector, call.action, call.input)
+        embedded = await self._embedded(str(call.input.get("content", "")))
         try:
             stored = await self.memory.write(  # type: ignore[union-attr]
                 call.tenant_id,  # type: ignore[arg-type]
@@ -151,9 +197,26 @@ class PlatformActions:
                 operation_id=operation_id(call.execution_id, call.instance, req),
                 confidence=call.input.get("confidence"),
                 needs_confirmation=bool(call.input.get("needs_confirmation", False)),
+                embedding=embedded,
             )
         except CategoryNotAllowed as exc:
             raise _deny(str(exc)) from None
         except ValueError as exc:
             raise _invalid(str(exc)) from None
         return StepResult({"memory_id": stored.id, "status": stored.status})
+
+    async def _embedded(self, content: str) -> Any:
+        """The content's vector, to store with the memory; None if it can't be had now
+        (recall embeds it later)."""
+        from platform_db.memory import Embedded, content_sha256
+
+        from .knowledge.embeddings import EmbeddingsUnavailable
+
+        text = content.strip()
+        if self.embeddings is None or not text:
+            return None
+        try:
+            [vector] = await self.embeddings.embed_documents([text])
+        except EmbeddingsUnavailable:
+            return None
+        return Embedded(self.embeddings.profile.name, content_sha256(text), tuple(vector))

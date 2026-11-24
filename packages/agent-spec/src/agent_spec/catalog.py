@@ -360,7 +360,8 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
         CatalogAction(
             name="memory.read",
             description=(
-                "Recall what the agent remembers about the caller, in permitted categories."
+                "Recall what the agent remembers about the caller, in permitted categories: "
+                "the newest, or with `query`, the closest in meaning."
             ),
             writes=False,
             input_schema={
@@ -368,6 +369,7 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
                 "properties": {
                     "categories": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
                 },
                 "additionalProperties": False,
             },
@@ -387,9 +389,13 @@ PLATFORM_ACTIONS: dict[str, CatalogAction] = {
                                 "source": {"type": "string"},
                                 "confidence": {"type": ["number", "null"]},
                                 "created_at": {"type": "string"},
+                                "similarity": {"type": "number"},
                             },
                         },
-                    }
+                    },
+                    # With a query: false when memories couldn't be ranked by meaning
+                    # (no embedding server), so they're the newest instead.
+                    "by_meaning": {"type": "boolean"},
                 },
             },
         ),

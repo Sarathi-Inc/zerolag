@@ -121,3 +121,14 @@ New node types would duplicate all of that. The validator gains rules tying thes
   - a source a person may not read answers 404.
 - **Uploads go to object storage** under the tenant's prefix, in the deployment's own S3 bucket. A short list of document types is allowed (PDF, Word, ODT, RTF, text, Markdown, HTML, CSV), and size is capped. The existing ingestion workflow then runs on the workers: ClamAV, Tika, chunking, embedding. The worker process now runs ingestion whenever `TIKA_URL`, `CLAMAV_ADDR` and object storage are set.
 - **Deleting a source** marks it `deleting`, so retrieval stops serving it in the same request. A `KnowledgeSourceDeletion` workflow then removes its files, versions, chunks and vectors.
+
+## Amendment (2026-11-24, #220): recalling memories by meaning
+
+`platform.memory.read` takes an optional `query`. With it, memories come back closest in meaning first, each with its `similarity`. Without it, they come back newest first, as before.
+- **Filtered, then ranked.** The read applies the same filters first: this person, this agent, permitted categories, active, unexpired, newest 200. It then ranks that set exactly by cosine similarity. No approximate index is needed: one person's memories with one agent are a small set.
+- **One vector per memory and model,** in `memory_embeddings` (migration 0025). Each records the SHA-256 of the text it was made from.
+  - A write stores its vector in the same transaction, when the embedding server is up.
+  - A correction (from the API, which can't embed) leaves a vector that no longer matches, so it's ignored.
+  - Anything missing or stale is embedded at the next recall, before ranking. A new embedding model fills in the same way, with no rebuild.
+- **Without an embedding server,** recall falls back to newest first and says so (`by_meaning: false`), as knowledge search does with `keyword_only`.
+- **Deleting a memory deletes its vectors** (`ON DELETE CASCADE`), so user and tenant deletion need nothing new.
