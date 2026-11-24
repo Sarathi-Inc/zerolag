@@ -19,6 +19,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .registry import ImageRef, _local
 
@@ -39,7 +40,7 @@ class OpenBaoKey:
 
     name: str
     address: str
-    token: str
+    token: Any  # a string, or an agent_openbao token source (a Kubernetes login, #231)
 
     @property
     def uri(self) -> str:
@@ -114,7 +115,9 @@ class Cosign:
                 "DOCKER_CONFIG": os.environ.get("AGENT_BUILDER_REGISTRY_AUTH", str(Path(tmp))),
             }
             if key is not None:
-                env |= {"BAO_ADDR": key.address, "BAO_TOKEN": key.token}
+                from agent_openbao import current
+
+                env |= {"BAO_ADDR": key.address, "BAO_TOKEN": current(key.token)}
             result = subprocess.run(  # noqa: S603 - a pinned binary, our arguments
                 [self.binary, *args],
                 env=env,

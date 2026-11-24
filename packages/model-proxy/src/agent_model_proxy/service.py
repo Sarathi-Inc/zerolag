@@ -28,9 +28,12 @@ import logging
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+from agent_openbao import TokenSource, current, renew, token_source
 
 from .anthropic_messages import complete as anthropic_complete
 from .catalog import ModelCatalog
@@ -43,7 +46,9 @@ MAX_BODY = 8 * 2**20
 class Secrets:
     """Provider keys from OpenBao's KV v2 engine, cached for a few minutes."""
 
-    def __init__(self, address: str | None, token: str | None, ttl: float = 300.0) -> None:
+    def __init__(
+        self, address: str | None, token: str | TokenSource | None, ttl: float = 300.0
+    ) -> None:
         self.address = (address or "").rstrip("/")
         self.token = token
         self.ttl = ttl
@@ -58,16 +63,25 @@ class Secrets:
             if hit and time.monotonic() - hit[0] < self.ttl:
                 return hit[1]
         if not self.address or not self.token:
-            raise RuntimeError(f"{path} needs OpenBao (OPENBAO_ADDR, OPENBAO_TOKEN)")
-        mount, _, rest = path.partition("/")
-        request = urllib.request.Request(  # noqa: S310 - the operator's OpenBao
-            f"{self.address}/v1/{mount}/data/{rest}", headers={"X-Vault-Token": self.token}
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
-            key = json.loads(response.read())["data"]["data"]["api_key"]
+            raise RuntimeError(f"{path} needs OpenBao (OPENBAO_ADDR, and a token or role)")
+        key = self._read(path)
         with self._lock:
             self._cache[path] = (time.monotonic(), key)
         return key
+
+    def _read(self, path: str, *, again: bool = True) -> str:
+        mount, _, rest = path.partition("/")
+        request = urllib.request.Request(  # noqa: S310 - the operator's OpenBao
+            f"{self.address}/v1/{mount}/data/{rest}",
+            headers={"X-Vault-Token": current(self.token)},  # type: ignore[arg-type]
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+                return json.loads(response.read())["data"]["data"]["api_key"]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403 and again and renew(self.token):  # type: ignore[arg-type]
+                return self._read(path, again=False)  # expired early: log in again
+            raise
 
 
 def run_call(catalog: ModelCatalog, secrets: Secrets, body: dict[str, Any]) -> dict[str, Any]:
@@ -222,7 +236,8 @@ def main() -> None:
     if len(token) < 16:
         raise SystemExit("MODEL_PROXY_TOKEN must be at least 16 characters")
     catalog = ModelCatalog.load(os.environ.get("MODEL_CATALOG", "models.yaml"))
-    secrets = Secrets(os.environ.get("OPENBAO_ADDR"), os.environ.get("OPENBAO_TOKEN"))
+    # A static token in development; a Kubernetes login on a cluster (ADR 0017 §5, #231).
+    secrets = Secrets(os.environ.get("OPENBAO_ADDR"), token_source())
     host = os.environ.get("MODEL_PROXY_HOST", "127.0.0.1")
     port = int(os.environ.get("MODEL_PROXY_PORT", "8487"))
     server = ThreadingHTTPServer((host, port), make_handler(catalog, secrets, token))

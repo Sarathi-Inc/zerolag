@@ -45,8 +45,22 @@ objectStorage:
 
 openbao:
   address: http://openbao.openbao:8200
-  # Until OpenBao's Kubernetes auth (#231): a Secret with a token for these services.
-  existingSecret: ""
+  # kubernetes (ADR 0017 §5, #231): each service logs in with its own projected
+  # ServiceAccount token, as its own role, and gets only that role's policies.
+  # token: one token from a Secret for every service (simpler, broader).
+  auth: kubernetes
+  kubernetes:
+    mount: kubernetes # where the auth method is enabled
+    audience: openbao # the projected tokens' audience; set the same on each role
+    # The roles to create in OpenBao (docs: README), bound to these ServiceAccounts:
+    #   <release>-gateway      connections-gateway, webhooks-gateway, payload-codec
+    #   <release>-worker       connections-worker, webhooks-worker, payload-codec
+    #   <release>-model-proxy  model-providers-read
+    roles:
+      gateway: agent-builder-gateway
+      worker: agent-builder-worker
+      modelProxy: agent-builder-model-proxy
+  existingSecret: "" # auth: token only
   tokenKey: token
 
 oidc:

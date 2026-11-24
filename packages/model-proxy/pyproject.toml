@@ -6,6 +6,7 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
+  "agent-openbao",
   "agent-telemetry",
   "anthropic>=1.0",
   "jsonschema>=4.23",
@@ -23,4 +24,5 @@ build-backend = "hatchling.build"
 packages = ["src/agent_model_proxy"]
 
 [tool.uv.sources]
+agent-openbao = { workspace = true }
 agent-telemetry = { workspace = true }

@@ -19,7 +19,6 @@ One chart for the platform's own components ([ADR 0017](../../../docs/adr/0017-d
 
 These arrive with their issues:
 - **Piece connectors (Gmail, Slack, …).** They need the sandbox launcher's Kubernetes backend (#232). Until then the workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors and platform actions (memory, knowledge) work.
-- **Services authenticate to OpenBao with a token from a Secret.** Kubernetes auth per ServiceAccount is #231.
 
 ## Workers and scaling
 
@@ -56,7 +55,23 @@ Install KEDA once per cluster (`helm install keda kedacore/keda -n keda --create
    - the `transit` keys `payload-codec` (aes256-gcm96) and `agent-packages` (ecdsa-p256, not exportable);
    - the KV v2 mounts `connections`, `webhooks` and `model-providers`.
 
-   Put the model providers' keys in `model-providers/<provider>`. The setup in `templates/evaluation/state.yaml` shows every step. Then create a Secret with a token for the services (`token`); #231 replaces it.
+   Put the model providers' keys in `model-providers/<provider>`.
+
+   **Each service logs in as itself** (Kubernetes auth, the default: `openbao.auth: kubernetes`), with a short-lived projected ServiceAccount token whose audience is `openbao`. Give OpenBao's own ServiceAccount `system:auth-delegator`, then:
+
+   ```bash
+   bao auth enable kubernetes
+   bao write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc
+   role() { bao write auth/kubernetes/role/agent-builder-$1 bound_service_account_names=agent-builder-$1 \
+              bound_service_account_namespaces=agent-builder audience=openbao token_ttl=1h token_policies=$2; }
+   role gateway     connections-gateway,webhooks-gateway,payload-codec
+   role worker      connections-worker,webhooks-worker,payload-codec
+   role model-proxy model-providers-read
+   ```
+
+   The ServiceAccounts are `<release>-gateway`, `<release>-worker` and `<release>-model-proxy`. Name the roles in `openbao.kubernetes.roles`. `templates/evaluation/state.yaml` shows every step.
+
+   **Alternatively,** `openbao.auth: token` gives every service one token from a Secret. It's simpler, but every service gets every service's policies.
 5. **OIDC.** An issuer whose tokens carry an organisation claim and realm roles. `deploy/keycloak/agent-builder-realm.json` is a working Keycloak realm, with clients for the UI, MCP and A2A.
 6. **Install:**
 

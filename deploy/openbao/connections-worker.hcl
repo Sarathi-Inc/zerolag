@@ -3,7 +3,7 @@
 # Connection secrets live in the `connections` KV v2 mount:
 #   connections/<tenant>/<connection>   a connection's credential
 #   connections/apps/<connector_id>     the deployment's OAuth client (read only)
-# The payload codec uses the `payload-codec` transit key (#57).
+# The payload codec's key is its own policy, payload-codec (#231).
 # Nothing else: no other mounts, no sys/ paths, no policy or token management.
 
 path "connections/data/apps/*" {
@@ -31,12 +31,4 @@ path "connections/metadata/+/*" {
 # Tenant deletion lists a tenant's secrets to delete them all.
 path "connections/metadata/+/" {
   capabilities = ["list"]
-}
-
-path "transit/datakey/plaintext/payload-codec" {
-  capabilities = ["update"]
-}
-
-path "transit/decrypt/payload-codec" {
-  capabilities = ["update"]
 }

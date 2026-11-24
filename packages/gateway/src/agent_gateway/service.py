@@ -218,10 +218,11 @@ def webhook_policy_from_env():  # type: ignore[no-untyped-def]
 
 def webhooks_from_env(db):  # type: ignore[no-untyped-def]
     from agent_connections.secrets import OpenBaoKV
+    from agent_openbao import token_source
 
     from .hooks import Webhooks
 
-    token = os.environ.get("OPENBAO_WEBHOOKS_TOKEN") or os.environ.get("OPENBAO_TOKEN", "")
+    token = os.environ.get("OPENBAO_WEBHOOKS_TOKEN") or token_source() or ""
     secrets = OpenBaoKV(
         os.environ.get("OPENBAO_ADDR", "http://127.0.0.1:8200"), token, mount="webhooks"
     )
@@ -230,11 +231,12 @@ def webhooks_from_env(db):  # type: ignore[no-untyped-def]
 
 def connections_from_env(db, registry, runs):  # type: ignore[no-untyped-def]
     from agent_connections.secrets import OpenBaoKV
+    from agent_openbao import token_source
     from agent_worker.connection_ops import TemporalConnectionOps
 
     from .connections import Connections
 
-    token = os.environ.get("OPENBAO_CONNECTIONS_TOKEN") or os.environ.get("OPENBAO_TOKEN")
+    token = os.environ.get("OPENBAO_CONNECTIONS_TOKEN") or token_source()
     keys = (
         OpenBaoKV(os.environ.get("OPENBAO_ADDR", "http://127.0.0.1:8200"), token) if token else None
     )

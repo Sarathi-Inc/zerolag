@@ -152,8 +152,25 @@ metadata:
 data:
 {{ (.Files.Glob "files/openbao/*.hcl").AsConfig | indent 2 }}
 ---
+# OpenBao checks services' ServiceAccount tokens with the Kubernetes API (#231): its own
+# ServiceAccount may review tokens (system:auth-delegator), and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $n }}-openbao
+  labels: {{- include "ab.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $n }}-{{ .Release.Namespace }}-openbao-auth-delegator
+  labels: {{- include "ab.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: system:auth-delegator }
+subjects: [{ kind: ServiceAccount, name: {{ $n }}-openbao, namespace: {{ .Release.Namespace }} }]
+---
 # OpenBao in dev mode (in memory: secrets go when it restarts), configured by a sidecar
-# as deploy/compose's openbao-setup does: mounts, transit keys and policies.
+# as deploy/compose's openbao-setup does: mounts, transit keys, policies, and a role per
+# service for Kubernetes auth.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -169,7 +186,7 @@ spec:
       labels: {{- include "ab.labels" . | nindent 8 }}
         app.kubernetes.io/component: openbao
     spec:
-      automountServiceAccountToken: false
+      serviceAccountName: {{ $n }}-openbao # its token reviews the services' tokens
       containers:
         - name: openbao
           image: {{ include "ab.image" $e.images.openbao }}
@@ -189,6 +206,21 @@ spec:
               bao write transit/keys/agent-packages type=ecdsa-p256 exportable=false >/dev/null
               for m in connections webhooks model-providers; do bao secrets enable -path=$m -version=2 kv 2>/dev/null || true; done
               for f in /policies/*.hcl; do bao policy write "$(basename "$f" .hcl)" "$f" >/dev/null; done
+              {{- if eq .Values.openbao.auth "kubernetes" }}
+              bao auth enable -path={{ .Values.openbao.kubernetes.mount }} kubernetes 2>/dev/null || true
+              bao write auth/{{ .Values.openbao.kubernetes.mount }}/config kubernetes_host=https://kubernetes.default.svc >/dev/null
+              role() {
+                bao write auth/{{ .Values.openbao.kubernetes.mount }}/role/{{ $n }}-$1 \
+                  bound_service_account_names={{ $n }}-$1 \
+                  bound_service_account_namespaces={{ .Release.Namespace }} \
+                  audience={{ .Values.openbao.kubernetes.audience }} token_ttl=1h token_max_ttl=4h \
+                  token_policies=$2 >/dev/null
+                echo "role {{ $n }}-$1: $2"
+              }
+              role gateway connections-gateway,webhooks-gateway,payload-codec
+              role worker connections-worker,webhooks-worker,payload-codec
+              role model-proxy model-providers-read
+              {{- end }}
               echo "openbao is ready"; sleep infinity
           volumeMounts: [{ name: policies, mountPath: /policies, readOnly: true }]
       volumes: [{ name: policies, configMap: { name: {{ $n }}-openbao-policies } }]
