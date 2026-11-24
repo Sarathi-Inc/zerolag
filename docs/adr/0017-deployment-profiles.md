@@ -1,6 +1,6 @@
 # 0017. Deployment profiles: running the platform on Kubernetes
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-24
 - Issue: [#221](https://github.com/Sarathi-Inc/agent-builder/issues/221)
 
@@ -164,6 +164,8 @@ The secrets client logs in with the pod's projected token and renews the token b
 - Workers split into three Deployments, which costs a little baseline (one system worker always on) and gives honest scale-to-zero for runs.
 
 ## Review questions
+
+Accepted as proposed on 2026-11-24: every question takes the proposed answer.
 
 1. **Sandboxes:** Agent Sandbox `Sandbox` resources (proposed, for warm pools and a maintained controller), or plain Pods the launcher manages itself?
 2. **State:** external, with an evaluation-only values file pulling open-source subcharts (proposed), or bundled by default?
