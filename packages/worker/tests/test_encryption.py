@@ -378,14 +378,20 @@ def test_openbao_timeouts_are_key_service_errors():
 
 def test_cli_reads_the_compose_token_name(monkeypatch):
     """Review #6: the token set for the compose stack also reaches the CLI."""
+    from agent_openbao import KubernetesLogin, current
     from agent_worker.cli import openbao_token
 
-    monkeypatch.delenv("OPENBAO_TOKEN", raising=False)
+    for name in ("OPENBAO_TOKEN", "OPENBAO_TOKEN_FILE", "OPENBAO_K8S_ROLE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENBAO_DEV_TOKEN", "from-compose")
-    assert openbao_token() == "from-compose"
+    assert current(openbao_token()) == "from-compose"
     monkeypatch.setenv("OPENBAO_TOKEN", "explicit-env")
-    assert openbao_token() == "explicit-env"
+    assert current(openbao_token()) == "explicit-env"
     assert openbao_token("flag") == "flag"
+    # On a cluster (#231): the pod's ServiceAccount, logged in as its role.
+    monkeypatch.setenv("OPENBAO_ADDR", "http://bao:8200")
+    monkeypatch.setenv("OPENBAO_K8S_ROLE", "worker")
+    assert isinstance(openbao_token(), KubernetesLogin)
 
 
 def test_anonymous_mode_is_localhost_only():

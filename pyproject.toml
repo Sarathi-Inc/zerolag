@@ -9,6 +9,7 @@ dependencies = [
   "agent-gateway",
   "agent-mcp-host",
   "agent-model-proxy",
+  "agent-openbao",
   "agent-telemetry",
   "agent-packaging",
   "agent-sandbox",
@@ -29,6 +30,7 @@ agent-engine = { workspace = true }
 agent-gateway = { workspace = true }
 agent-mcp-host = { workspace = true }
 agent-model-proxy = { workspace = true }
+agent-openbao = { workspace = true }
 agent-telemetry = { workspace = true }
 agent-packaging = { workspace = true }
 agent-sandbox = { workspace = true }
@@ -60,6 +62,7 @@ known-first-party = [
   "agent_gateway",
   "agent_mcp_host",
   "agent_model_proxy",
+  "agent_openbao",
   "agent_packaging",
   "agent_sandbox",
   "agent_spec",

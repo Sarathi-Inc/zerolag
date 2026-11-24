@@ -41,6 +41,8 @@ from google.protobuf.message import DecodeError
 from temporalio.api.common.v1 import Payload
 from temporalio.converter import PayloadCodec, SerializationContext, WithSerializationContext
 
+from agent_openbao import TokenSource, current, renew
+
 ENCRYPTED = b"binary/encrypted"
 CIPHER = b"AES-256-GCM"
 AAD = b"agent-builder/payload/v1"  # binds ciphertext to this format
@@ -72,7 +74,7 @@ class OpenBaoTransit:
     def __init__(
         self,
         addr: str,
-        token: str,
+        token: str | TokenSource,
         key: str = "payload-codec",
         mount: str = "transit",
         timeout: float = 10.0,
@@ -83,17 +85,19 @@ class OpenBaoTransit:
         self.mount = mount.strip("/")
         self.timeout = timeout
 
-    def _post(self, path: str, body: dict) -> dict:
+    def _post(self, path: str, body: dict, *, again: bool = True) -> dict:
         request = urllib.request.Request(  # noqa: S310 - the address is operator configuration
             f"{self.addr}/v1/{self.mount}/{path}",
             data=json.dumps(body).encode(),
-            headers={"X-Vault-Token": self.token, "Content-Type": "application/json"},
+            headers={"X-Vault-Token": current(self.token), "Content-Type": "application/json"},
             method="POST",
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
                 body = response.read()
         except urllib.error.HTTPError as exc:
+            if exc.code == 403 and again and renew(self.token):  # expired early: log in again
+                return self._post(path, body, again=False)
             detail = exc.read().decode(errors="replace")[:200]
             error = KeyServiceUnavailable if exc.code >= 500 else KeyServiceError
             raise error(f"OpenBao {path} failed ({exc.code}): {detail}") from None

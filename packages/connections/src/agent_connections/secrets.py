@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Protocol
 
+from agent_openbao import TokenSource, current, renew
+
 _SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -82,18 +84,25 @@ class OpenBaoKV:
     """OpenBao's KV v2 engine over its HTTP API."""
 
     def __init__(
-        self, addr: str, token: str, *, mount: str = "connections", timeout: float = 10.0
+        self,
+        addr: str,
+        token: str | TokenSource,
+        *,
+        mount: str = "connections",
+        timeout: float = 10.0,
     ) -> None:
         self.addr = addr.rstrip("/")
         self.token = token
         self.mount = mount.strip("/")
         self.timeout = timeout
 
-    def _call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _call(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, again: bool = True
+    ) -> Any:
         request = urllib.request.Request(  # noqa: S310 - the address is operator configuration
             f"{self.addr}/v1/{self.mount}/{urllib.parse.quote(path)}",
             data=None if body is None else json.dumps(body).encode(),
-            headers={"X-Vault-Token": self.token, "Content-Type": "application/json"},
+            headers={"X-Vault-Token": current(self.token), "Content-Type": "application/json"},
             method=method,
         )
         try:
@@ -102,6 +111,8 @@ class OpenBaoKV:
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
+            if exc.code == 403 and again and renew(self.token):  # expired early: log in again
+                return self._call(method, path, body, again=False)
             # The error body names the path at most; it never echoes secret data.
             detail = exc.read().decode(errors="replace")[:200]
             error = SecretStoreUnavailable if exc.code >= 500 else SecretStoreError

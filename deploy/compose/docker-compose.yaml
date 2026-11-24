@@ -190,6 +190,8 @@ services:
         condition: service_started
       temporal-namespace:
         condition: service_completed_successfully
+      openbao-setup:
+        condition: service_completed_successfully
     environment:
       AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
       OIDC_ISSUER: http://127.0.0.1:8180/realms/agent-builder
@@ -206,8 +208,9 @@ services:
       TEMPORAL_NAMESPACE: dev
       S3_ENDPOINT: http://seaweedfs:8333
       OPENBAO_ADDR: http://openbao:8200
-      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+      OPENBAO_TOKEN_FILE: /run/openbao/token # its own, scoped token (#231)
     volumes:
+      - openbao-token-gateway:/run/openbao:ro
       - ../../connectors/catalog:/etc/agent-builder/catalog:ro
       - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro
       - ../model-proxy/rates.yaml:/etc/agent-builder/rates.yaml:ro
@@ -249,7 +252,7 @@ services:
       TEMPORAL_NAMESPACE: dev
       S3_ENDPOINT: http://seaweedfs:8333
       OPENBAO_ADDR: http://openbao:8200
-      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+      OPENBAO_TOKEN_FILE: /run/openbao/token # its own, scoped token (#231)
       MODEL_PROXY_URL: http://model-proxy:8487
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
       MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
@@ -262,6 +265,7 @@ services:
       CONNECTOR_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
       PIECES_LOCK: /etc/agent-builder/pieces.lock
     volumes:
+      - openbao-token-worker:/run/openbao:ro
       - ../../connectors/catalog:/etc/agent-builder/catalog:ro
       - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro
       - ../../connectors/pieces.lock:/etc/agent-builder/pieces.lock:ro
@@ -336,6 +340,7 @@ services:
   # and the KV v2 mount for connection secrets with the worker's policy.
   openbao-setup:
     image: openbao/openbao:2.7.2
+    user: "0" # it writes each service's token into that service's volume
     depends_on:
       - openbao
     env_file:
@@ -343,6 +348,9 @@ services:
         required: false
     volumes:
       - ../openbao:/policies:ro
+      - openbao-token-gateway:/tokens/gateway
+      - openbao-token-worker:/tokens/worker
+      - openbao-token-model-proxy:/tokens/model-proxy
     environment:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
@@ -383,6 +391,20 @@ services:
           || bao write transit/keys/agent-packages type=ecdsa-p256 exportable=false
         bao policy write agent-packages-signer /policies/agent-packages-signer.hcl
         echo "transit key agent-packages and agent-packages-signer policy are ready"
+        # Every policy, and each service's own token, with only its policies (ADR 0017
+        # §5, #231): the root token stays here. Re-minted on every start, as the dev
+        # server keeps nothing; services read their file again when refused.
+        for f in /policies/*.hcl; do bao policy write "$$(basename "$$f" .hcl)" "$$f" >/dev/null; done
+        mint() {
+          name="$$1"; shift
+          policies=""; for p in "$$@"; do policies="$$policies -policy=$$p"; done
+          bao token create -orphan -period=768h $$policies -field=token > "/tokens/$$name/token.new"
+          chmod 0444 "/tokens/$$name/token.new"; mv "/tokens/$$name/token.new" "/tokens/$$name/token"
+          echo "token for $$name: $$*"
+        }
+        mint gateway connections-gateway webhooks-gateway payload-codec
+        mint worker connections-worker webhooks-worker payload-codec
+        mint model-proxy model-providers-read
     restart: "no"
 
   # --- Agent packages (ADR 0010, issue #112) --------------------------------------
@@ -564,12 +586,15 @@ services:
     depends_on:
       ollama-models:
         condition: service_completed_successfully
+      openbao-setup:
+        condition: service_completed_successfully
     environment:
       MODEL_PROXY_TOKEN: ${MODEL_PROXY_TOKEN:-model-proxy-local-only-token}
       OPENBAO_ADDR: http://openbao:8200
-      OPENBAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
+      OPENBAO_TOKEN_FILE: /run/openbao/token # its own, scoped token (#231)
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
+      - openbao-token-model-proxy:/run/openbao:ro
       - ./../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
     ports:
       - "127.0.0.1:8487:8487"
@@ -642,6 +667,9 @@ configs:
 
 volumes:
   clamav:
+  openbao-token-gateway:
+  openbao-token-worker:
+  openbao-token-model-proxy:
   ollama:
   temporal-postgres:
   platform-postgres:

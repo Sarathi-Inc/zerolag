@@ -79,12 +79,16 @@ def _store(s3_endpoint: str | None) -> S3ObjectStore | None:
     )
 
 
-def openbao_token(explicit: str | None = None) -> str:
-    """The OpenBao token: the flag, then OPENBAO_TOKEN, then the compose stack's
+def openbao_token(explicit: str | None = None) -> Any:
+    """The OpenBao token to present (a string, or a source the clients call per request,
+    agent_openbao): the flag; then the environment's (a Kubernetes login with
+    OPENBAO_K8S_ROLE, a file, or OPENBAO_TOKEN, ADR 0017 §5); then the compose stack's
     OPENBAO_DEV_TOKEN, then the local stack's default."""
+    from agent_openbao import token_source
+
     return (
         explicit
-        or os.environ.get("OPENBAO_TOKEN")
+        or token_source()
         or os.environ.get("OPENBAO_DEV_TOKEN")
         or "dev-root-token-local-only"
     )

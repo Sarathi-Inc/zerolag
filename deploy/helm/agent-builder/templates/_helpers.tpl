@@ -82,13 +82,47 @@ topologySpreadConstraints:
   valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.accessKeyKey }} } }
 - name: S3_SECRET_KEY
   valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.objectStorage.existingSecret "what" "objectStorage") }}, key: {{ .Values.objectStorage.secretKeyKey }} } }
-- name: OPENBAO_ADDR
-  value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-openbao:8200{{ else }}{{ .Values.openbao.address | quote }}{{ end }}
-- name: OPENBAO_TOKEN
-  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" . "name" .Values.openbao.existingSecret "what" "openbao") }}, key: {{ .Values.openbao.tokenKey }} } }
 {{- with .Values.observability.otlpEndpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/* How a service authenticates to OpenBao (ADR 0017 §5, #231): its own role, with its
+     projected ServiceAccount token; or one shared token from a Secret. */}}
+{{- define "ab.openbaoRole" -}}
+{{- if .root.Values.evaluation.enabled -}}{{ .root.Release.Name }}-{{ .service }}{{- else -}}{{ index .root.Values.openbao.kubernetes.roles .key }}{{- end -}}
+{{- end -}}
+
+{{- define "ab.openbaoEnv" -}}
+- name: OPENBAO_ADDR
+  value: {{ if .root.Values.evaluation.enabled }}http://{{ .root.Release.Name }}-openbao:8200{{ else }}{{ .root.Values.openbao.address | quote }}{{ end }}
+{{- if eq .root.Values.openbao.auth "kubernetes" }}
+- { name: OPENBAO_K8S_ROLE, value: {{ include "ab.openbaoRole" . | quote }} }
+- { name: OPENBAO_K8S_MOUNT, value: {{ .root.Values.openbao.kubernetes.mount | quote }} }
+- { name: OPENBAO_K8S_TOKEN_FILE, value: /var/run/secrets/openbao/token }
+{{- else }}
+- name: OPENBAO_TOKEN
+  valueFrom: { secretKeyRef: { name: {{ include "ab.secret" (dict "root" .root "name" .root.Values.openbao.existingSecret "what" "openbao") }}, key: {{ .root.Values.openbao.tokenKey }} } }
+{{- end }}
+{{- end -}}
+
+{{/* The projected ServiceAccount token OpenBao checks: short-lived, for OpenBao only. */}}
+{{- define "ab.openbaoMount" -}}
+{{- if eq .Values.openbao.auth "kubernetes" }}
+- { name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true }
+{{- end }}
+{{- end -}}
+
+{{- define "ab.openbaoVolume" -}}
+{{- if eq .Values.openbao.auth "kubernetes" }}
+- name: openbao-token
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+          audience: {{ .Values.openbao.kubernetes.audience }}
+          expirationSeconds: 3600
 {{- end }}
 {{- end -}}
 

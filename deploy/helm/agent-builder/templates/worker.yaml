@@ -44,6 +44,7 @@ spec:
           env:
             - { name: WORKER_QUEUES, value: {{ join "," $w.work | quote }} }
             {{- include "ab.commonEnv" $root | nindent 12 }}
+            {{- include "ab.openbaoEnv" (dict "root" $root "service" "worker" "key" "worker") | nindent 12 }}
             - { name: MODEL_PROXY_URL, value: "http://{{ $root.Release.Name }}-model-proxy:8487" }
             - name: MODEL_PROXY_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "ab.modelProxyTokenSecret" $root }}, key: {{ $root.Values.modelProxy.tokenKey }} } }
@@ -68,8 +69,12 @@ spec:
             {{- end }}
           resources: {{- toYaml $root.Values.worker.resources | nindent 12 }}
           {{- include "ab.containerSecurity" $root | nindent 10 }}
-          volumeMounts: [{ name: tmp, mountPath: /tmp }]
-      volumes: [{ name: tmp, emptyDir: { sizeLimit: 1Gi } }]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "ab.openbaoMount" $root | nindent 12 }}
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
+        {{- include "ab.openbaoVolume" $root | nindent 8 }}
 {{- if $root.Values.keda.enabled }}
 ---
 apiVersion: keda.sh/v1alpha1

@@ -184,3 +184,62 @@ def test_without_keda_every_group_runs_at_least_one():
     replicas = {n: d["spec"]["replicas"] for n, d in by_kind(docs, "Deployment").items()
                 if n.startswith("ab-worker-")}  # fmt: skip
     assert replicas == {"ab-worker-runs": 1, "ab-worker-system": 1, "ab-worker-ingestion": 1}
+
+
+def test_each_service_logs_in_to_openbao_as_its_own_role():
+    """ADR 0017 §5, #231: no shared token; a short-lived projected ServiceAccount token,
+    for OpenBao's audience only, and the role that carries just that service's policies."""
+    tools()
+    deployments = by_kind(render("multi-tenant"), "Deployment")
+    roles = {
+        "ab-gateway": "agent-builder-gateway",
+        "ab-worker-runs": "agent-builder-worker",
+        "ab-worker-system": "agent-builder-worker",
+        "ab-worker-ingestion": "agent-builder-worker",
+        "ab-model-proxy": "agent-builder-model-proxy",
+    }
+    for name, role in roles.items():
+        pod = deployments[name]["spec"]["template"]["spec"]
+        env = env_of(deployments[name])
+        assert env["OPENBAO_K8S_ROLE"] == role, name
+        assert "OPENBAO_TOKEN" not in env, name
+        assert pod["serviceAccountName"] == name.replace("-runs", "").replace(
+            "-system", "").replace("-ingestion", ""), name  # fmt: skip
+        assert pod["automountServiceAccountToken"] is False  # only the projected one
+        [projected] = [v["projected"] for v in pod["volumes"] if v["name"] == "openbao-token"]
+        [source] = projected["sources"]
+        assert source["serviceAccountToken"]["audience"] == "openbao"
+        assert source["serviceAccountToken"]["expirationSeconds"] == 3600
+    for name in ("ab-ui", "ab-tika", "ab-clamav"):  # they never talk to OpenBao
+        volumes = deployments[name]["spec"]["template"]["spec"]["volumes"]
+        assert not any(v["name"] == "openbao-token" for v in volumes), name
+
+
+def test_a_shared_token_is_still_possible():
+    tools()
+    out = subprocess.run(  # noqa: S603
+        ["helm", "template", "ab", str(CHART), "-f", str(CHART / "ci" / "external.yaml"),  # noqa: S607
+         "--set", "openbao.auth=token", "--set", "openbao.existingSecret=bao"],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    gateway = by_kind([d for d in yaml.safe_load_all(out) if d], "Deployment")["ab-gateway"]
+    [container] = gateway["spec"]["template"]["spec"]["containers"]
+    names = {e["name"] for e in container["env"]}
+    assert "OPENBAO_TOKEN" in names and "OPENBAO_K8S_ROLE" not in names
+
+
+def test_evaluation_openbao_creates_a_role_per_service():
+    tools()
+    docs = render("single-tenant", "evaluation", external=False)
+    [binding] = by_kind(docs, "ClusterRoleBinding").values()
+    assert binding["roleRef"]["name"] == "system:auth-delegator"
+    setup = next(c for c in by_kind(docs, "Deployment")["ab-openbao"]["spec"]["template"]["spec"]
+                 ["containers"] if c["name"] == "setup")  # fmt: skip
+    script = setup["args"][0]
+    roles = {line.split()[1]: line.split()[2] for line in script.splitlines()
+             if line.strip().startswith("role ") and len(line.split()) == 3}  # fmt: skip
+    assert roles == {
+        "gateway": "connections-gateway,webhooks-gateway,payload-codec",
+        "worker": "connections-worker,webhooks-worker,payload-codec",
+        "model-proxy": "model-providers-read",
+    }
