@@ -48,9 +48,18 @@ class OpenBaoKey:
 
 
 class Cosign:
-    def __init__(self, binary: str | Path, *, timeout: float = 120.0) -> None:
+    def __init__(
+        self,
+        binary: str | Path,
+        *,
+        timeout: float = 120.0,
+        insecure_registries: tuple[str, ...] = (),
+    ) -> None:
         self.binary = str(binary)
         self.timeout = timeout
+        # Registries reached over plain HTTP besides loopback ones: an operator's in-cluster
+        # registry without TLS (SANDBOX_INSECURE_REGISTRIES, #232). Never the default.
+        self.insecure_registries = frozenset(insecure_registries)
 
     def sign(self, ref: ImageRef, key: OpenBaoKey) -> None:
         self._run(["sign", "--yes", "--key", key.uri, *self._signing(), str(_pinned(ref))], key)
@@ -106,7 +115,9 @@ class Cosign:
             config = Path(tmp) / "signing-config.json"
             config.write_text(json.dumps(OFFLINE_SIGNING_CONFIG))
             args = [str(config) if a == "{config}" else a for a in args]
-            if target is not None and _local(target.host):
+            if target is not None and (
+                _local(target.host) or target.host in self.insecure_registries
+            ):
                 args.insert(1, "--allow-http-registry")
             env = {
                 "PATH": os.environ.get("PATH", ""),

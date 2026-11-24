@@ -153,6 +153,34 @@ def _seccomp(profile: str | None) -> str:
     return json.dumps(data, separators=(",", ":"))
 
 
+def verify(
+    registry: Registry, ref: ImageRef, cosign: Cosign, public_key: str
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The signature, then the contents, then each MCP server image's own signature.
+    Returns the package's egress allow-list and its MCP servers. Both backends (Docker,
+    Kubernetes) start nothing they haven't verified this way."""
+    from agent_packaging import PackagingError, RegistryError, SignatureError
+
+    try:
+        opened = verified_package(registry, ref, cosign, public_key)
+    except (SignatureError, PackagingError, RegistryError) as exc:
+        log.warning("refused package %s: %s", ref, exc)
+        raise LaunchRefused(f"the package isn't verified: {exc}") from None
+    hosts: set[str] = set()
+    for path, data in opened.files.items():
+        if path.startswith("agent/catalog/") and path.endswith(".json"):
+            hosts.update(json.loads(data).get("egress", []))
+    for source, image in opened.mcp_servers.items():
+        if not _SOURCE.match(source):
+            raise LaunchRefused(f"not an MCP server name: {source!r}")
+        try:  # pinned by the package, and signed in its own right
+            cosign.verify(ImageRef.parse(image), public_key)
+        except (SignatureError, ValueError) as exc:
+            log.warning("refused %s's MCP server %s: %s", ref, image, exc)
+            raise LaunchRefused(f"{source}'s MCP server image isn't verified: {exc}") from None
+    return tuple(sorted(hosts)), dict(opened.mcp_servers)
+
+
 def sandbox_id(tenant_id: str, execution_id: str) -> str:
     return hashlib.sha256(f"{tenant_id}\0{execution_id}".encode()).hexdigest()[:24]
 
@@ -315,30 +343,7 @@ class Launcher:
         )
 
     def _verify(self, ref: ImageRef) -> tuple[tuple[str, ...], dict[str, str]]:
-        """The signature, then the contents, then each MCP server image's own signature.
-        Returns the package's egress allow-list and its MCP servers."""
-        from agent_packaging import PackagingError, RegistryError, SignatureError
-
-        try:
-            opened = verified_package(
-                self._registry(ref.host), ref, self.cosign, self.config.public_key
-            )
-        except (SignatureError, PackagingError, RegistryError) as exc:
-            log.warning("refused package %s: %s", ref, exc)
-            raise LaunchRefused(f"the package isn't verified: {exc}") from None
-        hosts: set[str] = set()
-        for path, data in opened.files.items():
-            if path.startswith("agent/catalog/") and path.endswith(".json"):
-                hosts.update(json.loads(data).get("egress", []))
-        for source, image in opened.mcp_servers.items():
-            if not _SOURCE.match(source):
-                raise LaunchRefused(f"not an MCP server name: {source!r}")
-            try:  # pinned by the package, and signed in its own right
-                self.cosign.verify(ImageRef.parse(image), self.config.public_key)
-            except (SignatureError, ValueError) as exc:
-                log.warning("refused %s's MCP server %s: %s", ref, image, exc)
-                raise LaunchRefused(f"{source}'s MCP server image isn't verified: {exc}") from None
-        return tuple(sorted(hosts)), dict(opened.mcp_servers)
+        return verify(self._registry(ref.host), ref, self.cosign, self.config.public_key)
 
     def _start(
         self,

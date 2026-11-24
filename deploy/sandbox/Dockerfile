@@ -25,7 +25,8 @@ LABEL org.opencontainers.image.title="agent-builder-sandbox" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/Sarathi-Inc/agent-builder"
 COPY --from=build /app/.venv /app/.venv
-COPY --from=build /out/cosign /usr/local/bin/cosign
+# Any user runs it: on Kubernetes the launcher is uid 1000, not root (#232).
+COPY --from=build --chmod=0755 /out/cosign /usr/local/bin/cosign
 ENV PATH=/app/.venv/bin:$PATH \
     AGENT_BUILDER_COSIGN=/usr/local/bin/cosign \
     PYTHONUNBUFFERED=1

@@ -29,12 +29,17 @@ def tools():
         pytest.skip(f"install {missing} to test the chart")
 
 
-def render(*values: str, external: bool = True) -> list[dict]:
+def render(*values: str, external: bool = True, sets: tuple[str, ...] = ()) -> list[dict]:
     args = ["helm", "template", "ab", str(CHART)]
     for v in values:
         args += ["-f", str(CHART / "profiles" / f"{v}.yaml")]
     if external:
         args += ["-f", str(CHART / "ci" / "external.yaml")]
+    for s in sets:
+        args += [
+            "--set-string" if s.startswith("sandbox.launcher.packagePublicKey") else "--set",
+            s,
+        ]
     out = subprocess.run(args, capture_output=True, text=True, check=True).stdout  # noqa: S603
     valid = subprocess.run(
         # KEDA's ScaledObject is a CRD kubeconform has no schema for: checked below instead.
@@ -243,3 +248,85 @@ def test_evaluation_openbao_creates_a_role_per_service():
         "worker": "connections-worker,webhooks-worker,payload-codec",
         "model-proxy": "model-providers-read",
     }
+
+
+SANDBOXES = ("sandbox.launcher.enabled=true",
+             "sandbox.launcher.packagePublicKey=-----BEGIN PUBLIC KEY-----")  # fmt: skip
+
+
+def env_refs(deployment):
+    return {e["name"]: e.get("value", e.get("valueFrom"))
+            for e in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}  # fmt: skip
+
+
+def test_sandboxes_are_off_by_default_and_need_the_package_key():
+    tools()
+    names = {(d["kind"], d["metadata"]["name"]) for d in render("multi-tenant")}
+    assert ("Deployment", "ab-launcher") not in names
+    answer = subprocess.run(  # noqa: S603
+        ["helm", "template", "ab", str(CHART), "-f", str(CHART / "ci" / "external.yaml"),  # noqa: S607
+         "--set", "sandbox.launcher.enabled=true"], capture_output=True, text=True,
+    )  # fmt: skip
+    assert answer.returncode != 0 and "packagePublicKey is required" in answer.stderr
+
+
+def test_sandboxes_run_in_their_own_locked_namespace():
+    tools()
+    docs = render("multi-tenant", sets=SANDBOXES)
+    [ns] = [d for d in docs if d["kind"] == "Namespace"]
+    assert ns["metadata"]["name"] == "agent-sandboxes"
+    assert ns["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+    deny = by_kind(docs, "NetworkPolicy")["default-deny"]
+    assert deny["metadata"]["namespace"] == "agent-sandboxes"
+    assert deny["spec"] == {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}
+
+
+def test_the_launcher_may_touch_only_the_sandboxes_namespace():
+    tools()
+    docs = render("multi-tenant", sets=SANDBOXES)
+    roles = by_kind(docs, "Role")
+    assert roles["ab-launcher"]["metadata"]["namespace"] == "agent-sandboxes"
+    rules = {(r["apiGroups"][0], r["resources"][0]): set(r["verbs"])
+             for r in roles["ab-launcher"]["rules"]}  # fmt: skip
+    assert rules == {
+        ("agents.x-k8s.io", "sandboxes"): {"get", "list", "create", "delete"},
+        ("", "pods"): {"get", "list", "create", "delete"},
+        ("", "pods/log"): {"get"},
+        ("networking.k8s.io", "networkpolicies"): {"get", "list", "create", "delete"},
+    }  # no secrets, no exec, no updates
+    assert roles["ab-sandbox-gateway"]["rules"] == [
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}
+    ]
+    [cluster] = by_kind(docs, "ClusterRole").values()
+    assert cluster["rules"] == [
+        {"apiGroups": ["node.k8s.io"], "resources": ["runtimeclasses"], "verbs": ["get"]}
+    ]
+
+
+def test_the_launcher_runs_gvisor_and_self_tests_in_multi_tenant_mode():
+    tools()
+    deployments = by_kind(render("multi-tenant", sets=SANDBOXES), "Deployment")
+    env = env_refs(deployments["ab-launcher"])
+    assert env["SANDBOX_BACKEND"] == "kubernetes"
+    assert env["SANDBOX_RUNTIME_CLASS"] == "gvisor"
+    assert env["SANDBOX_SELF_TEST"] == "1" and env["SANDBOX_MULTI_TENANT"] == "1"
+    assert env["SANDBOX_INSECURE_REGISTRIES"] == ""  # never by default
+    assert env["SANDBOX_GATEWAY_SELECTOR"] == (
+        "app.kubernetes.io/instance=ab,app.kubernetes.io/component=sandbox-gateway"
+    )
+    gateway = deployments["ab-sandbox-gateway"]
+    labels = gateway["spec"]["template"]["metadata"]["labels"]
+    assert labels["app.kubernetes.io/instance"] == "ab"  # the selector the policies use
+    assert labels["app.kubernetes.io/component"] == "sandbox-gateway"
+    assert env_refs(gateway)["GATEWAY_RESOLVE"] == "kubernetes"
+    no_test = render("multi-tenant", sets=(*SANDBOXES, "sandbox.launcher.selfTest=false"))
+    off = env_refs(by_kind(no_test, "Deployment")["ab-launcher"])
+    assert off["SANDBOX_SELF_TEST"] == "1"  # multi-tenant: not optional
+
+
+def test_workers_call_the_launcher_when_sandboxes_are_on():
+    tools()
+    env = env_refs(by_kind(render("multi-tenant", sets=SANDBOXES), "Deployment")["ab-worker-runs"])
+    assert env["SANDBOX_LAUNCHER_URL"] == "http://ab-launcher:8485"
+    assert env["LAUNCHER_TOKEN"] == {"secretKeyRef": {"name": "ab-launcher", "key": "token"}}
+    assert "PIECE_RUNTIME_URL" not in env

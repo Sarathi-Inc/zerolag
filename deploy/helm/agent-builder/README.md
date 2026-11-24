@@ -15,10 +15,17 @@ One chart for the platform's own components ([ADR 0017](../../../docs/adr/0017-d
 | High availability | `profiles/ha.yaml`, on top of either | 2–3 replicas, PodDisruptionBudgets, spread across zones |
 | Evaluation | `profiles/evaluation.yaml`, with single-tenant | State in the release, known passwords. **Never for production** |
 
-## Not yet on a cluster
+## Sandboxes
 
-These arrive with their issues:
-- **Piece connectors (Gmail, Slack, …).** They need the sandbox launcher's Kubernetes backend (#232). Until then the workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors and platform actions (memory, knowledge) work.
+Piece connectors (Gmail, Slack, …) and stdio MCP servers run in a sandbox per run: an [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) (v1.0 or later) pod in the `agent-sandboxes` namespace, under gVisor in multi-tenant mode. Each sandbox has its own egress proxy that allows only its package's hosts. NetworkPolicies let only the sandbox gateway reach a sandbox, and let a sandbox reach only its proxy. Turn it on with `sandbox.launcher.enabled=true` and `sandbox.launcher.packagePublicKey` (the key packages are signed with). The cluster needs:
+
+- **Agent Sandbox** installed (its CRD and controller);
+- **a RuntimeClass** named `sandbox.runtimeClassName` (`gvisor`), unless single-tenant with `acceptSharedKernel`;
+- **a CNI that enforces NetworkPolicy** (Calico, Cilium, kindnet 0.24+, …).
+
+Before it serves, the launcher runs an isolation self-test: a probe sandbox, made exactly as a run's, must fail to reach the API server, the gateway, the launcher, the metadata address and the internet directly; must reach its own proxy; and must be running on gVisor. If any check fails, the launcher refuses to start, and its log says which check. In multi-tenant mode the self-test always runs.
+
+Packages are pulled by digest from your registry (`sandbox.launcher.imagePullSecret`). Building them at publish time comes with #235. Until then, build them with `agent-package build --push --sign`. Without the launcher, workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors over HTTP and platform actions (memory, knowledge) work either way.
 
 ## Workers and scaling
 
