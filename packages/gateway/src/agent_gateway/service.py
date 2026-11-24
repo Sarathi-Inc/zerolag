@@ -48,7 +48,7 @@ Settings (environment):
                                  rechecked (default 3600)
     TEMPORAL_ADDRESS             default 127.0.0.1:7233
     TEMPORAL_NAMESPACE           default: dev (the local stack's; the workers' must match)
-    AGENT_TASK_QUEUE             the workers' task queue (default: agent-runs)
+    AGENT_TASK_QUEUE             the workers' task queue (default: agents-standard)
     S3_ENDPOINT, OPENBAO_ADDR    the payload store and keys: the same as the workers'
     PACKAGE_PUBLIC_KEY           a file holding the key packages are signed with; unset,
                                  runs start from the published spec (development)

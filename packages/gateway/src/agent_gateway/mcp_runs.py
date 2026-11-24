@@ -24,7 +24,7 @@ import mcp_types as types
 from mcp.shared.exceptions import MCPError
 from pydantic import ConfigDict, Field
 
-from agent_engine.errors import ExecutionNotFound
+from agent_engine.errors import ExecutionNotFound, WorkerUnavailable
 
 from .identity import Identity, NotAuthorized
 from .mcp_calls import failure, settled, waiting_on
@@ -63,6 +63,8 @@ async def call_run_tool(
         return failure("not_found", "no such run")
     except NotAuthorized as exc:
         return failure("not_authorized", str(exc))
+    except WorkerUnavailable as exc:  # no run worker answering yet (#230)
+        return failure("unavailable", str(exc), retryable=True, retry_after=5, run=run)
     raise MCPError(types.INVALID_PARAMS, f"Unknown tool: {name}")
 
 
@@ -232,6 +234,8 @@ async def _task_run(runs: Any, identity: Identity, task_id: str) -> dict[str, An
         return await runs.get(identity, task_id)
     except (ExecutionNotFound, NotAuthorized):
         raise MCPError(types.INVALID_PARAMS, f"Unknown task: {task_id}") from None
+    except WorkerUnavailable as exc:  # no run worker answering yet (#230)
+        raise MCPError(types.INTERNAL_ERROR, str(exc)) from None
 
 
 def _now() -> str:

@@ -72,6 +72,8 @@ topologySpreadConstraints:
   value: {{ if .Values.evaluation.enabled }}{{ .Release.Name }}-temporal:7233{{ else }}{{ .Values.temporal.address | quote }}{{ end }}
 - name: TEMPORAL_NAMESPACE
   value: {{ if .Values.evaluation.enabled }}default{{ else }}{{ .Values.temporal.namespace | quote }}{{ end }}
+- name: AGENT_TASK_QUEUE
+  value: {{ .Values.temporal.runsQueue | quote }}
 - name: S3_ENDPOINT
   value: {{ if .Values.evaluation.enabled }}http://{{ .Release.Name }}-seaweedfs:8333{{ else }}{{ required "objectStorage.endpoint is required" .Values.objectStorage.endpoint | quote }}{{ end }}
 - name: PAYLOAD_BUCKET

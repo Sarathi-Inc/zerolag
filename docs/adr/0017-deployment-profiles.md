@@ -111,7 +111,7 @@ If any check fails, the launcher doesn't start. This catches a CNI that silently
 ### 4. Workers split by queue
 
 The worker process takes `WORKER_QUEUES` to say which of its queues it serves:
-- `agent-runs`;
+- `runs`: the runs queue, `agents-standard` (see the amendment);
 - `connections`;
 - `knowledge-ingestion`;
 - `platform-maintenance`.
@@ -120,10 +120,10 @@ The chart runs:
 
 | Deployment | Queues | Scaling (KEDA, Temporal scaler) |
 | --- | --- | --- |
-| `worker-runs` | `agent-runs` (runs and builder sessions) | Backlog. Min 0 by default; min 1 for an interactive builder |
+| `worker-runs` | the runs queue (runs and builder sessions) | Backlog. Min 1 (see the amendment) |
 | `worker-system` | `connections`, `platform-maintenance` | Min 1: a person waits on a sign-in step (#216) |
 | `worker-ingestion` | `knowledge-ingestion` | Backlog, min 0 |
-| (#223) `worker-pool-<name>` | `agent-runs.<pool>` | One per dedicated pool, its own scaling |
+| (#223) `worker-pool-<name>` | `agents-standard.<pool>` | One per dedicated pool, its own scaling |
 
 A cold start, from zero to one run worker, costs seconds. The gateway already answers `202` with a handle when a run outlasts its wait. Rolling updates rely on what workflows already do, `workflow.patched` (as in #207 and #200), so a new worker replays old histories.
 
@@ -179,3 +179,24 @@ Accepted as proposed on 2026-11-24: every question takes the proposed answer.
    4. the launcher's Kubernetes backend and its self-test, checked on kind or k3d.
 
    #223 (pools) follows on top of 2.
+
+## Amendment (2026-11-24, #230): run workers keep at least one replica
+
+Running §4 on a cluster showed two things.
+
+**1. The runs queue is `agents-standard` (ADR 0005), not `agent-runs`.** The chart now sets the queue once (`temporal.runsQueue`) and uses it in three places:
+- the gateway, as `AGENT_TASK_QUEUE`, where it starts runs;
+- the run workers, which poll it;
+- KEDA's trigger.
+
+**2. Runs can't scale to zero, as things are.** The gateway reads a run's live state (status, pending approvals, charges) with Temporal **queries**:
+- only a running worker answers a query;
+- KEDA scales on queue backlog, and a query isn't backlog.
+
+So with no run workers, a run waiting days for an approval could never be read: nothing would ever start a worker to answer.
+
+So:
+- **`worker-runs` keeps at least one replica** (two in `ha`) and scales up on backlog. `worker-ingestion` still scales to zero: its status lives in the database. `worker-system` keeps one.
+- **When no worker answers within a few seconds**, the gateway says so rather than failing after the RPC's long timeout. A start answers `202` ("started": follow it). A read answers `503` with `Retry-After`, the canonical retryable `unavailable`, on REST, MCP and A2A alike.
+
+True scale-to-zero for runs would need the gateway to read runs from the database rather than by querying the workflow, with the run's state kept current in the runs index. That's a possible follow-up, not part of this phase.

@@ -1,5 +1,5 @@
 {{- if .Values.podDisruptionBudgets.enabled }}
-{{- range $component := list "gateway" "worker" "ui" "model-proxy" }}
+{{- range $component := list "gateway" "worker-system" "ui" "model-proxy" }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

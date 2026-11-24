@@ -43,6 +43,11 @@ class ExecutionNotFound(EngineError):
     pass
 
 
+class WorkerUnavailable(EngineError):
+    """No worker answered a question about a run in time (#230): its run workers are all
+    stopped or busy. The run itself is fine; ask again shortly."""
+
+
 class SignalRejected(EngineError):
     """A signal or approval was refused: unknown, stale, duplicate, expired or mismatched."""
 
