@@ -37,7 +37,9 @@ def render(*values: str, external: bool = True) -> list[dict]:
         args += ["-f", str(CHART / "ci" / "external.yaml")]
     out = subprocess.run(args, capture_output=True, text=True, check=True).stdout  # noqa: S603
     valid = subprocess.run(
-        ["kubeconform", "-strict", "-summary", "-kubernetes-version", "1.33.0", "-"],  # noqa: S607
+        # KEDA's ScaledObject is a CRD kubeconform has no schema for: checked below instead.
+        ["kubeconform", "-strict", "-summary", "-kubernetes-version", "1.33.0",  # noqa: S607
+         "-skip", "ScaledObject", "-"],
         input=out, capture_output=True, text=True,
     )  # fmt: skip
     assert valid.returncode == 0, valid.stdout + valid.stderr
@@ -53,7 +55,8 @@ def test_every_production_profile_renders_valid_kubernetes(profile):
     tools()
     docs = render(*PROFILES[profile])
     deployments = by_kind(docs, "Deployment")
-    assert set(deployments) == {"ab-gateway", "ab-worker", "ab-ui", "ab-model-proxy",
+    assert set(deployments) == {"ab-gateway", "ab-worker-runs", "ab-worker-system",
+                                "ab-worker-ingestion", "ab-ui", "ab-model-proxy",
                                 "ab-tika", "ab-clamav"}  # fmt: skip
     assert "ab-piece-runtime" not in deployments  # development only
     assert not any(d["metadata"]["name"].endswith(("-postgres", "-temporal", "-openbao"))
@@ -95,7 +98,7 @@ def test_only_the_migrations_job_sees_the_owner_dsn():
 
 def test_pieces_are_off_until_the_launcher_comes():
     tools()
-    worker = by_kind(render("multi-tenant"), "Deployment")["ab-worker"]
+    worker = by_kind(render("multi-tenant"), "Deployment")["ab-worker-runs"]
     env = {
         e["name"]: e.get("value")
         for e in worker["spec"]["template"]["spec"]["containers"][0]["env"]
@@ -106,6 +109,9 @@ def test_pieces_are_off_until_the_launcher_comes():
 def test_evaluation_brings_its_own_state():
     tools()
     docs = render("single-tenant", "evaluation", external=False)
+    for so in by_kind(docs, "ScaledObject").values():  # reachable from KEDA's namespace
+        assert all(t["metadata"]["endpoint"] == "ab-temporal.default.svc:7233"
+                   for t in so["spec"]["triggers"])  # fmt: skip
     names = set(by_kind(docs, "Deployment"))
     assert {"ab-postgres", "ab-temporal", "ab-openbao", "ab-seaweedfs", "ab-keycloak",
             "ab-piece-runtime"} <= names  # fmt: skip
@@ -128,3 +134,53 @@ def test_the_charts_copies_match_their_originals():
     realm = "agent-builder-realm.json"
     original, copy = ROOT / "deploy" / "keycloak" / realm, CHART / "files" / "keycloak" / realm
     assert filecmp.cmp(original, copy, shallow=False)
+
+
+def env_of(deployment):
+    [container] = deployment["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in container["env"]}
+
+
+def test_workers_split_by_queue_and_scale_on_their_backlog():
+    """ADR 0017 §4, #230: each group polls its own queues; KEDA scales it on them."""
+    tools()
+    docs = render("multi-tenant")
+    deployments, scaled = by_kind(docs, "Deployment"), by_kind(docs, "ScaledObject")
+    work = {name: env_of(d)["WORKER_QUEUES"] for name, d in deployments.items()
+            if name.startswith("ab-worker-")}  # fmt: skip
+    assert work == {"ab-worker-runs": "runs", "ab-worker-system": "connections,maintenance",
+                    "ab-worker-ingestion": "ingestion"}  # fmt: skip
+    queues = {name: sorted(t["metadata"]["taskQueue"] for t in so["spec"]["triggers"])
+              for name, so in scaled.items()}  # fmt: skip
+    assert queues == {"ab-worker-runs": ["agents-standard"],
+                      "ab-worker-system": ["connections", "platform-maintenance"],
+                      "ab-worker-ingestion": ["knowledge-ingestion"]}  # fmt: skip
+    for name, so in scaled.items():
+        assert so["spec"]["scaleTargetRef"]["name"] == name
+        assert "replicas" not in deployments[name]["spec"]  # KEDA owns the count
+        for t in so["spec"]["triggers"]:
+            assert t["type"] == "temporal"
+            assert t["metadata"]["endpoint"] == "temporal-frontend.temporal:7233"
+            assert t["metadata"]["namespace"] == "agent-builder"
+            assert t["metadata"]["queueTypes"] == "workflow,activity"
+    mins = {name: so["spec"]["minReplicaCount"] for name, so in scaled.items()}
+    assert mins == {"ab-worker-runs": 1, "ab-worker-system": 1, "ab-worker-ingestion": 0}
+    # The queue KEDA watches is the one the gateway starts runs on, and workers poll.
+    for name in ("ab-gateway", "ab-worker-runs"):
+        assert env_of(deployments[name])["AGENT_TASK_QUEUE"] == "agents-standard"
+    ha = {n: so["spec"]["minReplicaCount"] for n, so in
+          by_kind(render("multi-tenant", "ha"), "ScaledObject").items()}  # fmt: skip
+    assert ha == {"ab-worker-runs": 2, "ab-worker-system": 2, "ab-worker-ingestion": 1}
+
+
+def test_without_keda_every_group_runs_at_least_one():
+    tools()
+    out = subprocess.run(  # noqa: S603
+        ["helm", "template", "ab", str(CHART), "-f", str(CHART / "ci" / "external.yaml"),  # noqa: S607
+         "--set", "keda.enabled=false"], capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    docs = [d for d in yaml.safe_load_all(out) if d]
+    assert not by_kind(docs, "ScaledObject")
+    replicas = {n: d["spec"]["replicas"] for n, d in by_kind(docs, "Deployment").items()
+                if n.startswith("ab-worker-")}  # fmt: skip
+    assert replicas == {"ab-worker-runs": 1, "ab-worker-system": 1, "ab-worker-ingestion": 1}

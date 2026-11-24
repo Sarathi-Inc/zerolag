@@ -720,6 +720,7 @@ def create_app(
         InputNotValid,
         SignalRejected,
         SpecNotValid,
+        WorkerUnavailable,
     )
     from platform_db.limits import RateLimited
 
@@ -742,6 +743,12 @@ def create_app(
     @app.exception_handler(ExecutionNotFound)
     async def no_run(_: Request, exc: ExecutionNotFound) -> JSONResponse:
         return error(404, "execution_not_found", "no such run")
+
+    @app.exception_handler(WorkerUnavailable)
+    async def no_worker(_: Request, exc: WorkerUnavailable) -> JSONResponse:
+        response = error(503, "unavailable", str(exc), retryable=True)
+        response.headers["Retry-After"] = "5"
+        return response
 
     @app.exception_handler(SignalRejected)
     async def rejected(_: Request, exc: SignalRejected) -> JSONResponse:

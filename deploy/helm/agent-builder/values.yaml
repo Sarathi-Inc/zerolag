@@ -31,8 +31,10 @@ database:
   migrationUrlKey: migrationUrl
 
 temporal:
+  # Namespace-qualified: KEDA, in its own namespace, reaches it at this address too.
   address: temporal-frontend.temporal:7233
   namespace: default # register the AgentTenantId keyword search attribute in it
+  runsQueue: agents-standard # where runs and builder sessions go (ADR 0005)
 
 objectStorage:
   endpoint: "" # S3 API, e.g. https://s3.example.internal
@@ -66,9 +68,37 @@ gateway:
   service: { port: 8480 }
 
 worker:
-  replicas: 1
+  # Settings every worker group shares; each group below adds its own.
   resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 2Gi } }
   env: {}
+
+# Workers by the work they do (ADR 0017 §4, #230): each group is a Deployment polling
+# its queues, scaled by KEDA on their backlog. Without KEDA, each runs minReplicas
+# (at least 1).
+workers:
+  runs: # agent runs and builder sessions (temporal.runsQueue)
+    work: [runs]
+    # At least 1: the gateway reads a run's live state with Temporal queries, which only
+    # a running worker answers, and KEDA doesn't scale on queries (ADR 0017 amendment).
+    minReplicas: 1
+    maxReplicas: 10
+    targetQueueSize: 5
+  system: # connection sign-ins (a person waits) and deletions
+    work: [connections, maintenance]
+    minReplicas: 1
+    maxReplicas: 3
+    targetQueueSize: 5
+  ingestion: # documents: scanning, parsing, embedding
+    work: [ingestion]
+    minReplicas: 0
+    maxReplicas: 5
+    targetQueueSize: 2
+
+keda:
+  # Needs KEDA (2.17 or later: its Temporal scaler) installed in the cluster.
+  enabled: true
+  pollingInterval: 10
+  cooldownPeriod: 300 # seconds of no backlog before scaling in
 
 ui:
   enabled: true

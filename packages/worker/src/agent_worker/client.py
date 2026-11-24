@@ -39,6 +39,7 @@ from agent_engine.errors import (
     InputNotValid,
     SignalRejected,
     SpecNotValid,
+    WorkerUnavailable,
 )
 from agent_spec import AgentSpec, CanonicalError
 from agent_spec.catalog import Catalog
@@ -54,6 +55,7 @@ from .workflow import (
     SignalRequest,
 )
 
+QUERY_SECONDS = 5.0  # how long a question about a run waits for a worker to answer
 DEFAULT_TASK_QUEUE = "agents-standard"  # one queue per runtime class (ADR 0005)
 
 # The only identity Temporal sees in the clear (ADR 0005 rule 6): the tenant ID, so
@@ -249,12 +251,26 @@ class TemporalEngine:
             )
         return execution_id
 
-    async def get(self, execution_id: str) -> ExecutionRecord:
+    async def get(self, execution_id: str, *, timeout: float = QUERY_SECONDS) -> ExecutionRecord:
+        """The run's record, from the workflow itself: a query, which only a running
+        worker answers. None answering within `timeout` is WorkerUnavailable (#230)."""
+        from datetime import timedelta
+
+        from temporalio.service import RPCStatusCode
+
         try:
-            data = await self._handle(execution_id).query(AgentRunWorkflow.get_record)
+            data = await self._handle(execution_id).query(
+                AgentRunWorkflow.get_record, rpc_timeout=timedelta(seconds=max(timeout, 0.1))
+            )
         except RPCError as exc:
             if "not found" in str(exc).lower():
                 raise ExecutionNotFound(execution_id) from None
+            if exc.status in (RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.CANCELLED) or (
+                "timeout" in str(exc).lower()
+            ):
+                raise WorkerUnavailable(
+                    f"no worker answered for run {execution_id}; ask again shortly"
+                ) from None
             raise
         record = _record(data)
         if record is None:
@@ -327,11 +343,12 @@ class TemporalEngine:
         delay = 0.05  # prompt for quick runs, then backing off to a query a second
         while True:
             try:
-                record = await self.get(execution_id)
+                remaining = max(deadline - time.monotonic(), 0.1)
+                record = await self.get(execution_id, timeout=min(QUERY_SECONDS, remaining))
                 if record.status is not RunStatus.RUNNING:
                     return record
-            except SignalRejected:
-                pass  # not started yet
+            except (SignalRejected, WorkerUnavailable):
+                pass  # not started yet, or no worker to answer yet: keep to the deadline
             if time.monotonic() > deadline:
                 raise TimeoutError(f"run {execution_id} did not settle within {timeout}s")
             await asyncio.sleep(delay)

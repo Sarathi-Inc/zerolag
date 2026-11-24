@@ -2,7 +2,10 @@
 # stateless service, PodDisruptionBudgets, spread across zones and nodes. State's HA is
 # the operator's (Postgres, Temporal, OpenBao, S3).
 gateway: { replicas: 3 }
-worker: { replicas: 2 }
+workers:
+  runs: { minReplicas: 2 }
+  system: { minReplicas: 2 }
+  ingestion: { minReplicas: 1 }
 ui: { replicas: 2 }
 modelProxy: { replicas: 2 }
 podDisruptionBudgets: { enabled: true }

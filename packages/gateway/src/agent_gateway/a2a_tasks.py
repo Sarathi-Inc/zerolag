@@ -14,6 +14,7 @@ from typing import Any
 from a2a.types import Artifact, Message, Part, Role, Task, TaskState, TaskStatus
 from a2a.utils.errors import (
     ContentTypeNotSupportedError,
+    InternalError,
     InvalidParamsError,
     InvalidRequestError,
     TaskNotFoundError,
@@ -26,6 +27,7 @@ from agent_engine.errors import (
     ExecutionNotFound,
     InputNotValid,
     SpecNotValid,
+    WorkerUnavailable,
 )
 from platform_db.limits import RateLimited
 
@@ -100,12 +102,7 @@ async def admit(
 
 async def task(runs: Any, identity: Identity, agent_id: str, task_id: str) -> Task:
     """GetTask: the run, if the caller may see it, through this agent's endpoint."""
-    try:
-        view = await runs.get(identity, task_id)
-    except (ExecutionNotFound, NotAuthorized):
-        raise TaskNotFoundError() from None  # someone else's: not found, as on REST
-    if view.get("agent_id") != agent_id:  # another agent's run, asked of this one
-        raise TaskNotFoundError()
+    view = await _view(runs, identity, agent_id, task_id)
     return await as_task(runs, identity, view)
 
 
@@ -226,10 +223,15 @@ STREAM_SECONDS = 3600.0  # a stream ends after an hour; subscribing again picks 
 
 
 async def _view(runs: Any, identity: Identity, agent_id: str, task_id: str) -> dict[str, Any]:
+    """The run, if the caller may see it, through this agent's endpoint."""
     try:
         view = await runs.get(identity, task_id)
     except (ExecutionNotFound, NotAuthorized):
-        raise TaskNotFoundError() from None
+        raise TaskNotFoundError() from None  # someone else's: not found, as on REST
+    except WorkerUnavailable as exc:  # no run worker answering yet (#230): ask again
+        raise InternalError(
+            message=str(exc), data=error_info("unavailable", str(exc), retryable=True)
+        ) from None
     if view.get("agent_id") != agent_id:
         raise TaskNotFoundError()
     return view

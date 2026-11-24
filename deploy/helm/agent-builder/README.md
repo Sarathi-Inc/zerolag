@@ -19,8 +19,19 @@ One chart for the platform's own components ([ADR 0017](../../../docs/adr/0017-d
 
 These arrive with their issues:
 - **Piece connectors (Gmail, Slack, …).** They need the sandbox launcher's Kubernetes backend (#232). Until then the workers run with `PIECE_RUNTIME_URL=none`, and a piece step fails with "no piece runtime configured here". MCP connectors and platform actions (memory, knowledge) work.
-- **One worker Deployment polls every queue.** Splitting by queue, with KEDA scaling, is #230.
 - **Services authenticate to OpenBao with a token from a Secret.** Kubernetes auth per ServiceAccount is #231.
+
+## Workers and scaling
+
+Workers run in three groups (`workers` in values), each a Deployment polling its own queues, scaled by [KEDA](https://keda.sh) (2.17 or later) on the queues' backlog:
+
+| Group | Work | Replicas |
+| --- | --- | --- |
+| `worker-runs` | Agent runs and builder sessions (`temporal.runsQueue`, `agents-standard`) | At least 1: the gateway reads runs with Temporal queries, which only a running worker answers |
+| `worker-system` | Connection sign-ins and revocations, and deletions | At least 1: a person waits on a sign-in step |
+| `worker-ingestion` | Documents: scanning, parsing, embedding | Scales to zero |
+
+Install KEDA once per cluster (`helm install keda kedacore/keda -n keda --create-namespace`). With `keda.enabled=false`, each group runs a fixed `max(1, minReplicas)`.
 
 ## Install against your own state
 

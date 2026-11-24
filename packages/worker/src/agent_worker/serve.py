@@ -3,7 +3,12 @@
 Everything comes from the environment:
 
     TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE    default 127.0.0.1:7233, dev
-    AGENT_TASK_QUEUE                        default agent-runs
+    AGENT_TASK_QUEUE                        default agents-standard
+    WORKER_QUEUES                           which work this process does, comma-separated:
+                                            runs (AGENT_TASK_QUEUE: runs and builder
+                                            sessions), connections, ingestion, maintenance.
+                                            Default: all. A cluster runs them apart, each
+                                            scaled on its own backlog (ADR 0017 §4, #230)
     S3_ENDPOINT, OPENBAO_ADDR, OPENBAO_TOKEN    the payload store and keys (the gateway's too)
     AGENT_BUILDER_DATABASE_URL              the platform database: the ledger, provider
                                             limits, operation journal, runs index, memory
@@ -62,6 +67,18 @@ class LogEmitter:
 
 
 REQUIRED = ("AGENT_BUILDER_DATABASE_URL", "OPENBAO_ADDR", "MODEL_PROXY_URL", "MODEL_PROXY_TOKEN")
+WORK = ("runs", "connections", "ingestion", "maintenance")
+
+
+def selected_work(value: str | None) -> list[str]:
+    """WORKER_QUEUES: which of WORK this process does (all, when unset)."""
+    if not value or not value.strip():
+        return list(WORK)
+    chosen = [w.strip() for w in value.split(",") if w.strip()]
+    unknown = sorted(set(chosen) - set(WORK))
+    if unknown or not chosen:
+        raise ValueError(f"WORKER_QUEUES: unknown {unknown}; choose from {list(WORK)}")
+    return [w for w in WORK if w in chosen]
 
 
 def missing_settings(env: dict[str, str] | None = None) -> list[str]:
@@ -160,35 +177,40 @@ async def serve() -> int:
     else:
         platform = PlatformActions(memory=memory, search=None)
 
+    work = selected_work(os.environ.get("WORKER_QUEUES"))
     queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)
-    worker = build_worker(
-        client,
-        task_queue=queue,
-        models=ProxyModels(_env("MODEL_PROXY_URL"), _env("MODEL_PROXY_TOKEN")),
-        connectors=connectors,
-        emitter=LogEmitter(),
-        journal=PostgresOperationJournal(db),
-        platform=platform,
-        sandboxes=sandboxes,
-        ledger=Ledger(db),
-        limits=ProviderLimits(db),
-        runs=RunIndex(db),
-        builder_db=db,  # the builder sessions' index (#162)
-        builder_catalog=catalog,  # what the builder may choose from (#163)
-        webhooks=WebhookDeliveries(
-            db,
-            OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
-            DestinationPolicy(
-                allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1",
-                allowed_networks=[
-                    n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n
-                ],
+    worker = (
+        None
+        if "runs" not in work
+        else build_worker(
+            client,
+            task_queue=queue,
+            models=ProxyModels(_env("MODEL_PROXY_URL"), _env("MODEL_PROXY_TOKEN")),
+            connectors=connectors,
+            emitter=LogEmitter(),
+            journal=PostgresOperationJournal(db),
+            platform=platform,
+            sandboxes=sandboxes,
+            ledger=Ledger(db),
+            limits=ProviderLimits(db),
+            runs=RunIndex(db),
+            builder_db=db,  # the builder sessions' index (#162)
+            builder_catalog=catalog,  # what the builder may choose from (#163)
+            webhooks=WebhookDeliveries(
+                db,
+                OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
+                DestinationPolicy(
+                    allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1",
+                    allowed_networks=[
+                        n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n
+                    ],
+                ),
             ),
-        ),
-        authorizer=Reauthorizer(
-            db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
-        ),
-        max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
+            authorizer=Reauthorizer(
+                db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
+            ),
+            max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
+        )
     )
     # Tenant and user deletion, and retention (docs/operations/data-deletion.md, #39):
     # durable workflows on their own task queue, in the same process.
@@ -199,33 +221,42 @@ async def serve() -> int:
 
     objects = _store(os.environ.get("S3_ENDPOINT"))
     deletions = (
-        build_deletion_worker(
-            client,
-            DeletionActivities(
-                deletion=Deletion(db),
-                objects=objects,
-                memory=memory,
-                client=client,
-                connections=connections,
-                webhook_secrets=OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
-            ),
+        None
+        if "maintenance" not in work
+        else (
+            build_deletion_worker(
+                client,
+                DeletionActivities(
+                    deletion=Deletion(db),
+                    objects=objects,
+                    memory=memory,
+                    client=client,
+                    connections=connections,
+                    webhook_secrets=OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
+                ),
+            )
+            if objects is not None
+            else None
         )
-        if objects is not None
-        else None
     )
     # Connection steps the gateway asks for (#216): sign-ins and revocations, which need
     # the secrets only workers can reach. Their own queue, in the same process.
     from .connection_ops import ConnectionActivities, build_connections_worker
 
-    connection_steps = build_connections_worker(client, ConnectionActivities(connections))
-    ingestion = knowledge_worker(client, db, objects)
+    connection_steps = (
+        build_connections_worker(client, ConnectionActivities(connections))
+        if "connections" in work
+        else None
+    )
+    ingestion = knowledge_worker(client, db, objects) if "ingestion" in work else None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    off = "off (not in WORKER_QUEUES)"
     async with (
-        worker,
-        connection_steps,
+        worker or contextlib.nullcontext(),
+        connection_steps or contextlib.nullcontext(),
         deletions or contextlib.nullcontext(),
         ingestion or contextlib.nullcontext(),
     ):
@@ -233,12 +264,17 @@ async def serve() -> int:
             json.dumps(
                 {
                     "event": "worker_ready",
-                    "task_queue": queue,
+                    "work": work,
+                    "task_queue": queue if worker else off,
                     "namespace": os.environ.get("TEMPORAL_NAMESPACE", "dev"),
                     "pieces": mode,
-                    "deletions": "platform-maintenance" if deletions else "off (no S3_ENDPOINT)",
-                    "connections": "connections",
-                    "knowledge": "knowledge-ingestion" if ingestion else "off (see TIKA_URL)",
+                    "deletions": "platform-maintenance"
+                    if deletions
+                    else (off if "maintenance" not in work else "off (no S3_ENDPOINT)"),
+                    "connections": "connections" if connection_steps else off,
+                    "knowledge": "knowledge-ingestion"
+                    if ingestion
+                    else (off if "ingestion" not in work else "off (see TIKA_URL)"),
                 }
             )
         )

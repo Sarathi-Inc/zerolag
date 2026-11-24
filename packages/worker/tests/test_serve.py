@@ -9,7 +9,7 @@ import logging
 import pytest
 
 from agent_engine.executors import EmitCall
-from agent_worker.serve import LogEmitter, missing_settings, serve
+from agent_worker.serve import LogEmitter, missing_settings, selected_work, serve
 
 BASE = {
     "AGENT_BUILDER_DATABASE_URL": "postgresql://x",
@@ -59,3 +59,14 @@ def test_an_emit_is_logged_without_its_payload(caplog):
     [line] = [json.loads(r.message) for r in caplog.records]
     assert line["destination"] == "webhook" and line["execution_id"] == "exec_1"
     assert "4242" not in caplog.text
+
+
+def test_worker_queues_choose_the_work():
+    """#230: a cluster runs runs, connections, ingestion and maintenance apart."""
+    assert selected_work(None) == ["runs", "connections", "ingestion", "maintenance"]
+    assert selected_work("  ") == ["runs", "connections", "ingestion", "maintenance"]
+    assert selected_work("maintenance, connections") == ["connections", "maintenance"]
+    assert selected_work("runs") == ["runs"]
+    for bad in ("agent-runs", "runs,nope", ","):
+        with pytest.raises(ValueError, match="WORKER_QUEUES"):
+            selected_work(bad)
