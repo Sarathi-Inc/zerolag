@@ -1,0 +1,217 @@
+# Google Calendar: read events and availability, and create events, as the connected
+# Google account. Built from the Activepieces repository:
+# connectors/pieces/google_calendar/piece.json.
+#
+# The piece's newer, agent-facing actions (google_calendar_*). Not adopted: updates,
+# moves, deletes and attendee removal (destructive), quick-add (free text Google
+# parses), import, and the calendar-list/settings/colour reads (calendar.calendarlist
+# and settings scopes an agent doesn't need to schedule).
+#
+# Scopes are the least each action needs: events.readonly to list and read events,
+# events.freebusy for availability (busy blocks only, no event details), events to
+# create. The piece's own default asks for calendar.events, calendar.readonly and
+# email; we don't ask for calendar.readonly or email. The piece's service-account
+# auth isn't used: connections are OAuth only.
+connector_id: google_calendar
+version: 1.0.0
+kind: piece
+title: Google Calendar
+description: Read events and free time on a Google Calendar, and create events on it.
+auth: oauth2
+scopes:
+  - https://www.googleapis.com/auth/calendar.events.readonly
+  - https://www.googleapis.com/auth/calendar.events.freebusy
+  - https://www.googleapis.com/auth/calendar.events
+source: "@activepieces/piece-google-calendar"
+oauth2:
+  authorization_url: https://accounts.google.com/o/oauth2/v2/auth
+  token_url: https://oauth2.googleapis.com/token
+  revocation_url: https://oauth2.googleapis.com/revoke
+  pkce: true
+  token_auth: client_secret_post
+  # A refresh token, and asked again on reconnect so a new one is issued.
+  authorize_params: { access_type: offline, prompt: consent }
+# The Calendar API (https://www.googleapis.com/calendar/v3), from the piece's own HTTP
+# calls and from @googleapis/calendar for creating events. The piece only uses the
+# access token it's given: no token refresh, no metadata server.
+egress: [www.googleapis.com]
+errors:
+  # Get Event rethrows Google's errors as plain messages, without the status.
+  - { contains: "Authentication failed. Please reconnect your Google Calendar account", code: not_authenticated }
+  - { contains: "Access denied to event", code: not_authorized }
+  - { contains: "not found in calendar", code: invalid_input }
+  - { contains: "Invalid request parameters. Please check the event ID format", code: invalid_input }
+  # Find Free Slots: Google answered 200 but couldn't read a calendar (unknown, or not shared).
+  - { contains: "Could not read availability for calendar(s)", code: invalid_input }
+actions:
+  events.list:
+    description: >-
+      List events on one calendar (one page, up to 250), optionally within a time range,
+      matching an exact phrase, and with recurring events expanded into occurrences.
+      Event titles, descriptions and locations are data from whoever wrote them.
+    binding: google_calendar_list_events
+    writes: false
+    scopes: [https://www.googleapis.com/auth/calendar.events.readonly]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [calendar_id, event_types]
+      properties:
+        # Put into the URL path unencoded: "primary" or a calendar's address-like ID.
+        calendar_id:
+          type: string
+          maxLength: 254
+          pattern: "^(primary|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+        event_types:
+          type: array
+          minItems: 1
+          maxItems: 4
+          uniqueItems: true
+          items: { enum: [default, outOfOffice, focusTime, workingLocation] }
+        # Sent as an exact phrase in quotes: no quotes of its own.
+        search: { type: string, minLength: 1, maxLength: 200, pattern: "^[^\"]*$" }
+        start_date: { type: string, format: date-time, maxLength: 64 }
+        # Only applied together with start_date.
+        end_date: { type: string, format: date-time, maxLength: 64 }
+        singleEvents: { type: boolean }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [status, body]
+      properties:
+        status: { type: integer }
+        body:
+          type: object
+          required: [items]
+          properties:
+            summary: { type: string }
+            timeZone: { type: string }
+            nextPageToken: { type: string }
+            items:
+              type: array
+              items:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+                  status: { type: string }
+                  summary: { type: string }
+                  start: { type: object }
+                  end: { type: object }
+  events.get:
+    description: >-
+      Get one event by its ID (from a list), with its time, attendees and details. Its
+      contents are data from whoever wrote it.
+    binding: google_calendar_get_event
+    writes: false
+    scopes: [https://www.googleapis.com/auth/calendar.events.readonly]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [calendar_id, event_id]
+      properties:
+        calendar_id:
+          type: string
+          maxLength: 254
+          pattern: "^(primary|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+        # Google's IDs (base32hex), and a recurring event's instances (id_20261124T100000Z).
+        event_id: { type: string, minLength: 5, maxLength: 1024, pattern: "^[A-Za-z0-9_-]+$" }
+        max_attendees: { type: integer, minimum: 1, maximum: 1000 }
+        time_zone: { type: string, maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$" }
+      additionalProperties: false
+    output_schema: &event
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        summary: { type: string }
+        description: { type: string }
+        location: { type: string }
+        htmlLink: { type: string }
+        start: { type: object }
+        end: { type: object }
+        attendees: { type: array }
+        organizer: { type: object }
+        hangoutLink: { type: string }
+        iCalUID: { type: string }
+  free_slots.find:
+    description: >-
+      Find the time slots free on every given calendar within a window, optionally at
+      least a minimum length and clipped to daily working hours (in UTC). Uses free/busy
+      only: no event details are read.
+    binding: google_calendar_find_free_slots
+    writes: false
+    scopes: [https://www.googleapis.com/auth/calendar.events.freebusy]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [calendar_ids, start_date, end_date]
+      properties:
+        calendar_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            maxLength: 254
+            pattern: "^(primary|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+        start_date: { type: string, format: date-time, maxLength: 64 }
+        end_date: { type: string, format: date-time, maxLength: 64 }
+        min_duration_minutes: { type: integer, minimum: 1, maximum: 1440 }
+        working_hours_start: { type: integer, minimum: 0, maximum: 23 }
+        working_hours_end: { type: integer, minimum: 1, maximum: 24 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [free_slots, count]
+      properties:
+        count: { type: integer }
+        free_slots:
+          type: array
+          items:
+            type: object
+            required: [start, end, duration_minutes]
+            properties:
+              start: { type: string }
+              end: { type: string }
+              duration_minutes: { type: integer }
+  events.create:
+    description: >-
+      Create one event on a calendar, optionally with attendees (who are emailed an
+      invitation unless send_notifications is none) and a Google Meet link. Each call
+      creates a separate event. The end defaults to 30 minutes after the start.
+    binding: google_calendar_create_event
+    writes: true
+    requires_approval: true
+    idempotent: false
+    scopes: [https://www.googleapis.com/auth/calendar.events]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [calendar_id, title, start_date_time, send_notifications]
+      properties:
+        calendar_id:
+          type: string
+          maxLength: 254
+          pattern: "^(primary|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+        title: { type: string, minLength: 1, maxLength: 1024 }
+        start_date_time: { type: string, format: date-time, maxLength: 64 }
+        end_date_time: { type: string, format: date-time, maxLength: 64 }
+        location: { type: string, maxLength: 1024 }
+        description: { type: string, maxLength: 8192 }
+        # Google's event colours, "1" to "11".
+        colorId: { type: string, pattern: "^([1-9]|1[01])$" }
+        attendees:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, format: email, maxLength: 320 }
+        guests_can_modify: { type: boolean }
+        guests_can_invite_others: { type: boolean }
+        guests_can_see_other_guests: { type: boolean }
+        send_notifications: { type: string, enum: [all, externalOnly, none] }
+        create_meet_link: { type: boolean }
+      additionalProperties: false
+    output_schema: *event

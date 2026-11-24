@@ -23,7 +23,7 @@ Builds are reproducible: the same commit and lockfile give the same bytes on mac
 - conflicting dependency versions;
 - a bundled component whose licence is outside the policy.
 
-Adopted so far: `resend`, `gmail`, `slack` and `github`, all from the same commit.
+Adopted so far: `resend`, `gmail`, `slack`, `github`, `google_calendar`, `google_sheets`, `notion` and `linear`, all from the same commit.
 
 ## Adopting a piece
 

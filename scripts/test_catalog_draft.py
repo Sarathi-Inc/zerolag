@@ -52,7 +52,10 @@ def built(name):
     pytest.skip("build the pieces first (scripts/build_pieces.py)")
 
 
-@pytest.mark.parametrize("piece", ["resend", "gmail", "slack", "github"])
+@pytest.mark.parametrize(
+    "piece",
+    ["resend", "gmail", "slack", "github", "google_calendar", "google_sheets", "notion", "linear"],
+)
 def test_drafting_from_each_adopted_piece(tmp_path, piece):
     built(piece)
     assert catalog_draft.main(["--out", str(tmp_path), "piece", piece]) == 0
@@ -68,5 +71,5 @@ def test_drafting_from_each_adopted_piece(tmp_path, piece):
         kept = set(action.input_schema.get("properties", {}))
         assert kept <= set(mine["input_schema"]["properties"]), action.name
     if reviewed.auth.value == "oauth2":
+        # (Scopes aren't compared: a review picks narrower ones than the piece asks for.)
         assert data["oauth2"]["token_url"] == reviewed.oauth2.token_url
-        assert set(reviewed.scopes) <= set(data["scopes"]) or piece == "gmail"

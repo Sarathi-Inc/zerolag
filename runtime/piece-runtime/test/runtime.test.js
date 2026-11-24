@@ -40,6 +40,8 @@ const actions = {
   rawTcp: { name: 'rawTcp', props: {}, async run() { return new Promise((res, rej) => { try { const s = require('node:net').connect({ host: 'localhost', port: 25 }); s.on('error', rej); s.on('connect', () => res('connected')); } catch (e) { rej(e); } }); } },
   slow: { name: 'slow', props: {}, async run() { await new Promise((r) => setTimeout(r, 10000)); } },
   spin: { name: 'spin', props: {}, async run() { for (;;) {} } },
+  ownStatus: { name: 'ownStatus', props: { status: { type: 'NUMBER' } }, async run(ctx) { const e = new Error('Could not find page'); e.status = ctx.propsValue.status; e.body = JSON.stringify({ message: 'Could not find page', code: 'object_not_found' }); throw e; } },
+  zone: { name: 'zone', props: {}, async run() { return { offset: new Date(2026, 5, 1).getTimezoneOffset(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }; } },
   provider401: { name: 'provider401', props: {}, async run() { const e = new Error('x'); Object.defineProperty(e, 'response', { value: { status: 401, body: { message: 'bad key' } } }); throw e; } },
 };
 exports.testPiece = { displayName: 'Test', auth: { type: 'SECRET_TEXT' }, _actions: actions, _triggers: {}, actions: () => actions };
@@ -283,6 +285,27 @@ test('in a sandbox, every TLS connection goes through the egress proxy', async (
 test('provider errors are normalised without the request', async () => {
   const { body } = await call({ action: 'provider401' });
   assert.deepEqual(body.error, { code: 'not_authenticated', message: 'the provider returned 401: bad key', retryable: false, status: 401, sent: false });
+});
+
+test('actions run in UTC, whatever the host’s zone (#218)', async () => {
+  const { body } = await call({ action: 'zone' });
+  assert.deepEqual(body.output, { offset: 0, zone: 'UTC' });
+});
+
+test('a client that puts the status on the error itself is read too (#218)', async () => {
+  // Notion's client: error.status and error.body, no error.response.
+  const cases = { 404: ['invalid_input', false], 401: ['not_authenticated', false], 503: ['connector_error', true] };
+  for (const [status, [code, retryable]] of Object.entries(cases)) {
+    const { body } = await call({ action: 'ownStatus', props: { status: Number(status) } });
+    assert.equal(body.ok, false);
+    assert.equal(body.error.code, code, `status ${status}`);
+    assert.equal(body.error.retryable, retryable, `status ${status}`);
+    assert.match(body.error.message, new RegExp(`returned ${status}: Could not find page`));
+  }
+  // Not an HTTP status: left alone.
+  const { body } = await call({ action: 'ownStatus', props: { status: 7 } });
+  assert.equal(body.error.code, 'connector_error');
+  assert.equal(body.error.retryable, false);
 });
 
 test('a 429 carries the provider’s Retry-After, and says the request was sent', async () => {
