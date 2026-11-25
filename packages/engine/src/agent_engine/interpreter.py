@@ -509,7 +509,7 @@ class Interpreter:
                 connector_version=None if platform is not None else use.version,
                 connection_id=None if platform is not None else self.record.binding(node.connector),
                 package=None if platform is not None else self.record.package,
-                files=None if platform is not None else self.record.files,
+                files=self.record.files,  # platform actions read files too (#245)
                 execution_id=eid,
                 node_id=node.id,
                 instance=key,

@@ -12,6 +12,9 @@ against the platform database, inside the run's tenant (ADR 0007):
   and limited to the spec's knowledge sources. Its results are data, with
   citations; they reach a model only through an input mapping.
 * **`memory.write`** is exactly-once: the memory carries the call's operation ID.
+* **`files.extract_text`** (ADR 0019 §5, #245) reads one of the run's own clean files
+  with Tika, bounded in size, pages and characters. Its text is untrusted data, marked
+  so: a model gets it as data, like any connector read, never as instructions.
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ from agent_spec import CanonicalError
 from platform_db.memory import CategoryNotAllowed, MemoryStore
 
 from .knowledge.search import KnowledgeSearch
+
+DEFAULT_PAGES, MAX_PAGES = 100, 500
+DEFAULT_CHARACTERS, MAX_CHARACTERS = 100_000, 500_000
 
 
 def _deny(message: str) -> NodeError:
@@ -41,8 +47,12 @@ class PlatformActions:
         memory: MemoryStore | None = None,
         search: KnowledgeSearch | None = None,
         embeddings: Any = None,  # knowledge.embeddings.Embeddings: memories by meaning (#220)
+        files: Any = None,  # run_files.RunFiles: the run's files (#245)
+        parser: Any = None,  # knowledge.parser.Parser (Tika): their text
+        max_extract_bytes: int = 25 * 1024 * 1024,
     ) -> None:
         self.memory, self.search, self.embeddings = memory, search, embeddings
+        self.files, self.parser, self.max_extract_bytes = files, parser, max_extract_bytes
 
     async def run(self, call: ConnectorCall) -> StepResult:
         policy = call.platform
@@ -54,10 +64,61 @@ class PlatformActions:
             "knowledge.search": self._knowledge_search,
             "memory.read": self._memory_read,
             "memory.write": self._memory_write,
+            "files.extract_text": self._extract_text,
         }.get(call.action)
         if handler is None:
             raise _invalid(f"unknown platform action '{call.action}'")
         return await handler(call, policy)
+
+    # --- files ---------------------------------------------------------------------------
+
+    async def _extract_text(self, call: ConnectorCall, policy: Any) -> StepResult:
+        from agent_spec.catalog import EXTRACTABLE_TYPES
+
+        from .knowledge.parser import DocumentNotParseable, ParserUnavailable
+
+        if self.files is None or self.parser is None:
+            raise NodeError(CanonicalError.CONNECTOR_ERROR, "text extraction isn't available")
+        max_pages = int(call.input.get("max_pages") or DEFAULT_PAGES)
+        max_chars = int(call.input.get("max_characters") or DEFAULT_CHARACTERS)
+        if not (0 < max_pages <= MAX_PAGES and 0 < max_chars <= MAX_CHARACTERS):
+            raise _invalid(f"at most {MAX_PAGES} pages and {MAX_CHARACTERS} characters")
+        row, data = await self.files.load(call, call.input.get("file"),
+                                          max_bytes=self.max_extract_bytes)  # fmt: skip
+        if row.media_type not in EXTRACTABLE_TYPES:
+            raise _invalid(f"{row.name} is {row.media_type}: text can't be extracted from it")
+        try:
+            doc = await self.parser.parse(data, media_type=row.media_type, filename=row.name)
+        except DocumentNotParseable as exc:
+            raise _invalid(f"{row.name}: {exc}") from None
+        except ParserUnavailable as exc:  # retried
+            raise NodeError(CanonicalError.CONNECTOR_ERROR, str(exc)) from None
+        pages = max((b.page for b in doc.blocks if b.page), default=None)
+        parts, size, truncated = [], 0, False
+        for block in doc.blocks:
+            if block.page and block.page > max_pages:
+                truncated = True
+                break
+            text = ("#" * block.heading_level + " " if block.heading_level else "") + block.text
+            if size + len(text) > max_chars:
+                parts.append(text[: max(0, max_chars - size)])
+                truncated = True
+                break
+            parts.append(text)
+            size += len(text) + 2
+        text = "\n\n".join(parts)[:max_chars]
+        return StepResult(
+            {
+                "text": text,
+                "pages": pages,
+                "pages_read": None if pages is None else min(pages, max_pages),
+                "characters": len(text),
+                "truncated": truncated,
+                "media_type": row.media_type,
+                "file": row.ref(),
+                "untrusted": True,  # data from a document: never instructions
+            }
+        )
 
     # --- knowledge -----------------------------------------------------------------------
 

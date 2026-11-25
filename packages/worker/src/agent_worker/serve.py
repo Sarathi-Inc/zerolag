@@ -159,13 +159,20 @@ async def serve() -> int:
             _env("PIECE_RUNTIME_URL", "http://127.0.0.1:8484"), _env("PIECE_RUNTIME_TOKEN")
         )
         mode = "the shared piece runtime (development only)"
+    run_files = _run_files(db, openbao)  # steps' files (#244), and their text (#245)
+    tika_url = os.environ.get("TIKA_URL")
+    parser = None
+    if tika_url:
+        from .knowledge.parser import TikaParser
+
+        parser = TikaParser(tika_url)
     connectors = CatalogConnectors(
         catalog=catalog,
         connections=connections,
         runtime=runtime,
         pieces=CatalogConnectors.pieces_from_lock(_env("PIECES_LOCK", "connectors/pieces.lock")),
         sandboxes=sandboxes,
-        files=_run_files(db, openbao),
+        files=run_files,
     )
 
     memory = MemoryStore(db)
@@ -178,9 +185,10 @@ async def serve() -> int:
         search = KnowledgeSearch(
             KnowledgeRetriever(db), IndexStore(db), {NOMIC_EMBED_TEXT.name: embeddings}
         )
-        platform = PlatformActions(memory=memory, search=search, embeddings=embeddings)
+        platform = PlatformActions(memory=memory, search=search, embeddings=embeddings,
+                                   files=run_files, parser=parser)  # fmt: skip
     else:
-        platform = PlatformActions(memory=memory, search=None)
+        platform = PlatformActions(memory=memory, search=None, files=run_files, parser=parser)
 
     work = selected_work(os.environ.get("WORKER_QUEUES"))
     queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)

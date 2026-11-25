@@ -139,3 +139,24 @@ def test_another_tenants_run_looks_missing():
     with pytest.raises(ExecutionNotFound):
         engine(None, store).get(run.execution_id)  # an engine with no tenant sees none
     assert engine(ACME, store).get(run.execution_id).status.value == "waiting"
+
+
+def test_a_runs_file_scope_reaches_its_platform_calls_too():
+    """#245: a platform step reads files, so it gets the run's scope, like a connector."""
+    import copy
+
+    data = copy.deepcopy(example("invoice-reminders"))
+    data["connectors"]["docs"] = {"connector_id": "platform", "version": "1.0.0",
+                                  "actions": ["files.extract_text"]}  # fmt: skip
+    data["permissions"]["connector_actions"].append("docs.files.extract_text")
+    first = next(n for n in data["workflow"]["nodes"] if n["type"] == "start")
+    after, first["on_success"] = first["on_success"], "read"
+    data["workflow"]["nodes"].append({
+        "id": "read", "type": "connector", "connector": "docs", "action": "files.extract_text",
+        "input": {"file": {"const": {"file_id": "fil_" + "a" * 32}}},
+        "output_schema": {"type": "object"}, "on_success": after})  # fmt: skip
+    scoped = RunContext(ACME.tenant_id, "user_alice", files=("fil_" + "a" * 32,))
+    connectors = FakeConnectors({"read": {"text": "t"}, "list_overdue": {"invoices": []}})
+    engine(scoped, connectors=connectors, data=data).start({"customer_id": "c_1"})
+    read = next(c for c in connectors.calls if c.node_id == "read")
+    assert read.platform is not None and read.files == ("fil_" + "a" * 32,)

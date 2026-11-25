@@ -31,7 +31,8 @@ def test_the_example_is_valid(data):
 
 
 def test_the_catalog_has_schemas_for_every_action():
-    assert set(PLATFORM_ACTIONS) == {"knowledge.search", "memory.read", "memory.write"}
+    assert set(PLATFORM_ACTIONS) == {
+        "knowledge.search", "memory.read", "memory.write", "files.extract_text"}  # fmt: skip
     assert [a.name for a in PLATFORM_ACTIONS.values() if a.writes] == ["memory.write"]
     for action in PLATFORM_ACTIONS.values():
         assert action.input_schema["type"] == action.output_schema["type"] == "object"
