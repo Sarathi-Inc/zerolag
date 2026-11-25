@@ -165,6 +165,7 @@ def main() -> None:
         a2a.authenticator = Authenticator(db, a2a_verifier)
         a2a.callers, a2a.registry, a2a.runs = app.state.callers, app.state.registry, app.state.runs
         a2a.conversations = app.state.conversations  # chat agents (ADR 0020 §5)
+        a2a.pushes = _push_configs(db)  # push notifications (#214)
         try:
             async with mcp.run():
                 yield
@@ -330,6 +331,16 @@ def files_from_env(db, runs):  # type: ignore[no-untyped-def]
     vault = FileVault(objects, _keys(os.environ.get("OPENBAO_ADDR")))
     max_bytes = int(os.environ.get("FILES_MAX_BYTES", "0")) or None
     return Files(FileIndex(db), vault, runs.client, runs, max_bytes=max_bytes)
+
+
+def _push_configs(db):  # type: ignore[no-untyped-def]
+    """A2A push configs (#214): their URLs checked as webhooks' are, and what a client
+    gives to authenticate them sealed with the tenant's key."""
+    from agent_worker.cli import _keys
+
+    from .a2a_push import PushConfigs
+
+    return PushConfigs(db, _keys(os.environ.get("OPENBAO_ADDR")), webhook_policy_from_env())
 
 
 def webhook_policy_from_env():  # type: ignore[no-untyped-def]

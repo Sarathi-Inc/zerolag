@@ -49,10 +49,11 @@ STATES = {
 
 async def admit(
     runs: Any, identity: Identity, agent: Any, message: Message, *, wait: float,
-    conversations: Any = None,
+    conversations: Any = None, before_admit: Any = None,
 ) -> Task:  # fmt: skip
     """SendMessage: one message, one run. To a chat agent, the message joins the caller's
-    conversation for its contextId, or starts one (ADR 0020 §5)."""
+    conversation for its contextId, or starts one (ADR 0020 §5). `before_admit(run_id)`:
+    what to keep before the run can start (a push config sent with it, #214)."""
     if not message.message_id or len(message.message_id) > MAX_MESSAGE_ID:
         raise InvalidParamsError(message=f"messageId is required, at most {MAX_MESSAGE_ID} chars")
     if message.task_id:
@@ -65,7 +66,8 @@ async def admit(
     data = input_of(message, (agent.spec.get("contract") or {}).get("input") or {})
     context = message.context_id or None
     if agent.spec.get("chat") and conversations is not None:
-        return await _chat(runs, conversations, identity, agent, data, context, wait)
+        return await _chat(runs, conversations, identity, agent, data, context, wait,
+                           before_admit)  # fmt: skip
     try:
         view = await runs.create(
             identity,
@@ -77,6 +79,7 @@ async def admit(
             wait=wait,
             channel="a2a",
             context_id=context,
+            before_admit=before_admit,
         )
     except Started as started:
         view = started.view | {"agent_id": agent.agent_id, "pending": []}
@@ -106,7 +109,7 @@ async def admit(
 
 async def _chat(
     runs: Any, conversations: Any, identity: Identity, agent: Any, data: dict[str, Any],
-    context: str | None, wait: float,
+    context: str | None, wait: float, before_admit: Any = None,
 ) -> Task:  # fmt: skip
     """A chat agent's message: the caller's conversation with this context (theirs alone:
     another caller's same contextId is another conversation), one run, one task."""
@@ -119,7 +122,7 @@ async def _chat(
         conversation = await conversations.start(identity, agent.agent_id, channel="a2a",
                                                  context_id=context)  # fmt: skip
         view = await conversations.send(identity, conversation["id"], data["message"],
-                                        wait=wait)  # fmt: skip
+                                        wait=wait, also_before=before_admit)  # fmt: skip
     except Started as started:
         view = started.view | {"agent_id": agent.agent_id, "pending": []}
     except ConversationBusy as exc:

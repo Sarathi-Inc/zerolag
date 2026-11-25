@@ -202,7 +202,8 @@ A2A_KEY=abk_... uv run python examples/a2a/orchestrator.py "My order arrived dam
 - **A message starts a run, and the task is the run.** One data part is the input, or plain text when the input is one string. The result is an Artifact.
 - **A run waiting for a person is `WORKING`,** saying on whom. It's never `INPUT_REQUIRED`: the caller can't approve. Approve or reject it in the UI's **Approvals**; the runs show **From: A2A**.
 - **The same `messageId` twice joins its run;** a new one starts another.
-- **To follow a task:** `GetTask`, `ListTasks`, `CancelTask`, or a stream (`SendStreamingMessage`, `SubscribeToTask`). Push notifications aren't offered yet (#214).
+- **To follow a task:** `GetTask`, `ListTasks`, `CancelTask`, or a stream (`SendStreamingMessage`, `SubscribeToTask`).
+- **Or have its updates pushed** (#214): a push config gives a URL (https, public), and optionally a token and credentials, which come back as `X-A2A-Notification-Token` and `Authorization`. Send it with the message (`configuration.taskPushNotificationConfig`) to hear every update, or create it later with `CreateTaskPushNotificationConfig`. Each notification is a `statusUpdate`: the task's state, never its output, which `GetTask` gives. Failed deliveries are retried for about an hour.
 
 **The compatibility kit:**
 

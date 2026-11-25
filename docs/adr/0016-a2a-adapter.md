@@ -99,6 +99,17 @@ MCP lets a *model* use an agent as a tool. A2A lets *another agent* hand an agen
 - **`SendStreamingMessage` and `SubscribeToTask`** stream the task over SSE: the task first, then a status update each time the run's state changes, and the Artifact when it succeeds. The stream ends when the run ends, or after an hour; reconnecting resubscribes. Server-side, it's the runs view read every few seconds, so no new infrastructure.
 - *Amended in #209:* `GetExtendedAgentCard` answers `UnsupportedOperation`, as an operation a card doesn't declare does (A2A §3.3.4), not `ExtendedAgentCardNotConfigured`. A message naming a task the caller can't see is `TaskNotFound` (§3.4.2); one naming their own task is `UnsupportedOperation`. `docs/evals/a2a-tck.md` has what the TCK found. Push notifications are #214.
 - **Push notifications aren't in this phase** (`pushNotifications: false`; the config operations answer `PushNotificationNotSupported`). They'd reuse the webhook delivery from #142 and #200 (signed, retried, SSRF-checked), but A2A's per-task config, with credentials the client supplies, is its own piece of work. It's a follow-up issue (review question 3).
+- *Amended in #214: push notifications.* Cards say `pushNotifications: true`.
+  - **A config is its caller's own.** It's created by `CreateTaskPushNotificationConfig`, or sent with the message that starts the task (`configuration.taskPushNotificationConfig`).
+    - It's only for a task the caller started, through that agent's endpoint. Anyone else's task isn't found, operators' included.
+    - A config sent with the message is kept before the run can start, so even a run that ends at once is pushed.
+    - The same config ID again replaces it. A task takes at most 10.
+  - **Its URL is checked as a webhook's is (#27)**, when it's kept and again at every delivery. The operator's `WEBHOOK_ALLOW_HTTP` and `WEBHOOK_ALLOWED_NETWORKS` apply to both.
+  - **What authenticates the notifications is sealed.** The token and credentials the client gives are encrypted with the tenant's key, bound to tenant, task and config. Only the worker that sends them opens them. Reading a config back shows its URL and scheme, never them, as a webhook's secret is never shown again.
+  - **Delivery is the webhooks'.** When a run waits on a person, needs an operator, or ends, the event the workflow records for webhooks is also recorded for each of the run's push configs. Each is delivered by the same durable workflow: 8 attempts with doubling backoff, and a delivery log (`a2a_push_deliveries`). Headers are A2A's: `X-A2A-Notification-Token`, and `Authorization: <scheme> <credentials>`.
+  - **A notification is a `StreamResponse` with one `statusUpdate`:** the task's state, and what it waits on or how it ended. **Never its output.** A client reads that with `GetTask`, which checks its access at that moment. So no run output is stored outside the encrypted payloads.
+  - **Updates before a config exists aren't sent.** A config on a task that has ended gets nothing; `GetTask` has its state.
+  - **Kept 30 days, then deleted by retention**, with their deliveries. Forgetting a person deletes their configs. Deleting a tenant deletes all of them.
 
 ### 7. Errors
 

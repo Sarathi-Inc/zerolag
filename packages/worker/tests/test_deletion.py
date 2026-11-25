@@ -192,11 +192,16 @@ async def test_forgetting_a_user_removes_their_private_documents_and_memories(en
         _, his = await a_file(s, acme, owner="bob")
         await a_conversation(s, acme, owner="alice")
         await a_conversation(s, acme, owner="bob")
+        await a_push_config(s, acme, owner="alice")
+        await a_push_config(s, acme, owner="bob")
 
         handle = await forget_principal(env.client, acme, "alice", task_queue=s["queue"])
         summary = await handle.result()
         assert summary["uploads"] == 1  # hers, not his
         assert summary["conversations"] == 1 and await conversations_left(s, acme) == (1, 1)
+        assert summary["push_configs"] == 1 and await push_configs_left(s, acme) == (1, 1)
+        async with s["db"].tenant(acme) as conn:  # bob's is the one left
+            assert await conn.fetchval("SELECT owner_id FROM a2a_push_configs") == "bob"
         assert s["objects"].list_prefix(hers) == [] and s["objects"].list_prefix(his) != []
         assert summary["private_documents"] == 1 and summary["files"] == 1
         assert summary["memories"] == 1 and summary["access_lists"] == 1
@@ -288,6 +293,32 @@ async def a_conversation(s, tenant, *, owner="alice", days=30):
     return made.id
 
 
+async def a_push_config(s, tenant, *, owner="alice", days=30):
+    """An A2A push config (#214), with one delivery in its log."""
+    config = f"cfg-{uuid.uuid4().hex[:8]}"
+    async with s["db"].tenant(tenant) as conn:
+        await conn.execute(
+            """INSERT INTO a2a_push_configs (tenant_id, run_id, id, owner_id, agent_id, url,
+                   sealed, expires_at)
+               VALUES (app_tenant(), 'exec_p', $1, $2, 'a', 'https://example.com/h',
+                       '\\x00'::bytea, now() + make_interval(days => $3))""",
+            config, owner, days,
+        )  # fmt: skip
+        await conn.execute(
+            """INSERT INTO a2a_push_deliveries (tenant_id, id, run_id, config_id, event_id,
+                   event_type, payload)
+               VALUES (app_tenant(), $1, 'exec_p', $2, 'e', 'run.finished', '{}'::jsonb)""",
+            f"a2p_{config}", config,
+        )  # fmt: skip
+    return config
+
+
+async def push_configs_left(s, tenant):
+    async with s["db"].tenant(tenant) as conn:
+        return (await conn.fetchval("SELECT count(*) FROM a2a_push_configs"),
+                await conn.fetchval("SELECT count(*) FROM a2a_push_deliveries"))  # fmt: skip
+
+
 async def conversations_left(s, tenant):
     async with s["db"].tenant(tenant) as conn:
         return (await conn.fetchval("SELECT count(*) FROM conversations"),
@@ -309,6 +340,8 @@ async def test_retention_removes_expired_data_everywhere(env):
         _, kept = await a_file(s, acme)
         await a_conversation(s, acme, days=-1)  # past the tenant's retention
         await a_conversation(s, acme, owner="bob")
+        await a_push_config(s, acme, days=-1)  # past its 30 days (#214)
+        await a_push_config(s, acme, owner="bob")
         result = await env.client.execute_workflow(
             RetentionWorkflow.run,
             RetentionInput(),
@@ -316,9 +349,10 @@ async def test_retention_removes_expired_data_everywhere(env):
             task_queue=s["queue"],
         )
         assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0,
-                          "run_files": 1, "conversations": 1}  # fmt: skip
+                          "run_files": 1, "conversations": 1, "push_configs": 1}  # fmt: skip
         assert s["objects"].list_prefix(old) == [] and s["objects"].list_prefix(kept) != []
         assert await conversations_left(s, acme) == (1, 1)  # bob's, still current
+        assert await push_configs_left(s, acme) == (1, 1)  # bob's, with its delivery
         assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v1/") == []
         assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v2/")) == 1
 

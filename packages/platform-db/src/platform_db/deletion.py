@@ -115,6 +115,21 @@ class Deletion:
                 principal_id,
             ))  # fmt: skip
 
+    async def expire_push_configs(self, tenant_id: str) -> int:
+        """A2A push configs past their time (#214), with their deliveries (CASCADE)."""
+        async with self.db.tenant(tenant_id) as conn:
+            return _count(await conn.execute(
+                "DELETE FROM a2a_push_configs WHERE tenant_id = app_tenant() AND expires_at < now()"
+            ))  # fmt: skip
+
+    async def delete_push_configs_of(self, tenant_id: str, principal_id: str) -> int:
+        """A forgotten person's push configs: the URLs and credentials they gave (#214)."""
+        async with self.db.tenant(tenant_id) as conn:
+            return _count(await conn.execute(
+                "DELETE FROM a2a_push_configs WHERE tenant_id = app_tenant() AND owner_id = $1",
+                principal_id,
+            ))  # fmt: skip
+
     async def expired_files(self, tenant_id: str, limit: int = 500) -> list[str]:
         """Files past their time (ADR 0019 §8): unused uploads, and old runs' files."""
         async with self.db.tenant(tenant_id) as conn:

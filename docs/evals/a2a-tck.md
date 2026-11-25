@@ -24,12 +24,17 @@ does an expected one that starts passing.
 
 | Level | Passed | Failed (all expected) | Skipped |
 | --- | ---: | ---: | ---: |
-| MUST | 66 | 6 | 163 |
+| MUST | 71 | 6 | 158 |
 | SHOULD | 4 | 0 | 16 |
 | MAY | 3 | 0 | 7 |
 
-**The skips** are what the agent doesn't declare:
-- push notifications (#214);
+*Rerun on 2026-11-25 with push notifications (#214):* MUST went from 66 to 71 passed. The seven push config requirements now pass: create, persist, get, get a missing one (an error), list, delete, and delete again (no error). Two that checked the "not supported" error now skip, as the agent supports push.
+
+**The skips** are what the agent doesn't declare, or can't be checked here:
+- **push delivery** (`PUSH-DELIVER-001` to `003`):
+  - The TCK's receiver is on `localhost`. A push destination is never loopback (#27), and a config naming one is refused, so the tests skip.
+  - Even with it allowed, each test finishes its task with a second message to it, which a run doesn't take (`UnsupportedOperation`, as `CORE-MULTI-004` notes).
+  - Delivery is checked instead in `packages/gateway/tests/test_a2a_push.py` and `packages/worker/tests/test_a2a_push.py`, and live on the local stack (#214): the auth headers, a `StreamResponse` with one `statusUpdate`, and retries.
 - the HTTP+JSON and gRPC bindings (JSON-RPC only, ADR 0016 review question 2);
 - an extended card;
 - the TCK's own required extension;

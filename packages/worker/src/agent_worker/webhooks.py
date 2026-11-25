@@ -163,6 +163,53 @@ class Attempt:
     error: str | None
 
 
+async def post_checked(
+    policy: DestinationPolicy,
+    url: str,
+    *,
+    headers: dict[str, str],
+    body: bytes,
+    timeout: float = 10.0,
+    ca: Any = None,
+) -> Attempt:
+    """POST `body` to `url`: check the destination now, then send to the checked address
+    (no fresh lookup), TLS verified against the name, no redirects followed. Used by
+    webhooks and by A2A push notifications (#214)."""
+    import httpx
+
+    try:
+        destination = await policy.check(url)
+    except DestinationRefused as exc:
+        return Attempt(False, None, str(exc))
+    address = destination.addresses[0]
+    netloc = f"[{address}]" if ":" in address else address
+    host_header = destination.host
+    if destination.port not in (443, 80):
+        host_header = f"{destination.host}:{destination.port}"
+    target = f"{destination.scheme}://{netloc}:{destination.port}{destination.path}"
+    extensions = {"sni_hostname": destination.host} if destination.scheme == "https" else {}
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=False,
+            timeout=timeout,
+            verify=ca if ca is not None else True,
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                target,
+                content=body,
+                headers={"Host": host_header, "Content-Type": "application/json", **headers},
+                extensions=extensions,
+            )
+    except httpx.HTTPError as exc:
+        return Attempt(False, None, f"{type(exc).__name__}: {exc}"[:300])
+    if 200 <= response.status_code < 300:
+        return Attempt(True, response.status_code, None)
+    if 300 <= response.status_code < 400:
+        return Attempt(False, response.status_code, "redirects aren't followed")
+    return Attempt(False, response.status_code, f"the receiver answered {response.status_code}")
+
+
 async def send(
     policy: DestinationPolicy,
     url: str,
@@ -175,47 +222,15 @@ async def send(
     timeout: float = 10.0,
     ca: Any = None,
 ) -> Attempt:
-    """One delivery attempt: check the destination now, then send to the checked address."""
-    import httpx
-
-    try:
-        destination = await policy.check(url)
-    except DestinationRefused as exc:
-        return Attempt(False, None, str(exc))
-    address = destination.addresses[0]
-    netloc = f"[{address}]" if ":" in address else address
-    timestamp = int(time.time())
-    host_header = destination.host
-    if destination.port not in (443, 80):
-        host_header = f"{destination.host}:{destination.port}"
+    """One webhook delivery attempt, signed with the webhook's secret."""
     headers = {
-        "Host": host_header,
-        "Content-Type": "application/json",
         "User-Agent": "agent-builder-webhooks",
         "Agent-Builder-Event": event_type,
         "Agent-Builder-Event-Id": event_id,
         "Agent-Builder-Delivery-Attempt": str(attempt),
-        "Agent-Builder-Signature": signature(secret, timestamp, body),
+        "Agent-Builder-Signature": signature(secret, int(time.time()), body),
     }
-    target = f"{destination.scheme}://{netloc}:{destination.port}{destination.path}"
-    extensions = {"sni_hostname": destination.host} if destination.scheme == "https" else {}
-    try:
-        async with httpx.AsyncClient(
-            follow_redirects=False,
-            timeout=timeout,
-            verify=ca if ca is not None else True,
-            trust_env=False,
-        ) as client:
-            response = await client.post(
-                target, content=body, headers=headers, extensions=extensions
-            )
-    except httpx.HTTPError as exc:
-        return Attempt(False, None, f"{type(exc).__name__}: {exc}"[:300])
-    if 200 <= response.status_code < 300:
-        return Attempt(True, response.status_code, None)
-    if 300 <= response.status_code < 400:
-        return Attempt(False, response.status_code, "redirects aren't followed")
-    return Attempt(False, response.status_code, f"the receiver answered {response.status_code}")
+    return await post_checked(policy, url, headers=headers, body=body, timeout=timeout, ca=ca)
 
 
 def event_body(event: dict[str, Any], attempt: int) -> bytes:
