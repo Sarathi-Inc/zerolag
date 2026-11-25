@@ -1,6 +1,6 @@
 # 0019. Files in runs
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-25
 - Issue: [#243](https://github.com/Sarathi-Inc/agent-builder/issues/243)
 
