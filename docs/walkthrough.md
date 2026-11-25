@@ -335,7 +335,59 @@ Alice can't start a run with Sam's file (`422`), even as an owner: a run takes o
 
 Uploads no run uses are deleted after 7 days. A run's files, and the uploads it used, after 35. Forgetting a person deletes their uploads ([data deletion](operations/data-deletion.md)).
 
-## 12. On Kubernetes
+## 12. Chat agents: conversations, streamed replies and memory
+
+A chat agent is a spec with a `chat` section ([ADR 0020](adr/0020-chat-agents.md)): its contract is fixed (`message` in, `reply` out), and **each message is one run**, given the conversation so far as `conversation.history`. [`examples/helpdesk-chat.yaml`](../examples/helpdesk-chat.yaml) also remembers each person's setup between conversations, through memory. It runs on Claude Haiku 5.5: a message costs a fraction of a cent.
+
+```yaml
+chat:
+  reply: answer # the model node whose reply streams; its output is {reply: string}
+  history: { max_messages: 20, max_characters: 24000 } # the newest, within both
+```
+
+**The whole thing, in one go** (it starts by forgetting what this agent remembers about sam):
+
+```bash
+uv run python scripts/chat_walkthrough.py
+```
+
+It prints each step:
+- sam starts a conversation and describes their laptop; the reply **streams word by word**;
+- a second message while the first is answered is refused (`409 conversation_busy`);
+- a follow-up is answered with the history in mind;
+- what it learned is a **memory**, recalled in a new conversation started **over MCP**;
+- **over A2A**, the same `contextId` continues the same conversation;
+- the conversation is deleted.
+
+**By hand**, with `$SAM` from §4:
+
+```bash
+curl -s -X POST $GW/v1/agents/helpdesk-chat/conversations -H "Authorization: Bearer $SAM"
+# → {"id": "cnv_...", "agent_version": "1.0.0", "channel": "api", "answering": null, ...}
+curl -sN $GW/v1/conversations/<id>/stream -H "Authorization: Bearer $SAM" &   # open it first
+curl -s -X POST "$GW/v1/conversations/<id>/messages?wait=0" -H "Authorization: Bearer $SAM" \
+  -H 'content-type: application/json' -d '{"message": "My ThinkPad on Ubuntu 24.04 won'"'"'t join the VPN."}'
+# the stream: event: ready, then event: delta {"text": "Thanks"} ..., then event: reply {"role": "agent", "text": ...}
+curl -s $GW/v1/conversations/<id> -H "Authorization: Bearer $SAM"        # the messages so far
+curl -s "$GW/v1/memories?agent=helpdesk-chat" -H "Authorization: Bearer $SAM"
+curl -s -X DELETE $GW/v1/conversations/<id> -H "Authorization: Bearer $SAM"
+```
+
+- **In the UI:** the agent's page has **Chat with it**. The chat page lists your conversations with the agent, and starts new ones. Replies appear as they're written. A step waiting for an approval shows inline, with Approve and Reject for those who may.
+- **Over MCP** (§6): the agent's tool takes `{message, conversation?}`, and its answer includes `conversation`. Pass it back to continue; leave it out to start a new one.
+- **Over A2A** (§7): a message's `contextId` is the conversation. The same one continues it, and a new one starts another. Without one, the gateway mints it and returns it. `SendStreamingMessage` streams the reply's text as artifact updates.
+- **The rules are the same every way in:** one message at a time, the same history window, and only the person (or API key) who started it reads it. Owners and admins see how many conversations there are (`/v1/conversations/summary`), never what they say.
+- **Transcripts are encrypted**, each message with its own key, and kept 30 days after the last message (a tenant sets 1 to 365: `platform-db tenant-limits --conversation-retention-days`). Logs and traces carry only IDs and sizes.
+- **History and memory are different.** The history is this conversation's, and it goes when the conversation does. Memory is what the agent keeps about you, in the categories its spec allows; you see, correct and delete it on the **Memory** page.
+
+*Checked live on the local stack (#252):*
+- **REST:** the first piece came after 1 to 2 seconds, and the stored reply matched the pieces. A second message was refused with `409`.
+- **History:** the follow-up named Ubuntu's own tools (`journalctl -u NetworkManager`).
+- **Memory:** it kept "Uses a ThinkPad X1 Carbon running Ubuntu 24.04.", and a new conversation over MCP knew it.
+- **A2A:** the second message's reply said what the first had said.
+- **The UI's proxy** streamed a reply too.
+
+## 13. On Kubernetes
 
 [`deploy/helm/agent-builder`](../deploy/helm/agent-builder/README.md) runs the platform on a cluster (ADR 0017). It has three profiles (multi-tenant, single-tenant and HA) against your own Postgres, Temporal, OpenBao, S3 and OIDC. An evaluation profile brings its own state for trying it on kind. On a cluster, piece connectors wait for the sandbox launcher's Kubernetes backend (#232).
 
