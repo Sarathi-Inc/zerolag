@@ -15,10 +15,10 @@ skills:
     review: approved
     sha256: "sha256:4b2552258f409c8fa520ea84a5e1a3aefb581a3f72c6b70d5c17c18b61df9c49"
   - id: spec-format
-    version: 1.4.0  # #199: the models come in order of preference; use the first
+    version: 1.5.0  # #245: file inputs, and files.extract_text's text is untrusted
     owner: platform-team
     review: approved
-    sha256: "sha256:84cc638f904a0d07d645ed489800ea4008db92b7d833b29e1be4970552cacdf5"
+    sha256: "sha256:0751fb3af7493ef45137afbdcdc42ee5b1dfc0143b972de62bf261f1e602afe2"
   - id: spec-tests
     version: 1.2.0
     owner: platform-team

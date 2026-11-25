@@ -50,17 +50,9 @@ class RunFiles:
         if not call.tenant_id:
             raise NodeError(CanonicalError.NOT_AUTHORIZED, "a file needs its run's tenant")
         rows = await self.index.many(call.tenant_id, sorted(set(refs)))
-        scope = set(call.files or ())
         total, loaded = 0, {}
         for ident in dict.fromkeys(refs):
-            row = rows.get(ident)
-            mine = row is not None and (ident in scope or row.run_id == call.execution_id)
-            if not mine:
-                raise NodeError(CanonicalError.NOT_AUTHORIZED,
-                                f"{ident} isn't one of this run's files")  # fmt: skip
-            if row.state != "clean":
-                raise NodeError(CanonicalError.INVALID_INPUT, f"{ident} is {row.state}"
-                                + (f": {row.reason}" if row.reason else ""))  # fmt: skip
+            row = self._usable(call, ident, rows.get(ident))
             total += row.size
             if total > self.max_call_bytes:
                 too_big = f"a step takes at most {self.max_call_bytes} bytes of files"
@@ -71,6 +63,32 @@ class RunFiles:
                              "extension": name.rsplit(".", 1)[-1] if "." in name else "",
                              "base64": base64.b64encode(data).decode()}  # fmt: skip
         return _swap(props, loaded)
+
+    async def load(self, call: Any, ref: Any, *, max_bytes: int) -> tuple[Any, bytes]:
+        """One file a step names, if it's this run's and clean: its row and bytes."""
+        if not is_ref(ref):
+            raise NodeError(CanonicalError.INVALID_INPUT, "a file is {file_id: ...}")
+        if not call.tenant_id:
+            raise NodeError(CanonicalError.NOT_AUTHORIZED, "a file needs its run's tenant")
+        ident = ref["file_id"]
+        rows = await self.index.many(call.tenant_id, [ident])
+        row = self._usable(call, ident, rows.get(ident))
+        if row.size > max_bytes:
+            raise NodeError(CanonicalError.INVALID_INPUT,
+                            f"{row.name} is over {max_bytes} bytes")  # fmt: skip
+        return row, await self.vault.get(call.tenant_id, ident)
+
+    @staticmethod
+    def _usable(call: Any, ident: str, row: Any) -> Any:
+        """The run may use it (ADR 0019 §4): in its scope or made by its own steps; and
+        only once it's clean."""
+        scope = set(call.files or ())
+        if row is None or not (ident in scope or row.run_id == call.execution_id):
+            raise NodeError(CanonicalError.NOT_AUTHORIZED, f"{ident} isn't one of this run's files")
+        if row.state != "clean":
+            raise NodeError(CanonicalError.INVALID_INPUT, f"{ident} is {row.state}"
+                            + (f": {row.reason}" if row.reason else ""))  # fmt: skip
+        return row
 
     async def keep(self, call: Any, written: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Each file the piece wrote, as a run file: its reference, with its state."""
