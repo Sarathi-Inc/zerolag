@@ -1,0 +1,131 @@
+# Document digest
+#
+# Files in and out of a run (ADR 0019): the input is an uploaded document (a file
+# reference, never its bytes), the platform reads its text with Tika, and renders a
+# one-page PDF digest from a template reviewed with this spec. No outside accounts and
+# no model, so it runs anywhere the stack does (docs/walkthrough.md §11).
+
+schema_version: "0.2.0"
+id: document-digest
+version: 1.0.0
+metadata:
+  name: Document digest
+  description: Reads a document and returns its text, and a PDF digest of its opening.
+  tags: [example, files]
+  owner: team-platform
+
+contract:
+  input:
+    type: object
+    required: [document]
+    properties:
+      document:
+        type: object
+        format: file
+        x-media-types:
+          - application/pdf
+          - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+          - text/plain
+        x-max-bytes: 10485760
+        # As admission gives it: the file's reference, never its bytes.
+        required: [file_id, name, media_type, size]
+        properties:
+          file_id: { type: string }
+          name: { type: string }
+          media_type: { type: string }
+          size: { type: integer }
+    additionalProperties: false
+  output:
+    type: object
+    required: [text, digest]
+    properties:
+      text: { type: string }
+      pages: { type: [integer, "null"] }
+      digest: { type: object, format: file }
+
+connectors:
+  docs:
+    connector_id: platform
+    version: 1.0.0
+    actions: [files.extract_text, files.render_pdf]
+
+permissions:
+  connector_actions: [docs.files.extract_text, docs.files.render_pdf]
+
+limits:
+  max_duration_seconds: 300
+  max_cost_credits: 1
+  max_model_tokens: 1
+  max_connector_calls: 2
+  max_parallel_nodes: 1
+  max_payload_bytes: 262144
+  max_nesting_depth: 1
+  max_expression_length: 200
+  max_expression_depth: 8
+
+workflow:
+  nodes:
+    - { id: start, type: start, on_success: read }
+    - id: read
+      type: connector
+      connector: docs
+      action: files.extract_text
+      input:
+        file: { ref: input.document }
+        max_pages: { const: 20 }
+        max_characters: { const: 50000 }
+      output_schema:
+        type: object
+        required: [text, untrusted]
+        properties:
+          text: { type: string }
+          pages: { type: [integer, "null"] }
+          untrusted: { const: true }
+      on_success: facts
+    # The template's values, gathered in one object.
+    - id: facts
+      type: transform
+      output:
+        name: { ref: input.document.name }
+        text: { ref: nodes.read.output.text }
+        pages: { ref: nodes.read.output.pages }
+      output_schema:
+        type: object
+        required: [name, text]
+        properties:
+          name: { type: string }
+          text: { type: string }
+          pages: { type: [integer, "null"] }
+      on_success: digest
+    # The text is untrusted data: it fills the template's values (escaped), never the
+    # template itself, which is this spec's own.
+    - id: digest
+      type: connector
+      connector: docs
+      action: files.render_pdf
+      input:
+        template:
+          const: |
+            <html><head><style>
+              body { font-family: "DejaVu Sans"; font-size: 10pt; }
+              h1 { font-size: 14pt; } .muted { color: #666; }
+            </style></head><body>
+            <h1>Digest of {{ name }}</h1>
+            <p class="muted">{{ pages if pages else "No" }} page(s), {{ text | length }} characters read.</p>
+            <p>{{ text[:3000] }}{% if text | length > 3000 %}…{% endif %}</p>
+            </body></html>
+        data: { ref: nodes.facts.output }
+        filename: { const: digest.pdf }
+        max_pages: { const: 2 }
+      output_schema:
+        type: object
+        required: [file]
+        properties:
+          file: { type: object }
+      on_success: done
+    - id: done
+      type: end
+      output:
+        text: { ref: nodes.read.output.text }
+        pages: { ref: nodes.read.output.pages }
+        digest: { ref: nodes.digest.output.file }
