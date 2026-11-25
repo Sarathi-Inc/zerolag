@@ -27,7 +27,8 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
     body?: unknown,
     raw?: { data: Blob; type: string },
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: "application/json" };
+    // The gateway records where a conversation was started (ADR 0020 §3): here, the UI.
+    const headers: Record<string, string> = { Accept: "application/json", "X-Agent-Builder-Client": "ui" };
     const access = await token();
     if (access) headers.Authorization = `Bearer ${access}`;
     if (raw) headers["Content-Type"] = raw.type;

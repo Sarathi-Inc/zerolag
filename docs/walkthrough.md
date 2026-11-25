@@ -385,7 +385,7 @@ curl -s -X DELETE $GW/v1/conversations/<id> -H "Authorization: Bearer $SAM"
 - **History:** the follow-up named Ubuntu's own tools (`journalctl -u NetworkManager`).
 - **Memory:** it kept "Uses a ThinkPad X1 Carbon running Ubuntu 24.04.", and a new conversation over MCP knew it.
 - **A2A:** the second message's reply said what the first had said.
-- **The UI's proxy** streamed a reply too.
+- **In a browser** (Chrome 157): the chat page streamed each reply as it was written, and kept the conversation's history. The file picker uploaded a PDF, waited for its scan, and ran `document-digest` on it.
 
 ## 13. On Kubernetes
 

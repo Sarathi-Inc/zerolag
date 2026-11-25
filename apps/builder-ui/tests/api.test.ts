@@ -29,6 +29,12 @@ describe("the API client", () => {
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
+  it("says it's the UI, so a conversation started here is the UI's", async () => {
+    const { impl, calls } = fakeFetch(201, { id: "cnv_1" });
+    await client(async () => "t", "/api", impl).post("/v1/agents/a/conversations");
+    expect((calls[0].init.headers as Record<string, string>)["X-Agent-Builder-Client"]).toBe("ui");
+  });
+
   it("posts JSON", async () => {
     const { impl, calls } = fakeFetch(201, { id: "s1" });
     await client(async () => "t", "/api", impl).post("/v1/builder/sessions", { text: "hi" });
