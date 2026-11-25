@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from typing import Any
 
 from temporalio.client import Client
@@ -36,12 +37,17 @@ def build_worker(
     task_queue: str = DEFAULT_TASK_QUEUE,
     max_concurrent_activities: int = 16,
     max_cached_workflows: int = 1000,
+    graceful_shutdown: timedelta = timedelta(0),
 ) -> Worker:
     """A worker that runs agent workflows and the given executors as activities.
 
     `max_cached_workflows=0` disables the workflow cache, so every workflow task
     replays the run's full history. Tests use it to check determinism on every
     step, and to make a worker restart behave like a fresh worker immediately.
+
+    `graceful_shutdown`: how long a stopping worker lets its steps in flight finish
+    before cancelling them. A step cut off fails its run, so `serve` gives a deployed
+    worker most of its pod's grace period (#239: workers now scale in and out).
     """
     activities = AgentActivities(
         models=models,
@@ -69,6 +75,7 @@ def build_worker(
         activity_executor=ThreadPoolExecutor(max_workers=max_concurrent_activities),
         max_concurrent_activities=max_concurrent_activities,
         max_cached_workflows=max_cached_workflows,
+        graceful_shutdown_timeout=graceful_shutdown,
     )
 
 

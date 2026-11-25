@@ -256,8 +256,6 @@ class TemporalEngine:
         worker answers. None answering within `timeout` is WorkerUnavailable (#230)."""
         from datetime import timedelta
 
-        from temporalio.service import RPCStatusCode
-
         try:
             data = await self._handle(execution_id).query(
                 AgentRunWorkflow.get_record, rpc_timeout=timedelta(seconds=max(timeout, 0.1))
@@ -265,9 +263,7 @@ class TemporalEngine:
         except RPCError as exc:
             if "not found" in str(exc).lower():
                 raise ExecutionNotFound(execution_id) from None
-            if exc.status in (RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.CANCELLED) or (
-                "timeout" in str(exc).lower()
-            ):
+            if _no_worker(exc):
                 raise WorkerUnavailable(
                     f"no worker answered for run {execution_id}; ask again shortly"
                 ) from None
@@ -360,13 +356,38 @@ class TemporalEngine:
     async def _update(self, execution_id: str, update: Any, req: Any) -> None:
         await self.get(execution_id)  # only runs of this engine's tenant
         try:
-            await self._handle(execution_id).execute_update(update, req)
+            from datetime import timedelta
+
+            # Bounded: a worker that has only just gone isn't "no poller seen" yet.
+            await self._handle(execution_id).execute_update(
+                update, req, rpc_timeout=timedelta(seconds=UPDATE_SECONDS)
+            )
         except WorkflowUpdateFailedError as exc:
             message = getattr(exc.cause, "message", None) or str(exc.cause or exc)
             raise SignalRejected(message) from None
         except RPCError as exc:
+            if _no_worker(exc):  # the run's state was read without one (#239); this needs one
+                raise WorkerUnavailable(
+                    f"no worker is running run {execution_id} to take this; try again shortly"
+                ) from None
             # A finished workflow accepts no updates; report it like the in-memory engine.
             record = await self.get(execution_id)
             if record.status.terminal:
                 raise SignalRejected(f"the run is {record.status.value}") from None
             raise exc
+
+
+UPDATE_SECONDS = 30.0  # an approval or signal is quick for a worker that's there
+
+
+def _no_worker(exc: RPCError) -> bool:
+    """No worker is there to answer: it timed out, or Temporal says nobody polls the run's
+    queue (a query or update fails fast then, rather than waiting)."""
+    from temporalio.service import RPCStatusCode
+
+    text = str(exc).lower()
+    return (
+        exc.status in (RPCStatusCode.DEADLINE_EXCEEDED, RPCStatusCode.CANCELLED)
+        or "timeout" in text
+        or "no poller seen" in text
+    )

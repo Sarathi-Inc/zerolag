@@ -261,6 +261,10 @@ class Runs:
                 channel=channel,
                 context_id=context_id,
             )
+            # Readable from the start, whether or not a worker is up yet (#239).
+            await self._save_admitted(
+                identity.tenant_id, execution_id, agent, identity.principal_id, deadline
+            )
 
         execution_id = await engine.admit(input, key, before_start=record)
         from agent_telemetry import annotate_request
@@ -281,8 +285,8 @@ class Runs:
         self, tenant_id: str, engine: Any, execution_id: str, wait: float | None = None
     ) -> dict[str, Any]:
         try:
-            record = await engine.settled(
-                execution_id, timeout=self.sync_budget if wait is None else wait
+            record = await self._settled(
+                tenant_id, engine, execution_id, self.sync_budget if wait is None else wait
             )
         except TimeoutError:
             row = await self.index.get(tenant_id, execution_id)
@@ -296,6 +300,59 @@ class Runs:
                 }
             ) from None
         return await self._view(tenant_id, record)
+
+    # --- the saved state (#239) ---------------------------------------------------------
+
+    async def _save_admitted(
+        self, tenant_id: str, execution_id: str, agent: Any, principal_id: str, deadline: datetime
+    ) -> None:
+        from agent_worker.run_state import FIRST_SEQ, admitted_model, encode_state
+
+        model = admitted_model(
+            execution_id=execution_id,
+            agent_id=agent.agent_id,
+            agent_version=agent.version,
+            principal_id=principal_id,
+            started_at=time.time(),
+            deadline_at=deadline.timestamp(),
+        )
+        data = await encode_state(
+            self.client.data_converter, self.client.namespace, execution_id, model
+        )
+        await self.index.save_state(tenant_id, execution_id, FIRST_SEQ, data)
+
+    async def _current(self, tenant_id: str, row: Any) -> Any:
+        """The run as its workflow last saved it, read from the database: no worker needs
+        to be running. A run from before #239 has no saved state: its workflow answers."""
+        if row.state is not None:
+            from agent_worker.run_state import decode_state
+
+            return await decode_state(
+                self.client.data_converter, self.client.namespace, row.execution_id, row.state
+            )
+        engine = await self._reader(tenant_id, row.agent_id, row.agent_version)
+        return await engine.get(row.execution_id)
+
+    async def _settled(self, tenant_id: str, engine: Any, execution_id: str, timeout: float) -> Any:
+        """The run once it's no longer running (waiting, finished or stuck), or TimeoutError."""
+        from agent_engine.state import RunStatus
+
+        deadline = time.monotonic() + timeout
+        delay = 0.05  # prompt for quick runs, backing off to a read every half second
+        while True:
+            row = await self.index.get(tenant_id, execution_id)
+            if row is not None and row.state is None:  # from before #239
+                return await engine.settled(
+                    execution_id, timeout=max(deadline - time.monotonic(), 0.1)
+                )
+            if row is not None:
+                record = await self._current(tenant_id, row)
+                if record.status is not RunStatus.RUNNING:
+                    return record
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"run {execution_id} did not settle within {timeout}s")
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 0.5)
 
     # --- reading -------------------------------------------------------------------------
 
@@ -317,12 +374,11 @@ class Runs:
     async def _record(self, identity: Identity, execution_id: str) -> tuple[Any, Any]:
         row = await self._visible(identity, execution_id)
         engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
-        return engine, await engine.get(execution_id)
+        return engine, await self._current(identity.tenant_id, row)
 
     async def get(self, identity: Identity, execution_id: str) -> dict[str, Any]:
         row = await self._visible(identity, execution_id)
-        engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
-        view = await self._view(identity.tenant_id, await engine.get(execution_id))
+        view = await self._view(identity.tenant_id, await self._current(identity.tenant_id, row))
         return view | {"channel": row.channel, "context_id": row.context_id}
 
     async def wait(self, identity: Identity, execution_id: str, seconds: float) -> dict[str, Any]:
@@ -331,9 +387,10 @@ class Runs:
         row = await self._visible(identity, execution_id)
         engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
         try:
-            record = await engine.settled(execution_id, timeout=seconds)
+            record = await self._settled(identity.tenant_id, engine, execution_id, seconds)
         except TimeoutError:
-            record = await engine.get(execution_id)
+            row = await self.index.get(identity.tenant_id, execution_id) or row
+            record = await self._current(identity.tenant_id, row)
         return await self._view(identity.tenant_id, record) | {"channel": row.channel}
 
     async def result(self, identity: Identity, execution_id: str) -> dict[str, Any]:
@@ -508,8 +565,7 @@ class Runs:
         inbox = []
         for row in rows:
             try:
-                engine = await self._reader(identity.tenant_id, row.agent_id, row.agent_version)
-                record = await engine.get(row.execution_id)
+                record = await self._current(identity.tenant_id, row)
             except Exception:  # one run that can't be read mustn't empty the inbox
                 log.warning("approvals: run %s couldn't be read", row.execution_id, exc_info=True)
                 continue
@@ -530,7 +586,8 @@ class Runs:
         return inbox
 
     async def _refresh(self, tenant_id: str, rows: list[Any]) -> None:
-        """Unfinished rows only hold the last state seen: ask the runs themselves."""
+        """Rows from before #239 only hold the last state seen: ask those runs themselves.
+        Later runs keep their row's status current as they save their state."""
         from agent_engine.errors import ExecutionNotFound, SignalRejected
 
         semaphore = asyncio.Semaphore(8)
@@ -547,14 +604,18 @@ class Runs:
                 )
 
         await asyncio.gather(
-            *(one(r) for r in rows if r.status not in ("succeeded", "failed", "cancelled"))
+            *(
+                one(r)
+                for r in rows
+                if r.state is None and r.status not in ("succeeded", "failed", "cancelled")
+            )
         )
 
 
 def _pending(record: Any, instance: str, kind: str) -> dict[str, Any]:
     from agent_engine.errors import SignalRejected
 
-    entry = record.journal.get(instance)
-    if not entry or entry.get("status") != "waiting" or entry.get("kind") != kind:
+    entry = next((p for p in record.pending if p.get("instance") == instance), None)
+    if not entry or entry.get("kind") != kind:
         raise SignalRejected(f"the run has no pending {kind} '{instance}'")
     return entry

@@ -65,7 +65,7 @@ Workers run in three groups (`workers` in values), each a Deployment polling its
 
 | Group | Work | Replicas |
 | --- | --- | --- |
-| `worker-runs` | Agent runs and builder sessions (`temporal.runsQueue`, `agents-standard`) | At least 1: the gateway reads runs with Temporal queries, which only a running worker answers |
+| `worker-runs` | Agent runs and builder sessions (`temporal.runsQueue`, `agents-standard`) | 1 by default, so starts are quick. 0 also works: runs are read from the database (#239), and a run waits for a worker to start |
 | `worker-system` | Connection sign-ins and revocations, and deletions | At least 1: a person waits on a sign-in step |
 | `worker-ingestion` | Documents: scanning, parsing, embedding | Scales to zero |
 
@@ -87,7 +87,7 @@ platform-db tenant-pool <tenant-id> acme      # its new runs go to the acme pool
 platform-db tenant-pool <tenant-id> --shared  # back to the shared workers
 ```
 
-From then on, the tenant's new runs go only to its pool. They never run on shared workers. While the pool is down, they wait in its queue (reading one answers 503, retryable), and they run when it's back. Runs that started before a change finish where they began. Like `worker-runs`, a pool needs `minReplicas: 1` for its runs to be read while they're running. Builder sessions stay on the shared workers. A tenant's own admins can't choose a pool: it's an operator's setting, like its plan.
+From then on, the tenant's new runs go only to its pool. They never run on shared workers. While the pool is down, they wait in its queue (reading one shows it as it was last saved), and they run when it's back. Runs that started before a change finish where they began. A pool can scale to zero (`minReplicas: 0`): its runs are read from the database, and KEDA starts a worker when one is queued. Builder sessions stay on the shared workers. A tenant's own admins can't choose a pool: it's an operator's setting, like its plan.
 
 ## Install against your own state
 

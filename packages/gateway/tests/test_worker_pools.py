@@ -115,8 +115,12 @@ async def test_a_dedicated_tenants_runs_wait_for_its_pool_and_never_run_elsewher
         await asyncio.sleep(2)  # the shared worker had every chance to take acme's run
         events = [e.event_type async for e in handle.fetch_history_events()]
         assert EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED not in events  # nobody ran it
-        code, _ = await status(gateway, run_id, as_role(gateway, "member"))
-        assert code == 503  # no worker of its own to answer yet: ask again
+        code, waiting = await status(gateway, run_id, as_role(gateway, "member"))
+        assert code == 200 and waiting["status"] == "running"  # read from the database (#239)
+        started = time.monotonic()
+        listed = await gateway["client"].get("/v1/runs", headers=as_role(gateway, "member"))
+        assert listed.status_code == 200 and time.monotonic() - started < 3  # nobody asked
+        assert run_id in [r["id"] for r in listed.json()["runs"]]
 
     async with workers.on(queue + ".acme"):  # the pool comes back
         deadline = time.monotonic() + 30

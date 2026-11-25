@@ -112,3 +112,22 @@ async def test_a_run_records_where_it_was_started_from(runs):
             deadline_at=datetime.now(UTC) + timedelta(minutes=2),
             channel="fax",
         )
+
+
+async def test_a_saved_state_never_gives_way_to_an_older_one(runs):
+    """#239: saves can arrive out of order (a retried activity); the latest stays."""
+    index, (acme, globex) = runs
+    await admit(index, acme, "exec_1")
+    assert (await index.get(acme, "exec_1")).state is None
+    assert await index.save_state(acme, "exec_1", 1, b"admitted")
+    assert await index.save_state(acme, "exec_1", 3, b"third", "waiting")
+    assert not await index.save_state(acme, "exec_1", 2, b"second", "running")  # late
+    row = await index.get(acme, "exec_1")
+    assert (row.state, row.status) == (b"third", "waiting")
+    assert await index.save_state(acme, "exec_1", 4, b"done", "failed", "timeout")
+    row = await index.get(acme, "exec_1")
+    assert (row.state, row.status, row.reason) == (b"done", "failed", "timeout")
+    assert row.finished_at is not None
+    assert "state" not in row.public()  # never shown as it is
+    assert not await index.save_state(globex, "exec_1", 9, b"other tenant")  # not its run
+    assert (await index.get(acme, "exec_1")).state == b"done"

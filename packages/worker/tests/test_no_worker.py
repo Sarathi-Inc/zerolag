@@ -56,3 +56,18 @@ async def test_waiting_for_a_run_with_no_worker_ends_in_a_plain_timeout(env, eng
         await engine.settled(execution_id, timeout=2.0)
     assert time.monotonic() - t0 < 12  # the budget, plus at most one bounded question
     await env.client.get_workflow_handle(execution_id).terminate("test over")
+
+
+def test_no_poller_and_timeouts_mean_no_worker():
+    """#239: a run's state is read without a worker, so an approval or signal is the first
+    call to find none. Temporal says so fast ("no poller seen") or times out."""
+    from temporalio.service import RPCError, RPCStatusCode
+
+    from agent_worker.client import _no_worker
+
+    none = RPCError("no poller seen for task queue recently, worker may be down",
+                    RPCStatusCode.FAILED_PRECONDITION, b"")  # fmt: skip
+    assert _no_worker(none)
+    assert _no_worker(RPCError("deadline", RPCStatusCode.DEADLINE_EXCEEDED, b""))
+    assert not _no_worker(RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b""))
+    assert not _no_worker(RPCError("permission denied", RPCStatusCode.PERMISSION_DENIED, b""))

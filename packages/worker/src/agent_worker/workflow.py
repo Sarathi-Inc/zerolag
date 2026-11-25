@@ -74,6 +74,7 @@ with workflow.unsafe.imports_passed_through():
         WebhookEvent,
     )
     from .ids import scoped_id
+    from .run_state import FIRST_SEQ, STATE_PATCH, RunState, read_model
     from .webhooks import EMIT_EVENT
 
 DEFAULT_ACTIVITY_TIMEOUT = timedelta(minutes=5)
@@ -83,6 +84,7 @@ CONCURRENT_SCOPES_PATCH = "concurrent-scopes-v1"
 OPERATION_JOURNAL_PATCH = "operation-journal-v1"
 SANDBOX_RELEASE_PATCH = "sandbox-release-v1"
 RUN_FINISHED_PATCH = "run-finished-v1"
+# RUN_STATE_PATCH (run_state.STATE_PATCH): the read model saved as it changes (#239)
 AUTHORIZATION_RENEWAL_PATCH = "authorization-renewal-v1"
 WEBHOOKS_PATCH = "webhooks-v1"
 EMIT_WEBHOOKS_PATCH = "emit-webhooks-v1"  # an emit is an agent.emit webhook event (#200)
@@ -364,6 +366,9 @@ class AgentRunWorkflow:
         self.spec: AgentSpec | None = None
         self.record: ExecutionRecord | None = None
         self.settlement: SettleRequest | None = None  # set by the reconcile update
+        self.saved_state: dict[str, Any] | None = None  # the read model last saved (#239)
+        self.state_seq = FIRST_SEQ  # the gateway saved 1 at admission
+        self.state_done = False  # the run has ended: the saver stops
 
     @workflow.run
     async def run(self, inp: RunInput) -> dict[str, Any]:
@@ -386,6 +391,9 @@ class AgentRunWorkflow:
         if inp.rates:
             admitted["rates_version"] = inp.rates.get("version")
         record_event(record, now, "", "admitted", **admitted)
+        saver = None
+        if record.tenant_id is not None and workflow.patched(STATE_PATCH):
+            saver = asyncio.create_task(self._keep_state(record))
         interpreter = Interpreter(
             spec,
             record,
@@ -434,6 +442,11 @@ class AgentRunWorkflow:
                     record_event(record, workflow.now().timestamp(), "", "timed_out")
         except asyncio.CancelledError:
             rules.apply_cancel(record, workflow.now().timestamp())
+        if saver is not None:
+            self.state_done = True  # the saver finishes the save it's on, then stops
+            with contextlib.suppress(asyncio.CancelledError):  # a cancelled run cancels it
+                await saver
+            await self._save_state(record)  # the outcome, before anyone is told of it
         await self._record_finished(record)
         await notify(
             record,
@@ -442,6 +455,38 @@ class AgentRunWorkflow:
         )
         await self._release_sandbox(record)
         return _as_dict(record)
+
+    async def _keep_state(self, record: ExecutionRecord) -> None:
+        """Save the read model each time it changes (#239), for as long as the run runs."""
+        while True:
+            await workflow.wait_condition(
+                lambda: self.state_done or read_model(record) != self.saved_state
+            )
+            if self.state_done:
+                return
+            if not await self._save_state(record):
+                with contextlib.suppress(asyncio.TimeoutError):  # the database is away
+                    await workflow.wait_condition(lambda: self.state_done, timeout=5)
+
+    async def _save_state(self, record: ExecutionRecord) -> bool:
+        model = read_model(record)
+        if model == self.saved_state:
+            return True
+        self.state_seq += 1
+        try:
+            # An ordinary activity: it survives the workflow leaving the worker's cache,
+            # which cancels a local one in flight.
+            await workflow.execute_activity(
+                "agent.run_state",
+                RunState(record.tenant_id or "", record.execution_id, self.state_seq, model),
+                start_to_close_timeout=timedelta(seconds=30),
+                retry_policy=RetryPolicy(maximum_attempts=3),  # idempotent
+            )
+        except ActivityError:
+            workflow.logger.warning("couldn't save the run's state; reads may lag")
+            return False
+        self.saved_state = model
+        return True
 
     async def _record_finished(self, record: ExecutionRecord) -> None:
         """The runs index learns how the run ended (ADR 0012 §4, #139). Best effort: the
