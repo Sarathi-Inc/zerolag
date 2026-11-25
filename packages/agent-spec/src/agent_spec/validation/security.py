@@ -351,6 +351,17 @@ def _check_platform(spec: AgentSpec, graph: Graph, c: Collector) -> None:
                         f"{path}.input.category",
                         f"'{category.const}' is not in memory.categories",
                     )
+            elif node.action == "files.render_pdf":
+                # The template is the version's own, reviewed at publish (ADR 0019 §6):
+                # from the run's data, a model could write it.
+                template = node.input.get("template")
+                if template is not None and not isinstance(template, Const):
+                    c.error(
+                        "render_template_not_reviewed",
+                        f"{path}.input.template",
+                        "files.render_pdf's template is written in the spec ({const: ...}), "
+                        "never taken from the run's data",
+                    )
             if node.side_effects:
                 c.warning(
                     "platform_side_effects",

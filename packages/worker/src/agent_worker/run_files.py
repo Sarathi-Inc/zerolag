@@ -78,6 +78,29 @@ class RunFiles:
                             f"{row.name} is over {max_bytes} bytes")  # fmt: skip
         return row, await self.vault.get(call.tenant_id, ident)
 
+    async def add_rendered(self, call: Any, name: str, data: bytes) -> Any:
+        """A PDF the platform rendered from the run's own data (#246): a run file, clean
+        without a scan. Its ID comes from the step's idempotency key, so a retried step
+        finds the file it made, never makes a second."""
+        if not call.tenant_id:
+            raise NodeError(CanonicalError.NOT_AUTHORIZED, "a file needs its run's tenant")
+        key = f"render:{call.tenant_id}:{call.idempotency_key}".encode()
+        file_id = "fil_" + hashlib.sha256(key).hexdigest()[:32]
+        found = (await self.index.many(call.tenant_id, [file_id])).get(file_id)
+        if found is not None:
+            return found
+        digest = await self.vault.put(call.tenant_id, file_id, data)
+        try:
+            return await self.index.add(
+                call.tenant_id, file_id, name=name, media_type="application/pdf",
+                size=len(data), sha256=digest, origin="render", run_id=call.execution_id,
+                state="clean",
+            )  # fmt: skip
+        except Exception as exc:  # another attempt added it first
+            if type(exc).__name__ != "UniqueViolationError":
+                raise
+            return (await self.index.many(call.tenant_id, [file_id]))[file_id]
+
     @staticmethod
     def _usable(call: Any, ident: str, row: Any) -> Any:
         """The run may use it (ADR 0019 §4): in its scope or made by its own steps; and

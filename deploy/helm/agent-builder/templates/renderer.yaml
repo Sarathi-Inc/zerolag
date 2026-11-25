@@ -1,0 +1,76 @@
+{{/* The renderer (ADR 0019 §6, #246): PDFs from reviewed templates. It reaches nothing:
+     its NetworkPolicy allows no egress at all (not even DNS), and only workers reach it. */}}
+{{- if .Values.renderer.enabled }}
+{{- $c := dict "root" . "component" "renderer" }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace (printf "%s-renderer" .Release.Name) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Release.Name }}-renderer
+  labels: {{- include "ab.labels" . | nindent 4 }}
+type: Opaque
+data:
+  token: {{ if $existing }}{{ index $existing.data "token" }}{{ else }}{{ randAlphaNum 48 | b64enc }}{{ end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-renderer
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: renderer
+spec:
+  replicas: {{ .Values.renderer.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: renderer
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "ab.podSecurity" . | nindent 6 }}
+      containers:
+        - name: renderer
+          image: {{ include "ab.image" .Values.images.renderer }}
+          imagePullPolicy: {{ .Values.images.renderer.pullPolicy }}
+          ports: [{ name: http, containerPort: 8090 }]
+          env:
+            - name: RENDERER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Release.Name }}-renderer, key: token } }
+            - { name: RENDERER_CONCURRENCY, value: {{ .Values.renderer.concurrency | quote }} }
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          resources: {{- toYaml .Values.renderer.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 256Mi } }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-renderer
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ab.selector" $c | nindent 4 }}
+  ports: [{ name: http, port: 8090, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-renderer
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "ab.selector" $c | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress: [] # nowhere
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              agent-builder.dev/renders: "true" # the workers
+      ports: [{ port: 8090, protocol: TCP }]
+---
+{{- end }}

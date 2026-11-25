@@ -297,6 +297,10 @@ services:
       PIECE_RUNTIME_TOKEN: ${PIECE_RUNTIME_TOKEN:-piece-runtime-local-only-token}
       CONNECTOR_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
       PIECES_LOCK: /etc/agent-builder/pieces.lock
+      # PDFs (#246): the renderer, reached on its own network.
+      RENDERER_URL: http://renderer:8090
+      RENDERER_TOKEN: ${RENDERER_TOKEN:-renderer-local-only-token}
+    networks: [default, render]
     volumes:
       - openbao-token-worker:/run/openbao:ro
       - ../../connectors/catalog:/etc/agent-builder/catalog:ro
@@ -306,6 +310,27 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+  # --- PDFs (ADR 0019 §6, #246) ----------------------------------------------------------
+
+  # The renderer: WeasyPrint (BSD-3-Clause), a reviewed template and a run's data as a PDF.
+  # Only on `render`, an internal network with no way out: it reaches nothing, not even
+  # the internet or the rest of the stack, and only the worker reaches it.
+  renderer:
+    build:
+      context: ../..
+      dockerfile: deploy/renderer/Dockerfile
+    image: agent-builder-renderer:local
+    environment:
+      RENDERER_TOKEN: ${RENDERER_TOKEN:-renderer-local-only-token}
+    networks: [render]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
 
   # --- Traces (technical guide §17, issue #38) ------------------------------------------
 
@@ -699,6 +724,12 @@ configs:
           }
         ]
       }
+
+networks:
+  default: {}
+  # The renderer's (#246): internal, so nothing on it reaches beyond it.
+  render:
+    internal: true
 
 volumes:
   clamav:
