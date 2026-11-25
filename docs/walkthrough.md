@@ -331,7 +331,7 @@ curl -s -X POST $GW/v1/agents/document-digest/runs -H "Authorization: Bearer $SA
 curl -s $GW/v1/files/<digest file_id>/content -H "Authorization: Bearer $SAM" -o digest.pdf
 ```
 
-Alice can't start a run with Sam's file (`422`), even as an owner: a run takes only its caller's own uploads. In the UI, the agent's page shows a file picker for each file input: it uploads the file, waits for the scan, and puts the reference in the run's input.
+Alice can't start a run with Sam's file (`422`), even as an owner: a run takes only its caller's own uploads. In the UI, the agent's page shows a file picker for each file input: it uploads the file, waits for the scan, and puts the reference in the run's input. The run's page lists the files in its result, each with a download button.
 
 Uploads no run uses are deleted after 7 days. A run's files, and the uploads it used, after 35. Forgetting a person deletes their uploads ([data deletion](operations/data-deletion.md)).
 
