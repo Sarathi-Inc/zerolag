@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -84,8 +85,15 @@ class Secrets:
             raise
 
 
-def run_call(catalog: ModelCatalog, secrets: Secrets, body: dict[str, Any]) -> dict[str, Any]:
-    """One model call, with the spec's fallbacks. The answer lists every attempt."""
+def run_call(
+    catalog: ModelCatalog,
+    secrets: Secrets,
+    body: dict[str, Any],
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """One model call, with the spec's fallbacks. The answer lists every attempt. With
+    `on_event`, it streams (#251): `{"delta": text}` as the reply's text grows, and
+    `{"restart": true}` when a fallback starts the answer again."""
     targets = [(str(body["provider"]), str(body["model_id"]))]
     for fallback in body.get("fallbacks") or []:
         provider, _, model_id = str(fallback).partition("/")
@@ -106,6 +114,19 @@ def run_call(catalog: ModelCatalog, secrets: Secrets, body: dict[str, Any]) -> d
             }
         else:
             provider, model = found
+            on_text = None
+            if on_event is not None:
+                from .streaming import ReplyText
+
+                if attempts:
+                    on_event({"restart": True})  # a fallback: the answer starts again
+                reader = ReplyText()
+
+                def on_text(piece: str, reader: ReplyText = reader) -> None:
+                    text = reader.feed(piece)
+                    if text:
+                        on_event({"delta": text})
+
             try:
                 adapter = anthropic_complete if provider.type == "anthropic" else complete
                 result = adapter(
@@ -116,6 +137,7 @@ def run_call(catalog: ModelCatalog, secrets: Secrets, body: dict[str, Any]) -> d
                     output_schema=dict(body["output_schema"]),
                     max_output_tokens=int(body["max_output_tokens"]),
                     api_key=lambda p=provider: secrets.api_key(p.api_key_secret),
+                    on_text=on_text,
                 )
             except RuntimeError as exc:  # a key the deployment can't read
                 result = {
@@ -187,7 +209,11 @@ def make_handler(
                     model__provider=body["provider"],
                     model__id=body["model_id"],
                 )
-                result = run_call(catalog, secrets, body)
+                if body.get("stream"):
+                    self._stream_head()
+                    result = run_call(catalog, secrets, body, self._line)
+                else:
+                    result = run_call(catalog, secrets, body)
                 usage = result.get("usage") or {}
                 annotate(
                     model__served=result.get("model"),
@@ -198,7 +224,21 @@ def make_handler(
                     model__output_tokens=usage.get("output_tokens"),
                 )
                 self._log_call(context, result, usage, started)
-            self._json(200, result)
+            if body.get("stream"):
+                self._line({"result": result})
+            else:
+                self._json(200, result)
+
+        def _stream_head(self) -> None:
+            """One JSON object a line: what the reply's text adds, then the result."""
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()  # HTTP/1.0: the answer ends when the connection closes
+
+        def _line(self, event: dict[str, Any]) -> None:
+            self.wfile.write(json.dumps(event).encode() + b"\n")
+            self.wfile.flush()
 
         def _log_call(self, context, result, usage, started):  # type: ignore[no-untyped-def]
             """Inside the call's span, so the line carries its trace ID."""

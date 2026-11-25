@@ -21,6 +21,7 @@ from .executors import (
     ModelCall,
     RecordingEmitter,
     StepResult,
+    stream_channel,
 )
 from .interpreter import Interpreter, payload_hash
 from .runtime import Runtime
@@ -58,4 +59,5 @@ __all__ = [
     "StepResult",
     "SystemClock",
     "payload_hash",
+    "stream_channel",
 ]

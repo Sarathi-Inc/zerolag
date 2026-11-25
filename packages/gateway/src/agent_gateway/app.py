@@ -27,7 +27,8 @@
     DELETE /v1/memories/{id}          delete it; DELETE /v1/memories (?agent=) forgets all
     GET    /v1/memories/summary       (owner, admin) counts by agent and category, no content
     POST   /v1/agents/{id}/conversations   a conversation with a chat agent (ADR 0020)
-    POST   /v1/conversations/{id}/messages one message: one run, given the history
+    POST   /v1/conversations/{id}/messages one message: one run, given the history (?wait=)
+    GET    /v1/conversations/{id}/stream   server-sent events: each reply as it's written
     GET    /v1/conversations[/{id}]   yours (and one's messages); /summary: counts, for admins
     DELETE /v1/conversations/{id}     yours, with its transcript
     GET    /v1/knowledge/sources      the sources you may read (all of them, for admins)
@@ -52,7 +53,7 @@ import uuid
 from datetime import timedelta
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -648,11 +649,34 @@ def create_app(
 
     @app.post("/v1/conversations/{conversation_id}/messages", status_code=201)
     async def send_message(
-        conversation_id: str, body: ChatMessage, request: Request, me: Me
-    ) -> dict[str, Any]:
+        conversation_id: str, body: ChatMessage, request: Request, me: Me,
+        wait: float | None = Query(default=None, ge=0, le=120),
+    ) -> dict[str, Any]:  # fmt: skip
         """One message: one run, with the conversation so far. 201 with the run when it
-        ends in time, else 202; the reply joins the conversation when the run ends."""
-        return await _state(request, "conversations").send(me, conversation_id, body.message)
+        ends in time (`wait`, seconds: by default the usual budget), else 202; the reply
+        joins the conversation when the run ends. Follow it on `/stream`."""
+        return await _state(request, "conversations").send(me, conversation_id, body.message,
+                                                           wait=wait)  # fmt: skip
+
+    @app.get("/v1/conversations/{conversation_id}/stream")
+    async def stream_conversation(conversation_id: str, request: Request, me: Me) -> Any:
+        """Server-sent events: each reply's text as it's written, then the reply as kept
+        (ADR 0020 §6). Open it before sending a message, to see the reply from its start."""
+        from fastapi.responses import StreamingResponse
+
+        from .conversations import stream_replies
+
+        conversations = _state(request, "conversations")
+        events = stream_replies(conversations, conversations.streams, me, conversation_id)
+        first = await events.__anext__()  # the owner's check happens here, before 200
+
+        async def body() -> Any:
+            yield first
+            async for chunk in events:
+                yield chunk
+
+        return StreamingResponse(body(), media_type="text/event-stream", headers={
+            "Cache-Control": "no-store", "X-Accel-Buffering": "no"})  # fmt: skip
 
     @app.get("/v1/conversations")
     async def list_conversations(request: Request, me: Me) -> dict[str, Any]:

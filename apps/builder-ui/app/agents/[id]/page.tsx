@@ -51,6 +51,7 @@ interface AgentView {
     workflow?: { nodes?: { id: string; type: string; approver_roles?: string[] }[] };
     connectors?: Record<string, { connector_id?: string }>;
     triggers?: Record<string, DeclaredTrigger>;
+    chat?: { reply: string };
   };
 }
 
@@ -112,6 +113,13 @@ function AgentDetails() {
         </span>
       </h1>
       {agent.spec.metadata?.description && <p>{agent.spec.metadata.description}</p>}
+      {agent.spec.chat && (
+        <p>
+          <a className="button primary" href={`/agents/${encodeURIComponent(agent.agent_id)}/chat`}>
+            Chat with it
+          </a>
+        </p>
+      )}
       <h2>What it may do</h2>
       <ul>
         {actions.length === 0 && <li>It uses no connectors.</li>}

@@ -275,3 +275,101 @@ async def test_a_run_gets_only_its_specs_window(gateway, temporal, chat):
         for text in ("one", "two", "three"):
             assert (await say(gateway, cid, text)).status_code == 201
     assert [m["text"] for m in models.earlier[2]] == ["two", "You said: two"]  # the newest two
+
+
+class Streaming:
+    """The reply node's model, writing its reply a piece at a time on the call's channel,
+    through the worker's own notifier: what ProxyModels does with the proxy's stream."""
+
+    def __init__(self, db, loop):
+        from agent_worker.chat_stream import StreamNotifier
+
+        self.notifier, self.streams = StreamNotifier(db, loop), []
+
+    def run(self, call):
+        if call.node_id == "classify":
+            return FakeModels({"classify": {"topic": "other"}}).run(call)
+        self.streams.append(call.stream)
+        reply = "Your order is on its way."
+        for piece in ("Your ", "order is ", "on its ", "way."):
+            self.notifier.send(call.stream, {"run": call.execution_id, "text": piece})
+        self.notifier.send(call.stream, {"run": call.execution_id, "end": True})
+        return FakeModels({"answer": {"reply": reply}}).run(call)
+
+
+def events_of(text):
+    import json
+
+    out = []
+    for block in text.split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line
+                     and not line.startswith(":"))  # fmt: skip
+        if "event" in lines:
+            out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+async def test_a_reply_streams_as_its_written_then_comes_as_kept(gateway, temporal, chat,
+                                                                  monkeypatch):  # fmt: skip
+    import agent_gateway.conversations as conv
+    from agent_engine import stream_channel
+
+    monkeypatch.setattr(conv, "STREAM_SECONDS", 4.0)
+    await published(gateway, "support-chat")
+    models = Streaming(gateway["db"], asyncio.get_running_loop())
+    async with stack(gateway, temporal, models=models):
+        chat()
+        cid = (await conversation(gateway))["id"]
+        member = as_role(gateway, "member")
+
+        async def watch():
+            return await gateway["client"].get(f"/v1/conversations/{cid}/stream?_=1",
+                                               headers=member, timeout=30)  # fmt: skip
+
+        watching = asyncio.create_task(watch())
+        await asyncio.sleep(0.5)  # listening before the message goes
+        sent = await gateway["client"].post(
+            f"/v1/conversations/{cid}/messages?wait=0", headers=member,
+            json={"message": "Where is it?"})  # fmt: skip
+        assert sent.status_code == 202, sent.text  # wait=0: at once, and follow the stream
+        answer = await watching
+        assert answer.status_code == 200
+        assert answer.headers["content-type"].startswith("text/event-stream")
+        events = events_of(answer.text)
+        assert events[0] == ("ready", {"conversation": cid, "answering": None})
+        assert [d["text"] for e, d in events if e == "delta"] == [
+            "Your ", "order is ", "on its ", "way."]  # fmt: skip
+        [(_, reply)] = [x for x in events if x[0] == "reply"]
+        assert reply["text"] == "Your order is on its way." and reply["role"] == "agent"
+        assert models.streams == [stream_channel(gateway["acme"], cid)]
+        bob = as_role(gateway, "member", sub="bob")
+        theirs = await gateway["client"].get(f"/v1/conversations/{cid}/stream", headers=bob)
+        assert theirs.status_code == 404  # someone else's: no stream, nothing heard
+
+
+async def test_an_a2a_stream_carries_the_reply_as_its_written(gateway, temporal, chat,
+                                                              monkeypatch):  # fmt: skip
+    """ADR 0020 §6: SendStreamingMessage to a chat agent appends the reply's text to its
+    `reply` artifact as it comes, then the result as usual."""
+    from agent_gateway import a2a_tasks
+
+    from .test_a2a_follow import sse
+    from .test_a2a_tasks import message
+
+    monkeypatch.setattr(a2a_tasks, "STREAM_POLL_SECONDS", 0.2)
+    await published(gateway, "support-chat")
+    models = Streaming(gateway["db"], asyncio.get_running_loop())
+    async with stack(gateway, temporal, models=models):
+        chat()
+        gw = served(gateway)
+        asked = message(text="Where is my order?", context_id="c-9")
+        events = await sse(gw, "support-chat", "SendStreamingMessage", {"message": asked})
+    results = [e["result"] for e in events]
+    assert results[0]["task"]["contextId"] == "c-9"
+    chunks = [r["artifactUpdate"] for r in results if "artifactUpdate" in r
+              and r["artifactUpdate"]["artifact"]["name"] == "reply"]  # fmt: skip
+    assert [c["artifact"]["parts"][0]["text"] for c in chunks] == [
+        "Your ", "order is ", "on its ", "way."]  # fmt: skip
+    assert all(c["append"] for c in chunks)
+    final = [r for r in results if "statusUpdate" in r][-1]["statusUpdate"]
+    assert final["status"]["state"] == "TASK_STATE_COMPLETED"

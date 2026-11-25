@@ -44,3 +44,19 @@ def test_a_first_message_has_an_empty_history_and_without_one_it_is_absent():
     fake = models()
     Engine(SPEC, store=InMemoryStore(), models=fake).start({"message": "Hello"})
     assert "earlier" not in next(c for c in fake.calls if c.node_id == "answer").input
+
+
+def test_only_the_reply_node_of_a_conversations_run_streams():
+    from agent_engine import stream_channel
+
+    fake = models()
+    Engine(SPEC, store=InMemoryStore(), models=fake).start(
+        {"message": "Hi"}, conversation={"id": "cnv_1", "history": []}
+    )
+    streams = {c.node_id: c.stream for c in fake.calls}
+    assert streams == {"classify": None, "answer": stream_channel(None, "cnv_1")}
+    assert stream_channel("t1", "cnv_1") != stream_channel("t2", "cnv_1")  # per tenant
+    assert len(stream_channel("t1", "cnv_1")) <= 63  # PostgreSQL's limit on a channel name
+    fake = models()
+    Engine(SPEC, store=InMemoryStore(), models=fake).start({"message": "Hi"})
+    assert {c.stream for c in fake.calls} == {None}  # no conversation: nothing to stream to

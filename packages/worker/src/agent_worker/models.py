@@ -34,10 +34,14 @@ class ModelCallFailed(NodeError):
 
 
 class ProxyModels:
-    def __init__(self, url: str, token: str, *, timeout: float = 600.0) -> None:
+    def __init__(
+        self, url: str, token: str, *, timeout: float = 600.0, notifier: Any = None
+    ) -> None:
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout  # the proxy's own provider timeouts are shorter
+        # chat_stream.StreamNotifier: a chat reply's text, relayed as it comes (#251)
+        self.notifier = notifier
 
     def run(self, call: ModelCall) -> StepResult:
         body = {
@@ -57,7 +61,11 @@ class ProxyModels:
                 "attempt": call.attempt,
             },
         }
-        result = self._post(body)
+        if call.stream and self.notifier is not None:
+            body["stream"] = True
+            result = self._post_streamed(body, call)
+        else:
+            result = self._post(body)
         if result.get("ok"):
             usage = dict(result.get("usage") or {})
             usage.update(provider=call.provider, model_id=result.get("model_id"))
@@ -78,7 +86,28 @@ class ProxyModels:
             retry_after=error.get("retry_after"),
         )
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _post_streamed(self, body: dict[str, Any], call: ModelCall) -> dict[str, Any]:
+        """The proxy's answer a line at a time: the reply's text as it grows, relayed on
+        the conversation's channel, then the result, as `_post` would return it."""
+
+        def lines(response: Any) -> dict[str, Any]:
+            for raw in response:
+                event = json.loads(raw)
+                if "result" in event:
+                    self.notifier.send(call.stream, {"run": call.execution_id, "end": True})
+                    return event["result"]
+                if "delta" in event:
+                    self.notifier.send(call.stream, {"run": call.execution_id,
+                                                     "text": event["delta"]})  # fmt: skip
+                elif event.get("restart"):  # a fallback model starts the answer again
+                    self.notifier.send(call.stream, {"run": call.execution_id,
+                                                     "restart": True})  # fmt: skip
+            ended = "the model proxy's answer ended early"
+            raise ModelCallFailed(CanonicalError.MODEL_PROVIDER_ERROR, ended, charged="unknown")
+
+        return self._post(body, read=lines)
+
+    def _post(self, body: dict[str, Any], read: Any = None) -> dict[str, Any]:
         request = urllib.request.Request(  # noqa: S310 - operator configuration
             f"{self.url}/v1/complete",
             data=json.dumps(body).encode(),
@@ -90,7 +119,7 @@ class ProxyModels:
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # noqa: S310
-                return json.loads(response.read())
+                return read(response) if read else json.loads(response.read())
         except urllib.error.HTTPError as exc:
             raise NodeError(
                 CanonicalError.INTERNAL_ERROR, f"the model proxy refused the call ({exc.code})"
