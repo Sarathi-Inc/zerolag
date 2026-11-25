@@ -1,6 +1,6 @@
 # 0018. Triggers and schedules
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-25
 - Issue: [#240](https://github.com/Sarathi-Inc/agent-builder/issues/240)
 
