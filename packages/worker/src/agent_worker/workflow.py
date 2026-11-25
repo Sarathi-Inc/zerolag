@@ -24,7 +24,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import Any, NoReturn
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -90,6 +90,11 @@ WEBHOOKS_PATCH = "webhooks-v1"
 EMIT_WEBHOOKS_PATCH = "emit-webhooks-v1"  # an emit is an agent.emit webhook event (#200)
 # A run cancelled while a step runs is cancelled, not failed (#207).
 CANCEL_MID_STEP_PATCH = "cancel-mid-step-v1"
+# A step cut off by a stopping worker runs again on another one, if it changes nothing
+# outside (#254). The SDK fails it with this type, once the shutdown grace is over.
+WORKER_SHUTDOWN_PATCH = "worker-shutdown-retry-v1"
+WORKER_SHUTDOWN = "WorkerShutdown"
+SHUTDOWN_RETRIES = 10  # workers stopping one after another, as a deployment rolls
 WEBHOOK_ATTEMPTS = 8  # 30s, 1m, 2m, ... an hour at most between them: about an hour in all
 
 
@@ -137,6 +142,13 @@ class ReconcileRequest:
 
 
 # --- the runtime -------------------------------------------------------------------
+
+
+def _cut_off(err: ActivityError) -> bool:
+    """The step's worker stopped before it finished (the SDK's failure, past the
+    shutdown grace): nothing about the step itself went wrong."""
+    cause = err.cause
+    return isinstance(cause, ApplicationError) and cause.type == WORKER_SHUTDOWN
 
 
 class TemporalRuntime:
@@ -218,43 +230,65 @@ class TemporalRuntime:
             EmitCall: "agent.emit",
         }[type(call)]
         side_effects = bool(getattr(node, "side_effects", False))
-        try:
-            return await workflow.execute_activity(
-                activity,
-                call,
-                result_type=StepResult,
-                start_to_close_timeout=timedelta(seconds=timeout)
-                if timeout
-                else DEFAULT_ACTIVITY_TIMEOUT,
-                retry_policy=RetryPolicy(maximum_attempts=1),
-            )
-        except ActivityError as err:
-            cause = err.cause
-            if isinstance(cause, ApplicationError) and cause.type == UNCERTAIN:
-                raise Uncertain(call.instance) from None  # the journal says: don't guess
-            if isinstance(cause, ApplicationError) and cause.type == NODE_ERROR:
-                details = list(cause.details or ())
-                code = details[0] if details else CanonicalError.INTERNAL_ERROR.value
-                retry_after = details[1] if len(details) > 1 else None
-                raise NodeError(code, cause.message, retry_after=retry_after) from None
-            if (
-                isinstance(cause, CancelledError)
-                and not side_effects
-                and workflow.patched(CANCEL_MID_STEP_PATCH)
-            ):
-                # The run is being cancelled while this step runs: it changes nothing
-                # outside, so the run is cancelled, not failed (#207). A step that writes
-                # is never assumed undone: it falls through to Uncertain, below.
-                raise asyncio.CancelledError() from None
-            if side_effects:
-                # The provider may or may not have acted (§10): never guess.
-                raise Uncertain(call.instance) from None
-            raise NodeError(
-                CanonicalError.EXECUTION_TIMED_OUT
-                if "timeout" in type(cause).__name__.lower()
-                else CanonicalError.INTERNAL_ERROR,
-                str(cause or err),
-            ) from None
+        cut_off = 0
+        while True:
+            try:
+                return await workflow.execute_activity(
+                    activity,
+                    call,
+                    result_type=StepResult,
+                    start_to_close_timeout=timedelta(seconds=timeout)
+                    if timeout
+                    else DEFAULT_ACTIVITY_TIMEOUT,
+                    retry_policy=RetryPolicy(maximum_attempts=1),
+                )
+            except ActivityError as err:
+                if (
+                    _cut_off(err)
+                    and not side_effects
+                    and cut_off < SHUTDOWN_RETRIES
+                    and workflow.patched(WORKER_SHUTDOWN_PATCH)
+                ):
+                    # Its worker stopped before it finished (#254). It changes nothing
+                    # outside, so it runs again, on another worker: the same call, so a
+                    # model call's hold is the same one, settled once (ADR 0011 §4). A
+                    # step that writes never comes here: its outcome is unknown, below.
+                    cut_off += 1
+                    workflow.logger.warning(
+                        "step %s was cut off by a stopping worker; running it again (%d)",
+                        call.instance, cut_off,
+                    )  # fmt: skip
+                    continue
+                self._step_failed(err, call, side_effects)
+
+    def _step_failed(self, err: ActivityError, call: Any, side_effects: bool) -> NoReturn:
+        """What a step's failure means for the run: its error, unknown, or cancelled."""
+        cause = err.cause
+        if isinstance(cause, ApplicationError) and cause.type == UNCERTAIN:
+            raise Uncertain(call.instance) from None  # the journal says: don't guess
+        if isinstance(cause, ApplicationError) and cause.type == NODE_ERROR:
+            details = list(cause.details or ())
+            code = details[0] if details else CanonicalError.INTERNAL_ERROR.value
+            retry_after = details[1] if len(details) > 1 else None
+            raise NodeError(code, cause.message, retry_after=retry_after) from None
+        if (
+            isinstance(cause, CancelledError)
+            and not side_effects
+            and workflow.patched(CANCEL_MID_STEP_PATCH)
+        ):
+            # The run is being cancelled while this step runs: it changes nothing
+            # outside, so the run is cancelled, not failed (#207). A step that writes
+            # is never assumed undone: it falls through to Uncertain, below.
+            raise asyncio.CancelledError() from None
+        if side_effects:
+            # The provider may or may not have acted (§10): never guess.
+            raise Uncertain(call.instance) from None
+        raise NodeError(
+            CanonicalError.EXECUTION_TIMED_OUT
+            if "timeout" in type(cause).__name__.lower()
+            else CanonicalError.INTERNAL_ERROR,
+            str(cause or err),
+        ) from None
 
     async def _emit(self, call: EmitCall) -> StepResult:
         """An emit is an `agent.emit` event for the tenant's webhooks (#200): recorded

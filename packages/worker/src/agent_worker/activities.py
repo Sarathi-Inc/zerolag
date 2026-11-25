@@ -256,6 +256,19 @@ class AgentActivities:
                 tenant_id=tenant,
             )
             raise _uncertain(op.operation_id) from None
+        except asyncio.CancelledError:
+            # Cut off mid-call: the run was cancelled, or its worker is stopping (#254).
+            # The provider may have acted, so it's uncertain, recorded before this
+            # activity ends (shielded: a second cancel can't skip it). Never resent.
+            await asyncio.shield(
+                self.journal.transition(
+                    op.operation_id,
+                    OperationStatus.SUBMITTED,
+                    OperationStatus.UNCERTAIN,
+                    tenant_id=tenant,
+                )
+            )
+            raise
         reference = result.output.get("id") if isinstance(result.output, dict) else None
         await self.journal.transition(
             op.operation_id,
