@@ -42,6 +42,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "see_all_runs": ("owner", "admin", "operator"),
     "approve": ("owner", "operator"),
     "cancel": ("owner", "operator"),
+    "triggers": ("owner", "admin", "operator"),  # turn an agent's triggers on (ADR 0018)
 }
 
 

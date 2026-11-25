@@ -161,6 +161,7 @@ async def test_deleting_a_tenant_empties_every_store_and_spares_the_others(env):
         assert await s["connections"].remaining_secrets(acme) == []
         assert len(await s["connections"].remaining_secrets(globex)) == 1
         assert summary["webhook_secrets"] == 1  # webhook signing secrets go too (#142)
+        assert summary["schedules"] == 0  # the step ran (triggers' schedules: ADR 0018)
         assert await s["webhook_secrets"].list(acme) == []
         assert len(await s["webhook_secrets"].list(globex)) == 1
 
@@ -269,3 +270,33 @@ def test_deleting_by_prefix_refuses_broad_prefixes():
     for prefix in ("", "tenants/", "tenants", "tenants/x"):
         with pytest.raises(ValueError):
             store.delete_prefix(prefix)
+
+
+async def test_a_tenants_trigger_schedules_are_deleted_with_it():
+    """ADR 0018: a deleted tenant's agents mustn't keep firing."""
+    from agent_worker.deletion import DeletionActivities, TenantDeletionInput
+    from agent_worker.ids import trigger_schedule_id
+
+    tenant = str(uuid.uuid4())
+    deleted = []
+
+    class Handle:
+        def __init__(self, sid):
+            self.sid = sid
+
+        async def delete(self):
+            deleted.append(self.sid)
+
+    class Client:
+        def get_schedule_handle(self, sid):
+            return Handle(sid)
+
+    class Deletion:
+        async def triggers(self, tenant_id, principal_id=None, *, deleting=False):
+            assert deleting  # it's being deleted: only deletion may read it now
+            return [("digest", "nightly"), ("triage", "inbox")]
+
+    acts = DeletionActivities(deletion=Deletion(), objects=None, client=Client())
+    assert await acts.tenant_schedules(TenantDeletionInput(tenant)) == 2
+    assert deleted == [trigger_schedule_id(tenant, "digest", "nightly"),
+                       trigger_schedule_id(tenant, "triage", "inbox")]  # fmt: skip

@@ -71,6 +71,10 @@ Workers run in three groups (`workers` in values), each a Deployment polling its
 
 Install KEDA once per cluster (`helm install keda kedacore/keda -n keda --create-namespace`). With `keda.enabled=false`, each group runs a fixed `max(1, minReplicas)`.
 
+### Triggers
+
+Agents can start themselves (ADR 0018): an agent's spec declares its triggers, and someone with the `triggers` permission (`owner`, `admin` or `operator`) turns one on, from the agent's page or `POST /v1/agents/{id}/triggers/{name}/enable`. Its runs then run as them. Each trigger that's on is a Temporal Schedule; the `ab-triggers` worker fires it, rechecking its owner and admitting the run as a run started by hand would be. It scales on the `triggers` queue, to zero between firings by default (`triggers.minReplicas`; two in `ha`, so a firing never waits for a pod). The roles that turned a trigger on are trusted for `triggers.authorizationDays` (30), renewed when its owner resumes it. Its OpenBao role, `openbao.kubernetes.roles.triggers`, needs `payload-codec`, and `agent-packages-verify` with sandboxes.
+
 ### Dedicated worker pools
 
 A tenant can have workers of its own (ADR 0017 §4). Each pool in `workerPools` is a Deployment, `worker-pool-<name>`, that polls only its own queue, `<temporal.runsQueue>.<name>`, and is scaled on that queue's backlog:

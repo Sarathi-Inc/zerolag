@@ -227,6 +227,37 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Triggers (ADR 0018, #241): fires each trigger's runs as its owner, through the
+  # gateway's own admission. Its schedules live in Temporal.
+  triggers:
+    image: agent-builder:local
+    command: ["agent-triggers"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      AGENT_BUILDER_DATABASE_URL: postgresql://${PLATFORM_DB_USER:-platform}:${PLATFORM_DB_PASSWORD:-platform-local-only}@platform-postgres:5432/platform
+      GATEWAY_CATALOG: /etc/agent-builder/catalog,/etc/agent-builder/examples-catalog
+      GATEWAY_RATES: /etc/agent-builder/rates.yaml
+      GATEWAY_MODELS: /etc/agent-builder/models.yaml
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: dev
+      S3_ENDPOINT: http://seaweedfs:8333
+      OPENBAO_ADDR: http://openbao:8200
+      OPENBAO_TOKEN_FILE: /run/openbao/token
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - openbao-token-triggers:/run/openbao:ro
+      - ../../connectors/catalog:/etc/agent-builder/catalog:ro
+      - ../../examples/catalog:/etc/agent-builder/examples-catalog:ro
+      - ../model-proxy/rates.yaml:/etc/agent-builder/rates.yaml:ro
+      - ../model-proxy/models.yaml:/etc/agent-builder/models.yaml:ro
+    stop_grace_period: 90s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   # The worker (ADR 0012 §8, #143): runs agents. Models go through the model proxy, every
   # billable call through the ledger, and connection secrets come from OpenBao. Pieces
   # run in the shared piece runtime (development only): the local gateway publishes
@@ -353,6 +384,7 @@ services:
       - openbao-token-gateway:/tokens/gateway
       - openbao-token-worker:/tokens/worker
       - openbao-token-model-proxy:/tokens/model-proxy
+      - openbao-token-triggers:/tokens/triggers
     environment:
       BAO_ADDR: http://openbao:8200
       BAO_TOKEN: ${OPENBAO_DEV_TOKEN:-dev-root-token-local-only}
@@ -407,6 +439,7 @@ services:
         mint gateway connections-gateway webhooks-gateway payload-codec
         mint worker connections-worker webhooks-worker payload-codec
         mint model-proxy model-providers-read
+        mint triggers payload-codec
     restart: "no"
 
   # --- Agent packages (ADR 0010, issue #112) --------------------------------------
@@ -669,6 +702,7 @@ configs:
 
 volumes:
   clamav:
+  openbao-token-triggers:
   openbao-token-gateway:
   openbao-token-worker:
   openbao-token-model-proxy:

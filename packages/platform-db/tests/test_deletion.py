@@ -39,6 +39,8 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             principal,
         )
+        # A trigger they own, and one of its firings (ADR 0018).
+        await trigger(conn, tenant, principal, name=f"t_{principal}")
         await conn.execute(
             "INSERT INTO connector_operations (operation_id, tenant_id, execution_id, instance,"
             " node_id, connector, action, idempotency_key, request_hash, status, principal_id)"
@@ -321,6 +323,7 @@ async def test_forgetting_a_user_removes_their_data_and_keeps_everyone_elses(db)
     private = await populate(db, acme, "alice", source_readers=["alice"], created_by="alice")
     shared = await populate(db, acme, "bob", source_readers=["alice", "bob"], created_by="admin")
     deletion = Deletion(db)
+    assert await deletion.triggers(acme, "alice") == [("triage", "t_alice")]
 
     assert await deletion.private_sources(acme, "alice") == [private]
     await deletion.delete_source_rows(acme, private)
@@ -331,7 +334,9 @@ async def test_forgetting_a_user_removes_their_data_and_keeps_everyone_elses(db)
         "operations": 1,
         "principals": 1,
         "builder_sessions": 0,
+        "triggers": 1,  # theirs; bob's stays
     }
+    assert await deletion.triggers(acme) == [("triage", "t_bob")]
 
     async with db.tenant(acme) as conn:
         assert (
@@ -445,3 +450,18 @@ async def test_memory_expiry_skips_tenants_being_deleted(db):
             await conn.execute("UPDATE memories SET expires_at = now() - interval '1 day'")
     await Deletion(db).begin_tenant(acme)
     assert await MemoryStore(db).expire() == 1  # globex's; acme is left to its deletion
+
+
+async def trigger(conn, tenant, owner, name="nightly"):
+    """A trigger owned by `owner`, and one firing of it (ADR 0018)."""
+    await conn.execute(
+        "INSERT INTO triggers (tenant_id, agent_id, name, kind, version, config, owner_id,"
+        " owner_roles, authorized_until) VALUES ($1, 'triage', $2, 'schedule', '1.0.0',"
+        " '{}'::jsonb, $3, '{operator}', now() + interval '30 days')",
+        tenant, name, owner,
+    )  # fmt: skip
+    await conn.execute(
+        "INSERT INTO trigger_firings (tenant_id, agent_id, name, firing_key, outcome)"
+        " VALUES ($1, 'triage', $2, 'trigger:triage/x:2026', 'succeeded')",
+        tenant, name,
+    )  # fmt: skip

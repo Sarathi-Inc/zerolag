@@ -32,6 +32,12 @@ def scoped_id(kind: str, tenant_id: str, rest: str) -> str:
     return f"{kind}_t{uuid.UUID(str(tenant_id)).hex}_{rest}"
 
 
+def trigger_schedule_id(tenant_id: str, agent_id: str, name: str) -> str:
+    """A trigger's Temporal Schedule (ADR 0018). Each firing's workflow ID is this plus
+    the scheduled time, so it's the tenant's too."""
+    return scoped_id("trg", tenant_id, f"{agent_id}.{name}")
+
+
 def tenant_of(workflow_id: str | None) -> str | None:
     """The tenant a workflow ID is scoped to, or None."""
     match = _SCOPED.match(workflow_id or "")

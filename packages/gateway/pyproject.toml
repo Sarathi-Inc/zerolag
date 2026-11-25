@@ -23,6 +23,7 @@ dependencies = [
 
 [project.scripts]
 agent-gateway = "agent_gateway.service:main"
+agent-triggers = "agent_gateway.trigger_worker:main"  # ADR 0018: the triggers worker
 
 [build-system]
 requires = ["hatchling>=1.26"]

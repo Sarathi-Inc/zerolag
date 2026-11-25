@@ -65,6 +65,7 @@ spec:
             - { name: PACKAGE_PUBLIC_KEY, value: {{ include "ab.packagePublicKey" . | quote }} }
             {{- include "ab.registryCredentials" . | nindent 12 }}
             {{- end }}
+            - { name: TRIGGERS_AUTHORIZATION_DAYS, value: {{ .Values.triggers.authorizationDays | quote }} }
             - { name: CONNECTIONS_REDIRECT_URI, value: {{ printf "%s/connections/callback" (trimSuffix "/" .Values.publicUrls.ui) | quote }} }
             {{- range $k, $v := .Values.gateway.env }}
             - { name: {{ $k }}, value: {{ $v | quote }} }
