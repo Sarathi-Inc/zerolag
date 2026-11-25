@@ -1,6 +1,6 @@
 # 0020. Chat agents
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-25
 - Issue: [#249](https://github.com/Sarathi-Inc/agent-builder/issues/249)
 
