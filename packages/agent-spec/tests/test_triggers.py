@@ -100,13 +100,30 @@ def test_the_mapping_must_make_a_valid_input():
 
 def test_a_gmail_trigger_names_one_of_the_agents_gmail_connectors():
     mail = {
-        "gmail": {"connector": "tickets", "query": "label:support"},
+        "gmail": {"connector": "tickets", "labels": ["INBOX", "UNREAD"],
+                  "subject_contains": "refund"},
         "input": {"message": {"ref": "trigger.message.snippet"},
                   "customer_email": {"ref": "trigger.message.from"}},
     }  # fmt: skip
     assert "invalid_trigger_connector" in codes(with_triggers({"inbox": mail}))
     trigger = parse_spec(with_triggers({"inbox": mail})).triggers["inbox"]
     assert trigger.gmail.every_minutes == 5 and trigger.gmail.max_messages == 20
+    assert trigger.gmail.labels == ("INBOX", "UNREAD")
+    assert parse_spec(
+        with_triggers({"inbox": {**mail, "gmail": {"connector": "tickets"}}})
+    ).triggers["inbox"].gmail.labels == ("INBOX",)  # by default
+    with pytest.raises(ValidationError):  # Gmail's search syntax isn't what it takes
+        parse_spec(
+            with_triggers(
+                {"inbox": {**mail, "gmail": {"connector": "tickets", "query": "is:unread"}}}
+            )
+        )
+    with pytest.raises(ValidationError):
+        parse_spec(
+            with_triggers(
+                {"inbox": {**mail, "gmail": {"connector": "tickets", "labels": ["in:inbox()"]}}}
+            )
+        )
 
 
 def test_a_contracts_files_are_references_of_types_the_platform_takes():

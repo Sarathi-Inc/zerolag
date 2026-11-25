@@ -31,6 +31,7 @@ from agent_telemetry import annotate
 
 from .journal import Operation, OperationJournal, OperationStatus
 from .run_state import RunState, encode_state
+from .trigger_poll import Poller, PollRequest, PollResult
 
 NODE_ERROR = "NodeError"
 UNCERTAIN = "UncertainOutcome"
@@ -466,6 +467,20 @@ class AgentActivities:
             req.tenant_id, req.execution_id, req.seq, data, req.state["status"]
         )
 
+    @activity.defn(name="agent.trigger_poll")
+    async def trigger_poll(self, req: PollRequest) -> PollResult:
+        """A Gmail trigger's poll (ADR 0018 §5, #242): here, where the connection's
+        secrets and the sandboxes are. A connector's refusal fails it for good: the
+        firing counts it, and asks again at the next poll."""
+        if self.connectors is None:
+            raise _node_error(
+                NodeError(CanonicalError.CONNECTOR_ERROR, "no connector executor on this worker")
+            )
+        try:
+            return await Poller(self.connectors, self.sandboxes).poll(req)
+        except NodeError as err:
+            raise _node_error(err) from None
+
     @activity.defn(name="agent.release_sandbox")
     async def release_sandbox(self, req: ReleaseRequest) -> None:
         """Destroy the run's sandbox. Idempotent; the launcher collects it anyway."""
@@ -488,6 +503,7 @@ class AgentActivities:
             self.settle_operation,
             self.run_finished,
             self.run_state,
+            self.trigger_poll,
             self.reauthorize,
             self.webhook_events,
             self.deliver_webhook,

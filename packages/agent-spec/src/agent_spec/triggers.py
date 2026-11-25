@@ -114,11 +114,21 @@ def known_timezone(name: str) -> bool:
     return True
 
 
+_LABEL = r"^[A-Za-z0-9_][A-Za-z0-9_ /.-]{0,99}$"
+
+
 class Gmail(SpecModel):
-    """New email, polled from a saved position (ADR 0018 §5, #242)."""
+    """New email, polled from a saved position (ADR 0018 §5, #242).
+
+    Which new messages count: those carrying every one of `labels` (Gmail's label IDs:
+    INBOX, UNREAD, a label's own ID), whose sender and subject contain the given text
+    (case-insensitive). Not Gmail's search syntax: the poll runs the vetted piece's own
+    actions, which filter on these and nothing a message could reshape."""
 
     connector: Identifier  # the spec's connector name, a gmail one
-    query: str = Field(default="", max_length=500)  # Gmail's search syntax
+    labels: tuple[Annotated[str, Field(pattern=_LABEL)], ...] = ("INBOX",)
+    from_contains: str = Field(default="", max_length=320)
+    subject_contains: str = Field(default="", max_length=500)
     every_minutes: int = Field(default=5, ge=1, le=1440)
     max_messages: int = Field(default=20, ge=1, le=100)
 

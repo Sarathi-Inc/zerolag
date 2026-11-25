@@ -2,7 +2,13 @@
 
 export interface DeclaredTrigger {
   schedule?: { cron: string; timezone?: string };
-  gmail?: { connector: string; query?: string; every_minutes?: number };
+  gmail?: {
+    connector: string;
+    labels?: string[];
+    from_contains?: string;
+    subject_contains?: string;
+    every_minutes?: number;
+  };
   overlap?: "skip" | "buffer_one" | "allow_all";
 }
 
@@ -36,8 +42,10 @@ export function describeTrigger(t: DeclaredTrigger): string {
   }
   if (t.gmail) {
     const every = t.gmail.every_minutes ?? 5;
-    const query = t.gmail.query ? ` matching ${t.gmail.query}` : "";
-    return `For each new email${query}, checked every ${every} minute${every === 1 ? "" : "s"}`;
+    const parts = [`labelled ${(t.gmail.labels ?? ["INBOX"]).join(" and ")}`];
+    if (t.gmail.from_contains) parts.push(`from ${t.gmail.from_contains}`);
+    if (t.gmail.subject_contains) parts.push(`about ${t.gmail.subject_contains}`);
+    return `For each new email ${parts.join(", ")}, checked every ${every} minute${every === 1 ? "" : "s"}`;
   }
   return "A trigger";
 }

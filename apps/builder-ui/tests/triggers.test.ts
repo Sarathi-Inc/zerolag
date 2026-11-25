@@ -28,8 +28,13 @@ describe("triggers", () => {
       "On the schedule 0 9 * * 1-5 (Asia/Kolkata)",
     );
     expect(describeTrigger({ schedule: { cron: "0 * * * *" } })).toBe("On the schedule 0 * * * * (UTC)");
-    expect(describeTrigger({ gmail: { connector: "mail", query: "label:support", every_minutes: 1 } })).toBe(
-      "For each new email matching label:support, checked every 1 minute",
+    expect(
+      describeTrigger({
+        gmail: { connector: "mail", labels: ["INBOX", "UNREAD"], subject_contains: "refund", every_minutes: 1 },
+      }),
+    ).toBe("For each new email labelled INBOX and UNREAD, about refund, checked every 1 minute");
+    expect(describeTrigger({ gmail: { connector: "mail" } })).toBe(
+      "For each new email labelled INBOX, checked every 5 minutes",
     );
   });
 

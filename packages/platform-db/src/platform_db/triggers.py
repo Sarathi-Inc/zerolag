@@ -274,6 +274,7 @@ class TriggerStore:
             )
         return [
             {
+                "key": r["firing_key"],
                 "scheduled_at": r["scheduled_at"].isoformat() if r["scheduled_at"] else None,
                 "outcome": r["outcome"],
                 "reason": r["reason"],

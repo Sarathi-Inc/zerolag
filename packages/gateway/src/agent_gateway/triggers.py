@@ -195,8 +195,6 @@ class Triggers:
         version, trigger = await self._declared(identity, agent_id, name)
         if trigger is None:
             raise TriggerRefused(f"{agent_id} {version} declares no trigger '{name}'")
-        if trigger.kind != "schedule":
-            raise TriggerRefused(f"'{name}' is a {trigger.kind} trigger: those come with #242")
         await self._bound(identity, agent_id, version)
         row = await self.store.turn_on(
             identity.tenant_id,

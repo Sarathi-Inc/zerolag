@@ -30,6 +30,8 @@ errors:
   # Search rethrows Google's errors as plain messages, without the status.
   - { contains: "Insufficient permissions to search emails", code: not_authorized }
   - { contains: "invalid authentication credentials", code: not_authenticated }
+  # A history ID Gmail no longer keeps (about a week): the poll starts again from now.
+  - { contains: "start history ID is too old or invalid", code: invalid_input }
 actions:
   messages.send:
     description: >-
@@ -136,3 +138,47 @@ actions:
         html: { type: [string, boolean] }
         date: { type: string }
         attachments: { type: array }
+  # For the Gmail trigger's poll (ADR 0018 §5, #242): where the mailbox is now, and what
+  # changed since a position. Read-only; not for agents' own steps.
+  profile.get:
+    description: The connected mailbox's address, and its current history ID (a position).
+    binding: gmail_get_profile
+    writes: false
+    scopes: [https://www.googleapis.com/auth/gmail.readonly]
+    rate_limit: standard
+    input_schema:
+      type: object
+      additionalProperties: false
+    output_schema:
+      type: object
+      required: [historyId]
+      properties:
+        emailAddress: { type: string }
+        historyId: { type: string }
+  history.list:
+    description: >-
+      What changed in the mailbox since a history ID, oldest first: each record's new
+      messages, with their label IDs. A history ID older than about a week is invalid.
+    binding: gmail_list_history
+    writes: false
+    scopes: [https://www.googleapis.com/auth/gmail.readonly]
+    rate_limit: standard
+    input_schema:
+      type: object
+      required: [start_history_id]
+      properties:
+        start_history_id: { type: string, minLength: 1, maxLength: 30, pattern: "^[0-9]+$" }
+        history_types: { type: array, items: { enum: [messageAdded] }, maxItems: 1 }
+        max_results: { type: integer, minimum: 1, maximum: 500 }
+      additionalProperties: false
+    output_schema:
+      type: object
+      properties:
+        historyId: { type: string }
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              messagesAdded: { type: array }
