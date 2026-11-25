@@ -37,6 +37,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "webhooks": ("owner", "admin"),
     "knowledge": ("owner", "admin"),  # manage knowledge sources (#219)
     "memory_summary": ("owner", "admin"),  # counts only, never content (#219)
+    "conversation_summary": ("owner", "admin"),  # counts only, never content (ADR 0020)
     "read_agents": ("owner", "admin", "publisher", "operator", "member"),
     "run": ("owner", "admin", "publisher", "operator", "member"),
     "see_all_runs": ("owner", "admin", "operator"),

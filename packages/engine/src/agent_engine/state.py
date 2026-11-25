@@ -54,6 +54,9 @@ class ExecutionRecord:
     reservations: dict[str, dict[str, float]] = field(default_factory=dict)
     # The trusted execution envelope (RunContext.as_dict()), set at admission only (#76).
     context: dict[str, Any] | None = None
+    # A chat agent's conversation, as admitted (ADR 0020 §2): {id, history}. Data, not
+    # trust: what people typed and models wrote before, a fixed snapshot for this run.
+    conversation: dict[str, Any] | None = None
     # The verified agent package the run executes, by digest (ADR 0010 §1, #115): its
     # spec is the run's, and its pieces run in the run's sandbox. None for runs started
     # from a spec directly (development).

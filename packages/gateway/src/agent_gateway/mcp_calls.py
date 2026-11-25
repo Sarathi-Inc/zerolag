@@ -44,10 +44,13 @@ async def call_agent(
     meta: dict[str, Any] | None,
     *,
     wait: float,
+    conversations: Any = None,
 ) -> types.CallToolResult:
     if identity.agents is not None and name not in identity.agents:
         raise unknown_tool(name)  # not offered to this caller, so not there at all
     key = idempotency_key(meta)
+    if conversations is not None and await _is_chat(runs, identity, name):
+        return await _chat(runs, conversations, identity, name, dict(arguments or {}), wait)
     try:
         view = await runs.create(
             identity, name, arguments or {}, idempotency_key=key, wait=wait, channel="mcp"
@@ -73,19 +76,65 @@ async def call_agent(
     return await settled(runs, identity, view)
 
 
-async def settled(runs: Any, identity: Identity, view: dict[str, Any]) -> types.CallToolResult:
+async def _is_chat(runs: Any, identity: Identity, name: str) -> bool:
+    try:
+        version = await runs.registry.choose(identity, name)
+        agent = await runs.registry.get(identity, name, version)
+    except AgentNotFound:
+        raise unknown_tool(name) from None
+    return bool(agent.spec.get("chat"))
+
+
+async def _chat(
+    runs: Any, conversations: Any, identity: Identity, name: str, arguments: dict[str, Any],
+    wait: float,
+) -> types.CallToolResult:  # fmt: skip
+    """A chat agent's call (ADR 0020 §5): the conversation it names, or a new one."""
+    from platform_db.conversations import ConversationBusy
+
+    from .conversations import ConversationNotFound
+
+    given = arguments.pop("conversation", None)
+    message = arguments.get("message")
+    if not isinstance(message, str) or not message:
+        return failure("invalid_input", "a chat agent takes `message`, a string")
+    try:
+        cid = given or (await conversations.start(identity, name, channel="mcp"))["id"]
+        view = await conversations.send(identity, cid, message, wait=wait)
+    except Started as started:
+        return envelope(started.view["id"], "running", waiting_on="the agent to finish",
+                        conversation=given or started.view.get("conversation") or cid)  # fmt: skip
+    except ConversationNotFound:
+        return failure("not_found", f"no conversation {given}: leave it out to start one")
+    except ConversationBusy as exc:
+        return failure("conversation_busy", str(exc), retryable=True, run=exc.run_id)
+    except InputNotValid as exc:
+        return failure("invalid_input", str(exc))
+    except BudgetExceeded as exc:
+        return failure("budget_exceeded", str(exc))
+    except RateLimited as exc:
+        return failure("rate_limited", str(exc), retryable=True,
+                       retry_after=max(1, round(exc.retry_after)))  # fmt: skip
+    except NotAuthorized as exc:
+        return failure("not_authorized", str(exc))
+    return await settled(runs, identity, view, conversation=cid)
+
+
+async def settled(
+    runs: Any, identity: Identity, view: dict[str, Any], *, conversation: str | None = None
+) -> types.CallToolResult:
     """The answer for a run as it stands."""
     run, status = view["id"], view["status"]
     if status == "succeeded":
         result = await runs.result(identity, run)
-        return envelope(run, status, output=result.get("output"))
+        return envelope(run, status, output=result.get("output"), conversation=conversation)
     if status in ("failed", "cancelled"):
         result = await runs.result(identity, run)
         error = result.get("error") or {}
         reason = result.get("reason") or status
         message = error.get("message") or f"the run {status}"
         return failure(reason, message, run=run, status=status)
-    return envelope(run, status, waiting_on=waiting_on(view))
+    return envelope(run, status, waiting_on=waiting_on(view), conversation=conversation)
 
 
 def waiting_on(view: dict[str, Any]) -> str:
@@ -107,8 +156,11 @@ def envelope(
     *,
     output: Any = None,
     waiting_on: str | None = None,
+    conversation: str | None = None,  # a chat agent's, to pass back (ADR 0020 §5)
 ) -> types.CallToolResult:
     body: dict[str, Any] = {"run": run, "status": status}
+    if conversation is not None:
+        body["conversation"] = conversation
     if status == "succeeded":
         body["output"] = output
     else:

@@ -125,6 +125,20 @@ class CallerLimits:
                 pool,
             )
 
+    async def set_conversation_retention(self, tenant_id: str, days: int | None) -> None:
+        """An operator sets how long a tenant keeps conversations after their last
+        message (ADR 0020 §4): 1 to 365 days; None, the default (30)."""
+        if days is not None and not 1 <= days <= 365:
+            raise ValueError("conversation retention is 1 to 365 days")
+        async with self.db.tenant(tenant_id) as conn:
+            await conn.execute(
+                """INSERT INTO tenant_limits (tenant_id, conversation_retention_days)
+                   VALUES (app_tenant(), $1)
+                   ON CONFLICT (tenant_id) DO UPDATE SET conversation_retention_days = $1,
+                       updated_at = now()""",
+                days,
+            )
+
     async def set(
         self,
         tenant_id: str,

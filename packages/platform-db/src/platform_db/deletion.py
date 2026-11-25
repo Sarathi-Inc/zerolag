@@ -99,6 +99,22 @@ class Deletion:
         async with self.db.tenant(tenant_id, deleting=True) as conn:
             await conn.execute("SELECT begin_tenant_deletion()")
 
+    async def expire_conversations(self, tenant_id: str) -> int:
+        """Conversations past their tenant's retention (ADR 0020 §4); their messages go
+        with them (ON DELETE CASCADE)."""
+        async with self.db.tenant(tenant_id) as conn:
+            return _count(await conn.execute(
+                "DELETE FROM conversations WHERE tenant_id = app_tenant() AND expires_at < now()"
+            ))  # fmt: skip
+
+    async def delete_conversations_of(self, tenant_id: str, principal_id: str) -> int:
+        """A forgotten person's conversations, and their transcripts."""
+        async with self.db.tenant(tenant_id) as conn:
+            return _count(await conn.execute(
+                "DELETE FROM conversations WHERE tenant_id = app_tenant() AND owner_id = $1",
+                principal_id,
+            ))  # fmt: skip
+
     async def expired_files(self, tenant_id: str, limit: int = 500) -> list[str]:
         """Files past their time (ADR 0019 §8): unused uploads, and old runs' files."""
         async with self.db.tenant(tenant_id) as conn:

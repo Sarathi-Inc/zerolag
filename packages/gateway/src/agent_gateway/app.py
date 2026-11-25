@@ -26,6 +26,10 @@
     PATCH  /v1/memories/{id}          correct it
     DELETE /v1/memories/{id}          delete it; DELETE /v1/memories (?agent=) forgets all
     GET    /v1/memories/summary       (owner, admin) counts by agent and category, no content
+    POST   /v1/agents/{id}/conversations   a conversation with a chat agent (ADR 0020)
+    POST   /v1/conversations/{id}/messages one message: one run, given the history
+    GET    /v1/conversations[/{id}]   yours (and one's messages); /summary: counts, for admins
+    DELETE /v1/conversations/{id}     yours, with its transcript
     GET    /v1/knowledge/sources      the sources you may read (all of them, for admins)
     POST   /v1/knowledge/sources      (owner, admin) a source, and who may read it
     GET    /v1/knowledge/sources/{id} with its documents' versions and their ingestion
@@ -190,6 +194,7 @@ def create_app(
     builder: Any = None,  # builder.BuilderSessions (#162)
     triggers: Any = None,  # triggers.Triggers (ADR 0018, #241)
     files: Any = None,  # files.Files (ADR 0019, #244)
+    conversations: Any = None,  # conversations.Conversations (ADR 0020, #250)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
     lifespan: Any = None,
@@ -214,6 +219,7 @@ def create_app(
     app.state.builder = builder
     app.state.triggers = triggers
     app.state.files = files
+    app.state.conversations = conversations
     if mcp is not None:
         from .mcp import install
 
@@ -602,6 +608,69 @@ def create_app(
     @app.exception_handler(FileRefused)
     async def file_refused(_: Request, exc: FileRefused) -> JSONResponse:
         return error(415, "invalid_input", str(exc))
+
+    # --- conversations (ADR 0020, #250) --------------------------------------------------
+
+    from platform_db.conversations import ConversationBusy
+
+    from .conversations import ConversationNotFound, NotAChatAgent
+
+    @app.exception_handler(ConversationNotFound)
+    async def no_conversation(_: Request, exc: ConversationNotFound) -> JSONResponse:
+        return error(404, "not_found", f"no conversation {exc}")
+
+    @app.exception_handler(NotAChatAgent)
+    async def not_chat(_: Request, exc: NotAChatAgent) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(ConversationBusy)
+    async def busy(_: Request, exc: ConversationBusy) -> JSONResponse:
+        body = {"error": {"code": "conversation_busy", "message": str(exc), "retryable": True,
+                          "run": exc.run_id, "status_url": f"/v1/runs/{exc.run_id}"}}  # fmt: skip
+        return JSONResponse(body, status_code=409)
+
+    class NewConversation(BaseModel):
+        context_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+    class ChatMessage(BaseModel):
+        message: str = Field(min_length=1, max_length=8000)
+
+    @app.post("/v1/agents/{agent_id}/conversations", status_code=201)
+    async def start_conversation(
+        agent_id: str, request: Request, me: Me, body: NewConversation | None = None,
+        version: str | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        channel = "ui" if request.headers.get("x-agent-builder-client") == "ui" else "api"
+        return await _state(request, "conversations").start(
+            me, agent_id, channel=channel, version=version,
+            context_id=body.context_id if body else None,
+        )  # fmt: skip
+
+    @app.post("/v1/conversations/{conversation_id}/messages", status_code=201)
+    async def send_message(
+        conversation_id: str, body: ChatMessage, request: Request, me: Me
+    ) -> dict[str, Any]:
+        """One message: one run, with the conversation so far. 201 with the run when it
+        ends in time, else 202; the reply joins the conversation when the run ends."""
+        return await _state(request, "conversations").send(me, conversation_id, body.message)
+
+    @app.get("/v1/conversations")
+    async def list_conversations(request: Request, me: Me) -> dict[str, Any]:
+        return {"conversations": await _state(request, "conversations").list(me)}
+
+    @app.get("/v1/conversations/summary")
+    async def conversations_summary(request: Request, me: Me) -> dict[str, Any]:
+        """Owners and admins: how many, never what they say."""
+        return await _state(request, "conversations").summary(me)
+
+    @app.get("/v1/conversations/{conversation_id}")
+    async def get_conversation(conversation_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "conversations").get(me, conversation_id)
+
+    @app.delete("/v1/conversations/{conversation_id}", status_code=204)
+    async def delete_conversation(conversation_id: str, request: Request, me: Me) -> Response:
+        await _state(request, "conversations").delete(me, conversation_id)
+        return Response(status_code=204)
 
     @app.post("/v1/files", status_code=201)
     async def upload_file(request: Request, me: Me, filename: str | None = None) -> dict[str, Any]:

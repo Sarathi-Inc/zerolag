@@ -113,6 +113,9 @@ class RunInput:
     package: str | None = None
     # The rate card pinned at admission (#127): the run's estimates and prices.
     rates: dict[str, Any] | None = None
+    # A chat agent's conversation, as the gateway admitted it (ADR 0020 §2): {id,
+    # history}. Data, not trust; in the run's payload, so encrypted like the rest.
+    conversation: dict[str, Any] | None = None
 
 
 @dataclass
@@ -418,6 +421,7 @@ class AgentRunWorkflow:
             deadline_at=now + spec.limits.max_duration_seconds,
             context=inp.context,
             package=inp.package,
+            conversation=inp.conversation,
         )
         admitted: dict[str, Any] = {}
         if inp.package:

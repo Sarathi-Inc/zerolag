@@ -85,6 +85,7 @@ class A2AAdapter:
         registry: Any = None,
         runs: Any = None,
         sync_seconds: float = 20.0,  # how long SendMessage waits (A2A_SYNC_SECONDS)
+        conversations: Any = None,  # conversations.Conversations: chat agents (ADR 0020 §5)
     ) -> None:
         self.authenticator = authenticator
         self.base_url = base_url.rstrip("/")
@@ -92,6 +93,7 @@ class A2AAdapter:
         self.callers = callers
         self.registry = registry
         self.runs = runs
+        self.conversations = conversations
         self.sync_seconds = sync_seconds
         self.dispatcher = JsonRpcDispatcher(request_handler=A2AHandler(self))
 
@@ -363,7 +365,8 @@ class A2AHandler(RequestHandler):
         if agent is None:  # checked before dispatch; a release could change in between
             raise TaskNotFoundError(message="no such agent")
         wait = 0.0 if params.configuration.return_immediately else self.adapter.sync_seconds
-        return await admit(self.adapter.runs, identity, agent, params.message, wait=wait)
+        return await admit(self.adapter.runs, identity, agent, params.message, wait=wait,
+                           conversations=self.adapter.conversations)  # fmt: skip
 
     async def on_get_task(self, params: Any, context: Any) -> Any:
         from .a2a_tasks import task
@@ -390,7 +393,8 @@ class A2AHandler(RequestHandler):
         agent = await self.adapter.runnable(identity, agent_id)
         if agent is None:
             raise TaskNotFoundError(message="no such agent")
-        async for event in stream(self.adapter.runs, identity, agent, params.message):
+        async for event in stream(self.adapter.runs, identity, agent, params.message,
+                                  conversations=self.adapter.conversations):  # fmt: skip
             yield event
 
     async def on_subscribe_to_task(self, params: Any, context: Any) -> Any:  # type: ignore[override]

@@ -61,6 +61,7 @@ class Frame:
 class RunContext:
     input: dict[str, Any]
     run: dict[str, str]
+    conversation: dict[str, Any] | None = None  # a chat agent's (ADR 0020 §2)
 
 
 def _walk(value: Any, segments: tuple[Any, ...]) -> Any:
@@ -85,6 +86,10 @@ def resolve(text: str, frame: Frame, ctx: RunContext) -> Any:
         return _walk(ctx.input, segs)
     if ref.root is Root.RUN:
         return ctx.run[segs[0].name]  # type: ignore[union-attr]
+    if ref.root is Root.CONVERSATION:
+        if ctx.conversation is None:
+            raise Absent
+        return _walk(ctx.conversation, segs)
     node_id = ref.node_id or ""
     part = segs[1].name  # type: ignore[union-attr]
     if ref.root is Root.EACH:

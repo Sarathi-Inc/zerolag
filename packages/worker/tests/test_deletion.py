@@ -190,10 +190,13 @@ async def test_forgetting_a_user_removes_their_private_documents_and_memories(en
 
         _, hers = await a_file(s, acme, owner="alice")
         _, his = await a_file(s, acme, owner="bob")
+        await a_conversation(s, acme, owner="alice")
+        await a_conversation(s, acme, owner="bob")
 
         handle = await forget_principal(env.client, acme, "alice", task_queue=s["queue"])
         summary = await handle.result()
         assert summary["uploads"] == 1  # hers, not his
+        assert summary["conversations"] == 1 and await conversations_left(s, acme) == (1, 1)
         assert s["objects"].list_prefix(hers) == [] and s["objects"].list_prefix(his) != []
         assert summary["private_documents"] == 1 and summary["files"] == 1
         assert summary["memories"] == 1 and summary["access_lists"] == 1
@@ -269,6 +272,28 @@ async def a_file(s, tenant, *, owner="alice", run_id=None, days=7):
     return file_id, file_folder(tenant, file_id)
 
 
+async def a_conversation(s, tenant, *, owner="alice", days=30):
+    """A conversation with one message (ADR 0020): sealed text, as the gateway writes it."""
+    from datetime import timedelta
+
+    from platform_db.conversations import ConversationStore
+
+    store = ConversationStore(s["db"])
+    made = await store.create(tenant, agent_id="support-chat", agent_version="1.0.0",
+                              owner_id=owner, channel="api")  # fmt: skip
+    await store.begin(tenant, made.id, seq=1, sealed=b"ABF1...", characters=5, run_id="exec_x")
+    async with s["db"].tenant(tenant) as conn:
+        await conn.execute("UPDATE conversations SET expires_at = now() + $2 WHERE id = $1",
+                           made.id, timedelta(days=days))  # fmt: skip
+    return made.id
+
+
+async def conversations_left(s, tenant):
+    async with s["db"].tenant(tenant) as conn:
+        return (await conn.fetchval("SELECT count(*) FROM conversations"),
+                await conn.fetchval("SELECT count(*) FROM conversation_messages"))  # fmt: skip
+
+
 async def test_retention_removes_expired_data_everywhere(env):
     async with stack(env) as s:
         acme, src = await tenant_with_data(env, s, "Acme")
@@ -282,6 +307,8 @@ async def test_retention_removes_expired_data_everywhere(env):
             await conn.execute("UPDATE memories SET expires_at = now() - interval '1 day'")
         _, old = await a_file(s, acme, run_id="exec_old", days=-1)  # past its time
         _, kept = await a_file(s, acme)
+        await a_conversation(s, acme, days=-1)  # past the tenant's retention
+        await a_conversation(s, acme, owner="bob")
         result = await env.client.execute_workflow(
             RetentionWorkflow.run,
             RetentionInput(),
@@ -289,8 +316,9 @@ async def test_retention_removes_expired_data_everywhere(env):
             task_queue=s["queue"],
         )
         assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0,
-                          "run_files": 1}  # fmt: skip
+                          "run_files": 1, "conversations": 1}  # fmt: skip
         assert s["objects"].list_prefix(old) == [] and s["objects"].list_prefix(kept) != []
+        assert await conversations_left(s, acme) == (1, 1)  # bob's, still current
         assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v1/") == []
         assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v2/")) == 1
 

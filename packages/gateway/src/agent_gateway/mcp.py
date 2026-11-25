@@ -58,6 +58,7 @@ class McpAdapter:
         callers: Any = None,  # platform_db.callers.CallerLimits: the same buckets as REST
         registry: Any = None,  # registry.Registry: what the caller may run
         runs: Any = None,  # runs.Runs: the canonical execution API
+        conversations: Any = None,  # conversations.Conversations: chat agents (ADR 0020 §5)
         sync_seconds: float = 20.0,  # how long a call waits for its run (MCP_SYNC_SECONDS)
         allowed_hosts: tuple[str, ...] = (),  # more Host values to accept (MCP_ALLOWED_HOSTS)
         allowed_origins: tuple[str, ...] = (),  # browser origins to accept (MCP_ALLOWED_ORIGINS)
@@ -69,6 +70,7 @@ class McpAdapter:
         self.callers = callers
         self.registry = registry
         self.runs = runs
+        self.conversations = conversations
         self.sync_seconds = sync_seconds
         self.allowed_hosts, self.allowed_origins = _rebinding_rules(
             self.resource_url, allowed_hosts, allowed_origins
@@ -124,8 +126,9 @@ class McpAdapter:
             )
         meta = params.meta if isinstance(params.meta, dict) else None
         result = await call_agent(
-            self.runs, identity, params.name, params.arguments, meta, wait=self.sync_seconds
-        )
+            self.runs, identity, params.name, params.arguments, meta, wait=self.sync_seconds,
+            conversations=self.conversations,
+        )  # fmt: skip
         if wants_tasks(meta) and unfinished(result):
             return created(result)  # the client follows it with tasks/get (#190)
         return result

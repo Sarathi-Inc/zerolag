@@ -15,10 +15,10 @@ skills:
     review: approved
     sha256: "sha256:4b2552258f409c8fa520ea84a5e1a3aefb581a3f72c6b70d5c17c18b61df9c49"
   - id: spec-format
-    version: 1.6.0  # #246: files.render_pdf, its template a reviewed const
+    version: 1.7.0  # #250: chat agents, and conversation.history is untrusted
     owner: platform-team
     review: approved
-    sha256: "sha256:4dc7cb03a03bd0394cf2deb6485c6cc31e9382ca4c100ba5262ca40f1c8c9f07"
+    sha256: "sha256:88732ea2548ae6db06fbea9a82d528418d9cbe0a8b40631f53bfac005820f8b2"
   - id: spec-tests
     version: 1.2.0
     owner: platform-team
