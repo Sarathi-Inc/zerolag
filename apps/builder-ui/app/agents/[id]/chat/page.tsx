@@ -92,7 +92,7 @@ function ChatPage() {
                 >
                   {new Date(c.last_message_at ?? c.created_at).toLocaleString()}
                 </a>{" "}
-                <span className="muted small">{c.messages} messages</span>
+                <span className="muted small">{c.messages === 1 ? "1 message" : `${c.messages} messages`}</span>
               </li>
             ))}
           </ul>
@@ -183,7 +183,11 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
     return () => clearInterval(every);
   }, [api, state.answering]);
 
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [state.messages.length, state.draft]);
+  // A block, not an expression: Chrome's scrollIntoView returns a Promise, and an effect's
+  // return value is its cleanup.
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [state.messages.length, state.draft]);
 
   async function send() {
     const message = text.trim();
