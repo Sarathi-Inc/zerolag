@@ -18,11 +18,12 @@ uv run agent-spec validate --catalog examples/catalog examples/invalid/cycle.yam
 | [`notes-search.yaml`](notes-search.yaml) | A custom connector, the example Notes MCP server (`notes`), behind the same interface as pieces. Packaged with the Notes server image, it runs over stdio in the run's sandbox: `packages/worker/tests/test_sandboxed_run.py`. |
 | [`issue-escalation.yaml`](issue-escalation.yaml) | Real catalog connectors (`github`, `slack`): a read whose output is untrusted data, a model draft, and a post that needs approval. Run end to end, with the real pieces, in `packages/worker/tests/test_first_connectors.py`. |
 | [`support-chat.yaml`](support-chat.yaml) | A chat agent (ADR 0020): a `chat` section, its fixed contract (`message` in, `reply` out), the conversation's history (`conversation.history`) given to its model steps as data, and a `condition` after the reply |
+| [`helpdesk-chat.yaml`](helpdesk-chat.yaml) | A chat agent that remembers: the conversation's history within a conversation, and `memory.read` and `memory.write` (one category) across them. It runs on Claude Haiku 5.5. The [walkthrough](../docs/walkthrough.md)'s chat agent |
 | [`weekly-report.yaml`](weekly-report.yaml) | A `schedule` trigger (every Monday, 09:00 London time) whose firing time is the run's input, and a PDF rendered from a template reviewed with the spec (`files.render_pdf`) |
 | [`document-digest.yaml`](document-digest.yaml) | A file input (`format: file`), its text read with `files.extract_text` (untrusted data), a mapping-only `transform`, and a PDF digest made with `files.render_pdf`. The [walkthrough](../docs/walkthrough.md)'s files agent |
 | [`order-status-follow-up.yaml`](order-status-follow-up.yaml) | Durable `wait` nodes with deadlines and timeout paths, `emit`, and an optional input guarded with `has()` |
 
-The model names are placeholders. Except in `issue-escalation.yaml` and `notes-search.yaml`, which use the real `github`, `slack` and `notes` entries, the connectors (`billing`, `crm`, `helpdesk`, `example_mail`) are placeholders too: their catalog entries are in [`catalog/`](catalog/), with `kind: fake`, so the examples are checked against action schemas, scopes and approval rules like real specs.
+The model names are placeholders, except `helpdesk-chat.yaml`'s (Claude Haiku 5.5). Except in `issue-escalation.yaml` and `notes-search.yaml`, which use the real `github`, `slack` and `notes` entries, the connectors (`billing`, `crm`, `helpdesk`, `example_mail`) are placeholders too: their catalog entries are in [`catalog/`](catalog/), with `kind: fake`, so the examples are checked against action schemas, scopes and approval rules like real specs.
 
 ## Invalid examples
 
