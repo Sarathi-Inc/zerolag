@@ -1,6 +1,6 @@
 # 0021. The renderer's dependency licences
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-25
 
 ## Context
