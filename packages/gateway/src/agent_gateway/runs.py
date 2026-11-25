@@ -203,8 +203,9 @@ class Runs:
         version: str | None = None,
         idempotency_key: str | None = None,
         wait: float | None = None,  # how long to wait for it to settle (default: sync_budget)
-        channel: str = "rest",  # where it's started from: rest, mcp or a2a (#191)
+        channel: str = "rest",  # where it's started from: rest, mcp, a2a or trigger (#191)
         context_id: str | None = None,  # an A2A client's contextId (#206)
+        trigger_name: str | None = None,  # the trigger that started it (ADR 0018)
     ) -> dict[str, Any]:
         """Returns the settled run; raises Started if it didn't settle in time."""
         from agent_engine.errors import ConnectionRequired
@@ -260,6 +261,7 @@ class Runs:
                 max_active=limits.max_active_runs if limits else None,
                 channel=channel,
                 context_id=context_id,
+                trigger_name=trigger_name,
             )
             # Readable from the start, whether or not a worker is up yet (#239).
             await self._save_admitted(

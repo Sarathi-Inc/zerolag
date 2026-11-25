@@ -1,0 +1,91 @@
+{{/* The triggers worker (ADR 0018, #241): fires each trigger's runs as its owner. */}}
+{{- if .Values.triggers.enabled }}
+{{- $t := .Values.triggers }}
+{{- $l := .Values.sandbox.launcher }}
+{{- $n := .Release.Name }}
+{{- $c := dict "root" . "component" "triggers" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $n }}-triggers
+  labels: {{- include "ab.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $n }}-triggers
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: triggers
+spec:
+  {{- if not .Values.keda.enabled }}
+  replicas: {{ max 1 $t.minReplicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ab.selector" $c | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: triggers
+    spec:
+      serviceAccountName: {{ $n }}-triggers
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      {{- include "ab.podSecurity" . | nindent 6 }}
+      initContainers: {{- include "ab.waitForMigrations" . | nindent 8 }}
+      containers:
+        - name: triggers
+          image: {{ include "ab.image" .Values.images.platform }}
+          imagePullPolicy: {{ .Values.images.platform.pullPolicy }}
+          command: ["agent-triggers"]
+          env:
+            {{- include "ab.commonEnv" . | nindent 12 }}
+            {{- include "ab.openbaoEnv" (dict "root" . "service" "triggers" "key" "triggers") | nindent 12 }}
+            - { name: TRIGGERS_AUTHORIZATION_DAYS, value: {{ $t.authorizationDays | quote }} }
+            {{- if $l.enabled }}
+            # Its runs start from packages, verified as the gateway's are (#235).
+            {{- $registry := include "ab.packageRegistry" . }}
+            - { name: PACKAGE_REGISTRY, value: {{ $registry | quote }} }
+            - { name: PACKAGE_INSECURE_REGISTRIES, value: {{ if include "ab.packagesInsecure" . }}{{ $registry | quote }}{{ else }}""{{ end }} }
+            - { name: PACKAGE_PUBLIC_KEY, value: {{ include "ab.packagePublicKey" . | quote }} }
+            {{- include "ab.registryCredentials" . | nindent 12 }}
+            {{- end }}
+          resources: {{- toYaml $t.resources | nindent 12 }}
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- include "ab.openbaoMount" . | nindent 12 }}
+            {{- if and $l.enabled (ne $l.packagePublicKey "openbao") }}
+            - { name: package-key, mountPath: /etc/agent-builder/package.pub, subPath: package.pub, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
+        {{- include "ab.openbaoVolume" . | nindent 8 }}
+        {{- if and $l.enabled (ne $l.packagePublicKey "openbao") }}
+        - { name: package-key, configMap: { name: {{ $n }}-package-key } }
+        {{- end }}
+{{- if .Values.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ $n }}-triggers
+  labels: {{- include "ab.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef: { name: {{ $n }}-triggers }
+  minReplicaCount: {{ $t.minReplicas }}
+  maxReplicaCount: {{ $t.maxReplicas }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  triggers:
+    - type: temporal
+      metadata:
+        endpoint: {{ if .Values.evaluation.enabled }}{{ $n }}-temporal.{{ .Release.Namespace }}.svc:7233{{ else }}{{ .Values.temporal.address }}{{ end }}
+        namespace: {{ if .Values.evaluation.enabled }}default{{ else }}{{ .Values.temporal.namespace }}{{ end }}
+        taskQueue: triggers
+        queueTypes: workflow,activity
+        targetQueueSize: {{ $t.targetQueueSize | quote }}
+        activationTargetQueueSize: "0"
+{{- end }}
+{{- end }}

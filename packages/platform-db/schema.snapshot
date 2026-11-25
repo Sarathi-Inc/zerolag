@@ -589,7 +589,8 @@ table runs owner agent_builder_owner (row level security, forced)
   column context_id text
   column state bytea
   column state_seq bigint not null default 0
-  constraint runs_channel_check CHECK ((channel = ANY (ARRAY['rest'::text, 'mcp'::text, 'a2a'::text])))
+  column trigger_name text
+  constraint runs_channel_check CHECK ((channel = ANY (ARRAY['rest'::text, 'mcp'::text, 'a2a'::text, 'trigger'::text])))
   constraint runs_context_id_check CHECK (((length(context_id) >= 1) AND (length(context_id) <= 200)))
   constraint runs_execution_id_check CHECK (((length(execution_id) >= 1) AND (length(execution_id) <= 200)))
   constraint runs_idempotency_key_check CHECK ((length(idempotency_key) <= 200))
@@ -599,6 +600,7 @@ table runs owner agent_builder_owner (row level security, forced)
   constraint runs_state_check CHECK ((octet_length(state) <= 262144))
   constraint runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'waiting'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'needs_reconciliation'::text])))
   constraint runs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  constraint runs_trigger_name_check CHECK ((length(trigger_name) <= 63))
   index CREATE INDEX runs_by_agent ON runs USING btree (tenant_id, agent_id, created_at DESC)
   index CREATE INDEX runs_by_principal ON runs USING btree (tenant_id, principal_id, created_at DESC)
   index CREATE INDEX runs_by_status ON runs USING btree (tenant_id, status, created_at DESC)
@@ -671,6 +673,62 @@ table tenants owner agent_builder_owner (row level security, forced)
   policy tenant_isolation permissive for all to public
     using (id = app_tenant())
     with check (id = app_tenant())
+
+table trigger_firings owner agent_builder_owner (row level security, forced)
+  grant DELETE, INSERT, SELECT, UPDATE to agent_builder_app
+  grant SELECT to agent_builder_readonly
+  column tenant_id uuid not null
+  column agent_id text not null
+  column name text not null
+  column firing_key text not null
+  column scheduled_at timestamp with time zone
+  column outcome text not null
+  column reason text
+  column run_id text
+  column created_at timestamp with time zone not null default now()
+  column updated_at timestamp with time zone not null default now()
+  constraint trigger_firings_firing_key_check CHECK (((length(firing_key) >= 1) AND (length(firing_key) <= 300)))
+  constraint trigger_firings_outcome_check CHECK ((outcome = ANY (ARRAY['started'::text, 'succeeded'::text, 'failed'::text, 'refused'::text, 'skipped'::text])))
+  constraint trigger_firings_pkey PRIMARY KEY (tenant_id, agent_id, name, firing_key)
+  constraint trigger_firings_reason_check CHECK ((length(reason) <= 500))
+  constraint trigger_firings_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  index CREATE INDEX trigger_firings_newest ON trigger_firings USING btree (tenant_id, agent_id, name, created_at DESC)
+  index CREATE UNIQUE INDEX trigger_firings_pkey ON trigger_firings USING btree (tenant_id, agent_id, name, firing_key)
+  policy tenant_isolation permissive for all to public
+    using (tenant_id = app_tenant())
+    with check (tenant_id = app_tenant())
+
+table triggers owner agent_builder_owner (row level security, forced)
+  grant DELETE, INSERT, SELECT, UPDATE to agent_builder_app
+  grant SELECT to agent_builder_readonly
+  column tenant_id uuid not null
+  column agent_id text not null
+  column name text not null
+  column kind text not null
+  column version text not null
+  column config jsonb not null
+  column owner_id text not null
+  column owner_roles text[] not null
+  column approver_roles text[] not null default '{}'::text[]
+  column authorized_until timestamp with time zone not null
+  column state text not null default 'on'::text
+  column paused_reason text
+  column failures integer not null default 0
+  column position jsonb not null default '{}'::jsonb
+  column created_at timestamp with time zone not null default now()
+  column updated_at timestamp with time zone not null default now()
+  constraint triggers_failures_check CHECK ((failures >= 0))
+  constraint triggers_kind_check CHECK ((kind = ANY (ARRAY['schedule'::text, 'gmail'::text])))
+  constraint triggers_name_check CHECK ((name ~ '^[a-z][a-z0-9_]{0,62}$'::text))
+  constraint triggers_paused_reason_check CHECK ((length(paused_reason) <= 500))
+  constraint triggers_pkey PRIMARY KEY (tenant_id, agent_id, name)
+  constraint triggers_state_check CHECK ((state = ANY (ARRAY['on'::text, 'paused'::text])))
+  constraint triggers_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
+  index CREATE INDEX triggers_by_owner ON triggers USING btree (tenant_id, owner_id)
+  index CREATE UNIQUE INDEX triggers_pkey ON triggers USING btree (tenant_id, agent_id, name)
+  policy tenant_isolation permissive for all to public
+    using (tenant_id = app_tenant())
+    with check (tenant_id = app_tenant())
 
 table usage_events owner agent_builder_owner (row level security, forced)
   grant DELETE, INSERT, SELECT to agent_builder_app

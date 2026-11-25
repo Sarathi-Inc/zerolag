@@ -23,6 +23,7 @@ from ..nodes import (
     TransformNode,
 )
 from ..spec import AgentSpec
+from ..triggers import TriggerConst, known_timezone
 from .cel import check_expression
 from .graph import Graph, ScopeInfo
 from .issues import Collector, Issue, Stage
@@ -42,7 +43,69 @@ def check(spec: AgentSpec, graph: Graph, refs: References) -> list[Issue]:
             _, problems = refs.scope_output(scope)
             for p in problems:
                 c.error("invalid_scope_output", f"{scope.name}.output", p)
+    _triggers(c, spec)
     return c.issues
+
+
+# --- triggers (ADR 0018) -------------------------------------------------------
+
+# The JSON type of each value a firing provides.
+_PROVIDED_TYPES: dict[str, Schema] = {
+    "scheduled_at": {"type": "string"},
+    "previous_at": {"type": ["string", "null"]},  # null: its first firing
+    "message": {"type": "object"},
+    "message.labels": {"type": "array"},
+}
+
+
+def _triggers(c: Collector, spec: AgentSpec) -> None:
+    """Each trigger's input mapping makes a valid run input, as far as can be told
+    before it fires (the run's admission checks the whole input again)."""
+    contract = spec.contract.input
+    properties = contract.get("properties") or {}
+    closed = contract.get("additionalProperties") is False
+    for name, trigger in spec.triggers.items():
+        path = f"triggers.{name}"
+        for key, value in trigger.input.items():
+            target = properties.get(key)
+            if target is None:
+                if closed:
+                    c.error("unknown_trigger_input", f"{path}.input.{key}",
+                            f"the agent's input has no property '{key}'")  # fmt: skip
+                continue
+            if isinstance(value, TriggerConst):
+                try:
+                    Draft202012Validator(target).validate(value.const)
+                except JsonValidationError as exc:
+                    c.error("invalid_trigger_input", f"{path}.input.{key}", exc.message)
+                except SchemaError:
+                    pass  # the contract's own schema is reported elsewhere
+                continue
+            field = value.ref.removeprefix("trigger.")
+            provided = _PROVIDED_TYPES.get(field, {"type": "string"})
+            if not compatible(provided, target):
+                c.error(
+                    "invalid_trigger_input",
+                    f"{path}.input.{key}",
+                    f"{value.ref} is {json_types(provided)}, but '{key}' takes "
+                    f"{json_types(target)}",
+                )
+        missing = sorted(set(contract.get("required") or []) - set(trigger.input))
+        if missing:
+            c.error("trigger_input_incomplete", f"{path}.input",
+                    f"the agent's input needs {', '.join(missing)}: map them")  # fmt: skip
+        zone = trigger.schedule.timezone if trigger.schedule is not None else "UTC"
+        if not known_timezone(zone):
+            c.error("unknown_timezone", f"{path}.schedule.timezone",
+                    f"'{zone}' isn't an IANA time zone (e.g. Asia/Kolkata)")  # fmt: skip
+        if trigger.gmail is not None:
+            use = spec.connectors.get(trigger.gmail.connector)
+            if use is None or use.connector_id != "gmail":
+                c.error(
+                    "invalid_trigger_connector",
+                    f"{path}.gmail.connector",
+                    f"'{trigger.gmail.connector}' isn't one of the agent's gmail connectors",
+                )
 
 
 # --- graph shape -------------------------------------------------------------

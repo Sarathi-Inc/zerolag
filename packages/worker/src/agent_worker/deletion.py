@@ -56,6 +56,7 @@ from .ids import scoped_id
 TASK_QUEUE = "platform-maintenance"
 CONNECTIONS_PATCH = "deletion-connections-v1"
 WEBHOOKS_PATCH = "deletion-webhooks-v1"
+SCHEDULES_PATCH = "deletion-schedules-v1"  # triggers' Temporal Schedules (ADR 0018)
 _RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=2), maximum_interval=timedelta(minutes=5), maximum_attempts=0
 )
@@ -119,6 +120,8 @@ class TenantDeletionWorkflow:
             counts["connection_secrets"] = await _step("deletion.tenant_connections", inp)
         if workflow.patched(WEBHOOKS_PATCH):
             counts["webhook_secrets"] = await _step("deletion.tenant_webhooks", inp)
+        if workflow.patched(SCHEDULES_PATCH):
+            counts["schedules"] = await _step("deletion.tenant_schedules", inp)
         for table, n in (await _step("deletion.tenant_rows", inp)).items():
             counts[f"rows.{table}"] = n
         await _step("deletion.tenant_verify", inp)  # retries until nothing is left
@@ -196,6 +199,28 @@ class DeletionActivities:
             await self.webhook_secrets.delete(path)
         return len(paths)
 
+    @activity.defn(name="deletion.tenant_schedules")
+    async def tenant_schedules(self, inp: TenantDeletionInput) -> int:
+        """Its triggers' schedules: a deleted tenant's agents mustn't keep firing."""
+        found = await self.deletion.triggers(inp.tenant_id, deleting=True)
+        return await self._delete_schedules(inp.tenant_id, found)
+
+    async def _delete_schedules(self, tenant_id: str, triggers: list[tuple[str, str]]) -> int:
+        from temporalio.service import RPCError
+
+        from .ids import trigger_schedule_id
+
+        if self.client is None:
+            return 0
+        for agent_id, name in triggers:
+            handle = self.client.get_schedule_handle(trigger_schedule_id(tenant_id, agent_id, name))
+            try:
+                await handle.delete()
+            except RPCError as exc:
+                if "not found" not in str(exc).lower():
+                    raise
+        return len(triggers)
+
     @activity.defn(name="deletion.tenant_rows")
     async def tenant_rows(self, inp: TenantDeletionInput) -> dict[str, int]:
         return await self.deletion.delete_tenant_rows(inp.tenant_id)
@@ -252,6 +277,10 @@ class DeletionActivities:
         connections = {}
         if self.connections is not None:
             connections = await self.connections.forget_principal(inp.tenant_id, inp.principal_id)
+        # Triggers they own: their schedules now, their rows with the rest below.
+        await self._delete_schedules(
+            inp.tenant_id, await self.deletion.triggers(inp.tenant_id, inp.principal_id)
+        )
         counts = await self.deletion.forget_principal_rows(inp.tenant_id, inp.principal_id)
         return {
             "private_documents": len(private),
@@ -305,6 +334,7 @@ class DeletionActivities:
             self.tenant_objects,
             self.tenant_connections,
             self.tenant_webhooks,
+            self.tenant_schedules,
             self.tenant_rows,
             self.tenant_verify,
             self.tenant_finish,

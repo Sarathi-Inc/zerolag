@@ -50,7 +50,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from .identity import (
@@ -188,6 +188,7 @@ def create_app(
     memories: Any = None,  # memory.Memories (#219)
     knowledge: Any = None,  # knowledge.Knowledge (#219)
     builder: Any = None,  # builder.BuilderSessions (#162)
+    triggers: Any = None,  # triggers.Triggers (ADR 0018, #241)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
     lifespan: Any = None,
@@ -210,6 +211,7 @@ def create_app(
     app.state.memories = memories
     app.state.knowledge = knowledge
     app.state.builder = builder
+    app.state.triggers = triggers
     if mcp is not None:
         from .mcp import install
 
@@ -699,18 +701,78 @@ def create_app(
             canary_version=body.canary_version,
             canary_percent=body.canary_percent,
         )
+        await follow_release(request, me, agent_id)
         return await with_outcomes(request, me, done)
 
     @app.post("/v1/agents/{agent_id}/release/promote")
     async def promote(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
         done = await request.app.state.registry.promote(me, agent_id)
+        await follow_release(request, me, agent_id)
         return await with_outcomes(request, me, done)
 
     @app.post("/v1/agents/{agent_id}/release/rollback")
     async def rollback(agent_id: str, request: Request, me: Me) -> dict[str, Any]:
         """New runs all get the stable version; runs on the canary finish on it."""
         done = await request.app.state.registry.rollback(me, agent_id)
+        await follow_release(request, me, agent_id)
         return await with_outcomes(request, me, done)
+
+    async def follow_release(request: Request, me: Identity, agent_id: str) -> None:
+        """Triggers fire the stable version as it declares them (ADR 0018 §8)."""
+        if request.app.state.triggers is not None:
+            await request.app.state.triggers.follow_release(me, agent_id)
+
+    # --- triggers (ADR 0018, #241) -------------------------------------------------------
+
+    from .triggers import TriggerNotFound, TriggerRefused
+
+    @app.exception_handler(TriggerNotFound)
+    async def no_trigger(_: Request, exc: TriggerNotFound) -> JSONResponse:
+        return error(404, "not_found", str(exc))
+
+    @app.exception_handler(TriggerRefused)
+    async def bad_trigger(_: Request, exc: TriggerRefused) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    def triggers_of(request: Request) -> Any:
+        found = request.app.state.triggers
+        if found is None:
+            raise GatewayError(503, "unavailable", "triggers aren't set up on this gateway")
+        return found
+
+    @app.get("/v1/triggers")
+    async def list_triggers(
+        request: Request, me: Me, agent_id: str | None = None
+    ) -> dict[str, Any]:
+        """Yours; or, for those who manage triggers, all of the tenant's."""
+        return {"triggers": await triggers_of(request).list(me, agent_id)}
+
+    @app.get("/v1/agents/{agent_id}/triggers/{name}")
+    async def get_trigger(agent_id: str, name: str, request: Request, me: Me) -> dict[str, Any]:
+        return await triggers_of(request).get(me, agent_id, name)
+
+    @app.post("/v1/agents/{agent_id}/triggers/{name}/enable")
+    async def enable_trigger(agent_id: str, name: str, request: Request, me: Me) -> dict[str, Any]:
+        """Turn it on, as you: its runs run as you, with the roles you hold now."""
+        return await triggers_of(request).turn_on(me, agent_id, name)
+
+    @app.post("/v1/agents/{agent_id}/triggers/{name}/pause")
+    async def pause_trigger(agent_id: str, name: str, request: Request, me: Me) -> dict[str, Any]:
+        return await triggers_of(request).pause(me, agent_id, name)
+
+    @app.post("/v1/agents/{agent_id}/triggers/{name}/resume")
+    async def resume_trigger(agent_id: str, name: str, request: Request, me: Me) -> dict[str, Any]:
+        return await triggers_of(request).resume(me, agent_id, name)
+
+    @app.post("/v1/agents/{agent_id}/triggers/{name}/fire", status_code=202)
+    async def fire_trigger(agent_id: str, name: str, request: Request, me: Me) -> dict[str, Any]:
+        """Fire it now, once, through the same path as its schedule."""
+        return await triggers_of(request).fire(me, agent_id, name)
+
+    @app.delete("/v1/agents/{agent_id}/triggers/{name}", status_code=204)
+    async def delete_trigger(agent_id: str, name: str, request: Request, me: Me) -> Response:
+        await triggers_of(request).delete(me, agent_id, name)
+        return Response(status_code=204)
 
     @app.put("/v1/agents/{agent_id}/bindings")
     async def bind(

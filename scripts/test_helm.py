@@ -62,7 +62,7 @@ def test_every_production_profile_renders_valid_kubernetes(profile):
     deployments = by_kind(docs, "Deployment")
     assert set(deployments) == {"ab-gateway", "ab-worker-runs", "ab-worker-system",
                                 "ab-worker-ingestion", "ab-ui", "ab-model-proxy",
-                                "ab-tika", "ab-clamav"}  # fmt: skip
+                                "ab-tika", "ab-clamav", "ab-triggers"}  # fmt: skip
     assert "ab-piece-runtime" not in deployments  # development only
     assert not any(d["metadata"]["name"].endswith(("-postgres", "-temporal", "-openbao"))
                    for d in docs)  # fmt: skip
@@ -159,7 +159,8 @@ def test_workers_split_by_queue_and_scale_on_their_backlog():
               for name, so in scaled.items()}  # fmt: skip
     assert queues == {"ab-worker-runs": ["agents-standard"],
                       "ab-worker-system": ["connections", "platform-maintenance"],
-                      "ab-worker-ingestion": ["knowledge-ingestion"]}  # fmt: skip
+                      "ab-worker-ingestion": ["knowledge-ingestion"],
+                      "ab-triggers": ["triggers"]}  # fmt: skip
     for name, so in scaled.items():
         assert so["spec"]["scaleTargetRef"]["name"] == name
         assert "replicas" not in deployments[name]["spec"]  # KEDA owns the count
@@ -169,13 +170,15 @@ def test_workers_split_by_queue_and_scale_on_their_backlog():
             assert t["metadata"]["namespace"] == "agent-builder"
             assert t["metadata"]["queueTypes"] == "workflow,activity"
     mins = {name: so["spec"]["minReplicaCount"] for name, so in scaled.items()}
-    assert mins == {"ab-worker-runs": 1, "ab-worker-system": 1, "ab-worker-ingestion": 0}
+    assert mins == {"ab-worker-runs": 1, "ab-worker-system": 1, "ab-worker-ingestion": 0,
+                    "ab-triggers": 0}  # fmt: skip
     # The queue KEDA watches is the one the gateway starts runs on, and workers poll.
     for name in ("ab-gateway", "ab-worker-runs"):
         assert env_of(deployments[name])["AGENT_TASK_QUEUE"] == "agents-standard"
     ha = {n: so["spec"]["minReplicaCount"] for n, so in
           by_kind(render("multi-tenant", "ha"), "ScaledObject").items()}  # fmt: skip
-    assert ha == {"ab-worker-runs": 2, "ab-worker-system": 2, "ab-worker-ingestion": 1}
+    assert ha == {"ab-worker-runs": 2, "ab-worker-system": 2, "ab-worker-ingestion": 1,
+                  "ab-triggers": 2}  # fmt: skip
 
 
 def test_without_keda_every_group_runs_at_least_one():
@@ -202,6 +205,7 @@ def test_each_service_logs_in_to_openbao_as_its_own_role():
         "ab-worker-system": "agent-builder-worker",
         "ab-worker-ingestion": "agent-builder-worker",
         "ab-model-proxy": "agent-builder-model-proxy",
+        "ab-triggers": "agent-builder-triggers",  # ADR 0018: payload-codec only
     }
     for name, role in roles.items():
         pod = deployments[name]["spec"]["template"]["spec"]
@@ -247,6 +251,7 @@ def test_evaluation_openbao_creates_a_role_per_service():
         "gateway": "connections-gateway,webhooks-gateway,payload-codec",
         "worker": "connections-worker,webhooks-worker,payload-codec",
         "model-proxy": "model-providers-read",
+        "triggers": "payload-codec",  # ADR 0018: nothing else without sandboxes
     }
 
 
@@ -445,3 +450,20 @@ def test_a_pool_needs_a_dns_label_name():
          "--set", "workerPools.Acme_EU.maxReplicas=2"], capture_output=True, text=True,
     )  # fmt: skip
     assert answer.returncode != 0 and "isn't a pool name" in answer.stderr
+
+
+def test_the_triggers_worker_polls_its_queue_and_scales_to_zero():
+    tools()
+    docs = render("multi-tenant")
+    worker = by_kind(docs, "Deployment")["ab-triggers"]
+    assert worker["spec"]["template"]["spec"]["containers"][0]["command"] == ["agent-triggers"]
+    scaled = by_kind(docs, "ScaledObject")["ab-triggers"]
+    assert [t["metadata"]["taskQueue"] for t in scaled["spec"]["triggers"]] == ["triggers"]
+    assert scaled["spec"]["minReplicaCount"] == 0
+    off = by_kind(render("multi-tenant", sets=("triggers.enabled=false",)), "Deployment")
+    assert "ab-triggers" not in off
+    evaluation = render("single-tenant", "evaluation", external=False)
+    setup = next(c for c in by_kind(evaluation, "Deployment")["ab-openbao"]["spec"]["template"]
+                 ["spec"]["containers"] if c["name"] != "openbao")["args"][0]  # fmt: skip
+    [line] = [x for x in setup.splitlines() if x.strip().startswith("role triggers")]
+    assert line.split() == ["role", "triggers", "payload-codec"]  # no sandboxes: no package rights

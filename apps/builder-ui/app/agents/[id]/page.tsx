@@ -8,6 +8,15 @@ import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { specConnectors, unbound, type Connection } from "@/lib/connections";
 import { sampleInput } from "@/lib/sample";
+import {
+  canTurnOn,
+  describeTrigger,
+  firingText,
+  stateText,
+  triggerRows,
+  type DeclaredTrigger,
+  type TriggerView,
+} from "@/lib/triggers";
 import { Header } from "../../header";
 import { Session, useSession } from "../../session";
 
@@ -33,6 +42,7 @@ interface AgentView {
     approvals?: { connector_action: string; approver_roles: string[] }[];
     workflow?: { nodes?: { id: string; type: string; approver_roles?: string[] }[] };
     connectors?: Record<string, { connector_id?: string }>;
+    triggers?: Record<string, DeclaredTrigger>;
   };
 }
 
@@ -110,6 +120,7 @@ function AgentDetails() {
         ))}
       </ul>
       <Bindings agentId={agent.agent_id} spec={agent.spec} onChange={setBindings} />
+      <Triggers agentId={agent.agent_id} declared={agent.spec.triggers} />
       <h2>Run it</h2>
       {unbound(specConnectors(agent.spec), bindings).length > 0 && (
         <p role="note" className="muted">
@@ -237,6 +248,112 @@ function Bindings({
           {saved && <span className="muted small"> Saved.</span>}
         </p>
       )}
+      {problem && <p role="alert">{problem}</p>}
+    </>
+  );
+}
+
+// How it starts itself (ADR 0018, #241). A trigger is declared by the spec; someone who
+// manages triggers turns it on, and its runs run as them.
+function Triggers({
+  agentId,
+  declared,
+}: {
+  agentId: string;
+  declared: Record<string, DeclaredTrigger> | undefined;
+}) {
+  const { api, me } = useSession();
+  const [on, setOn] = useState<TriggerView[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const names = Object.keys(declared ?? {});
+  const base = `/v1/agents/${encodeURIComponent(agentId)}/triggers`;
+
+  async function load() {
+    const found = await api.get<{ triggers: TriggerView[] }>(
+      `/v1/triggers?agent_id=${encodeURIComponent(agentId)}`,
+    );
+    setOn(found.triggers);
+  }
+
+  useEffect(() => {
+    if (names.length === 0) return;
+    load().catch((err) => setProblem(err instanceof Error ? err.message : String(err)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, agentId, names.length]);
+
+  if (names.length === 0) return null;
+
+  async function act(name: string, action: "enable" | "pause" | "resume" | "fire" | "delete") {
+    setProblem(null);
+    setBusy(`${name}:${action}`);
+    try {
+      const path = `${base}/${encodeURIComponent(name)}`;
+      if (action === "delete") await api.del(path);
+      else await api.post(`${path}/${action}`);
+      await load();
+    } catch (err) {
+      setProblem(err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const manages = canTurnOn(me.roles);
+  return (
+    <>
+      <h2>How it starts itself</h2>
+      <ul>
+        {triggerRows(declared, on).map(({ name, declared: d, view }) => (
+          <li key={name}>
+            <code>{name}</code>: {describeTrigger(d)}.{" "}
+            {view ? (
+              <>
+                <span className={view.state === "on" ? "badge ok" : "badge bad"}>{stateText(view)}</span>
+                {view.state === "on" && view.next_firings[0] && (
+                  <span className="muted small"> Next: {new Date(view.next_firings[0]).toLocaleString()}.</span>
+                )}
+                {view.firings[0] && (
+                  <span className="muted small">
+                    {" "}
+                    Last: {firingText(view.firings[0])}
+                    {view.firings[0].run_id && (
+                      <>
+                        {" "}
+                        (<a href={`/runs/${encodeURIComponent(view.firings[0].run_id)}`}>its run</a>)
+                      </>
+                    )}
+                    .
+                  </span>
+                )}{" "}
+                {view.state === "on" ? (
+                  <>
+                    <button onClick={() => act(name, "fire")} disabled={busy !== null}>
+                      Fire now
+                    </button>{" "}
+                    <button onClick={() => act(name, "pause")} disabled={busy !== null}>
+                      Pause
+                    </button>
+                  </>
+                ) : (
+                  <button onClick={() => act(name, "resume")} disabled={busy !== null}>
+                    Resume
+                  </button>
+                )}{" "}
+                <button onClick={() => act(name, "delete")} disabled={busy !== null}>
+                  Turn off
+                </button>
+              </>
+            ) : manages ? (
+              <button className="primary" onClick={() => act(name, "enable")} disabled={busy !== null}>
+                Turn on, as you
+              </button>
+            ) : (
+              <span className="muted small">Off. An owner, admin or operator can turn it on.</span>
+            )}
+          </li>
+        ))}
+      </ul>
       {problem && <p role="alert">{problem}</p>}
     </>
   );

@@ -99,6 +99,17 @@ class Deletion:
         async with self.db.tenant(tenant_id, deleting=True) as conn:
             await conn.execute("SELECT begin_tenant_deletion()")
 
+    async def triggers(
+        self, tenant_id: str, principal_id: str | None = None, *, deleting: bool = False
+    ) -> list[tuple[str, str]]:
+        """The tenant's triggers (agent, name), or one owner's: their schedules go too."""
+        async with self.db.tenant(tenant_id, deleting=deleting) as conn:
+            rows = await conn.fetch(
+                "SELECT agent_id, name FROM triggers WHERE $1::text IS NULL OR owner_id = $1",
+                principal_id,
+            )
+        return [(r["agent_id"], r["name"]) for r in rows]
+
     async def delete_tenant_rows(self, tenant_id: str) -> dict[str, int]:
         async with self.db.tenant(tenant_id, deleting=True) as conn:
             tables = await tenant_tables(conn)
@@ -184,6 +195,16 @@ class Deletion:
                 await conn.execute(
                     "DELETE FROM builder_sessions WHERE principal_id = $1", principal_id
                 )
+            )
+            # Triggers they own (ADR 0018): their runs ran as them. Schedules go first.
+            await conn.execute(
+                """DELETE FROM trigger_firings f USING triggers t
+                   WHERE f.tenant_id = t.tenant_id AND f.agent_id = t.agent_id
+                     AND f.name = t.name AND t.owner_id = $1""",
+                principal_id,
+            )
+            out["triggers"] = _count(
+                await conn.execute("DELETE FROM triggers WHERE owner_id = $1", principal_id)
             )
             # Write records stay (they're the tenant's audit of external effects),
             # but no longer say who they were for.

@@ -61,6 +61,7 @@ openbao:
     #   <release>-launcher     agent-packages-verify (packagePublicKey: openbao)
     #   and, with sandboxes, the gateway also agent-packages-signer, agent-packages-verify
     roles:
+      triggers: agent-builder-triggers # payload-codec (and agent-packages-verify with sandboxes)
       launcher: agent-builder-launcher
       gateway: agent-builder-gateway
       worker: agent-builder-worker
@@ -113,6 +114,18 @@ workers:
     minReplicas: 0
     maxReplicas: 5
     targetQueueSize: 2
+
+# Triggers (ADR 0018, #241): agents that start themselves. A Temporal Schedule per
+# trigger that's on; the triggers worker fires each run as the trigger's owner, through
+# the gateway's own admission. Scaled on the `triggers` queue, to zero between firings
+# (a firing from zero waits for KEDA's polling interval and a pod's start).
+triggers:
+  enabled: true
+  minReplicas: 0
+  maxReplicas: 3
+  targetQueueSize: 5
+  authorizationDays: 30 # how long the roles that turned a trigger on are trusted
+  resources: { requests: { cpu: 50m, memory: 192Mi }, limits: { memory: 768Mi } }
 
 # Dedicated worker pools (ADR 0017 §4, #223): a Deployment per pool, polling only its
 # own queue (<temporal.runsQueue>.<name>), scaled on that queue's backlog. An operator

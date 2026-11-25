@@ -220,6 +220,9 @@ spec:
               role gateway connections-gateway,webhooks-gateway,payload-codec{{ if .Values.sandbox.launcher.enabled }},agent-packages-signer,agent-packages-verify{{ end }}
               role worker connections-worker,webhooks-worker,payload-codec
               role model-proxy model-providers-read
+              {{- if .Values.triggers.enabled }}
+              role triggers payload-codec{{ if .Values.sandbox.launcher.enabled }},agent-packages-verify{{ end }}
+              {{- end }}
               {{- if .Values.sandbox.launcher.enabled }}
               role launcher agent-packages-verify
               {{- end }}

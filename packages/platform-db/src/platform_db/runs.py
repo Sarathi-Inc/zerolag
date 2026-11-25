@@ -28,7 +28,7 @@ class RunRow:
     deadline_at: datetime
     created_at: datetime
     finished_at: datetime | None
-    channel: str = "rest"  # where it was started from: rest, mcp or a2a (#191)
+    channel: str = "rest"  # where it was started from: rest, mcp, a2a or trigger (#191)
     context_id: str | None = None  # an A2A client's contextId (#206)
     state: bytes | None = None  # its read model, encrypted (#239): never shown as is
 
@@ -66,6 +66,7 @@ class RunIndex:
         max_active: int | None = None,
         channel: str = "rest",
         context_id: str | None = None,
+        trigger_name: str | None = None,  # the trigger that started it (ADR 0018)
     ) -> None:
         """Record a run the gateway is starting. A retry with the same idempotency key
         joins the same run, and the same row.
@@ -99,8 +100,8 @@ class RunIndex:
             await conn.execute(
                 """INSERT INTO runs (tenant_id, execution_id, agent_id, agent_version,
                        principal_id, principal_kind, idempotency_key, deadline_at, channel,
-                       context_id)
-                   VALUES (app_tenant(), $1, $2, $3, $4, $5, $6, $7, $8, $9)
+                       context_id, trigger_name)
+                   VALUES (app_tenant(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                    ON CONFLICT (tenant_id, execution_id) DO NOTHING""",
                 execution_id,
                 agent_id,
@@ -111,6 +112,7 @@ class RunIndex:
                 deadline_at,
                 channel,
                 context_id,
+                trigger_name,
             )
 
     async def observe(

@@ -133,6 +133,16 @@ def main() -> None:
         app.state.callers = callers_from_env(db)
         app.state.webhooks = webhooks_from_env(db)
         app.state.runs = await runs_from_env(db, app.state.registry, app.state.callers)
+        from platform_db.triggers import TriggerStore
+
+        from .triggers import Triggers
+
+        app.state.triggers = Triggers(  # ADR 0018: schedules in Temporal, firings by agent-triggers
+            app.state.registry,
+            app.state.runs.client,
+            TriggerStore(db),
+            authorization_days=float(os.environ.get("TRIGGERS_AUTHORIZATION_DAYS", "30")),
+        )
         app.state.connections = connections_from_env(db, app.state.registry, app.state.runs)
         app.state.memories, app.state.knowledge = memory_and_knowledge(db, app.state.runs)
         from .builder import BuilderSessions
@@ -189,7 +199,9 @@ def _listed(name: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in os.environ.get(name, "").split(",") if v.strip())
 
 
-def registry_from_env(db):  # type: ignore[no-untyped-def]
+def registry_from_env(db, *, builds=True):  # type: ignore[no-untyped-def]
+    """The registry. `builds=False` for processes that never publish (the triggers
+    worker): no package builder, so no signing key."""
     import yaml
 
     from agent_spec.catalog import load_catalog
@@ -207,7 +219,8 @@ def registry_from_env(db):  # type: ignore[no-untyped-def]
 
         models = ModelCatalog.load(os.environ["GATEWAY_MODELS"])
     catalog = load_catalog(*os.environ.get("GATEWAY_CATALOG", "connectors/catalog").split(","))
-    return Registry(db, catalog, rates=rates, models=models, builder=package_builder(catalog))
+    builder = package_builder(catalog) if builds else None
+    return Registry(db, catalog, rates=rates, models=models, builder=builder)
 
 
 def package_builder(catalog, env=None):  # type: ignore[no-untyped-def]

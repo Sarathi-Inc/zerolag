@@ -18,6 +18,7 @@ from .common import (
     SpecModel,
 )
 from .nodes import Node, StartNode
+from .triggers import Trigger
 
 AGENT_ID_PATTERN = r"^[a-z][a-z0-9_-]{2,62}$"
 
@@ -202,6 +203,8 @@ class AgentSpec(SpecModel):
     deploy: Deploy = Field(default_factory=Deploy)
     skills_used: tuple[SkillUse, ...] = ()
     artifacts: tuple[ArtifactRef, ...] = ()
+    # How it starts itself (ADR 0018): declared here, turned on by a person.
+    triggers: dict[Identifier, Trigger] = Field(default_factory=dict)
 
 
 ModelConfig.model_rebuild()

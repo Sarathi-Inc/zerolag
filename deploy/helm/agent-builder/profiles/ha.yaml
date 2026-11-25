@@ -6,6 +6,7 @@ workers:
   runs: { minReplicas: 2 }
   system: { minReplicas: 2 }
   ingestion: { minReplicas: 1 }
+triggers: { minReplicas: 2 } # a firing never waits for a pod to start
 ui: { replicas: 2 }
 modelProxy: { replicas: 2 }
 podDisruptionBudgets: { enabled: true }

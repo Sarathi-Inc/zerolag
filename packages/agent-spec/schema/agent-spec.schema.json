@@ -939,6 +939,43 @@
       "title": "ForeachNode",
       "type": "object"
     },
+    "Gmail": {
+      "additionalProperties": false,
+      "description": "New email, polled from a saved position (ADR 0018 \u00a75, #242).",
+      "properties": {
+        "connector": {
+          "maxLength": 63,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Connector",
+          "type": "string"
+        },
+        "every_minutes": {
+          "default": 5,
+          "maximum": 1440,
+          "minimum": 1,
+          "title": "Every Minutes",
+          "type": "integer"
+        },
+        "max_messages": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Messages",
+          "type": "integer"
+        },
+        "query": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "connector"
+      ],
+      "title": "Gmail",
+      "type": "object"
+    },
     "JoinPolicy": {
       "enum": [
         "all_success",
@@ -1343,6 +1380,15 @@
       "title": "ModelNode",
       "type": "object"
     },
+    "Overlap": {
+      "enum": [
+        "skip",
+        "buffer_one",
+        "allow_all"
+      ],
+      "title": "Overlap",
+      "type": "string"
+    },
     "ParallelNode": {
       "additionalProperties": false,
       "description": "Runs independent branches and owns their join (ADR 0002).",
@@ -1534,6 +1580,28 @@
         "retryable_errors"
       ],
       "title": "RetryPolicy",
+      "type": "object"
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "properties": {
+        "cron": {
+          "maxLength": 200,
+          "minLength": 9,
+          "title": "Cron",
+          "type": "string"
+        },
+        "timezone": {
+          "default": "UTC",
+          "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cron"
+      ],
+      "title": "Schedule",
       "type": "object"
     },
     "Scope": {
@@ -1869,6 +1937,88 @@
       "title": "TransformNode",
       "type": "object"
     },
+    "Trigger": {
+      "additionalProperties": false,
+      "properties": {
+        "catchup_minutes": {
+          "default": 10,
+          "maximum": 1440,
+          "minimum": 0,
+          "title": "Catchup Minutes",
+          "type": "integer"
+        },
+        "gmail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gmail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "input": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/TriggerRef"
+              },
+              {
+                "$ref": "#/$defs/TriggerConst"
+              }
+            ]
+          },
+          "title": "Input",
+          "type": "object"
+        },
+        "overlap": {
+          "$ref": "#/$defs/Overlap",
+          "default": "skip"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "Trigger",
+      "type": "object"
+    },
+    "TriggerConst": {
+      "additionalProperties": false,
+      "properties": {
+        "const": {
+          "title": "Const"
+        }
+      },
+      "required": [
+        "const"
+      ],
+      "title": "TriggerConst",
+      "type": "object"
+    },
+    "TriggerRef": {
+      "additionalProperties": false,
+      "description": "A value the firing provides, e.g. `{ ref: trigger.scheduled_at }`.",
+      "properties": {
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "TriggerRef",
+      "type": "object"
+    },
     "WaitNode": {
       "additionalProperties": false,
       "description": "Waits for a named signal or event, up to a deadline.",
@@ -2138,6 +2288,18 @@
       },
       "title": "Tests",
       "type": "array"
+    },
+    "triggers": {
+      "patternProperties": {
+        "^[a-z][a-z0-9_]*$": {
+          "$ref": "#/$defs/Trigger"
+        }
+      },
+      "propertyNames": {
+        "maxLength": 63
+      },
+      "title": "Triggers",
+      "type": "object"
     },
     "version": {
       "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
