@@ -44,7 +44,40 @@ def check(spec: AgentSpec, graph: Graph, refs: References) -> list[Issue]:
             for p in problems:
                 c.error("invalid_scope_output", f"{scope.name}.output", p)
     _triggers(c, spec)
+    _files(c, spec)
     return c.issues
+
+
+# --- files (ADR 0019 §2) ---------------------------------------------------------------
+
+
+def _files(c: Collector, spec: AgentSpec) -> None:
+    """A contract's files: objects (references), of types the platform takes."""
+    from ..files import MEDIA_TYPES
+
+    for side in ("input", "output"):
+        schema = getattr(spec.contract, side)
+        for name, prop in (schema.get("properties") or {}).items():
+            if not isinstance(prop, dict):
+                continue
+            file = prop if prop.get("format") == "file" else None
+            if prop.get("type") == "array" and (prop.get("items") or {}).get("format") == "file":
+                file = prop["items"]
+            if file is None:
+                continue
+            path = f"contract.{side}.properties.{name}"
+            if file.get("type", "object") != "object":
+                c.error("invalid_file", path, "a file is a reference: type object")
+            types = file.get("x-media-types") or (
+                [file["contentMediaType"]] if file.get("contentMediaType") else []
+            )
+            unknown = sorted(set(types) - MEDIA_TYPES)
+            if unknown:
+                c.error("invalid_file", path,
+                        f"the platform doesn't take {', '.join(unknown)}")  # fmt: skip
+            limit = file.get("x-max-bytes")
+            if limit is not None and (not isinstance(limit, int) or limit <= 0):
+                c.error("invalid_file", path, "x-max-bytes is a positive number of bytes")
 
 
 # --- triggers (ADR 0018) -------------------------------------------------------

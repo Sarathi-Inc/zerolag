@@ -95,6 +95,7 @@ class Runs:
         package_key: str | None = None,  # the cosign public key packages are signed with
         package_registry: Any = None,
         package_cosign: Any = None,  # agent_packaging.Cosign, for an insecure registry
+        files: Any = None,  # platform_db.files.FileIndex: files in runs' input (#244)
         callers: Any = None,  # platform_db.callers.CallerLimits: active runs, the plan (#140)
         sync_budget: float = 10.0,
         authorization_seconds: float = 3600.0,  # then rechecked before a connector call (#26)
@@ -108,6 +109,7 @@ class Runs:
         self.package_key = package_key
         self.package_registry = package_registry
         self.package_cosign = package_cosign
+        self.files = files
         self.sync_budget = sync_budget
         self.callers = callers
         self.authorization_seconds = authorization_seconds
@@ -133,6 +135,7 @@ class Runs:
         bindings: dict[str, str],
         plan: dict[str, Any] | None = None,
         pool: str | None = None,
+        files: tuple[str, ...] = (),
     ):
         """The engine that starts this caller's run: its context is the trusted envelope.
         A tenant with a dedicated pool (#223) has its runs admitted to that pool's queue,
@@ -149,6 +152,7 @@ class Runs:
             connector_actions=identity.connector_actions,
             connections=bindings or None,
             credential=None if identity.credential == "oidc" else identity.credential,
+            files=files or None,  # its file scope (ADR 0019 §4)
             authorized_until=time.time() + self.authorization_seconds,
         )
         kwargs = {
@@ -236,12 +240,18 @@ class Runs:
             balance = await self.ledger.balance(identity.tenant_id)
             if balance.available <= 0:
                 raise BudgetExceeded("the tenant has no credit left to start a run")
+        # Files in its input (ADR 0019 §4): the caller's own, clean, of the right type;
+        # as canonical references, and the run's file scope.
+        from .files import admit_files
+
+        input, scope = await admit_files(self.files, identity, spec.contract.input, input)
         engine = await self._runner(
             identity,
             agent,
             bindings,
             limits.plan if limits else None,
             limits.worker_pool if limits else None,
+            scope,
         )
         # A retry joins the same run, but one caller's key never joins another's run.
         key = f"{identity.principal_id}:{idempotency_key}" if idempotency_key else None
@@ -269,6 +279,8 @@ class Runs:
             )
 
         execution_id = await engine.admit(input, key, before_start=record)
+        if scope:  # the uploads it uses last as long as its own files
+            await self.files.keep_for_run(identity.tenant_id, list(scope))
         from agent_telemetry import annotate_request
 
         annotate_request(  # the gateway's request span, for this run (#38)

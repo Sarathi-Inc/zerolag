@@ -48,6 +48,9 @@ class RunContext:
     # call waits for a recheck: the principal is still a member, its key still valid,
     # every bound connection still active. None: no expiry (development and tests).
     authorized_until: float | None = None
+    # The files the run may use (ADR 0019 §4, #244): those its input names, checked at
+    # admission. Files its own steps make are its too. None: no files.
+    files: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         try:
@@ -100,11 +103,14 @@ class RunContext:
             data["credential"] = self.credential
         if self.authorized_until is not None:
             data["authorized_until"] = self.authorized_until
+        if self.files:
+            data["files"] = list(self.files)
         return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> RunContext | None:
         if data is None:
             return None
-        actions = data.get("connector_actions")
-        return cls(**{**data, "connector_actions": None if actions is None else tuple(actions)})
+        actions, files = data.get("connector_actions"), data.get("files")
+        return cls(**{**data, "connector_actions": None if actions is None else tuple(actions),
+                      "files": None if files is None else tuple(files)})  # fmt: skip

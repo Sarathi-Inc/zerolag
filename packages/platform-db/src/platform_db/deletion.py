@@ -99,6 +99,27 @@ class Deletion:
         async with self.db.tenant(tenant_id, deleting=True) as conn:
             await conn.execute("SELECT begin_tenant_deletion()")
 
+    async def expired_files(self, tenant_id: str, limit: int = 500) -> list[str]:
+        """Files past their time (ADR 0019 §8): unused uploads, and old runs' files."""
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT id FROM files WHERE expires_at < now() ORDER BY expires_at LIMIT $1", limit
+            )
+        return [r["id"] for r in rows]
+
+    async def uploads_of(self, tenant_id: str, principal_id: str) -> list[str]:
+        async with self.db.tenant(tenant_id) as conn:
+            rows = await conn.fetch(
+                "SELECT id FROM files WHERE origin = 'upload' AND owner_id = $1", principal_id
+            )
+        return [r["id"] for r in rows]
+
+    async def delete_file_rows(self, tenant_id: str, file_ids: list[str]) -> int:
+        async with self.db.tenant(tenant_id) as conn:
+            return _count(
+                await conn.execute("DELETE FROM files WHERE id = ANY($1::text[])", list(file_ids))
+            )
+
     async def triggers(
         self, tenant_id: str, principal_id: str | None = None, *, deleting: bool = False
     ) -> list[tuple[str, str]]:

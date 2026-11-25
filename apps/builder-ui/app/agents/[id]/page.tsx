@@ -7,6 +7,14 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { specConnectors, unbound, type Connection } from "@/lib/connections";
+import {
+  fileProperties,
+  sizeText,
+  uploadAndScan,
+  withFiles,
+  type FileProperty,
+  type FileView,
+} from "@/lib/files";
 import { sampleInput } from "@/lib/sample";
 import {
   canTurnOn,
@@ -127,6 +135,20 @@ function AgentDetails() {
           Not every connector has a connection yet, so a run would be refused.
         </p>
       )}
+      {fileProperties(agent.spec.contract?.input as never).map((prop) => (
+        <FilePicker
+          key={prop.name}
+          prop={prop}
+          onChange={(files) => {
+            try {
+              const current = JSON.parse(input || "{}") as Record<string, unknown>;
+              setInput(JSON.stringify(withFiles(current, prop, files), null, 2));
+            } catch {
+              setProblem("The input isn't valid JSON, so the file couldn't be added to it.");
+            }
+          }}
+        />
+      ))}
       <label className="small muted" htmlFor="input">
         Its input, as JSON
       </label>
@@ -142,6 +164,74 @@ function AgentDetails() {
         {starting ? "Starting…" : "Run"}
       </button>
     </section>
+  );
+}
+
+// A file the run takes (ADR 0019, #244): picked, uploaded, scanned, then set in the input
+// by its reference. Only a clean file is set; a refused one says why.
+function FilePicker({ prop, onChange }: { prop: FileProperty; onChange: (f: FileView[]) => void }) {
+  const { api } = useSession();
+  const [files, setFiles] = useState<FileView[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function picked(list: FileList | null) {
+    if (!list?.length) return;
+    setProblem(null);
+    setBusy(true);
+    try {
+      const done: FileView[] = [];
+      for (const file of Array.from(list)) {
+        const view = await uploadAndScan(api, file);
+        if (view.state !== "clean") {
+          setProblem(
+            view.state === "refused"
+              ? `${file.name} was refused: ${view.reason ?? "it isn't safe to use"}`
+              : `${file.name} is still being scanned; try again in a moment.`,
+          );
+          continue;
+        }
+        done.push(view);
+      }
+      const next = prop.many ? [...files, ...done] : done.slice(-1);
+      setFiles(next);
+      onChange(next);
+    } catch (err) {
+      setProblem(err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const id = `file-${prop.name}`;
+  return (
+    <div className="file-picker">
+      <label className="small muted" htmlFor={id}>
+        {prop.name} {prop.many ? "(files)" : "(a file)"}
+      </label>
+      <input
+        id={id}
+        type="file"
+        accept={prop.accept}
+        multiple={prop.many}
+        disabled={busy}
+        onChange={(e) => {
+          void picked(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      {busy && <p aria-busy="true" className="small muted">Uploading and scanning…</p>}
+      {files.length > 0 && (
+        <ul className="small">
+          {files.map((f) => (
+            <li key={f.file_id}>
+              {f.name} <span className="muted">({sizeText(f.size)})</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </div>
   );
 }
 

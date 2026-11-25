@@ -67,6 +67,9 @@ class ConnectorCall:
     package: str | None = None
     # As on ModelCall (#127): the call's price and maximum cost, for the ledger.
     billing: Mapping[str, Any] | None = None
+    # The run's file scope (ADR 0019 §4): the files its input named. A file a step names
+    # must be one of these, or one this run's own steps made.
+    files: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

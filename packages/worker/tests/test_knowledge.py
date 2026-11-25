@@ -228,7 +228,8 @@ async def test_an_upload_is_ingested_and_becomes_active(env):
     async with pipeline(env) as (ingestion, store, src, _acts):
         v, result = await ingest(env, ingestion, src, HANDBOOK, filename="handbook.md")
         assert result == "ready"
-        assert ingestion.objects.get(v.object_key) == HANDBOOK
+        # Stored sealed: marked plain here (no key service), encrypted where there is one.
+        assert ingestion.objects.get(v.object_key) == b"ABF0" + HANDBOOK
         done = await store.get_version(src.tenant_id, src.id, v.version)
         assert (done.status, done.chunk_count) == ("ready", 2)
         assert (await store.get_source(src.tenant_id, src.id)).active_version == 1

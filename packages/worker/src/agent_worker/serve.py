@@ -165,6 +165,7 @@ async def serve() -> int:
         runtime=runtime,
         pieces=CatalogConnectors.pieces_from_lock(_env("PIECES_LOCK", "connectors/pieces.lock")),
         sandboxes=sandboxes,
+        files=_run_files(db, openbao),
     )
 
     memory = MemoryStore(db)
@@ -253,7 +254,10 @@ async def serve() -> int:
         if "connections" in work
         else None
     )
-    ingestion = knowledge_worker(client, db, objects) if "ingestion" in work else None
+    from .cli import _keys
+
+    files_keys = _keys(openbao)  # files are encrypted as payloads are (ADR 0019 §1)
+    ingestion = knowledge_worker(client, db, objects, files_keys) if "ingestion" in work else None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -289,7 +293,7 @@ async def serve() -> int:
     return 0
 
 
-def knowledge_worker(client, db, objects):  # type: ignore[no-untyped-def]
+def knowledge_worker(client, db, objects, keys=None):  # type: ignore[no-untyped-def]
     """Document ingestion (ADR 0008, #219): scan, parse, chunk and embed uploads, on the
     `knowledge-ingestion` queue. Needs object storage, Tika and ClamAV; embeddings too,
     if EMBEDDINGS_URL is set (else documents are searched by text only)."""
@@ -322,5 +326,38 @@ def knowledge_worker(client, db, objects):  # type: ignore[no-untyped-def]
             parser=TikaParser(tika),
             indexer=indexer,
             index=index,
+            keys=keys,  # originals encrypted at rest (#244)
         ),
+        files=_file_scans(db, objects, keys, ClamdScanner(host or "127.0.0.1", int(port or 3310))),
     )
+
+
+def _run_files(db, openbao):  # type: ignore[no-untyped-def]
+    """Files into and out of connector steps (ADR 0019, #244): encrypted in the payload
+    store with the payloads' key; a file a piece writes is scanned when ClamAV is here."""
+    from platform_db.files import FileIndex
+
+    from .cli import _keys, _store
+    from .files import FileVault
+    from .run_files import RunFiles
+
+    objects = _store(os.environ.get("S3_ENDPOINT"))
+    if objects is None:
+        return None
+    scanner = None
+    if os.environ.get("CLAMAV_ADDR"):
+        from .knowledge.scanner import ClamdScanner
+
+        host, _, port = os.environ["CLAMAV_ADDR"].rpartition(":")
+        scanner = ClamdScanner(host or "127.0.0.1", int(port or 3310))
+    return RunFiles(FileIndex(db), FileVault(objects, _keys(openbao)), scanner)
+
+
+def _file_scans(db, objects, keys, scanner):  # type: ignore[no-untyped-def]
+    """Uploaded files' scans (ADR 0019 §3, #244), on the same workers as documents'."""
+    from platform_db.files import FileIndex
+
+    from .files import FileVault
+    from .files_scan import FileScanActivities
+
+    return FileScanActivities(FileIndex(db), FileVault(objects, keys), scanner)

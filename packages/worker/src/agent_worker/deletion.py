@@ -205,6 +205,14 @@ class DeletionActivities:
         found = await self.deletion.triggers(inp.tenant_id, deleting=True)
         return await self._delete_schedules(inp.tenant_id, found)
 
+    async def _delete_files(self, tenant_id: str, file_ids: list[str]) -> int:
+        """Files (ADR 0019 §8): their bytes, then their rows."""
+        from .files import file_folder
+
+        for file_id in file_ids:
+            await asyncio.to_thread(self.objects.delete_prefix, file_folder(tenant_id, file_id))
+        return await self.deletion.delete_file_rows(tenant_id, file_ids) if file_ids else 0
+
     async def _delete_schedules(self, tenant_id: str, triggers: list[tuple[str, str]]) -> int:
         from temporalio.service import RPCError
 
@@ -277,12 +285,17 @@ class DeletionActivities:
         connections = {}
         if self.connections is not None:
             connections = await self.connections.forget_principal(inp.tenant_id, inp.principal_id)
+        # Their uploads (ADR 0019 §8): bytes and rows.
+        uploads = await self._delete_files(
+            inp.tenant_id, await self.deletion.uploads_of(inp.tenant_id, inp.principal_id)
+        )
         # Triggers they own: their schedules now, their rows with the rest below.
         await self._delete_schedules(
             inp.tenant_id, await self.deletion.triggers(inp.tenant_id, inp.principal_id)
         )
         counts = await self.deletion.forget_principal_rows(inp.tenant_id, inp.principal_id)
         return {
+            "uploads": uploads,
             "private_documents": len(private),
             "files": files,
             **{f"connections.{k}": v for k, v in connections.items()},
@@ -302,7 +315,8 @@ class DeletionActivities:
             inp.quarantined_versions,
             inp.settled_operations,
         )
-        counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0, "payloads": 0}
+        counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0, "payloads": 0,
+                  "run_files": 0}  # fmt: skip
         cutoff = time.time() - inp.payloads * 86400
         if self.memory is not None:
             counts["memories"] = await self.memory.expire()
@@ -316,6 +330,9 @@ class DeletionActivities:
                     await self.deletion.delete_version_rows(tenant, source_id, version)
                     counts["versions"] += 1
                 counts["operations"] += await self.deletion.expire_operations(tenant, policy)
+                counts["run_files"] += await self._delete_files(
+                    tenant, await self.deletion.expired_files(tenant)
+                )
                 counts["payloads"] += await asyncio.to_thread(
                     self.objects.delete_older_than, payload_prefix(tenant), cutoff
                 )

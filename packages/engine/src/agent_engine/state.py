@@ -79,6 +79,12 @@ class ExecutionRecord:
         return None if actions is None else frozenset(actions)
 
     @property
+    def files(self) -> tuple[str, ...] | None:
+        """The files its input named (ADR 0019 §4): from its trusted context."""
+        found = (self.context or {}).get("files")
+        return tuple(found) if found else None
+
+    @property
     def pending(self) -> list[dict[str, Any]]:
         """Approvals and waits this run is paused on."""
         return [

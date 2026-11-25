@@ -26,7 +26,7 @@ summary = await handle.result()  # counts per store
 | --- | --- |
 | 1. Stop | The tenant is marked `deleting`. From that moment the platform refuses its work (`TenantUnavailable`): no runs, uploads, searches or memory writes start. |
 | 2. Temporal | Its open runs and ingestions are terminated, and every run with its `AgentTenantId` is deleted. |
-| 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals, quarantined files, and offloaded workflow payloads (#68). |
+| 3. Object storage | Everything under `tenants/<tenant>/` is deleted: document originals, quarantined files, uploads and run files (ADR 0019), and offloaded workflow payloads (#68). |
 | 4. Connections and webhooks | Tokens are revoked at providers that support revocation, then every secret under the tenant's path in OpenBao (`connections/<tenant>/`, and `webhooks/<tenant>/` for webhook signing secrets) is deleted, with all its versions. Listing the path also catches a secret left by a failed write. |
 | 5. Database | Its rows are deleted from **every table with a `tenant_id`**, found from the database catalog, so tables added later are covered without code changes. |
 | 6. Verify | The workflow checks that no rows, objects, runs or connection secrets remain. If something is left, for example a write that raced the start of deletion or a Temporal deletion still in progress, it retries until nothing is. |
@@ -46,6 +46,7 @@ await (await forget_principal(client, tenant_id, principal_id)).result()
 - **Their private documents** are deleted: rows, chunks, vectors and files. A private document is one they uploaded that only they can read; a document an administrator shared only with them stays with the tenant.
 - **Their own connections** are revoked at the provider where it supports revocation, and deleted with their secrets.
 - **They're removed from the sharing lists** of tenant connections. Shared connections they set up stay with the tenant, with their ID replaced by `deleted-principal`.
+- **Their uploads** (ADR 0019) are deleted: bytes and rows. Files their runs made go with those runs' retention.
 - **Their memories** are deleted.
 - **They're removed from the access lists** of every other document.
 - **Their principal record** is deleted.
@@ -68,6 +69,8 @@ The `Retention` workflow (schedule it, for example hourly) deletes data no longe
 | Failed document versions | 30 days | |
 | Quarantined (malware) versions | 90 days | Kept longer, for review |
 | Settled connector write records | 90 days | Confirmed or failed only; uncertain ones and those in manual review are never expired |
+| Uploads (ADR 0019) | 7 days, unless a run uses them | An upload a run names is kept as long as the run's own files. |
+| Run files: files a run's input named, and files its steps made | 35 days | As long as offloaded payloads, so a run's record never names a file that's gone. Refused (infected) files have their bytes deleted at once; the row stays, with the reason, until it expires. |
 | Offloaded workflow payloads | 35 days after they were written | **Must exceed the longest a run can last plus Temporal's history retention**, or replaying a long-running run (one waiting days for an approval) would fail. Raise it if your plans allow longer runs. |
 
 The periods are `RetentionInput` fields. Tenants being deleted are skipped: their deletion removes everything.
