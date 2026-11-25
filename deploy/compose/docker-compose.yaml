@@ -237,6 +237,8 @@ services:
       dockerfile: deploy/platform/Dockerfile
     image: agent-builder:local
     command: ["agent-worker", "serve"]
+    # Steps in flight finish before it stops (GRACEFUL_SECONDS, 100 by default; #239).
+    stop_grace_period: 120s
     depends_on:
       gateway:
         condition: service_started  # builds the image and migrates first

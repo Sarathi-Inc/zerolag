@@ -30,6 +30,7 @@ class RunRow:
     finished_at: datetime | None
     channel: str = "rest"  # where it was started from: rest, mcp or a2a (#191)
     context_id: str | None = None  # an A2A client's contextId (#206)
+    state: bytes | None = None  # its read model, encrypted (#239): never shown as is
 
     def public(self) -> dict[str, Any]:
         return {
@@ -146,6 +147,34 @@ class RunIndex:
                 list(TERMINAL),
             )
 
+    async def save_state(
+        self,
+        tenant_id: str,
+        execution_id: str,
+        seq: int,
+        state: bytes,
+        status: str | None = None,
+        reason: str | None = None,
+    ) -> bool:
+        """Save a run's read model (#239), unless a later one is saved already, and with
+        it the status the runs list shows. True if this one was saved."""
+        async with self.db.tenant(tenant_id) as conn:
+            saved = await conn.fetchval(
+                """UPDATE runs SET state = $3, state_seq = $2, updated_at = now(),
+                       status = coalesce($4, status), reason = coalesce($5, reason),
+                       finished_at = CASE WHEN coalesce($4, status) = ANY($6::text[])
+                                          THEN coalesce(finished_at, now()) END
+                   WHERE tenant_id = app_tenant() AND execution_id = $1 AND state_seq < $2
+                   RETURNING 1""",
+                execution_id,
+                seq,
+                state,
+                status,
+                reason,
+                list(TERMINAL),
+            )
+        return bool(saved)
+
     async def get(self, tenant_id: str, execution_id: str) -> RunRow | None:
         async with self.db.tenant(tenant_id) as conn:
             row = await conn.fetchrow(
@@ -223,6 +252,7 @@ def _row(row: Any) -> RunRow:
         finished_at=row["finished_at"],
         channel=row["channel"],
         context_id=row["context_id"],
+        state=row.get("state"),
     )
 
 

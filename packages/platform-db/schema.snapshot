@@ -587,6 +587,8 @@ table runs owner agent_builder_owner (row level security, forced)
   column finished_at timestamp with time zone
   column channel text not null default 'rest'::text
   column context_id text
+  column state bytea
+  column state_seq bigint not null default 0
   constraint runs_channel_check CHECK ((channel = ANY (ARRAY['rest'::text, 'mcp'::text, 'a2a'::text])))
   constraint runs_context_id_check CHECK (((length(context_id) >= 1) AND (length(context_id) <= 200)))
   constraint runs_execution_id_check CHECK (((length(execution_id) >= 1) AND (length(execution_id) <= 200)))
@@ -594,6 +596,7 @@ table runs owner agent_builder_owner (row level security, forced)
   constraint runs_pkey PRIMARY KEY (tenant_id, execution_id)
   constraint runs_principal_kind_check CHECK ((principal_kind = ANY (ARRAY['user'::text, 'service'::text])))
   constraint runs_reason_check CHECK ((length(reason) <= 100))
+  constraint runs_state_check CHECK ((octet_length(state) <= 262144))
   constraint runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'waiting'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'needs_reconciliation'::text])))
   constraint runs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id)
   index CREATE INDEX runs_by_agent ON runs USING btree (tenant_id, agent_id, created_at DESC)

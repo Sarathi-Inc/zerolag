@@ -30,6 +30,7 @@ from agent_spec import CanonicalError
 from agent_telemetry import annotate
 
 from .journal import Operation, OperationJournal, OperationStatus
+from .run_state import RunState, encode_state
 
 NODE_ERROR = "NodeError"
 UNCERTAIN = "UncertainOutcome"
@@ -416,6 +417,21 @@ class AgentActivities:
             return
         await self.runs.finished(req.tenant_id, req.execution_id, req.status, req.reason)
 
+    @activity.defn(name="agent.run_state")
+    async def run_state(self, req: RunState) -> bool:
+        """Save the run's read model where the gateway reads it (#239), encrypted as the
+        run's payloads are. Idempotent, and never undoes a later save."""
+        if self.runs is None:
+            return False
+        info = activity.info()
+        data = await encode_state(
+            activity.client().data_converter, info.workflow_namespace, req.execution_id, req.state
+        )
+        # The status keeps the runs list current; the reason comes with agent.run_finished.
+        return await self.runs.save_state(
+            req.tenant_id, req.execution_id, req.seq, data, req.state["status"]
+        )
+
     @activity.defn(name="agent.release_sandbox")
     async def release_sandbox(self, req: ReleaseRequest) -> None:
         """Destroy the run's sandbox. Idempotent; the launcher collects it anyway."""
@@ -437,6 +453,7 @@ class AgentActivities:
             self.run_emit,
             self.settle_operation,
             self.run_finished,
+            self.run_state,
             self.reauthorize,
             self.webhook_events,
             self.deliver_webhook,

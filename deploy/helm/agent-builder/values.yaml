@@ -97,8 +97,9 @@ worker:
 workers:
   runs: # agent runs and builder sessions (temporal.runsQueue)
     work: [runs]
-    # At least 1: the gateway reads a run's live state with Temporal queries, which only
-    # a running worker answers, and KEDA doesn't scale on queries (ADR 0017 amendment).
+    # 0 works: runs are read from the database, not asked of a worker (#239). At 0, a
+    # run waits for KEDA to start a worker (its polling interval plus a pod's start), so
+    # a synchronous start answers 202 more often. 1 keeps starts quick.
     minReplicas: 1
     maxReplicas: 10
     targetQueueSize: 5

@@ -24,6 +24,9 @@ Everything comes from the environment:
                                             for development only. PIECE_RUNTIME_URL=none:
                                             no pieces here (they fail as connector errors)
     MAX_CONCURRENT_ACTIVITIES               default 16
+    GRACEFUL_SECONDS                        how long a stopping worker lets its steps in
+                                            flight finish (default 100; the chart gives a
+                                            pod 120 to stop)
     WEBHOOK_ALLOW_HTTP, WEBHOOK_ALLOWED_NETWORKS   where webhooks may go (as the gateway's)
     AUTHORIZATION_SECONDS                   how long a recheck renews a run's authorisation
                                             for (default 3600; the gateway sets the first)
@@ -39,6 +42,7 @@ import json
 import logging
 import os
 import signal
+from datetime import timedelta
 from typing import Any
 
 from agent_engine.executors import StepResult
@@ -210,6 +214,7 @@ async def serve() -> int:
                 db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
             ),
             max_concurrent_activities=int(os.environ.get("MAX_CONCURRENT_ACTIVITIES", "16")),
+            graceful_shutdown=timedelta(seconds=float(os.environ.get("GRACEFUL_SECONDS", "100"))),
         )
     )
     # Tenant and user deletion, and retention (docs/operations/data-deletion.md, #39):
