@@ -271,7 +271,71 @@ curl -s $GW/v1/knowledge/sources/<id> -H "Authorization: Bearer $ALICE"     # th
 curl -s $GW/v1/memories -H "Authorization: Bearer $ALICE"
 ```
 
-## 10. On Kubernetes
+## 10. Agents that start themselves: schedules
+
+A spec declares its triggers ([ADR 0018](adr/0018-triggers-and-schedules.md)); a person turns one on, and every run it fires runs **as them**, with their access rechecked at each firing. [`examples/weekly-report.yaml`](../examples/weekly-report.yaml) fires every Monday at 09:00, London time, and makes a PDF:
+
+```yaml
+triggers:
+  monday_morning:
+    schedule: { cron: "0 9 * * MON", timezone: Europe/London }
+    input:
+      week_of: { ref: trigger.scheduled_at } # the firing's time becomes the run's input
+      team: { const: Support }
+    overlap: skip # last week's run still going? Then not a second one.
+```
+
+Publish it, then turn it on. Only owners, admins and operators may: Sam gets a `403`.
+
+```bash
+uv run python -c "import yaml,json; print(json.dumps({'spec': yaml.safe_load(open('examples/weekly-report.yaml'))}))" |
+  curl -s -X POST $GW/v1/agents -H "Authorization: Bearer $ALICE" -H 'content-type: application/json' -d @-
+curl -s -X POST $GW/v1/agents/weekly-report/triggers/monday_morning/enable -H "Authorization: Bearer $ALICE"
+# → {"state": "on", "owner": "<alice>", "authorized_until": "<30 days on>", "next_firings": ["...T09:00:00+00:00", ...]}
+```
+
+Don't wait for Monday: fire it now. The run goes through the same admission as any other (limits, budget, the owner's access), and the trigger keeps its firings:
+
+```bash
+curl -s -X POST $GW/v1/agents/weekly-report/triggers/monday_morning/fire -H "Authorization: Bearer $ALICE"
+curl -s $GW/v1/agents/weekly-report/triggers/monday_morning -H "Authorization: Bearer $ALICE" | jq .firings
+# → [{"scheduled_at": "...", "outcome": "succeeded", "run_id": "exec_..."}]
+curl -s $GW/v1/runs/<run_id>/result -H "Authorization: Bearer $ALICE"   # its report: a PDF file
+curl -s -X POST $GW/v1/agents/weekly-report/triggers/monday_morning/pause -H "Authorization: Bearer $ALICE"
+```
+
+On the agent's page in the UI, **Triggers** shows the same: turn one on, pause it, fire it, and see its next and last firings. A trigger is paused after 3 failed firings in a row, or when its owner loses access; the owner renews its authorisation every 30 days by turning it on again.
+
+## 11. Files: in, read, made and out
+
+Runs take files, read them, make them and hand them back ([ADR 0019](adr/0019-files-in-runs.md)). A run never carries a file's bytes, only its reference: `{file_id, name, media_type, size}`.
+
+1. **Upload.** The file is the request's body. It's checked by its bytes (a PDF must be one), stored encrypted, and scanned by ClamAV. Until it's `clean`, nothing can use it.
+2. **Run.** A contract marks its file inputs (`format: file`, with the types it takes). At admission, each one must be **the caller's own**, clean, and of a type and size the contract allows. The run may then use only those files and the ones its own steps make.
+3. **Read.** `files.extract_text` returns a document's text (PDF, Word, OpenDocument, RTF, HTML or text) through Tika, up to a number of pages. The text is **untrusted**: a model gets it as data, never as instructions.
+4. **Make.** `files.render_pdf` fills an HTML template **written in the spec** (reviewed when it's published, never taken from the run's data) with the run's data, escaped, and renders it in a renderer that reaches no network. The PDF is one of the run's files.
+5. **Download.** Anyone who may read the run may download its files, always as an attachment.
+
+[`examples/document-digest.yaml`](../examples/document-digest.yaml) does steps 2 to 4: it reads a document and returns its text and a PDF digest. With `$SAM` and `$ALICE` from §4:
+
+```bash
+uv run python -c "import yaml,json; print(json.dumps({'spec': yaml.safe_load(open('examples/document-digest.yaml'))}))" |
+  curl -s -X POST $GW/v1/agents -H "Authorization: Bearer $ALICE" -H 'content-type: application/json' -d @-
+curl -s -X POST "$GW/v1/files?filename=contract.pdf" -H "Authorization: Bearer $SAM" \
+  -H 'content-type: application/pdf' --data-binary @contract.pdf
+# → {"file_id": "fil_...", "state": "scanning", "expires_at": "<in 7 days, unless a run uses it>", ...}
+curl -s $GW/v1/files/<file_id> -H "Authorization: Bearer $SAM"        # until "state": "clean"
+curl -s -X POST $GW/v1/agents/document-digest/runs -H "Authorization: Bearer $SAM" \
+  -H 'content-type: application/json' -d '{"input": {"document": "<file_id>"}}'
+# → "output": {"text": "...", "pages": 3, "digest": {"file_id": "fil_...", "name": "digest.pdf", ...}}
+curl -s $GW/v1/files/<digest file_id>/content -H "Authorization: Bearer $SAM" -o digest.pdf
+```
+
+Alice can't start a run with Sam's file (`422`), even as an owner: a run takes only its caller's own uploads. In the UI, the agent's page shows a file picker for each file input: it uploads the file, waits for the scan, and puts the reference in the run's input.
+
+Uploads no run uses are deleted after 7 days. A run's files, and the uploads it used, after 35. Forgetting a person deletes their uploads ([data deletion](operations/data-deletion.md)).
+
+## 12. On Kubernetes
 
 [`deploy/helm/agent-builder`](../deploy/helm/agent-builder/README.md) runs the platform on a cluster (ADR 0017). It has three profiles (multi-tenant, single-tenant and HA) against your own Postgres, Temporal, OpenBao, S3 and OIDC. An evaluation profile brings its own state for trying it on kind. On a cluster, piece connectors wait for the sandbox launcher's Kubernetes backend (#232).
 
@@ -290,5 +354,6 @@ curl -s $GW/v1/memories -H "Authorization: Bearer $ALICE"
 - **Keycloak** runs in development mode, with known passwords.
 - **No packages are built,** so runs start from the published spec, and connector pieces run in the shared piece runtime, not in each run's sandbox. In production the gateway builds and signs a package for each version (`PackageBuilder`), and the worker runs with `SANDBOX_LAUNCHER_URL`.
 - **The builder's model is hosted** (Anthropic): your descriptions and drafts go there. **Agents run on Claude Haiku 5.5 by default** (#199): the builder picks it unless you ask for another model, so their model steps' inputs go to Anthropic too. Qwen2.5 0.5B still runs in the stack, for working offline.
+- **Malware scanning is ClamAV's signatures**, refreshed by `freshclam`; an upload is usable only once it's scanned. The renderer's fonts are DejaVu only, and it doesn't hyphenate ([ADR 0021](adr/0021-renderer-dependency-licences.md)).
 - **Webhooks need a public HTTPS address** (and refuse private ones, #27). An agent's emit step goes to the tenant's webhooks registered for `agent.emit` (#200); with none, the run fails at that step and says so. To try one locally, start the gateway and worker with `WEBHOOK_ALLOW_HTTP=1` and `WEBHOOK_ALLOWED_NETWORKS` set to your receiver's address only.
 - **Limits and rechecks:** runs' authorisation is rechecked after an hour (removing a member stops their runs). Limits per caller are in place (120 requests a minute per caller, 100 active runs per tenant, unless an operator sets a tenant's own: `platform-db tenant-limits`).
