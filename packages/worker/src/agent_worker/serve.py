@@ -166,6 +166,11 @@ async def serve() -> int:
         from .knowledge.parser import TikaParser
 
         parser = TikaParser(tika_url)
+    renderer = None
+    if os.environ.get("RENDERER_URL"):  # PDFs (#246), from the renderer with no network
+        from .renderer_client import RendererClient
+
+        renderer = RendererClient(os.environ["RENDERER_URL"], _env("RENDERER_TOKEN"))
     connectors = CatalogConnectors(
         catalog=catalog,
         connections=connections,
@@ -186,9 +191,10 @@ async def serve() -> int:
             KnowledgeRetriever(db), IndexStore(db), {NOMIC_EMBED_TEXT.name: embeddings}
         )
         platform = PlatformActions(memory=memory, search=search, embeddings=embeddings,
-                                   files=run_files, parser=parser)  # fmt: skip
+                                   files=run_files, parser=parser, renderer=renderer)  # fmt: skip
     else:
-        platform = PlatformActions(memory=memory, search=None, files=run_files, parser=parser)
+        platform = PlatformActions(memory=memory, search=None, files=run_files, parser=parser,
+                                   renderer=renderer)  # fmt: skip
 
     work = selected_work(os.environ.get("WORKER_QUEUES"))
     queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)

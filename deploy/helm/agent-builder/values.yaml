@@ -15,6 +15,7 @@ images:
   egress: { repository: ghcr.io/sarathi-inc/agent-builder-egress, tag: "0.1.0", pullPolicy: IfNotPresent }
   tika: { repository: apache/tika, tag: "4.2.0", pullPolicy: IfNotPresent }
   clamav: { repository: clamav/clamav, tag: "1.5.4-debian13-slim", pullPolicy: IfNotPresent }
+  renderer: { repository: ghcr.io/sarathi-inc/agent-builder-renderer, tag: "0.1.0", pullPolicy: IfNotPresent }
 imagePullSecrets: []
 
 # Where people and clients reach the platform. The gateway's URL is in agents' A2A cards
@@ -163,6 +164,14 @@ tika:
 clamav:
   enabled: true
   resources: { requests: { cpu: 100m, memory: 1536Mi }, limits: { memory: 3Gi } }
+
+# PDFs from agents' reviewed templates (ADR 0019 §6, #246). No egress at all, by its own
+# NetworkPolicy; only workers reach it.
+renderer:
+  enabled: true
+  replicas: 1
+  concurrency: 4 # renders at once, each in its own process
+  resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
 
 migrations:
   timeoutSeconds: 600 # how long apps wait for the migrations Job

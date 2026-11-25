@@ -62,7 +62,7 @@ def test_every_production_profile_renders_valid_kubernetes(profile):
     deployments = by_kind(docs, "Deployment")
     assert set(deployments) == {"ab-gateway", "ab-worker-runs", "ab-worker-system",
                                 "ab-worker-ingestion", "ab-ui", "ab-model-proxy",
-                                "ab-tika", "ab-clamav", "ab-triggers"}  # fmt: skip
+                                "ab-tika", "ab-clamav", "ab-triggers", "ab-renderer"}  # fmt: skip
     assert "ab-piece-runtime" not in deployments  # development only
     assert not any(d["metadata"]["name"].endswith(("-postgres", "-temporal", "-openbao"))
                    for d in docs)  # fmt: skip
@@ -219,7 +219,7 @@ def test_each_service_logs_in_to_openbao_as_its_own_role():
         [source] = projected["sources"]
         assert source["serviceAccountToken"]["audience"] == "openbao"
         assert source["serviceAccountToken"]["expirationSeconds"] == 3600
-    for name in ("ab-ui", "ab-tika", "ab-clamav"):  # they never talk to OpenBao
+    for name in ("ab-ui", "ab-tika", "ab-clamav", "ab-renderer"):  # they never talk to OpenBao
         volumes = deployments[name]["spec"]["template"]["spec"]["volumes"]
         assert not any(v["name"] == "openbao-token" for v in volumes), name
 
@@ -467,3 +467,27 @@ def test_the_triggers_worker_polls_its_queue_and_scales_to_zero():
                  ["spec"]["containers"] if c["name"] != "openbao")["args"][0]  # fmt: skip
     [line] = [x for x in setup.splitlines() if x.strip().startswith("role triggers")]
     assert line.split() == ["role", "triggers", "payload-codec"]  # no sandboxes: no package rights
+
+
+def test_the_renderer_reaches_nothing_and_only_workers_reach_it():
+    """#246: no egress at all, not even DNS; in, only from the workers, on its port."""
+    tools()
+    docs = render(*PROFILES["multi-tenant"])
+    policy = by_kind(docs, "NetworkPolicy")["ab-renderer"]["spec"]
+    assert policy["policyTypes"] == ["Ingress", "Egress"] and policy["egress"] == []
+    [rule] = policy["ingress"]
+    [peer] = rule["from"]
+    assert peer["podSelector"]["matchLabels"]["agent-builder.dev/renders"] == "true"
+    assert rule["ports"] == [{"port": 8090, "protocol": "TCP"}]
+    deployments = by_kind(docs, "Deployment")
+    for name, d in deployments.items():
+        labels = d["spec"]["template"]["metadata"]["labels"]
+        env = {e["name"] for c in d["spec"]["template"]["spec"]["containers"]
+               for e in c.get("env", [])}  # fmt: skip
+        is_worker = name.startswith("ab-worker-")
+        assert (labels.get("agent-builder.dev/renders") == "true") == is_worker, name
+        assert ("RENDERER_URL" in env) == is_worker, name
+    renderer = deployments["ab-renderer"]["spec"]["template"]["spec"]
+    assert renderer["automountServiceAccountToken"] is False
+    [c] = renderer["containers"]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True

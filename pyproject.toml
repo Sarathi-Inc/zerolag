@@ -12,6 +12,7 @@ dependencies = [
   "agent-openbao",
   "agent-telemetry",
   "agent-packaging",
+  "agent-renderer",
   "agent-sandbox",
   "agent-spec",
   "agent-worker",
@@ -28,6 +29,7 @@ members = ["packages/*"]
 agent-connections = { workspace = true }
 agent-engine = { workspace = true }
 agent-gateway = { workspace = true }
+agent-renderer = { workspace = true }
 agent-mcp-host = { workspace = true }
 agent-model-proxy = { workspace = true }
 agent-openbao = { workspace = true }

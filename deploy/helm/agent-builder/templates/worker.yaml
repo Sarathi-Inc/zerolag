@@ -45,6 +45,7 @@ spec:
     metadata:
       labels: {{- include "ab.labels" $root | nindent 8 }}
         app.kubernetes.io/component: {{ $component }}
+        agent-builder.dev/renders: "true" # may reach the renderer (#246)
         {{- with $w.pool }}
         agent-builder.dev/worker-pool: {{ . }}
         {{- end }}
@@ -75,6 +76,12 @@ spec:
             {{- end }}
             {{- if $root.Values.clamav.enabled }}
             - { name: CLAMAV_ADDR, value: "{{ $root.Release.Name }}-clamav:3310" }
+            {{- end }}
+            {{- if $root.Values.renderer.enabled }}
+            # PDFs (#246), from the renderer, which reaches nothing.
+            - { name: RENDERER_URL, value: "http://{{ $root.Release.Name }}-renderer:8090" }
+            - name: RENDERER_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $root.Release.Name }}-renderer, key: token } }
             {{- end }}
             {{- if $root.Values.sandbox.launcher.enabled }}
             # Each run's pieces in its own sandbox (ADR 0017 §3, #232).

@@ -15,10 +15,10 @@ skills:
     review: approved
     sha256: "sha256:4b2552258f409c8fa520ea84a5e1a3aefb581a3f72c6b70d5c17c18b61df9c49"
   - id: spec-format
-    version: 1.5.0  # #245: file inputs, and files.extract_text's text is untrusted
+    version: 1.6.0  # #246: files.render_pdf, its template a reviewed const
     owner: platform-team
     review: approved
-    sha256: "sha256:0751fb3af7493ef45137afbdcdc42ee5b1dfc0143b972de62bf261f1e602afe2"
+    sha256: "sha256:4dc7cb03a03bd0394cf2deb6485c6cc31e9382ca4c100ba5262ca40f1c8c9f07"
   - id: spec-tests
     version: 1.2.0
     owner: platform-team

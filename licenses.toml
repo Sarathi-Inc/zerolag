@@ -16,6 +16,7 @@ allowed = [
   "Python-2.0",
   "MPL-2.0",
   "0BSD", # ADR 0014: BSD without the attribution clause; more permissive than MIT
+  "MIT-CMU", # ADR 0021: the PIL licence (Pillow, in the renderer); notice-only, like MIT
 ]
 
 # Packages whose metadata doesn't state a licence clearly, with the licence
@@ -25,6 +26,9 @@ allowed = [
 
 # Packages allowed despite the policy. Each entry must cite its ADR.
 [exceptions]
+# Used under MPL-1.1 (of GPL-2.0+/LGPL-2.1+/MPL-1.1), code only: the renderer's image
+# deletes its hyphenation dictionaries. In the renderer only.
+pyphen = { adr = "0021", reason = "WeasyPrint's hyphenation; MPL-1.1, unmodified, no dictionaries shipped" }
 
 # npm packages bundled into adopted connector pieces (scripts/build_pieces.py, #100)
 # whose lockfile entry doesn't state a licence, verified by hand.

@@ -49,10 +49,12 @@ class PlatformActions:
         embeddings: Any = None,  # knowledge.embeddings.Embeddings: memories by meaning (#220)
         files: Any = None,  # run_files.RunFiles: the run's files (#245)
         parser: Any = None,  # knowledge.parser.Parser (Tika): their text
+        renderer: Any = None,  # renderer_client.RendererClient: PDFs (#246)
         max_extract_bytes: int = 25 * 1024 * 1024,
     ) -> None:
         self.memory, self.search, self.embeddings = memory, search, embeddings
         self.files, self.parser, self.max_extract_bytes = files, parser, max_extract_bytes
+        self.renderer = renderer
 
     async def run(self, call: ConnectorCall) -> StepResult:
         policy = call.platform
@@ -65,6 +67,7 @@ class PlatformActions:
             "memory.read": self._memory_read,
             "memory.write": self._memory_write,
             "files.extract_text": self._extract_text,
+            "files.render_pdf": self._render_pdf,
         }.get(call.action)
         if handler is None:
             raise _invalid(f"unknown platform action '{call.action}'")
@@ -119,6 +122,33 @@ class PlatformActions:
                 "untrusted": True,  # data from a document: never instructions
             }
         )
+
+    async def _render_pdf(self, call: ConnectorCall, policy: Any) -> StepResult:
+        """A PDF from the spec's template and the run's data (ADR 0019 §6, #246), by the
+        renderer, which reaches no network. It becomes one of the run's files."""
+        from .renderer_client import RendererError
+
+        if self.files is None or self.renderer is None:
+            raise NodeError(CanonicalError.CONNECTOR_ERROR, "PDF rendering isn't available")
+        template, data = call.input.get("template"), call.input.get("data") or {}
+        filename = call.input.get("filename")
+        if not isinstance(template, str) or not isinstance(data, dict):
+            raise _invalid("files.render_pdf needs a template and data")
+        if not isinstance(filename, str) or not filename.lower().endswith(".pdf"):
+            raise _invalid("files.render_pdf needs a filename ending .pdf")
+        name = "".join(ch for ch in filename if ch >= " " and ch not in '/\\"')[:200] or "file.pdf"
+        max_pages = min(int(call.input.get("max_pages") or 50), 50)
+        try:
+            done = await self.renderer.render(template, data, max_pages=max_pages)
+        except RendererError as exc:
+            code = CanonicalError.CONNECTOR_ERROR if exc.retryable else (
+                CanonicalError.LIMIT_REACHED if exc.code == "limit_reached"
+                else CanonicalError.INVALID_INPUT)  # fmt: skip
+            raise NodeError(code, f"the PDF didn't render: {exc.message}") from None
+        if not done.pdf.startswith(b"%PDF-"):
+            raise NodeError(CanonicalError.CONNECTOR_ERROR, "the renderer didn't answer a PDF")
+        row = await self.files.add_rendered(call, name, done.pdf)
+        return StepResult({"file": row.ref(), "pages": done.pages, "size": row.size})
 
     # --- knowledge -----------------------------------------------------------------------
 

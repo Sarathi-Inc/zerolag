@@ -4,6 +4,7 @@ One chart for the platform's own components ([ADR 0017](../../../docs/adr/0017-d
 - gateway, workers and builder UI;
 - model proxy;
 - Tika and ClamAV, for documents;
+- the renderer, for PDFs ([ADR 0019 §6](../../../docs/adr/0019-files-in-runs.md)): its NetworkPolicy allows it no egress at all, and only workers reach it (pods labelled `agent-builder.dev/renders`). It needs a CNI that enforces NetworkPolicy, like the sandboxes do;
 - a migrations Job.
 
 **Your state stays yours.** The chart connects to your Postgres (with pgvector), Temporal, OpenBao, S3-compatible storage and OIDC issuer.

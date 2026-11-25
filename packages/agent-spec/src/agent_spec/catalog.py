@@ -482,6 +482,38 @@ PLATFORM_ACTIONS["files.extract_text"] = CatalogAction(
     },
 )
 
+# A PDF from the run's data (ADR 0019 §6, #246): the template is the version's own.
+PLATFORM_ACTIONS["files.render_pdf"] = CatalogAction(
+    name="files.render_pdf",
+    description=(
+        "A PDF from an HTML template written in the spec (reviewed when it's published) and "
+        "the run's data, filled with autoescaped Jinja2. The renderer reaches no network: "
+        "images and fonts must be embedded as data: URLs. The PDF becomes one of the run's "
+        "files."
+    ),
+    writes=False,  # it makes a file of the run's own, and changes nothing outside it
+    input_schema={
+        "type": "object",
+        "required": ["template", "filename"],
+        "properties": {
+            "template": {"type": "string", "minLength": 1, "maxLength": 200000},
+            "data": {"type": "object"},
+            "filename": {"type": "string", "pattern": r"^[^/\\\x00-\x1f]{1,200}\.pdf$"},
+            "max_pages": {"type": "integer", "minimum": 1, "maximum": 50},
+        },
+        "additionalProperties": False,
+    },
+    output_schema={
+        "type": "object",
+        "required": ["file", "pages", "size"],
+        "properties": {
+            "file": _FILE_REF,
+            "pages": {"type": "integer"},
+            "size": {"type": "integer"},
+        },
+    },
+)
+
 PLATFORM_ENTRY = CatalogEntry(
     connector_id=PLATFORM_CONNECTOR,
     version=PLATFORM_VERSION,
