@@ -25,6 +25,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -210,6 +211,10 @@ class Runs:
         channel: str = "rest",  # where it's started from: rest, mcp, a2a or trigger (#191)
         context_id: str | None = None,  # an A2A client's contextId (#206)
         trigger_name: str | None = None,  # the trigger that started it (ADR 0018)
+        conversation: dict[str, Any] | None = None,  # a chat agent's (ADR 0020 §2)
+        # Before anything is recorded or started, with the run's ID: a conversation takes
+        # its one-message-at-a-time lock here, and raising stops the run (ADR 0020 §2).
+        before_admit: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Returns the settled run; raises Started if it didn't settle in time."""
         from agent_engine.errors import ConnectionRequired
@@ -259,6 +264,8 @@ class Runs:
         deadline = datetime.now(UTC) + timedelta(seconds=engine.spec.limits.max_duration_seconds)
 
         async def record(execution_id: str) -> None:
+            if before_admit is not None:
+                await before_admit(execution_id)
             await self.index.admit(
                 identity.tenant_id,
                 execution_id,
@@ -278,7 +285,9 @@ class Runs:
                 identity.tenant_id, execution_id, agent, identity.principal_id, deadline
             )
 
-        execution_id = await engine.admit(input, key, before_start=record)
+        execution_id = await engine.admit(
+            input, key, before_start=record, conversation=conversation
+        )
         if scope:  # the uploads it uses last as long as its own files
             await self.files.keep_for_run(identity.tenant_id, list(scope))
         from agent_telemetry import annotate_request

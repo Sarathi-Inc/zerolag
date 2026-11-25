@@ -138,6 +138,7 @@ def main() -> None:
         from .triggers import Triggers
 
         app.state.files = files_from_env(db, app.state.runs)
+        app.state.conversations = conversations_from_env(db, app.state.runs)
         app.state.triggers = Triggers(  # ADR 0018: schedules in Temporal, firings by agent-triggers
             app.state.registry,
             app.state.runs.client,
@@ -160,8 +161,10 @@ def main() -> None:
         mcp.callers = app.state.callers
         mcp.registry = app.state.registry
         mcp.runs = app.state.runs
+        mcp.conversations = app.state.conversations  # chat agents (ADR 0020 §5)
         a2a.authenticator = Authenticator(db, a2a_verifier)
         a2a.callers, a2a.registry, a2a.runs = app.state.callers, app.state.registry, app.state.runs
+        a2a.conversations = app.state.conversations  # chat agents (ADR 0020 §5)
         try:
             async with mcp.run():
                 yield
@@ -300,6 +303,17 @@ class _NoSecrets:
         raise PermissionError("the gateway has no access to secrets")
 
     write = delete = list = read  # type: ignore[assignment]
+
+
+def conversations_from_env(db, runs):  # type: ignore[no-untyped-def]
+    """Chat agents' conversations (ADR 0020): transcripts encrypted with the platform's
+    key service, as files and payloads are."""
+    from agent_worker.cli import _keys
+    from platform_db.conversations import ConversationStore
+
+    from .conversations import Conversations
+
+    return Conversations(ConversationStore(db), runs, _keys(os.environ.get("OPENBAO_ADDR")))
 
 
 def files_from_env(db, runs):  # type: ignore[no-untyped-def]

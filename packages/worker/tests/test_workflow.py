@@ -377,3 +377,22 @@ async def test_a_run_cancelled_while_a_write_runs_is_never_assumed_undone(env):
     assert run.status is RunStatus.NEEDS_RECONCILIATION, run.status
     assert "reconcile" in run.error["message"]
     assert len(executors["connectors"].calls_for("file_ticket")) == 1
+
+
+async def test_a_chat_agents_run_gets_its_conversation_on_temporal(env):
+    """ADR 0020 §2: the gateway's snapshot of the conversation, carried in the run."""
+    history = [
+        {"role": "user", "text": "Hi", "at": "2026-11-25T10:00:00Z"},
+        {"role": "agent", "text": "Hello! How can I help?", "at": "2026-11-25T10:00:02Z"},
+    ]
+
+    def answer(call):
+        return {"reply": f"{len(call.input['earlier'])} before"}
+
+    models = FakeModels({"classify": {"topic": "billing"}, "answer": answer})
+    async with running(env, spec_of("support-chat"), models=models) as engine:
+        run = await engine.start({"message": "I was charged twice"},
+                                 conversation={"id": "cnv_1", "history": history})  # fmt: skip
+    assert run.status is RunStatus.SUCCEEDED, run.error
+    assert run.output == {"reply": "2 before", "topic": "billing", "needs_review": True}
+    assert run.conversation == {"id": "cnv_1", "history": history}

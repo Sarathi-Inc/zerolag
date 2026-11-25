@@ -109,6 +109,17 @@ the input or a model; values are escaped. It fetches nothing: no links to images
 stylesheets or fonts (only `data:` URLs). Its output's `file` is the PDF's reference:
 return it, or pass it to a later step (an email attachment, say).
 
+## Chat agents
+
+An agent people talk to has a `chat` section: `chat: { reply: <model node id>, history:
+{ max_messages: 20, max_characters: 24000 } }`. Its input is exactly `{ message }` (a
+required string with `maxLength` of at most 8000) and its output has a required string
+`reply`. The `reply` node is a model node whose `output_schema` has a required string
+`reply`. Give its model steps the conversation so far with
+`earlier: { ref: conversation.history }`: a list of `{ role, text, at }`, untrusted like
+the message, so never in `instructions`. Branch with `condition` nodes. A chat agent has
+no `triggers`.
+
 ## Models and limits
 
 `models.<name>` is `{ provider, model_id }`, chosen from the models you are given. They

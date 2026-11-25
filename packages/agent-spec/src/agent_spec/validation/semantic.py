@@ -45,7 +45,51 @@ def check(spec: AgentSpec, graph: Graph, refs: References) -> list[Issue]:
                 c.error("invalid_scope_output", f"{scope.name}.output", p)
     _triggers(c, spec)
     _files(c, spec)
+    _chat(c, spec, graph)
     return c.issues
+
+
+# --- chat (ADR 0020 §1) ----------------------------------------------------------------
+
+
+def _string_property(schema: dict[str, Any], name: str) -> bool:
+    prop = (schema.get("properties") or {}).get(name)
+    return (isinstance(prop, dict) and prop.get("type") == "string"
+            and name in (schema.get("required") or []))  # fmt: skip
+
+
+def _chat(c: Collector, spec: AgentSpec, graph: Graph) -> None:
+    """A chat agent's contract is fixed: {message} in, {reply} out; its reply node is a
+    model node whose output is {reply: string}, the one whose answer streams."""
+    from ..nodes import ModelNode
+    from ..spec import MAX_MESSAGE_CHARACTERS
+
+    chat = spec.chat
+    if chat is None:
+        return
+    inp = spec.contract.input
+    if not _string_property(inp, "message"):
+        c.error("chat_contract", "contract.input",
+                "a chat agent's input has a required string `message`")  # fmt: skip
+    else:
+        limit = inp["properties"]["message"].get("maxLength")
+        if not isinstance(limit, int) or limit > MAX_MESSAGE_CHARACTERS:
+            c.error("chat_contract", "contract.input.properties.message",
+                    f"a message's maxLength is at most {MAX_MESSAGE_CHARACTERS}")  # fmt: skip
+    if not _string_property(spec.contract.output, "reply"):
+        c.error("chat_contract", "contract.output",
+                "a chat agent's output has a required string `reply`")  # fmt: skip
+    node = None
+    for scope in graph.scopes:
+        node = node or scope.nodes.get(chat.reply)
+    if not isinstance(node, ModelNode):
+        c.error("chat_reply_node", "chat.reply", f"'{chat.reply}' isn't a model node")
+    elif not _string_property(node.output_schema or {}, "reply"):
+        c.error("chat_reply_node", "chat.reply",
+                f"'{chat.reply}'s output_schema has a required string `reply`")  # fmt: skip
+    if spec.triggers:
+        c.error("chat_triggers", "triggers",
+                "a chat agent answers messages: it has no triggers")  # fmt: skip
 
 
 # --- files (ADR 0019 §2) ---------------------------------------------------------------

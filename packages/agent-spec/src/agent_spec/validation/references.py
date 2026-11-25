@@ -36,6 +36,27 @@ from .schemas import (
 
 _NODE_PRESENCE = re.compile(r"^nodes\.([a-z][a-z0-9_]*)$")
 
+# What a chat agent's run gets as `conversation` (ADR 0020 §2): untrusted, like any data.
+CONVERSATION_SCHEMA: dict = {
+    "type": "object",
+    "required": ["id", "history"],
+    "properties": {
+        "id": {"type": "string"},
+        "history": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["role", "text", "at"],
+                "properties": {
+                    "role": {"type": "string", "enum": ["user", "agent"]},
+                    "text": {"type": "string"},
+                    "at": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
 
 class ReferenceProblem(ValueError):
     pass
@@ -72,6 +93,12 @@ class References:
                 return walk(self.spec.contract.input, segs)
             if ref.root is Root.RUN:
                 return Resolved({"type": "string"})
+            if ref.root is Root.CONVERSATION:
+                if self.spec.chat is None:
+                    raise ReferenceProblem(
+                        "only a chat agent (a `chat` section) has a conversation"
+                    )
+                return walk(CONVERSATION_SCHEMA, segs)
             if ref.root is Root.EACH:
                 return self._each(ref.node_id or "", segs, point)
             node_id = ref.node_id or ""

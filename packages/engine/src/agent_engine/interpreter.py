@@ -152,6 +152,7 @@ class Interpreter:
                 "agent_id": record.agent_id,
                 "agent_version": record.agent_version,
             },
+            conversation=record.conversation,
         )
 
     # --- bookkeeping -------------------------------------------------------

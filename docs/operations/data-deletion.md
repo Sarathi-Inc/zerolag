@@ -46,6 +46,7 @@ await (await forget_principal(client, tenant_id, principal_id)).result()
 - **Their private documents** are deleted: rows, chunks, vectors and files. A private document is one they uploaded that only they can read; a document an administrator shared only with them stays with the tenant.
 - **Their own connections** are revoked at the provider where it supports revocation, and deleted with their secrets.
 - **They're removed from the sharing lists** of tenant connections. Shared connections they set up stay with the tenant, with their ID replaced by `deleted-principal`.
+- **Their conversations** with chat agents (ADR 0020) are deleted, with their transcripts.
 - **Their uploads** (ADR 0019) are deleted: bytes and rows. Files their runs made go with those runs' retention.
 - **Their memories** are deleted.
 - **They're removed from the access lists** of every other document.
@@ -69,6 +70,7 @@ The `Retention` workflow (schedule it, for example hourly) deletes data no longe
 | Failed document versions | 30 days | |
 | Quarantined (malware) versions | 90 days | Kept longer, for review |
 | Settled connector write records | 90 days | Confirmed or failed only; uncertain ones and those in manual review are never expired |
+| Conversations (ADR 0020) | 30 days after their last message, or the tenant's own setting (1 to 365: `platform-db tenant-limits <tenant> --conversation-retention-days N`) | Their messages, encrypted, go with them. Deleting one (`DELETE /v1/conversations/{id}`) removes its transcript at once; the runs it started keep their records under run retention. |
 | Uploads (ADR 0019) | 7 days, unless a run uses them | An upload a run names is kept as long as the run's own files. |
 | Run files: files a run's input named, and files its steps made | 35 days | As long as offloaded payloads, so a run's record never names a file that's gone. Refused (infected) files have their bytes deleted at once; the row stays, with the reason, until it expires. |
 | Offloaded workflow payloads | 35 days after they were written | **Must exceed the longest a run can last plus Temporal's history retention**, or replaying a long-running run (one waiting days for an approval) would fail. Raise it if your plans allow longer runs. |

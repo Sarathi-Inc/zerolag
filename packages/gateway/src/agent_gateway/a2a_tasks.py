@@ -48,9 +48,11 @@ STATES = {
 
 
 async def admit(
-    runs: Any, identity: Identity, agent: Any, message: Message, *, wait: float
-) -> Task:
-    """SendMessage: one message, one run."""
+    runs: Any, identity: Identity, agent: Any, message: Message, *, wait: float,
+    conversations: Any = None,
+) -> Task:  # fmt: skip
+    """SendMessage: one message, one run. To a chat agent, the message joins the caller's
+    conversation for its contextId, or starts one (ADR 0020 §5)."""
     if not message.message_id or len(message.message_id) > MAX_MESSAGE_ID:
         raise InvalidParamsError(message=f"messageId is required, at most {MAX_MESSAGE_ID} chars")
     if message.task_id:
@@ -62,6 +64,8 @@ async def admit(
         )
     data = input_of(message, (agent.spec.get("contract") or {}).get("input") or {})
     context = message.context_id or None
+    if agent.spec.get("chat") and conversations is not None:
+        return await _chat(runs, conversations, identity, agent, data, context, wait)
     try:
         view = await runs.create(
             identity,
@@ -98,6 +102,41 @@ async def admit(
     except SpecNotValid:
         raise _refused("internal_error", "this agent can't run right now", retryable=True) from None
     return await as_task(runs, identity, view)
+
+
+async def _chat(
+    runs: Any, conversations: Any, identity: Identity, agent: Any, data: dict[str, Any],
+    context: str | None, wait: float,
+) -> Task:  # fmt: skip
+    """A chat agent's message: the caller's conversation with this context (theirs alone:
+    another caller's same contextId is another conversation), one run, one task."""
+    import uuid
+
+    from platform_db.conversations import ConversationBusy
+
+    context = context or uuid.uuid4().hex  # the server mints one; the client keeps it
+    try:
+        conversation = await conversations.start(identity, agent.agent_id, channel="a2a",
+                                                 context_id=context)  # fmt: skip
+        view = await conversations.send(identity, conversation["id"], data["message"],
+                                        wait=wait)  # fmt: skip
+    except Started as started:
+        view = started.view | {"agent_id": agent.agent_id, "pending": []}
+    except ConversationBusy as exc:
+        raise _refused("conversation_busy", str(exc), retryable=True) from None
+    except InputNotValid as exc:
+        raise InvalidParamsError(message=str(exc), data=error_info("invalid_input", str(exc))
+                                 ) from None  # fmt: skip
+    except (BudgetExceeded, RateLimited, NotAuthorized, ConnectionRequired) as exc:
+        code = {
+            BudgetExceeded: "budget_exceeded",
+            RateLimited: "rate_limited",
+            NotAuthorized: "not_authorized",
+            ConnectionRequired: "connection_required",
+        }
+        raise _refused(code[type(exc)], str(exc), retryable=isinstance(exc, RateLimited)
+                       ) from None  # fmt: skip
+    return await as_task(runs, identity, view | {"context_id": context})
 
 
 async def task(runs: Any, identity: Identity, agent_id: str, task_id: str) -> Task:
@@ -313,9 +352,11 @@ async def follow(runs: Any, identity: Identity, view: dict[str, Any]) -> Any:
         yield TaskStatusUpdateEvent(task_id=run, context_id=task_.context_id, status=task_.status)
 
 
-async def stream(runs: Any, identity: Identity, agent: Any, message: Message) -> Any:
+async def stream(
+    runs: Any, identity: Identity, agent: Any, message: Message, *, conversations: Any = None
+) -> Any:
     """SendStreamingMessage: the run admitted at once, then followed."""
-    first = await admit(runs, identity, agent, message, wait=0.0)
+    first = await admit(runs, identity, agent, message, wait=0.0, conversations=conversations)
     view = await runs.get(identity, first.id)
     async for event in follow(runs, identity, view):
         yield event

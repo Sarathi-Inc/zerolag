@@ -21,6 +21,21 @@ from .nodes import Node, StartNode
 from .triggers import Trigger
 
 AGENT_ID_PATTERN = r"^[a-z][a-z0-9_-]{2,62}$"
+MAX_MESSAGE_CHARACTERS = 8000  # one chat message (ADR 0020 §1)
+
+
+class ChatHistory(SpecModel):
+    """How much of the conversation each message's run gets: the newest, within both."""
+
+    max_messages: int = Field(default=20, ge=0, le=200)
+    max_characters: int = Field(default=24000, ge=0, le=500000)
+
+
+class Chat(SpecModel):
+    """A chat agent (ADR 0020): each message is one run, given the conversation so far."""
+
+    reply: Identifier  # the model node whose output is {reply: string}: what streams
+    history: ChatHistory = Field(default_factory=ChatHistory)
 
 
 class Metadata(SpecModel):
@@ -205,6 +220,7 @@ class AgentSpec(SpecModel):
     artifacts: tuple[ArtifactRef, ...] = ()
     # How it starts itself (ADR 0018): declared here, turned on by a person.
     triggers: dict[Identifier, Trigger] = Field(default_factory=dict)
+    chat: Chat | None = None
 
 
 ModelConfig.model_rebuild()

@@ -12,6 +12,7 @@
     platform-db create-tenant NAME                       # prints the new tenant's ID
     platform-db grant TENANT CREDITS                     # add credits to its account
     platform-db tenant-limits TENANT [--rpm X] [--max-active-runs N] [--plan NAME=VALUE ...]
+                              [--conversation-retention-days N]
     platform-db tenant-pool TENANT (POOL | --shared)  # a dedicated worker pool, or shared
     platform-db map-identity TENANT ISSUER ORGANIZATION  # an identity provider's org -> tenant
     platform-db provider-limit PROVIDER [--concurrent N] [--rpm X]   # shared by every worker
@@ -93,6 +94,12 @@ def main(argv: list[str] | None = None) -> int:
     tl.add_argument("tenant")
     tl.add_argument("--rpm", type=float, help="requests a minute, for each of its callers")
     tl.add_argument("--max-active-runs", type=int, help="runs it may have active at once")
+    tl.add_argument(
+        "--conversation-retention-days",
+        type=int,
+        help="days its conversations are kept after their last message, 1 to 365 (ADR 0020); "
+        "set alone, it changes only that",
+    )
     tl.add_argument(
         "--plan",
         action="append",
@@ -179,13 +186,17 @@ async def _run(args: argparse.Namespace) -> int:
                 print(f"--plan {item}: expected NAME=NUMBER", file=sys.stderr)
                 return 2
         db = await Database.connect(args.dsn, schema=args.schema, max_size=2)  # an operator
+        days = args.conversation_retention_days
         try:
-            await CallerLimits(db).set(
-                args.tenant,
-                requests_per_minute=args.rpm,
-                max_active_runs=args.max_active_runs,
-                plan=plan,
-            )
+            if days is not None:
+                await CallerLimits(db).set_conversation_retention(args.tenant, days)
+            if days is None or args.rpm or args.max_active_runs or plan:
+                await CallerLimits(db).set(
+                    args.tenant,
+                    requests_per_minute=args.rpm,
+                    max_active_runs=args.max_active_runs,
+                    plan=plan,
+                )
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 2

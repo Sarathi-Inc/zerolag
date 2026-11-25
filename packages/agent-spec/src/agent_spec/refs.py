@@ -27,9 +27,12 @@ class Root(StrEnum):
     NODES = "nodes"
     EACH = "each"
     RUN = "run"
+    # A chat agent's conversation (ADR 0020 §2): its ID, and the earlier messages.
+    CONVERSATION = "conversation"
 
 
 RUN_FIELDS = frozenset({"execution_id", "agent_id", "agent_version"})
+CONVERSATION_FIELDS = frozenset({"id", "history"})
 ERROR_FIELDS = frozenset({"code", "message", "retryable", "attempts"})
 
 
@@ -122,6 +125,11 @@ def parse_reference(text: str) -> Reference:
         if len(rest) != 1 or _name_at(rest, 0, "a run field", text) not in RUN_FIELDS:
             allowed = ", ".join(f"run.{f}" for f in sorted(RUN_FIELDS))
             raise _bad(f"run references must be one of {allowed}", text)
+    elif root is Root.CONVERSATION:
+        field = _name_at(rest, 0, "a conversation field", text) if rest else ""
+        if field not in CONVERSATION_FIELDS or (field == "id" and len(rest) != 1):
+            raise _bad("conversation references are conversation.id or conversation.history",
+                       text)  # fmt: skip
     elif root in (Root.NODES, Root.EACH):
         _check_scoped(root, rest, text)
     # Root.INPUT: any path below the caller input is syntactically valid.

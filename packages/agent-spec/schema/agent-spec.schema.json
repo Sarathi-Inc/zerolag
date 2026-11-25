@@ -269,6 +269,48 @@
       "title": "CanonicalError",
       "type": "string"
     },
+    "Chat": {
+      "additionalProperties": false,
+      "description": "A chat agent (ADR 0020): each message is one run, given the conversation so far.",
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/ChatHistory"
+        },
+        "reply": {
+          "maxLength": 63,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Reply",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reply"
+      ],
+      "title": "Chat",
+      "type": "object"
+    },
+    "ChatHistory": {
+      "additionalProperties": false,
+      "description": "How much of the conversation each message's run gets: the newest, within both.",
+      "properties": {
+        "max_characters": {
+          "default": 24000,
+          "maximum": 500000,
+          "minimum": 0,
+          "title": "Max Characters",
+          "type": "integer"
+        },
+        "max_messages": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 0,
+          "title": "Max Messages",
+          "type": "integer"
+        }
+      },
+      "title": "ChatHistory",
+      "type": "object"
+    },
     "ConditionCase": {
       "additionalProperties": false,
       "properties": {
@@ -2188,6 +2230,17 @@
       },
       "title": "Artifacts",
       "type": "array"
+    },
+    "chat": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Chat"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "connectors": {
       "patternProperties": {

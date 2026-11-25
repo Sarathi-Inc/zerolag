@@ -198,10 +198,16 @@ class TemporalEngine:
     # --- the interface --------------------------------------------------------------
 
     async def start(
-        self, input: dict[str, Any], idempotency_key: str | None = None
+        self,
+        input: dict[str, Any],
+        idempotency_key: str | None = None,
+        *,
+        conversation: dict[str, Any] | None = None,
     ) -> ExecutionRecord:
         """Admit a run and return its record once it settles (waiting, finished, or stuck)."""
-        return await self.settled(await self.admit(input, idempotency_key))
+        return await self.settled(
+            await self.admit(input, idempotency_key, conversation=conversation)
+        )
 
     async def admit(
         self,
@@ -209,6 +215,7 @@ class TemporalEngine:
         idempotency_key: str | None = None,
         *,
         before_start: Callable[[str], Awaitable[None]] | None = None,
+        conversation: dict[str, Any] | None = None,  # a chat agent's (ADR 0020 §2)
     ) -> str:
         """Check and start a run without waiting for it; returns its execution ID.
 
@@ -239,6 +246,7 @@ class TemporalEngine:
                     self.context.as_dict() if self.context else None,
                     self.package,
                     self.rate_card.as_dict() if self.rate_card is not None else None,
+                    conversation,
                 ),
                 id=execution_id,
                 search_attributes=TypedSearchAttributes(

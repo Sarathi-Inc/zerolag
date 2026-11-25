@@ -294,8 +294,12 @@ class DeletionActivities:
             inp.tenant_id, await self.deletion.triggers(inp.tenant_id, inp.principal_id)
         )
         counts = await self.deletion.forget_principal_rows(inp.tenant_id, inp.principal_id)
+        conversations = await self.deletion.delete_conversations_of(  # ADR 0020 §4
+            inp.tenant_id, inp.principal_id
+        )
         return {
             "uploads": uploads,
+            "conversations": conversations,
             "private_documents": len(private),
             "files": files,
             **{f"connections.{k}": v for k, v in connections.items()},
@@ -316,7 +320,7 @@ class DeletionActivities:
             inp.settled_operations,
         )
         counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0, "payloads": 0,
-                  "run_files": 0}  # fmt: skip
+                  "run_files": 0, "conversations": 0}  # fmt: skip
         cutoff = time.time() - inp.payloads * 86400
         if self.memory is not None:
             counts["memories"] = await self.memory.expire()
@@ -333,6 +337,7 @@ class DeletionActivities:
                 counts["run_files"] += await self._delete_files(
                     tenant, await self.deletion.expired_files(tenant)
                 )
+                counts["conversations"] += await self.deletion.expire_conversations(tenant)
                 counts["payloads"] += await asyncio.to_thread(
                     self.objects.delete_older_than, payload_prefix(tenant), cutoff
                 )

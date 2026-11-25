@@ -20,10 +20,21 @@ RUN_STATUSES = ["running", "waiting", "succeeded", "failed", "cancelled"]
 CALL_STATUSES = ["succeeded", "running", "waiting", "needs_reconciliation"]
 
 
-def result_schema(output: Any) -> dict[str, Any]:
+def result_schema(output: Any, *, chat: bool = False) -> dict[str, Any]:
     """The envelope every agent tool returns, finished or not, so every answer matches
     the declared output schema (a client rejects one that doesn't): the run's handle and
-    status, with the agent's own output once it succeeded."""
+    status, with the agent's own output once it succeeded. A chat agent's also names its
+    conversation, to pass back."""
+    schema = _envelope(output)
+    if chat:
+        schema["properties"]["conversation"] = {
+            "type": "string",
+            "description": "The conversation: pass it back to continue it.",
+        }
+    return schema
+
+
+def _envelope(output: Any) -> dict[str, Any]:
     return {
         "type": "object",
         "required": ["run", "status"],
@@ -120,12 +131,24 @@ def agent_tool(agent_id: str, spec: dict[str, Any]) -> types.Tool:
     permissions = spec.get("permissions") or {}
     changes = bool(permissions.get("side_effects"))
     reaches_out = changes or bool(permissions.get("connector_actions"))
+    chat = bool(spec.get("chat"))
+    input_schema = contract.get("input") or {"type": "object"}
+    if chat:  # ADR 0020 §5: the conversation to continue, if any
+        conversation = {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The conversation this continues, as an earlier call returned "
+            "it. Leave it out to start one.",
+        }
+        properties = {**(input_schema.get("properties") or {}), "conversation": conversation}
+        input_schema = {**input_schema, "properties": properties}
     return types.Tool(
         name=agent_id,
         title=metadata.get("name") or agent_id,
         description=describe(spec),
-        input_schema=contract.get("input") or {"type": "object"},
-        output_schema=result_schema(contract.get("output")),
+        input_schema=input_schema,
+        output_schema=result_schema(contract.get("output"), chat=chat),
         annotations=types.ToolAnnotations(
             read_only_hint=not changes,
             destructive_hint=changes,
@@ -151,6 +174,11 @@ def describe(spec: dict[str, Any]) -> str:
         lines.append(
             f"A person with the {' or '.join(approvers)} role approves in the approvals "
             "inbox before it acts; until then the run waits."
+        )
+    if spec.get("chat"):
+        lines.append(
+            "It's a conversation: its answer includes `conversation`. To continue, pass it "
+            "back in the next call, with your next `message`; it remembers what was said."
         )
     if (spec.get("permissions") or {}).get("side_effects"):
         lines.append("It changes things outside itself.")

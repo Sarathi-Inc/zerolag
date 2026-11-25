@@ -180,7 +180,13 @@ class Engine:
 
     # ------------------------------------------------------------ public API
 
-    def start(self, input: dict[str, Any], idempotency_key: str | None = None) -> ExecutionRecord:
+    def start(
+        self,
+        input: dict[str, Any],
+        idempotency_key: str | None = None,
+        *,
+        conversation: dict[str, Any] | None = None,  # a chat agent's (ADR 0020 §2)
+    ) -> ExecutionRecord:
         """Admit and run an execution. A repeated idempotency key returns the same run."""
         if idempotency_key is not None:
             existing = self.store.find_by_idempotency_key(idempotency_key, self._tenant)
@@ -198,6 +204,7 @@ class Engine:
             idempotency_key=idempotency_key,
             input=json.loads(json.dumps(input)),
             started_at=now,
+            conversation=None if conversation is None else json.loads(json.dumps(conversation)),
             deadline_at=now + self.spec.limits.max_duration_seconds,
             context=self.context.as_dict() if self.context else None,
         )

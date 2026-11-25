@@ -41,6 +41,22 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
         )
         # A trigger they own, and one of its firings (ADR 0018).
         await trigger(conn, tenant, principal, name=f"t_{principal}")
+        # A conversation of theirs, with a message (ADR 0020).
+        conversation = f"cnv_{uuid.uuid4().hex}"
+        await conn.execute(
+            "INSERT INTO conversations (tenant_id, id, agent_id, agent_version, owner_id,"
+            " channel, expires_at) VALUES ($1, $2, 'chat', '1.0.0', $3, 'api',"
+            " now() + interval '30 days')",
+            tenant,
+            conversation,
+            principal,
+        )
+        await conn.execute(
+            "INSERT INTO conversation_messages (tenant_id, conversation_id, seq, role, sealed,"
+            " characters) VALUES ($1, $2, 1, 'user', '\\x00'::bytea, 1)",
+            tenant,
+            conversation,
+        )
         # A file they uploaded (ADR 0019).
         await conn.execute(
             "INSERT INTO files (tenant_id, id, name, media_type, size, sha256, origin, owner_id,"
