@@ -73,10 +73,12 @@ class KnowledgeActivities:
         parser: Parser,
         indexer: Indexer | None = None,
         index: IndexStore | None = None,
+        keys: Any = None,  # encryption.KeyService: originals encrypted at rest (#244)
     ) -> None:
         self.store, self.objects = store, objects
         self.scanner, self.parser, self.indexer = scanner, parser, indexer
         self.index = index
+        self.keys = keys
 
     async def _version(self, inp: IngestInput) -> Version:
         v = await self.store.get_version(inp.tenant_id, inp.source_id, inp.version)
@@ -85,7 +87,11 @@ class KnowledgeActivities:
         return v
 
     async def _original(self, v: Version) -> bytes:
-        data = await asyncio.to_thread(self.objects.get, v.object_key)
+        from ..files import unseal
+
+        sealed = await asyncio.to_thread(self.objects.get, v.object_key)
+        # Originals stored before #244 aren't encrypted: read as they are.
+        data = await unseal(sealed, self.keys, _aad(v.object_key), legacy_plain=True)
         if hashlib.sha256(data).hexdigest() != v.sha256:
             raise _rejected("integrity", "the stored file doesn't match its checksum")
         return data
@@ -189,12 +195,15 @@ def build_knowledge_worker(
     *,
     task_queue: str = TASK_QUEUE,
     max_cached_workflows: int = 1000,
+    files: Any = None,  # files_scan.FileScanActivities: uploads scanned here too (#244)
 ) -> Worker:
+    from ..files_scan import FileScanWorkflow
+
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[IngestionWorkflow, ReindexWorkflow],
-        activities=activities.all(),
+        workflows=[IngestionWorkflow, ReindexWorkflow, FileScanWorkflow],
+        activities=[*activities.all(), *(files.all() if files is not None else [])],
         workflow_runner=workflow_runner(),
         max_cached_workflows=max_cached_workflows,
     )
@@ -216,8 +225,10 @@ class Ingestion:
         task_queue: str = TASK_QUEUE,
         max_bytes: int = MAX_BYTES,
         pipeline_version: str = PIPELINE_VERSION,
+        keys: Any = None,  # encryption.KeyService: originals encrypted at rest (#244)
     ) -> None:
         self.client, self.store, self.objects = client, store, objects
+        self.keys = keys
         self.task_queue, self.max_bytes = task_queue, max_bytes
         self.pipeline_version = pipeline_version
 
@@ -243,7 +254,10 @@ class Ingestion:
             filename=filename,
         )
         # Always (re)write and (re)start: an earlier attempt may have stopped in between.
-        await asyncio.to_thread(self.objects.put, version.object_key, data)
+        from ..files import seal
+
+        sealed = await seal(data, self.keys, _aad(version.object_key))
+        await asyncio.to_thread(self.objects.put, version.object_key, sealed)
         with contextlib.suppress(WorkflowAlreadyStartedError):  # it already finished
             await self.client.start_workflow(
                 IngestionWorkflow.run,
@@ -296,3 +310,9 @@ async def start_reindex(
             search_attributes=TypedSearchAttributes([SearchAttributePair(TENANT_ID, tenant_id)]),
         )
     return generation
+
+
+def _aad(object_key: str) -> bytes:
+    """A knowledge original's ciphertext belongs to its own object key (its tenant,
+    source and version): moved anywhere else, it doesn't decrypt."""
+    return f"agent-builder/knowledge/v1:{object_key}".encode()

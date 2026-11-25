@@ -132,6 +132,7 @@ class CatalogConnectors:
         objects: Any = None,  # an object store, for files the piece writes
         mcp_servers: dict[str, Any] | None = None,  # catalog `source` -> McpServer
         sandboxes: Any = None,  # SandboxLauncher: pieces run in the run's sandbox (#115)
+        files: Any = None,  # run_files.RunFiles: files into and out of steps (ADR 0019)
     ) -> None:
         """With `sandboxes`, every piece call runs in its run's sandbox, from the run's
         verified package, and a run without a package can't call pieces. Without it,
@@ -143,6 +144,7 @@ class CatalogConnectors:
         self.pieces = pieces or {}
         self.objects = objects
         self.mcp_servers = mcp_servers or {}
+        self.files = files
 
     @classmethod
     def pieces_from_lock(cls, lock_path: str) -> dict[str, str]:
@@ -161,6 +163,8 @@ class CatalogConnectors:
                 return StepResult(_scrub(outcome["output"], secrets))
             await self._failed(call, entry, outcome["error"], secrets)
         props = dict(call.input)
+        if self.files is not None:  # the run's files, as the piece takes them
+            props = await self.files.inline(call, props)
         if action.idempotency_prop:
             props[action.idempotency_prop] = call.idempotency_key
         result = await runtime.run(  # type: ignore[union-attr]
@@ -312,6 +316,20 @@ class CatalogConnectors:
     async def _files(self, call: ConnectorCall, output: Any, files: list[dict[str, Any]]) -> Any:
         if not files:
             return output
+        if self.files is not None and call.tenant_id:  # run files (ADR 0019 §6)
+            kept = await self.files.keep(call, files)
+
+            def ref(value: Any) -> Any:
+                if isinstance(value, str) and (m := _FILE_REF.match(value)):
+                    index = int(m.group(1))
+                    return kept[index] if index < len(kept) else value
+                if isinstance(value, dict):
+                    return {k: ref(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [ref(v) for v in value]
+                return value
+
+            return ref(output)
         if self.objects is None or not call.tenant_id:
             raise NodeError(
                 CanonicalError.CONNECTOR_ERROR, "the piece wrote files, and there's no store"

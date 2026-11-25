@@ -137,6 +137,7 @@ def main() -> None:
 
         from .triggers import Triggers
 
+        app.state.files = files_from_env(db, app.state.runs)
         app.state.triggers = Triggers(  # ADR 0018: schedules in Temporal, firings by agent-triggers
             app.state.registry,
             app.state.runs.client,
@@ -301,6 +302,22 @@ class _NoSecrets:
     write = delete = list = read  # type: ignore[assignment]
 
 
+def files_from_env(db, runs):  # type: ignore[no-untyped-def]
+    """Files (ADR 0019, #244): bytes encrypted in the payload store, with the same key."""
+    from agent_worker.cli import _keys, _store
+    from agent_worker.files import FileVault
+    from platform_db.files import FileIndex
+
+    from .files import Files
+
+    objects = _store(os.environ.get("S3_ENDPOINT"))
+    if objects is None:
+        return None
+    vault = FileVault(objects, _keys(os.environ.get("OPENBAO_ADDR")))
+    max_bytes = int(os.environ.get("FILES_MAX_BYTES", "0")) or None
+    return Files(FileIndex(db), vault, runs.client, runs, max_bytes=max_bytes)
+
+
 def webhook_policy_from_env():  # type: ignore[no-untyped-def]
     from agent_worker.webhooks import DestinationPolicy
 
@@ -358,7 +375,10 @@ def memory_and_knowledge(db, runs):  # type: ignore[no-untyped-def]
     from .memory import Memories
 
     objects = _store(os.environ.get("S3_ENDPOINT"))
-    ingestion = Ingestion(runs.client, KnowledgeStore(db), objects) if objects else None
+    from agent_worker.cli import _keys
+
+    keys = _keys(os.environ.get("OPENBAO_ADDR"))  # originals encrypted at rest (#244)
+    ingestion = Ingestion(runs.client, KnowledgeStore(db), objects, keys=keys) if objects else None
 
     async def delete(tenant_id: str, source_id: str):  # type: ignore[no-untyped-def]
         return await delete_source(runs.client, tenant_id, source_id)
@@ -378,6 +398,7 @@ async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-
     from agent_connections import ConnectionService
     from agent_worker import DEFAULT_TASK_QUEUE
     from agent_worker.cli import connect_client
+    from platform_db.files import FileIndex
     from platform_db.ledger import Ledger
     from platform_db.runs import RunIndex
 
@@ -402,6 +423,7 @@ async def runs_from_env(db, registry, callers=None):  # type: ignore[no-untyped-
         package_key=package_key,
         package_registry=package_registry,
         package_cosign=package_cosign,
+        files=FileIndex(db),
         callers=callers,
         sync_budget=float(os.environ.get("GATEWAY_SYNC_SECONDS", "10")),
         authorization_seconds=float(os.environ.get("GATEWAY_AUTHORIZATION_SECONDS", "3600")),

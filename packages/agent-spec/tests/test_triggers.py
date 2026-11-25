@@ -107,3 +107,24 @@ def test_a_gmail_trigger_names_one_of_the_agents_gmail_connectors():
     assert "invalid_trigger_connector" in codes(with_triggers({"inbox": mail}))
     trigger = parse_spec(with_triggers({"inbox": mail})).triggers["inbox"]
     assert trigger.gmail.every_minutes == 5 and trigger.gmail.max_messages == 20
+
+
+def test_a_contracts_files_are_references_of_types_the_platform_takes():
+    """ADR 0019 §2 (here beside the other contract checks)."""
+    spec = copy.deepcopy(TRIAGE)
+    spec["contract"]["input"]["properties"]["invoice"] = {
+        "type": "object", "format": "file", "x-media-types": ["application/pdf"],
+        "x-max-bytes": 1048576}  # fmt: skip
+    spec["contract"]["input"]["properties"]["photos"] = {
+        "type": "array", "items": {"type": "object", "format": "file",
+                                   "contentMediaType": "image/png"}}  # fmt: skip
+    assert codes(spec) == set()
+    bad = copy.deepcopy(spec)
+    bad["contract"]["input"]["properties"]["invoice"]["x-media-types"] = ["application/x-sh"]
+    assert "invalid_file" in codes(bad)
+    bad = copy.deepcopy(spec)
+    bad["contract"]["input"]["properties"]["invoice"]["type"] = "string"
+    assert "invalid_file" in codes(bad)
+    bad = copy.deepcopy(spec)
+    bad["contract"]["input"]["properties"]["invoice"]["x-max-bytes"] = -1
+    assert "invalid_file" in codes(bad)

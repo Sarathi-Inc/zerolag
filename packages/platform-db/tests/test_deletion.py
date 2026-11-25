@@ -41,6 +41,15 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
         )
         # A trigger they own, and one of its firings (ADR 0018).
         await trigger(conn, tenant, principal, name=f"t_{principal}")
+        # A file they uploaded (ADR 0019).
+        await conn.execute(
+            "INSERT INTO files (tenant_id, id, name, media_type, size, sha256, origin, owner_id,"
+            " state, expires_at) VALUES ($1, $3, 'invoice.pdf', 'application/pdf', 10,"
+            " repeat('a', 64), 'upload', $2, 'clean', now() + interval '7 days')",
+            tenant,
+            principal,
+            f"fil_{uuid.uuid4().hex}",
+        )
         await conn.execute(
             "INSERT INTO connector_operations (operation_id, tenant_id, execution_id, instance,"
             " node_id, connector, action, idempotency_key, request_hash, status, principal_id)"

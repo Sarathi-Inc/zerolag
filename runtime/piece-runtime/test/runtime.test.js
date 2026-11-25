@@ -27,6 +27,7 @@ const actions = {
   pause: { name: 'pause', props: {}, async run(ctx) { ctx.run.pause({}); } },
   store: { name: 'store', props: {}, async run(ctx) { await ctx.store.put('k', 1); return { got: await ctx.store.get('k'), type: ctx.executionType }; } },
   file: { name: 'file', props: {}, async run(ctx) { return ctx.files.write({ fileName: 'a.txt', data: Buffer.from('hi') }); } },
+  attach: { name: 'attach', props: { file: { type: 'FILE' }, other: { type: 'JSON' } }, async run(ctx) { const f = ctx.propsValue.file; return { name: f.filename, ext: f.extension, isBuffer: Buffer.isBuffer(f.data), text: f.data.toString(), base64: f.base64, other: ctx.propsValue.other }; } },
   env: { name: 'env', props: {}, async run() { return Object.keys(process.env); } },
   spawnLoaded: { name: 'spawnLoaded', props: {}, async run() { return loadedExecSync('id').toString(); } },
   spawn: { name: 'spawn', props: {}, async run() { return require('node:child_process').execSync('id').toString(); } },
@@ -138,6 +139,16 @@ test('files come back to the caller, to be stored under the tenant prefix', asyn
   const { body } = await call({ action: 'file' });
   assert.equal(body.output, 'agent-builder-file://0/a.txt');
   assert.deepEqual(body.files, [{ name: 'a.txt', data: Buffer.from('hi').toString('base64') }]);
+});
+
+test("a run's file arrives as the piece's file value; nothing else becomes one", async () => {
+  const marked = { __agent_builder_file: true, filename: 'invoice.pdf', extension: 'pdf',
+                   base64: Buffer.from('%PDF-1.7').toString('base64') };
+  const lookalike = { filename: 'x', base64: 'aGk=' };  // no mark: just data
+  const { body } = await call({ action: 'attach', props: { file: marked, other: lookalike } });
+  assert.equal(body.ok, true, JSON.stringify(body));
+  assert.deepEqual(body.output, { name: 'invoice.pdf', ext: 'pdf', isBuffer: true, text: '%PDF-1.7',
+                                  base64: marked.base64, other: lookalike });
 });
 
 test('a credential of the wrong kind is refused', async () => {

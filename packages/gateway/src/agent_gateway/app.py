@@ -189,6 +189,7 @@ def create_app(
     knowledge: Any = None,  # knowledge.Knowledge (#219)
     builder: Any = None,  # builder.BuilderSessions (#162)
     triggers: Any = None,  # triggers.Triggers (ADR 0018, #241)
+    files: Any = None,  # files.Files (ADR 0019, #244)
     mcp: Any = None,  # mcp.McpAdapter: POST /mcp (ADR 0015, #187)
     a2a: Any = None,  # a2a.A2AAdapter: /a2a/agents/{id} (ADR 0016, #205)
     lifespan: Any = None,
@@ -212,6 +213,7 @@ def create_app(
     app.state.knowledge = knowledge
     app.state.builder = builder
     app.state.triggers = triggers
+    app.state.files = files
     if mcp is not None:
         from .mcp import install
 
@@ -576,6 +578,80 @@ def create_app(
         return await _state(request, "knowledge").set_access(
             me, source_id, everyone=body.everyone, readers=body.readers
         )
+
+    # --- files (ADR 0019, #244) ---------------------------------------------------------
+
+    from agent_worker.files import FileRefused
+
+    from .files import FileNotFound, FileNotReady
+
+    @app.exception_handler(FileNotFound)
+    async def no_file(_: Request, exc: FileNotFound) -> JSONResponse:
+        return error(404, "not_found", f"no file {exc}")
+
+    @app.exception_handler(FileNotReady)
+    async def file_not_ready(_: Request, exc: FileNotReady) -> JSONResponse:
+        return error(409, "invalid_input", str(exc), retryable="scanning" in str(exc))
+
+    from .files import FilesRefused
+
+    @app.exception_handler(FilesRefused)
+    async def run_file_refused(_: Request, exc: FilesRefused) -> JSONResponse:
+        return error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(FileRefused)
+    async def file_refused(_: Request, exc: FileRefused) -> JSONResponse:
+        return error(415, "invalid_input", str(exc))
+
+    @app.post("/v1/files", status_code=201)
+    async def upload_file(request: Request, me: Me, filename: str | None = None) -> dict[str, Any]:
+        """The file is the request body, with its Content-Type; `?filename=` names it. It's
+        scanned before any run can use it: follow its `state`."""
+        files = _state(request, "files")
+        declared = request.headers.get("content-length")
+        too_big = f"files are at most {files.max_bytes} bytes"
+        if declared and declared.isdigit() and int(declared) > files.max_bytes:
+            raise GatewayError(413, "invalid_input", too_big)
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > files.max_bytes:
+                raise GatewayError(413, "invalid_input", too_big)
+        return await files.upload(
+            me, bytes(data), filename=filename, media_type=request.headers.get("content-type")
+        )
+
+    @app.get("/v1/files")
+    async def list_files(request: Request, me: Me) -> dict[str, Any]:
+        """Your uploads (everyone's, for owners and admins), newest first."""
+        return {"files": await _state(request, "files").list(me)}
+
+    @app.get("/v1/files/{file_id}")
+    async def get_file(file_id: str, request: Request, me: Me) -> dict[str, Any]:
+        return await _state(request, "files").get(me, file_id)
+
+    @app.get("/v1/files/{file_id}/content")
+    async def file_content(file_id: str, request: Request, me: Me) -> Response:
+        """The file, as an attachment: never shown inline (an uploaded HTML page can't run
+        as this site), never sniffed."""
+        from urllib.parse import quote
+
+        row, data = await _state(request, "files").content(me, file_id)
+        return Response(
+            content=data,
+            media_type=row.media_type,
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row.name)}",
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, no-store",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        )
+
+    @app.delete("/v1/files/{file_id}", status_code=204)
+    async def delete_file(file_id: str, request: Request, me: Me) -> Response:
+        await _state(request, "files").delete(me, file_id)
+        return Response(status_code=204)
 
     @app.post("/v1/knowledge/sources/{source_id}/documents", status_code=202)
     async def upload_document(

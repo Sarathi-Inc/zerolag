@@ -623,8 +623,27 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
+// A run's file, as the worker sends it (ADR 0019 §5, #244): its bytes in the call, since
+// a sandbox never reads storage. Pieces take files as Activepieces' ApFile: a name, an
+// extension, and the bytes as base64 and as a Buffer. Only values the worker marked are
+// files: nothing the agent's data says can make one.
+const FILE = '__agent_builder_file';
+
+function files(value) {
+  if (Array.isArray(value)) return value.map(files);
+  if (value && typeof value === 'object') {
+    if (value[FILE] === true) {
+      const data = Buffer.from(String(value.base64 ?? ''), 'base64');
+      return { filename: String(value.filename ?? 'file'), extension: String(value.extension ?? ''),
+               base64: data.toString('base64'), data };
+    }
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, files(v)]));
+  }
+  return value;
+}
+
 function withDefaults(action, props) {
-  const out = { ...props };
+  const out = files({ ...props });
   for (const [key, prop] of Object.entries(action.props ?? {})) {
     if (out[key] === undefined && prop.defaultValue !== undefined) out[key] = prop.defaultValue;
   }

@@ -188,8 +188,13 @@ async def test_forgetting_a_user_removes_their_private_documents_and_memories(en
         v = await s["ingestion"].upload(acme, private.id, b"# Notes\nMy private notes.\n")
         await env.client.get_workflow_handle(s["ingestion"].workflow_id(v)).result()
 
+        _, hers = await a_file(s, acme, owner="alice")
+        _, his = await a_file(s, acme, owner="bob")
+
         handle = await forget_principal(env.client, acme, "alice", task_queue=s["queue"])
         summary = await handle.result()
+        assert summary["uploads"] == 1  # hers, not his
+        assert s["objects"].list_prefix(hers) == [] and s["objects"].list_prefix(his) != []
         assert summary["private_documents"] == 1 and summary["files"] == 1
         assert summary["memories"] == 1 and summary["access_lists"] == 1
         assert summary["connections.deleted"] == 1
@@ -243,6 +248,27 @@ async def test_deleting_one_source_removes_its_files_and_rows_only(env):
         assert again.id == handle.id  # joined, never run twice
 
 
+async def a_file(s, tenant, *, owner="alice", run_id=None, days=7):
+    """A file with its bytes (ADR 0019): an upload, or a run's file."""
+    from datetime import timedelta
+
+    from agent_worker.files import FileVault, file_folder
+    from platform_db.files import FileIndex, new_id
+
+    file_id = new_id()
+    await FileVault(s["objects"]).put(tenant, file_id, b"%PDF-1.7 ...")
+    await FileIndex(s["db"]).add(
+        tenant, file_id, name="a.pdf", media_type="application/pdf", size=12, sha256="a" * 64,
+        origin="connector" if run_id else "upload", owner_id=None if run_id else owner,
+        run_id=run_id,
+    )  # fmt: skip
+    async with s["db"].tenant(tenant) as conn:
+        await conn.execute(
+            "UPDATE files SET expires_at = now() + $2 WHERE id = $1", file_id, timedelta(days=days)
+        )
+    return file_id, file_folder(tenant, file_id)
+
+
 async def test_retention_removes_expired_data_everywhere(env):
     async with stack(env) as s:
         acme, src = await tenant_with_data(env, s, "Acme")
@@ -254,13 +280,17 @@ async def test_retention_removes_expired_data_everywhere(env):
                 " WHERE version = 1"
             )
             await conn.execute("UPDATE memories SET expires_at = now() - interval '1 day'")
+        _, old = await a_file(s, acme, run_id="exec_old", days=-1)  # past its time
+        _, kept = await a_file(s, acme)
         result = await env.client.execute_workflow(
             RetentionWorkflow.run,
             RetentionInput(),
             id=f"retention-{uuid.uuid4().hex[:6]}",
             task_queue=s["queue"],
         )
-        assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0}
+        assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0,
+                          "run_files": 1}  # fmt: skip
+        assert s["objects"].list_prefix(old) == [] and s["objects"].list_prefix(kept) != []
         assert s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v1/") == []
         assert len(s["objects"].list_prefix(f"{tenant_prefix(acme)}knowledge/{src.id}/v2/")) == 1
 
