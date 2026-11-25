@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileProperties, sizeText, uploadAndScan, withFiles, type FileView } from "../lib/files";
+import { fileProperties, filesIn, sizeText, uploadAndScan, withFiles, type FileView } from "../lib/files";
 import { sampleInput } from "../lib/sample";
 
 const CONTRACT = {
@@ -71,5 +71,37 @@ describe("files in a run's input", () => {
 
   it("says sizes as people read them", () => {
     expect([sizeText(512), sizeText(20_480), sizeText(3_145_728)]).toEqual(["512 B", "20 KB", "3.0 MB"]);
+  });
+});
+
+describe("the files a run made", () => {
+  it("are the file references anywhere in its result, each once", () => {
+    const digest = { file_id: "fil_1", name: "digest.pdf", media_type: "application/pdf", size: 7309 };
+    const output = {
+      text: "Remote work policy",
+      digest,
+      pages: 1,
+      attachments: [digest, { file_id: "fil_2", name: "chart.png", media_type: "image/png", size: 10 }],
+      nested: { deeper: { report: { file_id: "fil_3", name: "q3.pdf" } } },
+    };
+    expect(filesIn(output).map((f) => [f.file_id, f.name])).toEqual([
+      ["fil_1", "digest.pdf"],
+      ["fil_2", "chart.png"],
+      ["fil_3", "q3.pdf"],
+    ]);
+  });
+
+  it("are only objects with a file_id string: text that mentions one isn't a file", () => {
+    expect(filesIn({ note: "see fil_9", ref: { file_id: 7 }, list: [null, 1, "x"] })).toEqual([]);
+    expect(filesIn(null)).toEqual([]);
+  });
+
+  it("keep what the first reference says when a later one names only the ID", () => {
+    const output = { digest: { file_id: "fil_1", name: "digest.pdf", size: 7309 }, again: { file_id: "fil_1" } };
+    expect(filesIn(output)).toEqual([{ file_id: "fil_1", name: "digest.pdf", size: 7309 }]);
+  });
+
+  it("are named by their ID when a reference has no name", () => {
+    expect(filesIn({ f: { file_id: "fil_4" } })).toEqual([{ file_id: "fil_4", name: "fil_4" }]);
   });
 });

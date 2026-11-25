@@ -21,14 +21,13 @@ export type TokenSource = () => Promise<string | null>;
 type Fetch = typeof fetch;
 
 export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fetch) {
-  async function call<T>(
+  async function send(
     method: string,
     path: string,
-    body?: unknown,
-    raw?: { data: Blob; type: string },
-  ): Promise<T> {
+    { body, raw, accept = "application/json" }: { body?: unknown; raw?: { data: Blob; type: string }; accept?: string } = {},
+  ): Promise<Response> {
     // The gateway records where a conversation was started (ADR 0020 §3): here, the UI.
-    const headers: Record<string, string> = { Accept: "application/json", "X-Agent-Builder-Client": "ui" };
+    const headers: Record<string, string> = { Accept: accept, "X-Agent-Builder-Client": "ui" };
     const access = await token();
     if (access) headers.Authorization = `Bearer ${access}`;
     if (raw) headers["Content-Type"] = raw.type;
@@ -38,9 +37,9 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
       headers,
       body: raw ? raw.data : body === undefined ? undefined : JSON.stringify(body),
     });
-    const text = await response.text();
-    const data = text ? safeJson(text) : null;
     if (!response.ok) {
+      const text = await response.text();
+      const data = text ? safeJson(text) : null;
       const error = (data as { error?: { code?: string; message?: string } } | null)?.error;
       throw new ApiError(
         response.status,
@@ -49,7 +48,17 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
         data,
       );
     }
-    return data as T;
+    return response;
+  }
+
+  async function call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    raw?: { data: Blob; type: string },
+  ): Promise<T> {
+    const text = await (await send(method, path, { body, raw })).text();
+    return (text ? safeJson(text) : null) as T;
   }
 
   return {
@@ -61,6 +70,12 @@ export function client(token: TokenSource, base = "/api", fetchImpl: Fetch = fet
     /** A file as the request body, with its own Content-Type (#219). */
     upload: <T>(path: string, data: Blob, type: string) =>
       call<T>("POST", path, undefined, { data, type }),
+    /** A file's bytes, and the name the gateway gives it (#271): fetched with the access
+     *  token, which a plain link can't carry. */
+    download: async (path: string): Promise<{ blob: Blob; name: string }> => {
+      const response = await send("GET", path, { accept: "*/*" });
+      return { blob: await response.blob(), name: attachmentName(response.headers.get("Content-Disposition")) };
+    },
   };
 }
 
@@ -209,4 +224,20 @@ export interface ApprovalItem extends PendingStep {
   agent_version: string;
   requested_by: string;
   started_at: string;
+}
+
+/** The file name in a Content-Disposition header: RFC 6266's `filename*` (UTF-8,
+ *  percent-encoded), else `filename`. */
+export function attachmentName(header: string | null): string {
+  if (!header) return "download";
+  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim());
+    } catch {
+      // malformed: fall through to the plain name
+    }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() : "download";
 }

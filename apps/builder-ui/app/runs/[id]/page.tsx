@@ -1,12 +1,13 @@
 "use client";
 
 // One run (#169): its status and why, its deadline, what it cost, what it waits on, its
-// result, its trace; and cancelling it.
+// result, the files it made (#271), its trace; and cancelling it.
 
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type { RunView } from "@/lib/api";
 import { channelName } from "@/lib/channel";
+import { filesIn, sizeText, type FileRef } from "@/lib/files";
 import { traceUrl } from "@/lib/traces";
 import { Header } from "../../header";
 import { Session, useSession } from "../../session";
@@ -54,6 +55,23 @@ function RunDetails() {
     return () => clearInterval(timer);
   }, [live, load]);
 
+  async function download(file: FileRef) {
+    setProblem(null);
+    try {
+      const { blob, name } = await api.download(`/v1/files/${encodeURIComponent(file.file_id)}/content`);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name || file.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function cancel() {
     setProblem(null);
     try {
@@ -66,6 +84,7 @@ function RunDetails() {
   if (problem && !run) return <p role="alert">{problem}</p>;
   if (!run) return <p aria-busy="true">Loading the run…</p>;
   const open = run.status === "running" || run.status === "waiting";
+  const files = filesIn(result);
   return (
     <section>
       <p className="muted small">
@@ -141,6 +160,21 @@ function RunDetails() {
         <>
           <h2>Result</h2>
           <pre className="yaml wrap">{JSON.stringify(result, null, 2)}</pre>
+        </>
+      )}
+      {files.length > 0 && (
+        <>
+          <h2>Files</h2>
+          <ul>
+            {files.map((f) => (
+              <li key={f.file_id}>
+                <button onClick={() => download(f)}>Download {f.name}</button>{" "}
+                <span className="muted small">
+                  {[f.media_type, f.size !== undefined ? sizeText(f.size) : undefined].filter(Boolean).join(", ")}
+                </span>
+              </li>
+            ))}
+          </ul>
         </>
       )}
       {problem && <p role="alert">{problem}</p>}

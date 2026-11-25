@@ -57,6 +57,38 @@ export function withFiles(
   return out;
 }
 
+/** A file a run made or used, as its result names it (#271). */
+export interface FileRef {
+  file_id: string;
+  name: string;
+  media_type?: string;
+  size?: number;
+}
+
+/** The file references anywhere in a run's result, each once, in the order found. */
+export function filesIn(value: unknown): FileRef[] {
+  const found = new Map<string, FileRef>();
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (v === null || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    if (typeof o.file_id === "string") {
+      if (!found.has(o.file_id)) {
+        found.set(o.file_id, {
+          file_id: o.file_id,
+          name: typeof o.name === "string" && o.name ? o.name : o.file_id,
+          ...(typeof o.media_type === "string" ? { media_type: o.media_type } : {}),
+          ...(typeof o.size === "number" ? { size: o.size } : {}),
+        });
+      }
+      return;
+    }
+    Object.values(o).forEach(walk);
+  };
+  walk(value);
+  return [...found.values()];
+}
+
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
