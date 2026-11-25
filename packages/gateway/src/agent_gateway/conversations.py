@@ -106,10 +106,12 @@ class Conversations:
         return made.public()
 
     async def send(
-        self, identity: Identity, conversation_id: str, message: str, *, wait: float | None = None
-    ) -> dict[str, Any]:
+        self, identity: Identity, conversation_id: str, message: str, *, wait: float | None = None,
+        also_before: Any = None,
+    ) -> dict[str, Any]:  # fmt: skip
         """One message: one run, given the history. Returns the run as `Runs.create` does
-        (raising `Started` when it didn't end in time); its reply is recorded when it ends."""
+        (raising `Started` when it didn't end in time); its reply is recorded when it ends.
+        `also_before(run_id)`: more to do before the run starts (an A2A push config, #214)."""
         from agent_spec import parse_spec
         from agent_worker.files import seal
 
@@ -130,6 +132,8 @@ class Conversations:
             await self.store.begin(identity.tenant_id, conversation.id, seq=seq, sealed=sealed,
                                    characters=len(message), run_id=run_id)  # fmt: skip
             started.append(run_id)
+            if also_before is not None:
+                await also_before(run_id)
 
         started: list[str] = []
         try:

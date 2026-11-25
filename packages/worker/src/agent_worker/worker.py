@@ -31,6 +31,7 @@ def build_worker(
     runs: Any = None,
     authorizer: Any = None,
     webhooks: Any = None,
+    pushes: Any = None,  # A2A push notifications (#214)
     builder_db: Any = None,  # the builder sessions' index (#162)
     builder_pipeline: Any = None,  # a fixed pipeline (tests); else the roles, per turn
     builder_catalog: Any = None,  # the connector catalog the builder chooses from (#163)
@@ -61,6 +62,7 @@ def build_worker(
         runs=runs,  # the runs index: how each run ended (#139)
         authorizer=authorizer,  # rechecks a run's authorisation once it expires (#141)
         webhooks=webhooks,  # records and delivers webhook events (#142)
+        pushes=pushes,  # and A2A push notifications, the same way (#214)
     )
     return Worker(
         client,

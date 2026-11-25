@@ -111,8 +111,10 @@ class AgentActivities:
         runs: Any = None,
         authorizer: Any = None,
         webhooks: Any = None,
+        pushes: Any = None,
     ) -> None:
         self.webhooks = webhooks  # webhooks.WebhookDeliveries (#142)
+        self.pushes = pushes  # a2a_push.PushDeliveries: A2A push notifications (#214)
         self.authorizer = authorizer  # authorization.Reauthorizer: rechecks runs (#141)
         self.runs = runs  # platform_db.runs.RunIndex: what list_runs searches (#139)
         self.sandboxes = sandboxes  # SandboxLauncher, when pieces run in sandboxes (#115)
@@ -396,32 +398,51 @@ class AgentActivities:
     async def webhook_events(self, event: WebhookEvent) -> dict[str, Any]:
         """Record the event for every webhook that wants it: their delivery IDs, and the
         backoff the deliveries use (recorded here, so replays use the same)."""
-        if self.webhooks is None:
-            return {"deliveries": [], "backoff_seconds": 30.0}
-        deliveries = await self.webhooks.record(
-            event.tenant_id,
-            event_id=event.event_id,
-            event_type=event.event_type,
-            execution_id=event.execution_id,
-            created_at=event.created_at,
-            data=event.data,
-            private=event.private,
-        )
-        return {"deliveries": deliveries, "backoff_seconds": self.webhooks.backoff_seconds}
+        deliveries: list[str] = []
+        if self.webhooks is not None:
+            deliveries += await self.webhooks.record(
+                event.tenant_id,
+                event_id=event.event_id,
+                event_type=event.event_type,
+                execution_id=event.execution_id,
+                created_at=event.created_at,
+                data=event.data,
+                private=event.private,
+            )
+        if self.pushes is not None:
+            # A2A push configs of this run (#214): delivered the same way, durably. Only
+            # the run's own events (an emit is the agent's, for the tenant's webhooks).
+            deliveries += await self.pushes.record(
+                event.tenant_id,
+                event_id=event.event_id,
+                event_type=event.event_type,
+                execution_id=event.execution_id,
+                created_at=event.created_at,
+                data=event.data,
+            )
+        sender = self.webhooks or self.pushes
+        backoff = sender.backoff_seconds if sender is not None else 30.0
+        return {"deliveries": deliveries, "backoff_seconds": backoff}
 
     @activity.defn(name="agent.deliver_webhook")
     async def deliver_webhook(self, req: DeliveryAttempt) -> dict[str, Any]:
         """One attempt, checked and signed; the outcome, never an exception for a
         receiver's failure (the delivery workflow decides when to try again)."""
-        if self.webhooks is None:
+        from .a2a_push import is_push
+
+        sender = self.pushes if is_push(req.delivery_id) else self.webhooks
+        if sender is None:
             return {"delivered": False, "status": None, "error": "this worker sends no webhooks"}
-        outcome = await self.webhooks.attempt(req.tenant_id, req.delivery_id, req.attempt)
+        outcome = await sender.attempt(req.tenant_id, req.delivery_id, req.attempt)
         return {"delivered": outcome.delivered, "status": outcome.status, "error": outcome.error}
 
     @activity.defn(name="agent.webhook_given_up")
     async def webhook_given_up(self, req: DeliveryAttempt) -> None:
-        if self.webhooks is not None:
-            await self.webhooks.give_up(req.tenant_id, req.delivery_id)
+        from .a2a_push import is_push
+
+        sender = self.pushes if is_push(req.delivery_id) else self.webhooks
+        if sender is not None:
+            await sender.give_up(req.tenant_id, req.delivery_id)
 
     @activity.defn(name="agent.run_finished")
     async def run_finished(self, req: RunFinished) -> None:

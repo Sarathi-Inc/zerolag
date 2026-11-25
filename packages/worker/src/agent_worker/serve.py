@@ -124,8 +124,9 @@ async def serve() -> int:
     from platform_db.retrieval import KnowledgeRetriever
     from platform_db.runs import RunIndex
 
+    from .a2a_push import PushDeliveries
     from .authorization import Reauthorizer
-    from .cli import connect_client, openbao_token
+    from .cli import _keys, connect_client, openbao_token
     from .client import DEFAULT_TASK_QUEUE
     from .connectors import CatalogConnectors, PieceRuntimeClient
     from .journal import PostgresOperationJournal
@@ -196,6 +197,12 @@ async def serve() -> int:
         platform = PlatformActions(memory=memory, search=None, files=run_files, parser=parser,
                                    renderer=renderer)  # fmt: skip
 
+    destinations = DestinationPolicy(  # where webhooks and A2A pushes may go (#27)
+        allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1",
+        allowed_networks=[
+            n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n
+        ],
+    )
     work = selected_work(os.environ.get("WORKER_QUEUES"))
     queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)
     from .chat_stream import StreamNotifier
@@ -222,15 +229,11 @@ async def serve() -> int:
             builder_db=db,  # the builder sessions' index (#162)
             builder_catalog=catalog,  # what the builder may choose from (#163)
             webhooks=WebhookDeliveries(
-                db,
-                OpenBaoKV(openbao, openbao_token(), mount="webhooks"),
-                DestinationPolicy(
-                    allow_http=os.environ.get("WEBHOOK_ALLOW_HTTP") == "1",
-                    allowed_networks=[
-                        n for n in os.environ.get("WEBHOOK_ALLOWED_NETWORKS", "").split(",") if n
-                    ],
-                ),
+                db, OpenBaoKV(openbao, openbao_token(), mount="webhooks"), destinations
             ),
+            # A2A push notifications (#214): the same destinations' rules, and the
+            # tenant's key to open what a caller gave to authenticate them.
+            pushes=PushDeliveries(db, _keys(openbao), destinations),
             authorizer=Reauthorizer(
                 db, connections, seconds=float(os.environ.get("AUTHORIZATION_SECONDS", "3600"))
             ),

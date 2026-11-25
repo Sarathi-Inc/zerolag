@@ -37,6 +37,7 @@ from a2a.types import (
     StringList,
 )
 from a2a.utils.errors import (
+    InvalidParamsError,
     PushNotificationNotSupportedError,
     TaskNotFoundError,
     UnsupportedOperationError,
@@ -86,6 +87,7 @@ class A2AAdapter:
         runs: Any = None,
         sync_seconds: float = 20.0,  # how long SendMessage waits (A2A_SYNC_SECONDS)
         conversations: Any = None,  # conversations.Conversations: chat agents (ADR 0020 §5)
+        pushes: Any = None,  # a2a_push.PushConfigs: push notifications (#214)
     ) -> None:
         self.authenticator = authenticator
         self.base_url = base_url.rstrip("/")
@@ -94,6 +96,7 @@ class A2AAdapter:
         self.registry = registry
         self.runs = runs
         self.conversations = conversations
+        self.pushes = pushes
         self.sync_seconds = sync_seconds
         self.dispatcher = JsonRpcDispatcher(request_handler=A2AHandler(self))
 
@@ -242,7 +245,7 @@ class A2AAdapter:
             ],
             capabilities=AgentCapabilities(
                 streaming=True,
-                push_notifications=False,
+                push_notifications=self.pushes is not None,  # #214
                 extended_agent_card=False,
                 extensions=[
                     AgentExtension(
@@ -365,8 +368,23 @@ class A2AHandler(RequestHandler):
         if agent is None:  # checked before dispatch; a release could change in between
             raise TaskNotFoundError(message="no such agent")
         wait = 0.0 if params.configuration.return_immediately else self.adapter.sync_seconds
+        before = None
+        if params.configuration.HasField("task_push_notification_config"):
+            # Kept before the run can start, so no update is missed (#214).
+            pushes = self._pushes()
+            config = params.configuration.task_push_notification_config
+            if agent.spec.get("chat") and not params.message.context_id:
+                import uuid  # the server mints the context now: the config names it too
+
+                params.message.context_id = uuid.uuid4().hex
+
+            async def before(run_id: str) -> None:
+                await self._keep(pushes, identity, agent_id, run_id,
+                                 params.message.context_id or None, config)  # fmt: skip
+
         return await admit(self.adapter.runs, identity, agent, params.message, wait=wait,
-                           conversations=self.adapter.conversations)  # fmt: skip
+                           conversations=self.adapter.conversations,
+                           before_admit=before)  # fmt: skip
 
     async def on_get_task(self, params: Any, context: Any) -> Any:
         from .a2a_tasks import task
@@ -404,21 +422,91 @@ class A2AHandler(RequestHandler):
         async for event in subscribe(self.adapter.runs, identity, agent_id, params.id):
             yield event
 
-    async def _no_push(self, *args: Any, **kwargs: Any) -> Any:
-        """Push notifications are a follow-up (ADR 0016 §6): `pushNotifications: false`."""
-        self._agent()
-        raise PushNotificationNotSupportedError(message="push notifications aren't offered yet")
+    # --- push notifications (ADR 0016 §6, amended in #214) -----------------------------
 
-    on_create_task_push_notification_config = _no_push
-    on_get_task_push_notification_config = _no_push
-    on_list_task_push_notification_configs = _no_push
-    on_delete_task_push_notification_config = _no_push
+    def _pushes(self) -> Any:
+        if self.adapter.pushes is None:
+            raise PushNotificationNotSupportedError(message="push notifications aren't offered")
+        return self.adapter.pushes
+
+    async def _own_task(self, task_id: str) -> tuple[Identity, str, dict[str, Any]]:
+        """The task, if the caller started it, through this agent's endpoint: a push
+        config is its caller's own. Anyone else's task isn't found."""
+        from .a2a_tasks import _view
+
+        identity, agent_id = self._agent()
+        view = await _view(self.adapter.runs, identity, agent_id, task_id)
+        if view.get("principal_id") != identity.principal_id:
+            raise TaskNotFoundError()
+        return identity, agent_id, view
+
+    @staticmethod
+    async def _keep(
+        pushes: Any, identity: Identity, agent_id: str, run_id: str, context_id: str | None,
+        config: Any,
+    ) -> dict[str, Any]:  # fmt: skip
+        from .a2a_push import PushConfigRefused
+
+        try:
+            return await pushes.create(
+                identity,
+                run_id=run_id,
+                agent_id=agent_id,
+                context_id=context_id,
+                config_id=config.id,
+                url=config.url,
+                token=config.token,
+                scheme=config.authentication.scheme,
+                credentials=config.authentication.credentials,
+            )
+        except PushConfigRefused as exc:
+            raise InvalidParamsError(message=str(exc)) from None
+
+    async def on_create_task_push_notification_config(self, params: Any, context: Any) -> Any:
+        pushes = self._pushes()
+        identity, agent_id, view = await self._own_task(params.task_id)
+        kept = await self._keep(pushes, identity, agent_id, view["id"],
+                                view.get("context_id"), params)  # fmt: skip
+        return _push_config(kept)
+
+    async def on_get_task_push_notification_config(self, params: Any, context: Any) -> Any:
+        pushes = self._pushes()
+        identity, _, view = await self._own_task(params.task_id)
+        kept = await pushes.get(identity, view["id"], params.id)
+        if kept is None:  # as the SDK's own handler answers
+            raise TaskNotFoundError(message="no such push config for this task")
+        return _push_config(kept)
+
+    async def on_list_task_push_notification_configs(self, params: Any, context: Any) -> Any:
+        from a2a.types import ListTaskPushNotificationConfigsResponse
+
+        pushes = self._pushes()
+        identity, _, view = await self._own_task(params.task_id)
+        configs = [_push_config(c) for c in await pushes.list(identity, view["id"])]
+        return ListTaskPushNotificationConfigsResponse(configs=configs)
+
+    async def on_delete_task_push_notification_config(self, params: Any, context: Any) -> Any:
+        """Idempotent: deleting it again is no error (A2A §3.1.10)."""
+        pushes = self._pushes()
+        identity, _, view = await self._own_task(params.task_id)
+        await pushes.delete(identity, view["id"], params.id)
+        return None
 
     async def on_get_extended_agent_card(self, *args: Any, **kwargs: Any) -> Any:
         """Cards say `extendedAgentCard: false`: an operation a card doesn't declare is
         UnsupportedOperation (A2A §3.3.4; the TCK's CORE-CAP-003, #209)."""
         self._agent()
         raise UnsupportedOperationError(message="this agent's card is all there is")
+
+
+def _push_config(kept: dict[str, Any]) -> Any:
+    """A config as A2A shows it: its URL and scheme, never the token or credentials."""
+    from a2a.types import AuthenticationInfo, TaskPushNotificationConfig
+
+    config = TaskPushNotificationConfig(id=kept["id"], task_id=kept["task_id"], url=kept["url"])
+    if kept.get("scheme"):
+        config.authentication.CopyFrom(AuthenticationInfo(scheme=kept["scheme"]))
+    return config
 
 
 def install(app: Any, adapter: A2AAdapter) -> None:

@@ -69,7 +69,8 @@ def triage_models(classify=None):
 
 
 @asynccontextmanager
-async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=10.0, callers=None):
+async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=10.0, callers=None,
+                pushes=None):  # fmt: skip
     """The gateway's runs wired to a worker on its own task queue."""
     from agent_gateway.runs import Runs
     from agent_worker import build_worker
@@ -91,8 +92,9 @@ async def stack(gateway, temporal, *, models=None, connectors=None, sync_budget=
         "connectors": connectors or FakeConnectors({"file_ticket": {"ticket_id": "T-1"}}),
     }
     async with build_worker(
-        temporal.client, task_queue=queue, runs=index, max_cached_workflows=0, **executors
-    ):
+        temporal.client, task_queue=queue, runs=index, max_cached_workflows=0, pushes=pushes,
+        **executors,
+    ):  # fmt: skip
         yield executors
         # Ended runs finish their final activities while the worker is still here: an
         # activity left without a worker holds the test server's time skipping.

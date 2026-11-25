@@ -57,6 +57,23 @@ async def populate(db, tenant, principal="alice", *, source_readers=("*",), crea
             tenant,
             conversation,
         )
+        # An A2A push config of theirs, with a delivery in its log (#214).
+        config = f"cfg-{uuid.uuid4().hex[:8]}"
+        await conn.execute(
+            "INSERT INTO a2a_push_configs (tenant_id, run_id, id, owner_id, agent_id, url,"
+            " expires_at) VALUES ($1, 'exec_p', $2, $3, 'a', 'https://example.com/h',"
+            " now() + interval '30 days')",
+            tenant,
+            config,
+            principal,
+        )
+        await conn.execute(
+            "INSERT INTO a2a_push_deliveries (tenant_id, id, run_id, config_id, event_id,"
+            " event_type, payload) VALUES ($1, $2, 'exec_p', $3, 'e', 'run.finished', '{}')",
+            tenant,
+            f"a2p_{config}",
+            config,
+        )
         # A file they uploaded (ADR 0019).
         await conn.execute(
             "INSERT INTO files (tenant_id, id, name, media_type, size, sha256, origin, owner_id,"
