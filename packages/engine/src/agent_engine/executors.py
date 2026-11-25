@@ -35,6 +35,18 @@ class ModelCall:
     # The run's pinned prices for this call and its maximum cost (#127), from the
     # trusted rate card, never from data: what the activity holds on the ledger.
     billing: Mapping[str, Any] | None = None
+    # A chat agent's reply (ADR 0020 §6): the channel its text streams on, as it comes.
+    stream: str | None = None
+
+
+def stream_channel(tenant_id: str | None, conversation_id: str) -> str:
+    """The PostgreSQL channel a conversation's replies stream on (ADR 0020 §6): named
+    for its tenant and conversation, so a listener can be there before a message is sent.
+    Unguessable without both, and nothing on it is stored."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{tenant_id or ''}:{conversation_id}".encode()).hexdigest()
+    return f"chat_{digest[:40]}"
 
 
 @dataclass(frozen=True)

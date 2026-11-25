@@ -198,13 +198,19 @@ async def serve() -> int:
 
     work = selected_work(os.environ.get("WORKER_QUEUES"))
     queue = os.environ.get("AGENT_TASK_QUEUE", DEFAULT_TASK_QUEUE)
+    from .chat_stream import StreamNotifier
+
     worker = (
         None
         if "runs" not in work
         else build_worker(
             client,
             task_queue=queue,
-            models=ProxyModels(_env("MODEL_PROXY_URL"), _env("MODEL_PROXY_TOKEN")),
+            models=ProxyModels(
+                _env("MODEL_PROXY_URL"),
+                _env("MODEL_PROXY_TOKEN"),
+                notifier=StreamNotifier(db, asyncio.get_running_loop()),  # chat replies (#251)
+            ),
             connectors=connectors,
             emitter=LogEmitter(),
             journal=PostgresOperationJournal(db),

@@ -91,6 +91,7 @@ def complete(
     api_key: Callable[[], str | None] = lambda: None,
     timeout: float | None = None,
     client: Any = None,  # tests pass a fake
+    on_text: Callable[[str], None] | None = None,  # streamed: the answer's text (#251)
 ) -> dict[str, Any]:
     """One model call. Returns {ok, output, usage, event_id} or {ok: false, error}."""
     import anthropic
@@ -139,17 +140,22 @@ def complete(
         extra["thinking"] = {"type": "disabled"}
     if model.fallbacks:
         extra |= {"betas": [FALLBACK_BETA], "fallbacks": "default"}
+    request = dict(
+        model=model.served,
+        max_tokens=min(model.max_output_tokens, max(max_output_tokens, model.min_output_tokens)),
+        system=system,
+        messages=[{"role": "user", "content": data}],
+        output_config=output_config,
+        **extra,
+    )
     try:
-        response = client.beta.messages.create(
-            model=model.served,
-            max_tokens=min(
-                model.max_output_tokens, max(max_output_tokens, model.min_output_tokens)
-            ),
-            system=system,
-            messages=[{"role": "user", "content": data}],
-            output_config=output_config,
-            **extra,
-        )
+        if on_text is None:
+            response = client.beta.messages.create(**request)
+        else:  # streamed (#251): each piece of the answer's text, then the whole message
+            with client.beta.messages.stream(**request) as stream:
+                for piece in stream.text_stream:
+                    on_text(piece)
+                response = stream.get_final_message()
     except anthropic.APITimeoutError:
         return _error(
             "execution_timed_out",

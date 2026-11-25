@@ -53,8 +53,10 @@ def complete(
     max_output_tokens: int,
     api_key: Callable[[], str | None] = lambda: None,
     timeout: float | None = None,
+    on_text: Callable[[str], None] | None = None,  # streamed: the answer's text, as it comes
 ) -> dict[str, Any]:
-    """One model call. Returns {ok, output, usage, event_id} or {ok: false, error}."""
+    """One model call. Returns {ok, output, usage, event_id} or {ok: false, error}. With
+    `on_text`, the provider streams, and each piece of the answer is passed on (#251)."""
     if max_output_tokens > model.max_output_tokens:
         return _error(
             "invalid_input",
@@ -79,8 +81,10 @@ def complete(
             "type": "json_schema",
             "json_schema": {"name": "output", "schema": output_schema},
         },
-        "stream": False,
+        "stream": on_text is not None,
     }
+    if on_text is not None:
+        body["stream_options"] = {"include_usage": True}
     if provider.reasoning:  # thinking counts toward the limit; sampling is the model's
         body["max_completion_tokens"] = max(max_output_tokens, REASONING_MIN_TOKENS)
     else:
@@ -100,7 +104,7 @@ def complete(
         with urllib.request.urlopen(  # noqa: S310
             request, timeout=timeout or provider.timeout_seconds
         ) as response:
-            answer = json.loads(response.read())
+            answer = _streamed(response, on_text) if on_text else json.loads(response.read())
     except urllib.error.HTTPError as exc:
         return _http_error(exc, key)
     except TimeoutError:
@@ -127,6 +131,32 @@ def complete(
             retryable=True,
         )
     return _answer(answer, model, instructions + data, output_schema)
+
+
+def _streamed(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
+    """A streamed answer (server-sent events), as the unstreamed one would have been."""
+    content: list[str] = []
+    answer: dict[str, Any] = {}
+    finish = None
+    for raw in response:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        event = json.loads(data)
+        answer.setdefault("id", event.get("id"))
+        if event.get("usage"):
+            answer["usage"] = event["usage"]
+        for choice in event.get("choices") or ():
+            piece = (choice.get("delta") or {}).get("content")
+            if piece:
+                content.append(piece)
+                on_text(piece)
+            finish = choice.get("finish_reason") or finish
+    answer["choices"] = [{"message": {"content": "".join(content)}, "finish_reason": finish}]
+    return answer
 
 
 def _answer(

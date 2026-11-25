@@ -55,6 +55,21 @@ def window(messages: list[dict[str, Any]], max_messages: int, max_characters: in
 class Conversations:
     def __init__(self, store: Any, runs: Any, keys: Any = None) -> None:
         self.store, self.runs, self.keys = store, runs, keys
+        self._streams: ReplyStreams | None = None
+
+    @staticmethod
+    def channel(identity: Identity, conversation_id: str) -> str:
+        """The channel a conversation's replies stream on (ADR 0020 §6)."""
+        from agent_engine import stream_channel
+
+        return stream_channel(identity.tenant_id, conversation_id)
+
+    @property
+    def streams(self) -> ReplyStreams:
+        """The one listener every viewer of a reply shares (§6)."""
+        if self._streams is None:
+            self._streams = ReplyStreams(self.store.db)
+        return self._streams
 
     # --- the person's own ------------------------------------------------------------------
 
@@ -215,3 +230,115 @@ class Conversations:
         await self.store.finish(identity.tenant_id, conversation.id, run_id=run_id,
                                 sealed=sealed, characters=len(reply or ""))  # fmt: skip
         return await self.store.get(identity.tenant_id, conversation.id)
+
+
+# --- streaming replies (ADR 0020 §6, #251) ---------------------------------------------
+
+
+class ReplyStreams:
+    """One PostgreSQL connection that LISTENs on every conversation someone is watching,
+    and hands each piece to their queues. A connection a viewer, however many there are."""
+
+    def __init__(self, db: Any) -> None:
+        import asyncio
+
+        self.db = db
+        self.conn: Any = None
+        self.watchers: dict[str, set[Any]] = {}
+        self.lock = asyncio.Lock()
+
+    async def watch(self, channel: str) -> Any:
+        import asyncio
+
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=2000)
+        async with self.lock:
+            if self.conn is None or self.conn.is_closed():
+                self.conn = await self.db.pool.acquire()  # held while anyone watches
+            if channel not in self.watchers:
+                self.watchers[channel] = set()
+                await self.conn.add_listener(channel, self._heard)
+            self.watchers[channel].add(queue)
+        return queue
+
+    async def unwatch(self, channel: str, queue: Any) -> None:
+        async with self.lock:
+            found = self.watchers.get(channel)
+            if found is None:
+                return
+            found.discard(queue)
+            if not found:
+                del self.watchers[channel]
+                if self.conn is not None and not self.conn.is_closed():
+                    await self.conn.remove_listener(channel, self._heard)
+            if not self.watchers and self.conn is not None:
+                await self.db.pool.release(self.conn)
+                self.conn = None
+
+    def _heard(self, _conn: Any, _pid: int, channel: str, payload: str) -> None:
+        for queue in list(self.watchers.get(channel, ())):
+            if not queue.full():  # a viewer that can't keep up misses pieces, not the reply
+                queue.put_nowait(payload)
+
+
+STREAM_SECONDS = 170.0  # then the client reconnects (the UI's proxy allows 200 s)
+
+
+async def stream_replies(
+    conversations: Conversations, streams: ReplyStreams, identity: Identity,
+    conversation_id: str, *, seconds: float | None = None, every: float = 1.0,
+) -> Any:  # fmt: skip
+    """Server-sent events for a conversation: `ready` (what it's answering, if anything),
+    then for each reply `delta` pieces of its text as the model writes them, `restart`
+    if a fallback starts it again, and `reply` once it's stored (the reply as kept, which
+    is what counts). Open it before sending, to see a reply from its first word."""
+    import asyncio
+    import json
+    import time
+
+    from agent_engine import stream_channel
+
+    conversation = await conversations._own(identity, conversation_id)
+    channel = stream_channel(identity.tenant_id, conversation.id)
+    queue = await streams.watch(channel)
+
+    def event(name: str, data: dict[str, Any]) -> str:
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    try:
+        conversation = await conversations._settle(identity, conversation)
+        answering = conversation.run_id
+        seen = conversation.messages
+        yield event("ready", {"conversation": conversation.id, "answering": answering})
+        until = time.monotonic() + (STREAM_SECONDS if seconds is None else seconds)
+        last_check = 0.0
+        while time.monotonic() < until:
+            try:
+                payload = await asyncio.wait_for(queue.get(), timeout=every)
+            except TimeoutError:
+                payload = None
+                yield ": ping\n\n"  # keeps proxies from closing a quiet stream
+            if payload is not None:
+                piece = json.loads(payload)
+                answering = answering or piece.get("run")
+                if piece.get("text"):
+                    yield event("delta", {"run": piece.get("run"), "text": piece["text"]})
+                elif piece.get("restart"):
+                    yield event("restart", {"run": piece.get("run")})
+            if payload is None or json.loads(payload).get("end") or \
+                    time.monotonic() - last_check >= every:  # fmt: skip
+                last_check = time.monotonic()
+                current = await conversations.store.get(identity.tenant_id, conversation.id)
+                if current is None:
+                    yield event("gone", {"conversation": conversation.id})
+                    return
+                current = await conversations._settle(identity, current)
+                answering = answering or current.run_id
+                if current.run_id is None and current.messages > seen:  # a reply is stored
+                    messages = await conversations._history(identity.tenant_id, current,
+                                                            every=True)  # fmt: skip
+                    for message in messages[seen:]:
+                        if message["role"] == "agent" or message["state"] == "unanswered":
+                            yield event("reply", message)
+                    seen, answering = current.messages, None
+    finally:
+        await streams.unwatch(channel, queue)

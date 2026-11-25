@@ -497,6 +497,7 @@ class Interpreter:
                 max_output_tokens=node.max_output_tokens,
                 attempt=attempt,
                 fallbacks=tuple(f"{f.provider}/{f.model_id}" for f in cfg.fallbacks),
+                stream=self.stream_of(node),
                 **identity,
             )
         if isinstance(node, ConnectorNode):
@@ -534,6 +535,15 @@ class Interpreter:
             attempt=attempt,
             **identity,
         )
+
+    def stream_of(self, node: ModelNode) -> str | None:
+        """A chat agent's reply node streams its text, on its conversation's channel."""
+        chat = self.spec.chat
+        if chat is None or node.id != chat.reply or not self.record.conversation:
+            return None
+        from .executors import stream_channel
+
+        return stream_channel(self.record.tenant_id, self.record.conversation["id"])
 
     def platform_policy(self, node: ConnectorNode) -> dict[str, Any] | None:
         """What a platform action needs from the spec, or None for other connectors."""

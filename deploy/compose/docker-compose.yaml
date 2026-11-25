@@ -674,6 +674,9 @@ services:
     depends_on:
       gateway:
         condition: service_started
+    environment:
+      # Where its /api goes, read when it starts (ADR 0017, #222): the gateway's service.
+      GATEWAY_URL: http://gateway:8480
     ports:
       - "127.0.0.1:3000:3000"
     read_only: true

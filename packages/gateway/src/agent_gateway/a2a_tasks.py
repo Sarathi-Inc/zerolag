@@ -324,10 +324,12 @@ async def listing(runs: Any, identity: Identity, agent_id: str, params: Any) -> 
     )
 
 
-async def follow(runs: Any, identity: Identity, view: dict[str, Any]) -> Any:
+async def follow(runs: Any, identity: Identity, view: dict[str, Any], *, pieces: Any = None) -> Any:
     """The task, then an update each time its state changes, then its result: until it
-    ends, or an hour (ADR 0016 §6). Server-side it's the run read every few seconds."""
+    ends, or an hour (ADR 0016 §6). Server-side it's the run read every few seconds.
+    With `pieces` (a chat reply's, §6 of ADR 0020), its text as it's written, between."""
     import asyncio
+    import json
     import time
 
     from a2a.types import TaskArtifactUpdateEvent, TaskStatusUpdateEvent
@@ -337,7 +339,23 @@ async def follow(runs: Any, identity: Identity, view: dict[str, Any]) -> Any:
     last, run = (view["status"], waiting_on(view)), view["id"]
     deadline = time.monotonic() + STREAM_SECONDS
     while view["status"] not in TERMINAL and time.monotonic() < deadline:
-        await asyncio.sleep(STREAM_POLL_SECONDS)
+        if pieces is None:
+            await asyncio.sleep(STREAM_POLL_SECONDS)
+        else:
+            until = time.monotonic() + STREAM_POLL_SECONDS
+            while (left := until - time.monotonic()) > 0:
+                try:
+                    piece = json.loads(await asyncio.wait_for(pieces.get(), timeout=left))
+                except TimeoutError:
+                    break
+                if piece.get("run") == run and piece.get("text"):
+                    yield TaskArtifactUpdateEvent(
+                        task_id=run, context_id=task_.context_id, append=True, last_chunk=False,
+                        artifact=Artifact(artifact_id=f"{run}:reply", name="reply",
+                                          parts=[Part(text=piece["text"])]),
+                    )  # fmt: skip
+                if piece.get("end"):
+                    break
         view = await runs.get(identity, run)
         now = (view["status"], waiting_on(view))
         if now == last:
@@ -355,11 +373,29 @@ async def follow(runs: Any, identity: Identity, view: dict[str, Any]) -> Any:
 async def stream(
     runs: Any, identity: Identity, agent: Any, message: Message, *, conversations: Any = None
 ) -> Any:
-    """SendStreamingMessage: the run admitted at once, then followed."""
-    first = await admit(runs, identity, agent, message, wait=0.0, conversations=conversations)
-    view = await runs.get(identity, first.id)
-    async for event in follow(runs, identity, view):
-        yield event
+    """SendStreamingMessage: the run admitted at once, then followed. A chat agent's
+    reply also comes as it's written: text appended to the `reply` artifact (ADR 0020 §6)."""
+    if not (agent.spec.get("chat") and conversations is not None):
+        first = await admit(runs, identity, agent, message, wait=0.0)
+        async for event in follow(runs, identity, await runs.get(identity, first.id)):
+            yield event
+        return
+    import uuid
+
+    if not message.context_id:  # the server mints one, before listening on it
+        message.context_id = uuid.uuid4().hex
+    conversation = await conversations.start(identity, agent.agent_id, channel="a2a",
+                                             context_id=message.context_id)  # fmt: skip
+    channel = conversations.channel(identity, conversation["id"])
+    queue = await conversations.streams.watch(channel)  # before the message: hear it all
+    try:
+        first = await admit(runs, identity, agent, message, wait=0.0,
+                            conversations=conversations)  # fmt: skip
+        async for event in follow(runs, identity, await runs.get(identity, first.id),
+                                  pieces=queue):  # fmt: skip
+            yield event
+    finally:
+        await conversations.streams.unwatch(channel, queue)
 
 
 async def subscribe(runs: Any, identity: Identity, agent_id: str, task_id: str) -> Any:

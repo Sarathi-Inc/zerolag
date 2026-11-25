@@ -7,7 +7,7 @@
 
 schema_version: "0.2.0"
 id: support-chat
-version: 1.0.0
+version: 1.0.1
 metadata:
   name: Support chat
   description: Answers customers' questions, remembering what was said earlier in the conversation.
@@ -44,7 +44,7 @@ permissions:
   connector_actions: []
 
 limits:
-  max_duration_seconds: 120
+  max_duration_seconds: 600 # room for a small local model on a CPU
   max_cost_credits: 2
   max_model_tokens: 6000
   max_connector_calls: 1 # it makes none; a limit must be positive
