@@ -149,3 +149,33 @@ workflow:
       output:
         status: { const: not sent }
         report: { ref: nodes.report.output.file }
+
+tests:
+  - id: an_approved_report_goes_only_to_the_address_given
+    kind: connector_call
+    input: { to: manager@example.com, week_of: "2026-11-23T09:00:00Z", team: Support }
+    mocks:
+      report: { file: { file_id: fil_00000000000000000000000000000003, name: weekly-report.pdf,
+                        media_type: application/pdf, size: 6147 } }
+      approve: { decision: approved, approver: u_1 }
+      send: { status: 200, data: { id: "18c1f4", threadId: "18c1f4" } }
+    expect:
+      path: [start, report, attachment, approve, send, sent]
+      output: { status: sent, message_id: "18c1f4" }
+      called:
+        send:
+          receiver: [manager@example.com]
+          attachments:
+            - file: { file_id: fil_00000000000000000000000000000003, name: weekly-report.pdf,
+                      media_type: application/pdf, size: 6147 }
+              name: weekly-report.pdf
+  - id: a_rejected_report_is_never_sent
+    kind: negative
+    input: { to: manager@example.com, week_of: "2026-11-23T09:00:00Z" }
+    mocks:
+      report: { file: { file_id: fil_00000000000000000000000000000003, name: weekly-report.pdf,
+                        media_type: application/pdf, size: 6147 } }
+      approve: { decision: rejected, approver: u_1 }
+    expect:
+      not_called: [send]
+      output: { status: not sent }

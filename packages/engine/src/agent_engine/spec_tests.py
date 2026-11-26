@@ -9,6 +9,10 @@ A test (`tests:` in the spec) gives an input, mocks by node ID and what to expec
 * expect, any of:
   - `path`: the nodes that ran, in order, after `start` (a foreach counts once);
   - `not_called`: connector or emit nodes that must not have run;
+  - `called`: `{node: {field: value}}`, what a model, connector or emit node was sent
+    (#280). The node must have run, and each time it ran each named field must equal
+    the value exactly: a list of recipients with one more in it fails. Fields not named
+    aren't checked.
   - `output`: fields the run's output must have, with these values;
   - `status`: how the run ended (`succeeded`, `failed`, ...);
   - `error`: the canonical error code it failed with.
@@ -25,7 +29,7 @@ from .clock import FakeClock
 from .errors import NodeError
 from .executors import Fake, StepResult
 
-EXPECTATIONS = frozenset({"path", "not_called", "output", "status", "error"})
+EXPECTATIONS = frozenset({"path", "not_called", "called", "output", "status", "error"})
 _MAX_STEPS = 50  # approvals and waits answered in one test, at most
 _ENDED = {
     "succeeded",
@@ -137,6 +141,21 @@ def _run_one(spec: Any, test: Any, catalog: Any) -> TestResult:
     for node in expect.get("not_called", ()):
         if connectors.calls_for(node) or emitter.calls_for(node):
             failures.append(f"{node} was called, and must not be")
+    for node, fields in (expect.get("called") or {}).items():
+        calls = models.calls_for(node) + connectors.calls_for(node) + emitter.calls_for(node)
+        if not calls:
+            failures.append(f"{node} wasn't called, and must be")
+            continue
+        if not isinstance(fields, dict):
+            failures.append(f"called.{node} must map its fields to their values")
+            continue
+        for call in calls:
+            sent = _sent(call)
+            for key, want in fields.items():
+                got = sent.get(key, _MISSING)
+                if got != want:
+                    shown = "missing" if got is _MISSING else repr(got)
+                    failures.append(f"{call.instance} was sent {key} {shown}, expected {want!r}")
     for key, want in (expect.get("output") or {}).items():
         got = (run.output or {}).get(key, _MISSING)
         if got != want:
@@ -158,6 +177,14 @@ def _run_one(spec: Any, test: Any, catalog: Any) -> TestResult:
 
 class _Unanswered(Exception):
     pass
+
+
+def _sent(call: Any) -> dict[str, Any]:
+    """What a step was sent: a model's or connector's input, an emit's payload."""
+    sent = getattr(call, "input", None)
+    if sent is None:
+        sent = getattr(call, "payload", None)
+    return dict(sent or {})
 
 
 _MISSING = object()

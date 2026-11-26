@@ -7,7 +7,8 @@ refused if it:
   for: the actions chosen for the requirements, filtered against the catalog);
 * removes an approval: an `approvals` rule, or an approval node;
 * deletes a test, or loosens one: drops an expectation, lets a `not_called` node be
-  called, or expects fewer output fields.
+  called, expects fewer output fields, or changes what a `called` node must be sent
+  (#280: a repair mustn't make the test agree with a recipient it added).
 
 Only the user widens a draft: by asking, in the chat (a new turn, new requirements),
 then by confirming the permissions they were shown when they publish (`grants_digest`).
@@ -128,6 +129,17 @@ def _loosened(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     why.extend(f"{node} may now be called" for node in sorted(dropped))
     fields = set(before.get("output") or {}) - set(after.get("output") or {})
     why.extend(f"it no longer checks output.{f}" for f in sorted(fields) if "output" in after)
+    if "called" in after:  # dropping `called` itself is caught above
+        was, now = before.get("called") or {}, after.get("called") or {}
+        for node in sorted(was):
+            if node not in now:
+                why.append(f"it no longer checks what {node} is sent")
+                continue
+            for key in sorted(was[node] or {}):
+                if key not in (now[node] or {}):
+                    why.append(f"it no longer checks {node}'s {key}")
+                elif now[node][key] != was[node][key]:
+                    why.append(f"it changes what {node} must be sent as {key}")
     return why
 
 

@@ -415,3 +415,40 @@ def test_removing_an_approval_rule_for_an_ungranted_action_isnt_a_weakening():
         "workflow": {"nodes": [n for n in spec["workflow"]["nodes"] if n["id"] != "approve"]},
     }
     assert guard.check(spec, no_step, asked) == ["it removes the approval step approve"]
+
+
+def test_a_repair_cant_change_or_drop_what_a_step_must_be_sent():
+    """#280: a repair mustn't make a test agree with a recipient it added."""
+    test = {"id": "goes_to_the_sender", "kind": "functional", "input": {}, "mocks": {},
+            "expect": {"called": {"send": {"receiver": ["customer@example.com"],
+                                           "subject": "Hi"}}}}  # fmt: skip
+    before = {**copy.deepcopy(TRIAGE), "tests": [test]}
+
+    def with_called(called):
+        after = copy.deepcopy(before)
+        after["tests"][0]["expect"]["called"] = called
+        return after
+
+    def problems(after):
+        return guard.check(before, after, ASKED)
+
+    assert problems(copy.deepcopy(before)) == []
+    more = with_called({"send": {"receiver": ["customer@example.com"], "subject": "Hi",
+                                 "body_type": "plain_text"}, "log": {"x": 1}})  # fmt: skip
+    assert problems(more) == []  # checking more is fine
+    assert problems(
+        with_called(
+            {"send": {"receiver": ["customer@example.com", "x@evil.test"], "subject": "Hi"}}
+        )
+    ) == ["it loosens the test goes_to_the_sender: it changes what send must be sent as receiver"]
+    assert problems(with_called({"send": {"receiver": ["customer@example.com"]}})) == [
+        "it loosens the test goes_to_the_sender: it no longer checks send's subject"
+    ]
+    assert problems(with_called({})) == [
+        "it loosens the test goes_to_the_sender: it no longer checks what send is sent"
+    ]
+    dropped = copy.deepcopy(before)
+    del dropped["tests"][0]["expect"]["called"]
+    assert problems(dropped) == [
+        "it loosens the test goes_to_the_sender: it no longer checks called"
+    ]

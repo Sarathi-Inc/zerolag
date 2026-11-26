@@ -282,3 +282,10 @@ tests:
     expect:
       path: [start, email, read, facts, render, attachment, approve, send, sent]
       output: { status: sent, message_id: "18c1f3" }
+      called:
+        send: # only to the sender, with only the rendered reply
+          receiver: [customer@example.com]
+          attachments:
+            - file: { file_id: fil_00000000000000000000000000000002, name: reply.pdf,
+                      media_type: application/pdf, size: 8529 }
+              name: reply.pdf
