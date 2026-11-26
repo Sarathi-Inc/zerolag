@@ -28,10 +28,13 @@ reaches needs a mock, keyed by its node ID.
     `end` node the run finishes at (for example `[start, classify, route, reply_filed]`;
     never the word `end` unless a node's ID is `end`);
   - `not_called`: connector or emit node IDs that must not run;
+  - `called`: what a node that sends something was sent, `{ send: { receiver:
+    [customer@example.com] } }`; each named field must match exactly;
   - `output`: fields of the run's output and their values;
   - `status`: `succeeded` or `failed`; `error`: the error code it failed with.
 
 Write a test for every `end` node the requirements describe. For every approval, write
-one test where it is rejected, with the action in `not_called`. For every connector
+one test where it is rejected, with the action in `not_called`, and one where it is
+approved, with `called` on the action: who it goes to, and anything sent with it. For every connector
 action that can fail, write one test where it fails. Each requirement's "must not" gets
 a test showing it doesn't happen.

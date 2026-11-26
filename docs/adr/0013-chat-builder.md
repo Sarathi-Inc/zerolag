@@ -56,7 +56,7 @@ Each role has one job, its own instructions and a JSON Schema for its answer, wh
 - **No weakening, enforced in code, not by instructions.** A **guard** compares each repaired draft with the one before. A repair is refused if it:
   - **grants a connector action, scope or side effect the requirements didn't ask for;**
   - **removes an approval;**
-  - **deletes a test, or loosens one** (fewer expected paths, a dropped `not_called`).
+  - **deletes a test, or loosens one** (fewer expected paths, a dropped `not_called`, or, since #280, a changed or dropped `called`: what a step must be sent).
 
   Only the user can widen a draft: in the chat, then confirmed in the permission review.
 

@@ -125,3 +125,59 @@ def test_a_mock_with_an_unknown_error_code_fails_the_test_not_the_run():
     report = run_spec_tests(spec("support-triage", tests=[bad, first]), CATALOG)
     assert [r.passed for r in report.results] == [False, True]  # the other test still runs
     assert "'model_error', which isn't an error code" in report.results[0].failures[0]
+
+
+# --- called: what a step was sent (#280) -----------------------------------------------------
+
+
+def approved_reply(expect):
+    test = next(
+        t for t in own_tests("reply-approval") if t["mocks"]["approve"]["decision"] == "approved"
+    )
+    return {**test, "id": "what_was_sent", "expect": expect}
+
+
+def test_what_a_step_was_sent_is_checked():
+    sent = approved_reply({"called": {"send": {"reply": "Sorry for the wait: it ships today."}}})
+    [result] = run_spec_tests(spec("reply-approval", tests=[sent]), CATALOG).results
+    assert result.passed, result.failures  # an emit's payload, field by field
+
+
+def test_something_else_sent_fails():
+    wrong = approved_reply({"called": {"send": {"reply": "Something else."}}})
+    [result] = run_spec_tests(spec("reply-approval", tests=[wrong]), CATALOG).results
+    assert result.failures == (
+        "send was sent reply 'Sorry for the wait: it ships today.', expected 'Something else.'",
+    )
+    missing = approved_reply({"called": {"send": {"cc": ["a@example.com"]}}})
+    [result] = run_spec_tests(spec("reply-approval", tests=[missing]), CATALOG).results
+    assert result.failures == ("send was sent cc missing, expected ['a@example.com']",)
+
+
+def test_a_step_that_never_ran_fails_called():
+    rejected = next(
+        t for t in own_tests("reply-approval") if t["mocks"]["approve"]["decision"] == "rejected"
+    )
+    claim = {**rejected, "expect": {"called": {"send": {"reply": "No."}}}}
+    [result] = run_spec_tests(spec("reply-approval", tests=[claim]), CATALOG).results
+    assert result.failures == ("send wasn't called, and must be",)
+
+
+def test_a_model_steps_input_is_checked_and_called_must_name_fields():
+    sent = approved_reply({"called": {"draft": {"message": "Where is my order?"}}})
+    [result] = run_spec_tests(spec("reply-approval", tests=[sent]), CATALOG).results
+    assert result.passed, result.failures
+    bad = approved_reply({"called": {"send": ["reply"]}})
+    [result] = run_spec_tests(spec("reply-approval", tests=[bad]), CATALOG).results
+    assert result.failures == ("called.send must map its fields to their values",)
+
+
+def test_an_extra_recipient_is_caught():
+    """The gap #248's mutation check found: a reply that also goes somewhere else."""
+    data = yaml.safe_load((EXAMPLES / "inbox-pdf-reply.yaml").read_text())
+    [send] = [n for n in data["workflow"]["nodes"] if n["id"] == "send"]
+    send["input"]["receiver"]["list"].append({"const": "someone@example.net"})
+    results = run_spec_tests(AgentSpec.model_validate(data), CATALOG).results
+    [failed] = [r for r in results if not r.passed]
+    assert failed.test_id == "an_approved_reply_goes_to_the_sender"
+    assert "send was sent receiver" in failed.failures[0]
