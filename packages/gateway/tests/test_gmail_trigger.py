@@ -4,6 +4,7 @@ matches, as its owner. The mailbox answers as the vetted piece does."""
 
 import asyncio
 import time
+from datetime import datetime
 
 import pytest
 from test_trigger_poll import Mailbox
@@ -102,13 +103,24 @@ async def test_new_matching_mail_starts_one_run_each_as_the_owner(gateway, env):
         assert first["outcome"] == "skipped" and "from now" in first["reason"]
         row = await store.get(gateway["acme"], "inbox-triage", "support")
         assert row.position == {"history_id": "4100"}
+        assert row.last_check == "counting new mail from now"  # #277
         assert [c[0] for c in mail.calls] == ["profile.get"] and mail.calls[0][2] == gmail
+
+        quiet = await poll(gateway, env, store)  # nothing new: no firing, but it checked
+        assert quiet == [first]
+        seen = await client.get("/v1/agents/inbox-triage/triggers/support",
+                                headers=owner(gateway))  # fmt: skip
+        assert seen.json()["last_check"] == "nothing new"
+        checked = datetime.fromisoformat(seen.json()["last_checked_at"])
+        assert checked > row.last_checked_at
 
         mail.receive("4105", "m1", ["INBOX", "UNREAD"])  # matches
         mail.receive("4106", "m2", ["INBOX"])  # read already
         mail.receive("4107", "m3", ["INBOX", "UNREAD"], subject="Newsletter")
         firings = await poll(gateway, env, store)
         [run] = [f for f in firings if f["run_id"]]
+        row = await store.get(gateway["acme"], "inbox-triage", "support")
+        assert row.last_check == "1 new matching email"  # m2 and m3 didn't match
         assert run["key"] == "trigger:inbox-triage/support:msg:m1"
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -135,6 +147,8 @@ async def test_new_matching_mail_starts_one_run_each_as_the_owner(gateway, env):
         mail.lost = True
         firings = await poll(gateway, env, store)
         assert "mail in between was missed" in firings[0]["reason"]
+        row = await store.get(gateway["acme"], "inbox-triage", "support")
+        assert row.last_check.startswith("Gmail had lost its place")
         mail.lost = False
         row = await store.get(gateway["acme"], "inbox-triage", "support")
         assert row.position == {"history_id": "4107"}  # the mailbox's latest
@@ -161,6 +175,7 @@ async def test_a_poll_gmail_refuses_counts_as_a_failure_and_three_pause_it(gatew
             firings = await poll(gateway, env, store)
             assert firings[0]["outcome"] == "refused" and "the poll failed" in firings[0]["reason"]
         row = await store.get(gateway["acme"], "inbox-triage", "support")
+        assert row.last_check.startswith("couldn't check: ") and "authentication" in row.last_check
         assert row.state == "paused" and "3 firings in a row failed" in row.paused_reason
 
 

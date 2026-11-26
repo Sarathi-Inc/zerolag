@@ -19,6 +19,7 @@ import { sampleInput } from "@/lib/sample";
 import { canCancelRuns, canUnpublish, unpublishedText, type Unpublished } from "@/lib/unpublish";
 import {
   canTurnOn,
+  checkedText,
   describeTrigger,
   firingText,
   stateText,
@@ -478,6 +479,7 @@ function Triggers({
             {view ? (
               <>
                 <span className={view.state === "on" ? "badge ok" : "badge bad"}>{stateText(view)}</span>
+                {checkedText(view) && <span className="muted small"> {checkedText(view)}</span>}
                 {view.state === "on" && view.next_firings[0] && (
                   <span className="muted small"> Next: {new Date(view.next_firings[0]).toLocaleString()}.</span>
                 )}

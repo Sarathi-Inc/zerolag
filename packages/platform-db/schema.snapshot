@@ -867,8 +867,11 @@ table triggers owner agent_builder_owner (row level security, forced)
   column position jsonb not null default '{}'::jsonb
   column created_at timestamp with time zone not null default now()
   column updated_at timestamp with time zone not null default now()
+  column last_checked_at timestamp with time zone
+  column last_check text
   constraint triggers_failures_check CHECK ((failures >= 0))
   constraint triggers_kind_check CHECK ((kind = ANY (ARRAY['schedule'::text, 'gmail'::text])))
+  constraint triggers_last_check_check CHECK ((length(last_check) <= 300))
   constraint triggers_name_check CHECK ((name ~ '^[a-z][a-z0-9_]{0,62}$'::text))
   constraint triggers_paused_reason_check CHECK ((length(paused_reason) <= 500))
   constraint triggers_pkey PRIMARY KEY (tenant_id, agent_id, name)
