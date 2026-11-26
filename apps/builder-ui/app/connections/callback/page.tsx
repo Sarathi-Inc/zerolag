@@ -5,16 +5,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import { callbackParams, statusText, type Connected } from "@/lib/connections";
-import { Header } from "../../header";
+import { AgentMark } from "@/components/AgentMark";
+import { AppShell } from "@/components/AppShell";
+import { ButtonLink } from "@/components/Button";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
 import { Session, useSession } from "../../session";
 
 export default function ConnectionCallback() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Finish />
-      </main>
+      </AppShell>
     </Session>
   );
 }
@@ -42,21 +46,35 @@ function Finish() {
 
   if (problem) {
     return (
-      <section>
-        <h1>The connection wasn&apos;t made</h1>
-        <p role="alert">{problem}</p>
-        <a href="/connections">Back to connections</a>
-      </section>
+      <div className="centre-panel">
+        <Panel>
+          <h1>The connection wasn&apos;t made</h1>
+          <p role="alert" className="alert">
+            {problem}
+          </p>
+          <ButtonLink href="/connections">Back to connections</ButtonLink>
+        </Panel>
+      </div>
     );
   }
-  if (!done) return <p aria-busy="true">Finishing the connection…</p>;
+  if (!done)
+    return (
+      <div className="centre-panel">
+        <Skeleton label="Finishing the connection" rows={1} />
+      </div>
+    );
   return (
-    <section>
-      <h1>{done.connection.display_name}</h1>
-      <p>
-        <span className="badge ok">{statusText(done.connection)}</span>
-      </p>
-      <a href="/connections">Back to connections</a>
-    </section>
+    <div className="centre-panel">
+      <Panel>
+        <div className="outcome">
+          <AgentMark id={done.connection.connector_id} size={48} />
+          <h1>{done.connection.display_name}</h1>
+          <Status tone={done.connection.status === "active" ? "ok" : "wait"}>{statusText(done.connection)}</Status>
+        </div>
+        <ButtonLink variant="primary" href="/connections">
+          Back to connections
+        </ButtonLink>
+      </Panel>
+    </div>
   );
 }

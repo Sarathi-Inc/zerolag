@@ -40,3 +40,5 @@ pyphen = { adr = "0021", reason = "WeasyPrint's hyphenation; MPL-1.1, unmodified
 # of licence fails the check again (scripts/check_ui_licenses.py). Each cites its ADR.
 [npm-exceptions]
 "caniuse-lite" = { license = "CC-BY-4.0", adr = "0014", reason = "browser-support data read at build time; attribution in NOTICE" }
+"@fontsource-variable/inter" = { license = "OFL-1.1", adr = "0022", reason = "the UI's text font, bundled as Fontsource publishes it; licence served at /licenses/fonts.txt" }
+"@fontsource-variable/source-serif-4" = { license = "OFL-1.1", adr = "0022", reason = "the UI's title font, bundled as Fontsource publishes it; licence served at /licenses/fonts.txt" }

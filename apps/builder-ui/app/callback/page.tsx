@@ -5,6 +5,8 @@
 
 import { useEffect, useState } from "react";
 import { completeSignIn } from "@/lib/auth";
+import { AgentMark } from "@/components/AgentMark";
+import { ButtonLink } from "@/components/Button";
 
 export default function Callback() {
   const [problem, setProblem] = useState<string | null>(null);
@@ -16,15 +18,20 @@ export default function Callback() {
   }, []);
 
   return (
-    <main className="centred">
+    <main className="centred" aria-busy={problem ? undefined : "true"}>
+      <AgentMark id="agent-builder" size={48} />
       {problem ? (
-        <>
+        <div className="sheet centred-sheet">
           <h1>Sign-in didn&apos;t finish</h1>
-          <p>{problem}</p>
-          <a href="/">Try again</a>
-        </>
+          <p role="alert" className="alert">
+            {problem}
+          </p>
+          <ButtonLink variant="primary" href="/">
+            Try again
+          </ButtonLink>
+        </div>
       ) : (
-        <p>Finishing sign-in…</p>
+        <p className="centred-line">Finishing sign-in…</p>
       )}
     </main>
   );

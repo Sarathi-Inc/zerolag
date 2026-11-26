@@ -9,17 +9,27 @@ import type { RunView } from "@/lib/api";
 import { channelName } from "@/lib/channel";
 import { filesIn, sizeText, type FileRef } from "@/lib/files";
 import { traceUrl } from "@/lib/traces";
-import { Header } from "../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
-import { Status } from "../../status";
+import { ChevronRight, Clock, Download, ExternalLink, FileText } from "lucide-react";
+import { AgentMark } from "@/components/AgentMark";
+import { Button, ButtonLink } from "@/components/Button";
+import { CodeBlock } from "@/components/CodeBlock";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { List, Row } from "@/components/List";
+import { PageHeader } from "@/components/PageHeader";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { useToast } from "@/components/Toast";
+import { exactTime } from "@/lib/time";
+import { RunStatus } from "../../status";
 
 export default function Run() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <RunDetails />
-      </main>
+      </AppShell>
     </Session>
   );
 }
@@ -30,6 +40,9 @@ function RunDetails() {
   const [run, setRun] = useState<RunView | null>(null);
   const [result, setResult] = useState<unknown>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const toast = useToast();
   const path = `/v1/runs/${encodeURIComponent(id)}`;
 
   const load = useCallback(async () => {
@@ -74,115 +87,141 @@ function RunDetails() {
 
   async function cancel() {
     setProblem(null);
+    setCancelling(true);
     try {
       setRun(await api.post<RunView>(`${path}/cancel`));
+      toast("Cancelled");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelling(false);
+      setAsking(false);
     }
   }
 
-  if (problem && !run) return <p role="alert">{problem}</p>;
-  if (!run) return <p aria-busy="true">Loading the run…</p>;
+  if (problem && !run) return <p role="alert" className="alert">{problem}</p>;
+  if (!run) return <Skeleton label="Loading the run" rows={3} />;
   const open = run.status === "running" || run.status === "waiting";
   const files = filesIn(result);
   return (
-    <section>
-      <p className="muted small">
-        <a href="/runs">Runs</a> / {run.id}
-      </p>
-      <h1>
-        {run.agent_id}@{run.agent_version} <Status status={run.status} reason={run.reason} />
-      </h1>
-      <table className="facts">
-        <tbody>
-          <tr>
-            <th>Started</th>
-            <td>{new Date(run.started_at).toLocaleString()}</td>
-          </tr>
-          <tr>
-            <th>Deadline</th>
-            <td>{new Date(run.deadline_at).toLocaleString()}</td>
-          </tr>
-          <tr>
-            <th>By</th>
-            <td>{run.principal_id}</td>
-          </tr>
-          <tr>
-            <th>Started from</th>
-            <td>{channelName(run.channel)}</td>
-          </tr>
-          <tr>
-            <th>Cost</th>
-            <td>
-              {run.charges
-                ? `${Number(run.charges.charged).toFixed(4)} credits charged` +
-                  (Number(run.charges.held) ? `, ${Number(run.charges.held).toFixed(4)} held` : "")
-                : `${run.usage.cost_credits.toFixed(4)} credits`}{" "}
-              · {run.usage.tokens} tokens · {run.usage.connector_calls} connector calls
-            </td>
-          </tr>
-          <tr>
-            <th>Trace</th>
-            <td>
-              <a href={traceUrl(run.id)} target="_blank" rel="noreferrer">
-                Open in Jaeger
-              </a>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <>
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <a href="/runs">Runs</a>
+        <ChevronRight size={14} aria-hidden="true" />
+        <span aria-current="page" className="mono-id">{run.id}</span>
+      </nav>
+      <PageHeader
+        mark={<AgentMark id={run.agent_id} size={48} />}
+        title={run.agent_id}
+        description={
+          <span className="run-head">
+            <span className="mono-id">
+              {run.agent_id}@{run.agent_version}
+            </span>
+            <RunStatus status={run.status} reason={run.reason} />
+          </span>
+        }
+        actions={
+          <ButtonLink variant="secondary" href={traceUrl(run.id)} target="_blank" rel="noreferrer">
+            <ExternalLink size={16} aria-hidden="true" />
+            Open in Jaeger
+          </ButtonLink>
+        }
+      />
       {run.error && (
-        <p role="alert">
+        <p role="alert" className="alert">
           {run.error.code}: {run.error.message}
         </p>
       )}
+      <Panel>
+        <dl className="facts-grid">
+          <dt>Started</dt>
+          <dd title={exactTime(run.started_at)}>{new Date(run.started_at).toLocaleString()}</dd>
+          <dt>Deadline</dt>
+          <dd>{new Date(run.deadline_at).toLocaleString()}</dd>
+          <dt>By</dt>
+          <dd className="mono-id">{run.principal_id}</dd>
+          <dt>Started from</dt>
+          <dd>{channelName(run.channel)}</dd>
+          <dt>Cost</dt>
+          <dd className="num">
+            {run.charges
+              ? `${Number(run.charges.charged).toFixed(4)} credits charged` +
+                (Number(run.charges.held) ? `, ${Number(run.charges.held).toFixed(4)} held` : "")
+              : `${run.usage.cost_credits.toFixed(4)} credits`}
+            , {run.usage.tokens} tokens, {run.usage.connector_calls} connector calls
+          </dd>
+        </dl>
+      </Panel>
       {run.pending.length > 0 && (
-        <>
-          <h2>Waiting on</h2>
-          <ul>
+        <Panel title="Waiting on" labelledBy="waiting-on">
+          <ul className="facts-list">
             {run.pending.map((p) => (
               <li key={p.instance}>
-                {p.kind === "approval"
-                  ? `an approval at ${p.node_id}, from ${(p.approver_roles ?? []).join(" or ")}`
-                  : `a signal (${p.signal}) at ${p.node_id}`}
-                {p.kind === "approval" && (
-                  <>
-                    {" "}
-                    · <a href="/approvals">the approvals inbox</a>
-                  </>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {result !== null && (
-        <>
-          <h2>Result</h2>
-          <pre className="yaml wrap">{JSON.stringify(result, null, 2)}</pre>
-        </>
-      )}
-      {files.length > 0 && (
-        <>
-          <h2>Files</h2>
-          <ul>
-            {files.map((f) => (
-              <li key={f.file_id}>
-                <button onClick={() => download(f)}>Download {f.name}</button>{" "}
-                <span className="muted small">
-                  {[f.media_type, f.size !== undefined ? sizeText(f.size) : undefined].filter(Boolean).join(", ")}
+                <Clock size={16} aria-hidden="true" />
+                <span>
+                  {p.kind === "approval"
+                    ? `An approval at ${p.node_id}, from ${(p.approver_roles ?? []).join(" or ")}`
+                    : `A signal (${p.signal}) at ${p.node_id}`}
+                  {p.kind === "approval" && (
+                    <>
+                      , in <a href="/approvals">the approvals inbox</a>
+                    </>
+                  )}
+                  .
                 </span>
               </li>
             ))}
           </ul>
-        </>
+        </Panel>
       )}
-      {problem && <p role="alert">{problem}</p>}
+      {result !== null && (
+        <Panel title="Result" labelledBy="result">
+          <CodeBlock code={JSON.stringify(result, null, 2)} language="json" wrap label="the result" />
+        </Panel>
+      )}
+      {files.length > 0 && (
+        <Panel title="Files" labelledBy="files">
+          <List label="Files">
+            {files.map((f) => (
+              <Row
+                key={f.file_id}
+                mark={<span className="row-icon"><FileText size={18} aria-hidden="true" /></span>}
+                title={f.name}
+                detail={[f.media_type, f.size !== undefined ? sizeText(f.size) : undefined].filter(Boolean).join(", ")}
+                trailing={
+                  <Button size="sm" onClick={() => download(f)} aria-label={`Download ${f.name}`}>
+                    <Download size={14} aria-hidden="true" />
+                    Download
+                  </Button>
+                }
+              />
+            ))}
+          </List>
+        </Panel>
+      )}
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
       {open && (
-        <button onClick={cancel} className="danger">
-          Cancel this run
-        </button>
+        <div className="page-foot">
+          <Button variant="danger" onClick={() => setAsking(true)}>
+            Cancel this run
+          </Button>
+        </div>
       )}
-    </section>
+      <ConfirmDialog
+        open={asking}
+        title="Cancel this run?"
+        body={<p>It stops where it is, and steps it hasn't reached never happen. A cancelled run can't be resumed.</p>}
+        confirmLabel="Cancel the run"
+        cancelLabel="Keep it running"
+        busy={cancelling}
+        onConfirm={cancel}
+        onCancel={() => setAsking(false)}
+      />
+    </>
   );
 }

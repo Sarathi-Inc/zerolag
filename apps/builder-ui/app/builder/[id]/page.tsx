@@ -15,14 +15,24 @@ import {
 } from "@/lib/api";
 import { changed, diffLines } from "@/lib/diff";
 import { explain } from "@/lib/grants";
-import { Header } from "../../header";
+import { takeMessage } from "@/lib/handoff";
+import { Check, ChevronRight, CircleHelp, Eye, PenLine, Send, X } from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { Button, ButtonLink } from "@/components/Button";
+import { CodeBlock } from "@/components/CodeBlock";
+import { EmptyState } from "@/components/EmptyState";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
+import { TabPanel, Tabs } from "@/components/Tabs";
+import { useToast } from "@/components/Toast";
 import { Session, useSession } from "../../session";
 
 export default function BuilderSession() {
   return (
     <Session>
-      <Header />
-      <Workspace />
+      <AppShell wide>
+        <Workspace />
+      </AppShell>
     </Session>
   );
 }
@@ -36,6 +46,7 @@ function Workspace() {
   const [thinking, setThinking] = useState<number | null>(null); // seconds, while a turn runs
   const [problem, setProblem] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("draft");
+  const [pane, setPane] = useState<"chat" | "draft">("chat");
 
   const load = useCallback(
     () => api.get<SessionView>(`/v1/builder/sessions/${encodeURIComponent(id)}`),
@@ -107,16 +118,50 @@ function Workspace() {
     }
   }
 
-  if (problem && !view) return <main className="page" role="alert">{problem}</main>;
-  if (!view) return <main className="page" aria-busy="true">Loading the session…</main>;
+  if (problem && !view) return <p role="alert" className="alert">{problem}</p>;
+  if (!view) return <Skeleton label="Loading the session" rows={3} />;
 
   const open = view.status === "open";
+  const tabs = (["draft", "permissions", "checks", "publish"] as Tab[]).map((t) => ({
+    id: t,
+    label:
+      t === "checks" && view.draft ? (
+        <>
+          {TAB_NAMES[t]} <Badge ok={checksPass(view)} />
+        </>
+      ) : (
+        TAB_NAMES[t]
+      ),
+  }));
   return (
-    <main className="workspace">
-      <section className="chat" aria-label="Conversation">
+    <div className="workspace" data-pane={pane}>
+      <div className="workspace-head">
+        <nav className="crumbs" aria-label="Breadcrumb">
+          <a href="/builder">Build</a>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span aria-current="page">{view.title ?? "New agent"}</span>
+        </nav>
+        <div className="pane-switch">
+          <Tabs
+            prefix="pane"
+            label="Show"
+            tabs={[
+              { id: "chat", label: "Conversation" },
+              { id: "draft", label: "Draft" },
+            ]}
+            selected={pane}
+            onSelect={(p) => setPane(p as "chat" | "draft")}
+          />
+        </div>
+      </div>
+      <section className="chat" aria-label="Conversation" id="pane-panel-chat">
         <h1>{view.title ?? "New agent"}</h1>
         <Messages view={view} thinking={thinking} />
-        {problem && <p role="alert">{problem}</p>}
+        {problem && (
+          <p role="alert" className="alert">
+            {problem}
+          </p>
+        )}
         {open ? (
           <Composer onSend={send} busy={thinking !== null} first={view.turns === 0} />
         ) : (
@@ -125,35 +170,27 @@ function Workspace() {
             {view.published ? `: ${view.published}` : ""}.
           </p>
         )}
-        <p className="muted small">
+        <p className="muted small num">
           Spent {Number(view.cost_credits).toFixed(2)} of {view.budget_credits} credits.
         </p>
       </section>
-      <section className="panel" aria-label="The draft">
-        <nav className="tabs" role="tablist">
-          {(["draft", "permissions", "checks", "publish"] as Tab[]).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-              {TAB_NAMES[t]}
-              {t === "checks" && view.draft ? <Badge ok={checksPass(view)} /> : null}
-            </button>
-          ))}
-        </nav>
-        {!view.draft ? (
-          <p className="muted">
-            The draft appears here once the builder has what it needs. Describe the agent on
-            the left.
-          </p>
-        ) : tab === "draft" ? (
-          <Draft view={view} />
-        ) : tab === "permissions" ? (
-          <Permissions view={view} />
-        ) : tab === "checks" ? (
-          <Checks view={view} />
-        ) : (
-          <Publish view={view} onPublished={() => load().then(setView)} />
-        )}
+      <section className="panel draft-pane" aria-label="The draft" id="pane-panel-draft">
+        <Tabs prefix="draft" label="The draft" tabs={tabs} selected={tab} onSelect={(t) => setTab(t as Tab)} />
+        <TabPanel prefix="draft" id={tab} selected={tab} className="draft-body">
+          {!view.draft ? (
+            <EmptyState title="The draft appears here once the builder has what it needs. Describe the agent in the conversation." />
+          ) : tab === "draft" ? (
+            <Draft view={view} />
+          ) : tab === "permissions" ? (
+            <Permissions view={view} />
+          ) : tab === "checks" ? (
+            <Checks view={view} />
+          ) : (
+            <Publish view={view} onPublished={() => load().then(setView)} />
+          )}
+        </TabPanel>
       </section>
-    </main>
+    </div>
   );
 }
 
@@ -169,7 +206,7 @@ function checksPass(view: SessionView): boolean {
 }
 
 function Badge({ ok }: { ok: boolean }) {
-  return <span className={ok ? "badge ok" : "badge bad"}>{ok ? "pass" : "fix"}</span>;
+  return <Status tone={ok ? "ok" : "danger"}>{ok ? "Pass" : "Fix"}</Status>;
 }
 
 // --- the chat --------------------------------------------------------------------------------
@@ -225,6 +262,11 @@ function Composer({
   first: boolean;
 }) {
   const [text, setText] = useState("");
+  // From the home page's describe box: filled in once, never sent until the person presses Send.
+  useEffect(() => {
+    const handed = takeMessage(sessionStorage);
+    if (handed && first) setText(handed);
+  }, [first]);
   const submit = () => {
     const t = text.trim();
     if (!t || busy) return;
@@ -251,9 +293,13 @@ function Composer({
         }}
         disabled={busy}
       />
-      <button className="primary" type="submit" disabled={busy || !text.trim()}>
-        {busy ? "Working…" : "Send"}
-      </button>
+      <div className="composer-foot">
+        <span className="muted small">{busy ? "" : "⌘ or Ctrl + Enter sends"}</span>
+        <Button variant="primary" type="submit" disabled={busy || !text.trim()}>
+          <Send size={16} aria-hidden="true" />
+          {busy ? "Working…" : "Send"}
+        </Button>
+      </div>
     </form>
   );
 }
@@ -271,7 +317,7 @@ function Draft({ view }: { view: SessionView }) {
   return (
     <div>
       {diff ? (
-        <label className="toggle">
+        <label className="toggle small">
           <input type="checkbox" checked={showDiff} onChange={(e) => setShowDiff(e.target.checked)} />
           Show what turn {view.history.at(-1)?.turn} changed since turn {previous?.turn} (
           {changed(diff)} lines)
@@ -279,17 +325,20 @@ function Draft({ view }: { view: SessionView }) {
       ) : (
         <p className="muted small">The first draft.</p>
       )}
-      <pre className="yaml" aria-label="The draft spec, as YAML">
+      <CodeBlock code={yaml} language="yaml" label="The draft spec, as YAML">
         {diff && showDiff
           ? diff.map((l, i) => (
-              <span key={i} className={l.kind}>
-                {l.kind === "added" ? "+ " : l.kind === "removed" ? "- " : "  "}
+              <span key={i} className={`diff-line ${l.kind}`}>
+                <span className="diff-gutter" aria-hidden="true">
+                  {l.kind === "added" ? "+" : l.kind === "removed" ? "−" : " "}
+                </span>
+                <span className="sr-only">{l.kind === "added" ? "Added: " : l.kind === "removed" ? "Removed: " : ""}</span>
                 {l.text}
                 {"\n"}
               </span>
             ))
           : yaml}
-      </pre>
+      </CodeBlock>
     </div>
   );
 }
@@ -308,8 +357,12 @@ function Permissions({ view }: { view: SessionView }) {
         <ul className="grants">
           {sentences.map((s, i) => (
             <li key={i} className={s.risk}>
+              <span className="grant-kind">
+                <RiskIcon risk={s.risk} />
+                {RISK_WORD[s.risk]}
+              </span>
               <strong>{s.what}</strong>
-              <span>{s.detail}</span>
+              <span className="muted">{s.detail}</span>
             </li>
           ))}
         </ul>
@@ -344,6 +397,13 @@ function Permissions({ view }: { view: SessionView }) {
   );
 }
 
+const RISK_WORD = { reads: "Reads", writes: "Writes", unknown: "Unknown" } as const;
+
+function RiskIcon({ risk }: { risk: keyof typeof RISK_WORD }) {
+  const Icon = risk === "reads" ? Eye : risk === "writes" ? PenLine : CircleHelp;
+  return <Icon size={14} strokeWidth={2.25} aria-hidden="true" />;
+}
+
 // --- the validator and the tests -----------------------------------------------------------
 
 function Checks({ view }: { view: SessionView }) {
@@ -374,7 +434,9 @@ function Checks({ view }: { view: SessionView }) {
         <ul className="tests">
           {tests.results.map((t) => (
             <li key={t.id} className={t.passed ? "ok" : "bad"}>
-              {t.passed ? "✓" : "✗"} <code>{t.id}</code>
+              {t.passed ? <Check size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
+              <span className="sr-only">{t.passed ? "Passed: " : "Failed: "}</span>
+              <code>{t.id}</code>
               {!t.passed && (
                 <ul>
                   {t.failures.map((f, i) => (
@@ -406,6 +468,7 @@ function Checks({ view }: { view: SessionView }) {
 
 function Publish({ view, onPublished }: { view: SessionView; onPublished: () => void }) {
   const { api } = useSession();
+  const toast = useToast();
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -423,6 +486,7 @@ function Publish({ view, onPublished }: { view: SessionView; onPublished: () => 
         { confirm: view.grants_digest },
       );
       setPublished(done);
+      toast("Published");
       onPublished();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && grantsChanged(err.body)) {
@@ -459,12 +523,16 @@ function Publish({ view, onPublished }: { view: SessionView; onPublished: () => 
             <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
             I&apos;ve reviewed what this agent may do (the Permissions tab), and it&apos;s what I want.
           </label>
-          <button className="primary" disabled={!confirmed || busy} onClick={publish}>
+          <Button variant="primary" disabled={!confirmed || busy} onClick={publish}>
             {busy ? "Publishing…" : "Publish"}
-          </button>
+          </Button>
         </>
       )}
-      {problem && <p role="alert">{problem}</p>}
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
     </div>
   );
 }
@@ -528,9 +596,9 @@ function ReleaseControls({ agentId, version }: { agentId: string; version: strin
       )}
       {release && !live && (
         <div className="release">
-          <button className="primary" onClick={() => put({ stable_version: version, canary_version: null, canary_percent: 0 })}>
+          <Button variant="primary" onClick={() => put({ stable_version: version, canary_version: null, canary_percent: 0 })}>
             Make it stable
-          </button>
+          </Button>
           <span>or try it on</span>
           <input
             type="number"
@@ -541,20 +609,20 @@ function ReleaseControls({ agentId, version }: { agentId: string; version: strin
             onChange={(e) => setPercent(Number(e.target.value))}
           />
           <span>% of runs first</span>
-          <button onClick={() => put({ canary_version: version, canary_percent: percent })}>
+          <Button onClick={() => put({ canary_version: version, canary_percent: percent })}>
             Start a canary
-          </button>
+          </Button>
         </div>
       )}
       {problem && <p role="alert">{problem}</p>}
-      <p>
-        <a className="button primary" href={`/agents/${encodeURIComponent(agentId)}`}>
+      <div className="actions">
+        <ButtonLink variant="primary" href={`/agents/${encodeURIComponent(agentId)}`}>
           Run it
-        </a>{" "}
-        <a className="small" href="/">
+        </ButtonLink>
+        <ButtonLink variant="quiet" href="/">
           See all agents
-        </a>
-      </p>
+        </ButtonLink>
+      </div>
     </div>
   );
 }

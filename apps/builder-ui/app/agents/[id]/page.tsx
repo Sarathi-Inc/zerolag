@@ -27,16 +27,35 @@ import {
   type DeclaredTrigger,
   type TriggerView,
 } from "@/lib/triggers";
-import { Header } from "../../header";
+import {
+  ChevronRight,
+  MessageSquare,
+  Play,
+  Plug,
+  ShieldCheck,
+  TriangleAlert,
+  Zap,
+} from "lucide-react";
+import { AgentMark } from "@/components/AgentMark";
+import { AppShell } from "@/components/AppShell";
+import { Button, ButtonLink } from "@/components/Button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { Field } from "@/components/Field";
+import { List, Row } from "@/components/List";
+import { PageHeader } from "@/components/PageHeader";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
+import { useToast } from "@/components/Toast";
+import { exactTime, relativeTime } from "@/lib/time";
 import { Session, useSession } from "../../session";
 
 export default function Agent() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <AgentDetails />
-      </main>
+      </AppShell>
     </Session>
   );
 }
@@ -99,90 +118,113 @@ function AgentDetails() {
     }
   }
 
-  if (problem && !agent) return <p role="alert">{problem}</p>;
-  if (!agent) return <p aria-busy="true">Loading the agent…</p>;
+  if (problem && !agent) return <p role="alert" className="alert">{problem}</p>;
+  if (!agent) return <Skeleton label="Loading the agent" rows={3} />;
   const actions = agent.spec.permissions?.connector_actions ?? [];
   const approvals = (agent.spec.workflow?.nodes ?? []).filter((n) => n.type === "approval");
+  const missing = unbound(specConnectors(agent.spec), bindings).length > 0;
   return (
-    <section>
-      <p className="muted small">
-        <a href="/">Agents</a> / {agent.agent_id}
-      </p>
-      <h1>
-        {agent.spec.metadata?.name ?? agent.agent_id}{" "}
-        <span className="muted small">
-          {agent.agent_id}@{agent.version}
-        </span>
-      </h1>
-      {agent.spec.metadata?.description && <p>{agent.spec.metadata.description}</p>}
-      {agent.spec.chat && (
-        <p>
-          <a className="button primary" href={`/agents/${encodeURIComponent(agent.agent_id)}/chat`}>
-            Chat with it
-          </a>
-        </p>
-      )}
-      <h2>What it may do</h2>
-      <ul>
-        {actions.length === 0 && <li>It uses no connectors.</li>}
-        {actions.map((a) => (
-          <li key={a}>
-            <code>{a}</code>
-          </li>
-        ))}
-        {agent.spec.permissions?.side_effects && <li>It may change things outside itself.</li>}
-        {approvals.map((n) => (
-          <li key={n.id}>
-            A person with the {(n.approver_roles ?? []).join(" or ")} role approves at <code>{n.id}</code>.
-          </li>
-        ))}
-      </ul>
+    <>
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <a href="/">Agents</a>
+        <ChevronRight size={14} aria-hidden="true" />
+        <span aria-current="page">{agent.agent_id}</span>
+      </nav>
+      <PageHeader
+        mark={<AgentMark id={agent.agent_id} size={48} />}
+        title={agent.spec.metadata?.name ?? agent.agent_id}
+        description={
+          <>
+            <span className="mono-id">
+              {agent.agent_id}@{agent.version}
+            </span>
+            {agent.published_at && (
+              <span title={exactTime(agent.published_at)}>, published {relativeTime(agent.published_at)}</span>
+            )}
+          </>
+        }
+        actions={
+          agent.spec.chat && (
+            <ButtonLink variant="primary" href={`/agents/${encodeURIComponent(agent.agent_id)}/chat`}>
+              <MessageSquare size={16} aria-hidden="true" />
+              Chat with it
+            </ButtonLink>
+          )
+        }
+      />
+      {agent.spec.metadata?.description && <p className="lede">{agent.spec.metadata.description}</p>}
+
+      <Panel title="What it may do" labelledBy="may-do">
+        <ul className="facts-list">
+          {actions.length === 0 && (
+            <li>
+              <Plug size={16} aria-hidden="true" />
+              It uses no connectors.
+            </li>
+          )}
+          {actions.map((a) => (
+            <li key={a}>
+              <Plug size={16} aria-hidden="true" />
+              <code>{a}</code>
+            </li>
+          ))}
+          {agent.spec.permissions?.side_effects && (
+            <li>
+              <TriangleAlert size={16} aria-hidden="true" />
+              It may change things outside itself.
+            </li>
+          )}
+          {approvals.map((n) => (
+            <li key={n.id}>
+              <ShieldCheck size={16} aria-hidden="true" />
+              <span>
+                A person with the {(n.approver_roles ?? []).join(" or ")} role approves at <code>{n.id}</code>.
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Panel>
       <Bindings agentId={agent.agent_id} spec={agent.spec} onChange={setBindings} />
       <Triggers agentId={agent.agent_id} declared={agent.spec.triggers} />
-      <h2>Run it</h2>
-      {unbound(specConnectors(agent.spec), bindings).length > 0 && (
-        <p role="note" className="muted">
-          Not every connector has a connection yet, so a run would be refused.
-        </p>
-      )}
-      {fileProperties(agent.spec.contract?.input as never).map((prop) => (
-        <FilePicker
-          key={prop.name}
-          prop={prop}
-          onChange={(files) => {
-            try {
-              const current = JSON.parse(input || "{}") as Record<string, unknown>;
-              setInput(JSON.stringify(withFiles(current, prop, files), null, 2));
-            } catch {
-              setProblem("The input isn't valid JSON, so the file couldn't be added to it.");
-            }
-          }}
-        />
-      ))}
-      <label className="small muted" htmlFor="input">
-        Its input, as JSON
-      </label>
-      <textarea
-        id="input"
-        className="json"
-        rows={8}
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-      />
-      {problem && <p role="alert">{problem}</p>}
-      <button className="primary" onClick={run} disabled={starting}>
-        {starting ? "Starting…" : "Run"}
-      </button>
+      <Panel title="Run it" labelledBy="run-it">
+        {missing && (
+          <p role="note" className="note">
+            Not every connector has a connection yet, so a run would be refused.
+          </p>
+        )}
+        {fileProperties(agent.spec.contract?.input as never).map((prop) => (
+          <FilePicker
+            key={prop.name}
+            prop={prop}
+            onChange={(files) => {
+              try {
+                const current = JSON.parse(input || "{}") as Record<string, unknown>;
+                setInput(JSON.stringify(withFiles(current, prop, files), null, 2));
+              } catch {
+                setProblem("The input isn't valid JSON, so the file couldn't be added to it.");
+              }
+            }}
+          />
+        ))}
+        <Field label="Its input, as JSON" error={problem ?? undefined}>
+          <textarea id="input" className="json" rows={8} value={input} onChange={(e) => setInput(e.target.value)} />
+        </Field>
+        <Button variant="primary" onClick={run} disabled={starting}>
+          <Play size={16} aria-hidden="true" />
+          {starting ? "Starting…" : "Run"}
+        </Button>
+      </Panel>
       <Unpublish agentId={agent.agent_id} />
-    </section>
+    </>
   );
 }
 
-// Take the agent offline (#276): asked twice, inline (never a browser dialog). New runs,
-// MCP calls and A2A messages are refused; its triggers pause; runs going finish unless
-// you cancel them. Publishing the same spec again brings it back.
+// Take the agent offline (#276), behind a confirm dialog that names it. New runs, MCP calls
+// and A2A messages are refused; its triggers pause; runs going finish unless you cancel them.
+// Publishing the same spec again brings it back.
 function Unpublish({ agentId }: { agentId: string }) {
   const { api, me } = useSession();
+  const toast = useToast();
   const [asking, setAsking] = useState(false);
   const [cancelRuns, setCancelRuns] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -196,53 +238,61 @@ function Unpublish({ agentId }: { agentId: string }) {
     try {
       const query = cancelRuns ? "?cancel_runs=true" : "";
       setDone(await api.del<Unpublished>(`/v1/agents/${encodeURIComponent(agentId)}${query}`));
+      toast("Unpublished");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+      setAsking(false);
     }
   }
 
   if (done)
     return (
-      <>
-        <h2>Unpublished</h2>
+      <Panel title="Unpublished" labelledBy="unpublished">
         <p role="status">{unpublishedText(done)}</p>
-        <p>
-          <a href="/">Back to agents</a>
-        </p>
-      </>
+        <ButtonLink href="/">Back to agents</ButtonLink>
+      </Panel>
     );
   return (
-    <>
-      <h2>Take it offline</h2>
-      {!asking ? (
-        <button onClick={() => setAsking(true)}>Unpublish…</button>
-      ) : (
-        <div role="group" aria-label="Unpublish this agent">
-          <p>
-            Nothing new starts on <code>{agentId}</code>, from here, MCP or A2A, and its triggers
-            pause. Its runs and files stay until retention. Publishing the same spec again brings
-            it back.
-          </p>
-          {canCancelRuns(me.roles) && (
-            <label>
-              <input type="checkbox" checked={cancelRuns} onChange={(e) => setCancelRuns(e.target.checked)} />{" "}
-              Also cancel its runs that are still going
-            </label>
-          )}
-          <p>
-            <button className="danger" onClick={unpublish} disabled={busy}>
-              {busy ? "Unpublishing…" : "Yes, unpublish it"}
-            </button>{" "}
-            <button onClick={() => setAsking(false)} disabled={busy}>
-              Keep it
-            </button>
-          </p>
-        </div>
+    <Panel
+      title="Take it offline"
+      labelledBy="offline"
+      description="Nothing new starts, and its triggers pause. Publishing the same spec again brings it back."
+      actions={
+        <Button variant="danger" onClick={() => setAsking(true)}>
+          Unpublish…
+        </Button>
+      }
+      className="sheet-quiet"
+    >
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
       )}
-      {problem && <p role="alert">{problem}</p>}
-    </>
+      <ConfirmDialog
+        open={asking}
+        title={`Unpublish ${agentId}?`}
+        body={
+          <p>
+            Nothing new starts on it, from here, MCP or A2A, and its triggers pause. Its runs and files
+            stay until retention. Publishing the same spec again brings it back.
+          </p>
+        }
+        confirmLabel="Unpublish"
+        busy={busy}
+        onConfirm={unpublish}
+        onCancel={() => setAsking(false)}
+      >
+        {canCancelRuns(me.roles) && (
+          <label>
+            <input type="checkbox" checked={cancelRuns} onChange={(e) => setCancelRuns(e.target.checked)} />
+            Also cancel its runs that are still going
+          </label>
+        )}
+      </ConfirmDialog>
+    </Panel>
   );
 }
 
@@ -284,8 +334,8 @@ function FilePicker({ prop, onChange }: { prop: FileProperty; onChange: (f: File
 
   const id = `file-${prop.name}`;
   return (
-    <div className="file-picker">
-      <label className="small muted" htmlFor={id}>
+    <div className="file-picker field">
+      <label htmlFor={id}>
         {prop.name} {prop.many ? "(files)" : "(a file)"}
       </label>
       <input
@@ -299,9 +349,9 @@ function FilePicker({ prop, onChange }: { prop: FileProperty; onChange: (f: File
           e.target.value = "";
         }}
       />
-      {busy && <p aria-busy="true" className="small muted">Uploading and scanning…</p>}
+      {busy && <p aria-busy="true" className="field-hint">Uploading and scanning…</p>}
       {files.length > 0 && (
-        <ul className="small">
+        <ul className="small file-list">
           {files.map((f) => (
             <li key={f.file_id}>
               {f.name} <span className="muted">({sizeText(f.size)})</span>
@@ -309,7 +359,7 @@ function FilePicker({ prop, onChange }: { prop: FileProperty; onChange: (f: File
           ))}
         </ul>
       )}
-      {problem && <p role="alert">{problem}</p>}
+      {problem && <p role="alert" className="field-error">{problem}</p>}
     </div>
   );
 }
@@ -331,7 +381,7 @@ function Bindings({
   const [bound, setBound] = useState<Record<string, string>>({});
   const [connections, setConnections] = useState<Connection[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const canBind = me.roles.includes("owner") || me.roles.includes("admin");
   const path = `/v1/agents/${encodeURIComponent(agentId)}/bindings`;
 
@@ -354,7 +404,6 @@ function Bindings({
 
   async function save() {
     setProblem(null);
-    setSaved(false);
     try {
       const chosen = Object.fromEntries(Object.entries(bound).filter(([, id]) => id));
       const done = await api.put<{ bindings: Record<string, string> }>(path, {
@@ -362,7 +411,7 @@ function Bindings({
       });
       setBound(done.bindings);
       onChange(done.bindings);
-      setSaved(true);
+      toast("Saved");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     }
@@ -370,9 +419,18 @@ function Bindings({
 
   const label = (id: string) => connections.find((c) => c.id === id)?.display_name ?? id;
   return (
-    <>
-      <h2>Connections it uses</h2>
-      <ul>
+    <Panel
+      title="Connections it uses"
+      labelledBy="uses"
+      actions={
+        canBind && (
+          <Button onClick={save} size="sm">
+            Save connections
+          </Button>
+        )
+      }
+    >
+      <ul className="bindings">
         {names.map((name) => {
           const choices = connections.filter(
             (c) =>
@@ -380,11 +438,15 @@ function Bindings({
               c.status === "active" &&
               (c.shared || c.owner_principal_id === me.principal_id),
           );
+          const selectId = `bind-${name}`;
           return (
             <li key={name}>
-              <code>{name}</code> ({needed[name]}):{" "}
+              <label htmlFor={canBind ? selectId : undefined}>
+                <code>{name}</code> <span className="muted">({needed[name]})</span>
+              </label>
               {canBind ? (
                 <select
+                  id={selectId}
                   value={bound[name] ?? ""}
                   onChange={(e) => setBound({ ...bound, [name]: e.target.value })}
                 >
@@ -397,13 +459,12 @@ function Bindings({
                   ))}
                 </select>
               ) : bound[name] ? (
-                label(bound[name])
+                <span>{label(bound[name])}</span>
               ) : (
-                <span className="badge bad">none yet</span>
+                <Status tone="danger">None yet</Status>
               )}
               {canBind && choices.length === 0 && (
-                <span className="muted small">
-                  {" "}
+                <span className="muted small bindings-hint">
                   No {needed[name]} connection yet: <a href="/connections">connect one</a>.
                 </span>
               )}
@@ -411,14 +472,12 @@ function Bindings({
           );
         })}
       </ul>
-      {canBind && (
-        <p>
-          <button onClick={save}>Save connections</button>
-          {saved && <span className="muted small"> Saved.</span>}
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
         </p>
       )}
-      {problem && <p role="alert">{problem}</p>}
-    </>
+    </Panel>
   );
 }
 
@@ -435,6 +494,8 @@ function Triggers({
   const [on, setOn] = useState<TriggerView[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [turningOff, setTurningOff] = useState<string | null>(null);
+  const toast = useToast();
   const names = Object.keys(declared ?? {});
   const base = `/v1/agents/${encodeURIComponent(agentId)}/triggers`;
 
@@ -453,7 +514,7 @@ function Triggers({
 
   if (names.length === 0) return null;
 
-  async function act(name: string, action: "enable" | "pause" | "resume" | "fire" | "delete") {
+  async function act(name: string, action: "enable" | "pause" | "resume" | "fire" | "delete"): Promise<boolean> {
     setProblem(null);
     setBusy(`${name}:${action}`);
     try {
@@ -461,8 +522,10 @@ function Triggers({
       if (action === "delete") await api.del(path);
       else await api.post(`${path}/${action}`);
       await load();
+      return true;
     } catch (err) {
       setProblem(err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(null);
     }
@@ -470,21 +533,22 @@ function Triggers({
 
   const manages = canTurnOn(me.roles);
   return (
-    <>
-      <h2>How it starts itself</h2>
-      <ul>
+    <Panel title="How it starts itself" labelledBy="starts">
+      <List label="Triggers">
         {triggerRows(declared, on).map(({ name, declared: d, view }) => (
-          <li key={name}>
-            <code>{name}</code>: {describeTrigger(d)}.{" "}
-            {view ? (
+          <Row
+            key={name}
+            mark={<span className="row-icon"><Zap size={18} aria-hidden="true" /></span>}
+            title={<code>{name}</code>}
+            detail={
               <>
-                <span className={view.state === "on" ? "badge ok" : "badge bad"}>{stateText(view)}</span>
-                {checkedText(view) && <span className="muted small"> {checkedText(view)}</span>}
-                {view.state === "on" && view.next_firings[0] && (
-                  <span className="muted small"> Next: {new Date(view.next_firings[0]).toLocaleString()}.</span>
+                {describeTrigger(d)}.
+                {view && checkedText(view) && <> {checkedText(view)}</>}
+                {view?.state === "on" && view.next_firings[0] && (
+                  <> Next: <span title={exactTime(view.next_firings[0])}>{relativeTime(view.next_firings[0])}</span>.</>
                 )}
-                {view.firings[0] && (
-                  <span className="muted small">
+                {view?.firings[0] && (
+                  <>
                     {" "}
                     Last: {firingText(view.firings[0])}
                     {view.firings[0].run_id && (
@@ -494,37 +558,64 @@ function Triggers({
                       </>
                     )}
                     .
-                  </span>
-                )}{" "}
-                {view.state === "on" ? (
-                  <>
-                    <button onClick={() => act(name, "fire")} disabled={busy !== null}>
-                      Fire now
-                    </button>{" "}
-                    <button onClick={() => act(name, "pause")} disabled={busy !== null}>
-                      Pause
-                    </button>
                   </>
-                ) : (
-                  <button onClick={() => act(name, "resume")} disabled={busy !== null}>
-                    Resume
-                  </button>
-                )}{" "}
-                <button onClick={() => act(name, "delete")} disabled={busy !== null}>
-                  Turn off
-                </button>
+                )}
+                {view && <span className="trigger-state"> {stateText(view)}.</span>}
               </>
-            ) : manages ? (
-              <button className="primary" onClick={() => act(name, "enable")} disabled={busy !== null}>
-                Turn on, as you
-              </button>
-            ) : (
-              <span className="muted small">Off. An owner, admin or operator can turn it on.</span>
-            )}
-          </li>
+            }
+            trailing={
+              view ? (
+                <>
+                  <Status tone={view.state === "on" ? "ok" : "neutral"} title={stateText(view)}>
+                    {view.state === "on" ? "On" : "Paused"}
+                  </Status>
+                  {view.state === "on" ? (
+                    <>
+                      <Button size="sm" onClick={() => act(name, "fire")} disabled={busy !== null}>
+                        Fire now
+                      </Button>
+                      <Button size="sm" onClick={() => act(name, "pause")} disabled={busy !== null}>
+                        Pause
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" onClick={() => act(name, "resume")} disabled={busy !== null}>
+                      Resume
+                    </Button>
+                  )}
+                  <Button size="sm" variant="quiet" onClick={() => setTurningOff(name)} disabled={busy !== null}>
+                    Turn off
+                  </Button>
+                </>
+              ) : manages ? (
+                <Button size="sm" variant="primary" onClick={() => act(name, "enable")} disabled={busy !== null}>
+                  Turn on, as you
+                </Button>
+              ) : (
+                <span className="muted small">Off. An owner, admin or operator can turn it on.</span>
+              )
+            }
+          />
         ))}
-      </ul>
-      {problem && <p role="alert">{problem}</p>}
-    </>
+      </List>
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
+      <ConfirmDialog
+        open={turningOff !== null}
+        title={`Turn off ${turningOff ?? ""}?`}
+        body={<p>It stops starting this agent. Someone who manages triggers can turn it on again, as themselves.</p>}
+        confirmLabel="Turn off"
+        busy={busy !== null}
+        onConfirm={async () => {
+          const ok = turningOff ? await act(turningOff, "delete") : false;
+          setTurningOff(null);
+          if (ok) toast("Turned off");
+        }}
+        onCancel={() => setTurningOff(null)}
+      />
+    </Panel>
   );
 }

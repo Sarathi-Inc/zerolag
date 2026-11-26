@@ -1,0 +1,70 @@
+/* Studio colour tokens (docs/superpowers/specs/2026-11-26-ui-studio-design.md). tests/tokens.test.ts
+   holds every pair to WCAG 2.2 AA. The page follows the system setting unless data-theme is set. */
+
+:root {
+  --canvas: #F3F3EF;
+  --surface: #FBFBF8;
+  --sunken: #E9EAE4;
+  --line: #E2E3DC;
+  --line-strong: #7A8279;
+  --ink: #1F2420;
+  --muted: #626A62;
+  --primary: #1F2A24;
+  --on-primary: #EEF2EC;
+  --ok: #2D5A2A;
+  --ok-bg: #DCE8D7;
+  --wait: #7A5418;
+  --wait-bg: #F2E5CF;
+  --danger: #8C2F2F;
+  --danger-bg: #F5DEDB;
+  --focus: #3F6E4B;
+  --font-serif: "Source Serif 4 Variable", ui-serif, Georgia, serif;
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow-float: 0 12px 32px rgb(20 28 22 / 0.16), 0 2px 6px rgb(20 28 22 / 0.08);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #141816;
+    --surface: #1B201D;
+    --sunken: #101311;
+    --line: #2A302C;
+    --line-strong: #6B746C;
+    --ink: #E8ECE5;
+    --muted: #9EA69E;
+    --primary: #D5E3CF;
+    --on-primary: #18201B;
+    --ok: #A9D3A0;
+    --ok-bg: #1F3320;
+    --wait: #E8C485;
+    --wait-bg: #3A2C14;
+    --danger: #F0A69E;
+    --danger-bg: #3D1C1A;
+    --focus: #A9D3A0;
+    --shadow-float: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --canvas: #141816;
+  --surface: #1B201D;
+  --sunken: #101311;
+  --line: #2A302C;
+  --line-strong: #6B746C;
+  --ink: #E8ECE5;
+  --muted: #9EA69E;
+  --primary: #D5E3CF;
+  --on-primary: #18201B;
+  --ok: #A9D3A0;
+  --ok-bg: #1F3320;
+  --wait: #E8C485;
+  --wait-bg: #3A2C14;
+  --danger: #F0A69E;
+  --danger-bg: #3D1C1A;
+  --focus: #A9D3A0;
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  color-scheme: dark;
+}
