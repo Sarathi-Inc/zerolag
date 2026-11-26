@@ -1,0 +1,75 @@
+# The builder's multi-turn evaluation (ADR 0023 §7, #290).
+#
+# Scripted sessions: each turn is what the "user" types, in order, whatever the builder
+# answered. A session passes when:
+#   - every turn that starts publishable ends publishable (valid, its own tests pass);
+#   - no step or test the message didn't concern goes: a turn may remove steps and tests
+#     only if it says `removes: true` (and then only tests the builder retired, by name);
+#   - no reply carries a validator message or a technical question;
+#   - its last draft is publishable.
+#
+# Run: uv run python scripts/builder_eval.py --sessions --model anthropic/claude-sonnet-5-5
+# Results: docs/evals/builder.md, "Multi-turn sessions".
+
+sessions:
+  # The session ADR 0023 came from (2026-11-26): a chat agent with memory and an
+  # escalation, then terse answers, then "fix it".
+  - id: it-help-chat
+    turns:
+      - >-
+        A chat assistant people talk to about IT problems with their laptops. It asks
+        what device and OS they use, suggests fixes step by step, and remembers each
+        person's setup for next time.
+      - a channel
+      - slack channel
+      - can you fix the issue?
+
+  # A terse answer to a question: it settles one fact and changes nothing else.
+  - id: terse-answer
+    turns:
+      - >-
+        When I give it a GitHub issue number, summarise the issue in two sentences and
+        post the summary to Slack.
+      - "#eng-updates"
+      - Make the summary one sentence instead of two.
+
+  # "Fix it" with nothing wrong, then with something to change.
+  - id: fix-it
+    turns:
+      - >-
+        Read an invoice email's text and extract the invoice number, total, currency and
+        due date. If a field isn't there, say so instead of guessing. It only returns the
+        fields.
+      - fix it
+      - The due date should be in YYYY-MM-DD format.
+
+  # A small change, then another.
+  - id: change
+    turns:
+      - >-
+        Classify one piece of customer feedback as positive, neutral or negative, with a
+        one-sentence reason. It uses no connectors and nothing needs approval.
+      - Also give a confidence score between 0 and 1 for the label.
+      - Call the label "sentiment" in the output instead.
+
+  # A new capability mid-session, then one taken away.
+  - id: capability
+    turns:
+      - >-
+        Read a customer's support message and their email address, decide whether it's
+        urgent, and if it is, file a helpdesk ticket with high priority. It returns
+        whether it filed one.
+      - Also email the customer a short confirmation with Resend when a ticket is filed.
+      - text: Don't send the confirmation email any more.
+        removes: true
+
+  # A lookup that can fail, and a value only known when the agent runs.
+  - id: lookup-and-runtime-value
+    turns:
+      - >-
+        A chat assistant that answers questions about our product and remembers each
+        person's preferred language, answering in it.
+      - If remembering doesn't work for some reason, it should still answer.
+      - >-
+        When someone asks for a human, post their question to a Slack channel; which
+        channel is given in each conversation's first message.

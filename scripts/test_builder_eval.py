@@ -120,3 +120,116 @@ def test_env_keys_load_without_overriding_and_only_from_a_private_file(tmp_path,
     env.chmod(0o644)
     with pytest.raises(SystemExit, match="readable by others"):
         load_env(env)
+
+
+# --- multi-turn sessions (ADR 0023 §7, #290) -----------------------------------------------
+
+from builder_eval import load_sessions, score_session, snapshot, technical  # noqa: E402
+
+SESSIONS = load_sessions()
+
+
+def test_the_sessions_cover_what_the_adr_names():
+    ids = [s["id"] for s in SESSIONS]
+    assert ids[0] == "it-help-chat" and len(set(ids)) == len(ids) == 6
+    for session in SESSIONS:
+        assert len(session["turns"]) >= 2
+        for turn in session["turns"]:
+            assert (turn if isinstance(turn, str) else turn["text"]).strip()
+    assert any(t.get("removes") for s in SESSIONS for t in s["turns"] if isinstance(t, dict))
+
+
+def snap(steps=("start", "a", "end"), tests=("t1", "t2"), ok=True, reply="Done.", retired=()):
+    return {
+        "publishable": ok,
+        "steps": list(steps),
+        "tests": list(tests),
+        "retired": list(retired),
+        "asked": False,
+        "reply": reply,
+        "cost": 0.1,
+    }
+
+
+SESSION = {"id": "s", "turns": ["build it", "change it", {"text": "drop b", "removes": True}]}
+
+
+def test_a_session_that_stays_publishable_and_keeps_its_work_passes():
+    row = score_session(SESSION, [snap(ok=False, steps=(), tests=()), snap(), snap(), snap()])
+    assert row["passed"] and row["regressions"] == [] and row["dropped"] == []
+
+
+def test_going_from_publishable_to_not_is_a_regression():
+    row = score_session(
+        SESSION, [snap(ok=False, steps=(), tests=()), snap(), snap(ok=False), snap()]
+    )
+    assert not row["passed"] and row["regressions"] == [2]
+
+
+def test_a_test_or_step_lost_on_a_turn_that_didnt_ask_is_counted():
+    row = score_session(
+        SESSION,
+        [
+            snap(ok=False, steps=(), tests=()),
+            snap(),
+            snap(steps=("start", "end"), tests=("t1",)),
+            snap(),
+        ],
+    )
+    assert not row["passed"]
+    assert row["dropped"] == [{"turn": 2, "steps": ["a"], "tests": ["t2"]}]
+
+
+def test_a_removing_turn_may_drop_steps_and_the_tests_it_retired():
+    before = snap(steps=("start", "a", "b", "end"), tests=("t1", "t2", "t3"))
+    retired = snap(steps=("start", "a", "end"), tests=("t1", "t2"), retired=("t3",))
+    unsaid = snap(steps=("start", "a", "end"), tests=("t1",), retired=("t3",))
+    empty = snap(ok=False, steps=(), tests=())
+    assert score_session(SESSION, [empty, before, before, retired])["passed"]
+    row = score_session(SESSION, [empty, before, before, unsaid])
+    assert row["dropped"] == [{"turn": 3, "steps": [], "tests": ["t2"]}]
+
+
+def test_a_reply_with_validator_messages_is_a_technical_leak():
+    leak = (
+        "I couldn't fix this on my own:\n- workflow.triage.input.x: nodes.read.output may be absent"
+    )
+    assert technical(leak) and technical("the validator found 2 problem(s)")
+    assert not technical(
+        "I drafted the agent, and it passes the validator. Its tests: 6 of 6 pass."
+    )
+    assert not technical("Which Slack channel should it post to?")
+    row = score_session(
+        SESSION, [snap(ok=False, steps=(), tests=()), snap(), snap(reply=leak), snap()]
+    )
+    assert not row["passed"] and row["leaks"] == [2]
+
+
+def test_the_last_draft_must_be_publishable():
+    row = score_session(SESSION, [snap(ok=False, steps=(), tests=())] * 4)
+    assert not row["passed"] and not row["final_publishable"]
+
+
+def test_a_snapshot_reads_a_sessions_state():
+    state = {
+        "draft": {
+            "workflow": {"nodes": [{"id": "start"}, {"id": "x"}]},
+            "tests": [{"id": "t1"}],
+        },
+        "results": {"validation": {"ok": True}, "tests": {"ok": True}, "retired_tests": ["t0"]},
+        "questions": [],
+        "messages": [{"role": "builder", "content": "Done."}],
+        "cost_credits": "0.25",
+    }
+    s = snapshot(state)
+    assert s == {
+        "publishable": True,
+        "steps": ["start", "x"],
+        "tests": ["t1"],
+        "retired": ["t0"],
+        "asked": False,
+        "reply": "Done.",
+        "cost": 0.25,
+    }
+    asked = snapshot({**state, "questions": ["Which channel?"]})
+    assert asked["asked"]

@@ -2,6 +2,8 @@
 
     uv run python scripts/builder_eval.py --model builder/qwen2.5-14b   # run (resumes)
     uv run python scripts/builder_eval.py --report                       # write the results
+    uv run python scripts/builder_eval.py --sessions --model anthropic/claude-sonnet-5-5 \
+        --budget 6                                                       # multi-turn (#290)
 
 Each request (evals/builder/requests.yaml) runs through the real pipeline, every role
 and the repair loop, on the chosen model through the model proxy. Clarifying
@@ -25,6 +27,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -32,6 +35,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUESTS = ROOT / "evals" / "builder" / "requests.yaml"
+SESSIONS = ROOT / "evals" / "builder" / "sessions.yaml"
+SESSION_RESULTS = ROOT / "evals" / "builder" / "session-results"
 RESULTS = ROOT / "evals" / "builder" / "results"
 REPORT = ROOT / "docs" / "evals" / "builder.md"
 BAR = 16  # of 20
@@ -91,6 +96,80 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "tokens": sum(r.get("tokens", 0) for r in rows),
         "cost_credits": round(sum(r.get("cost_credits", 0) for r in rows), 4),
         "clears_bar": n == 20 and passed >= BAR and not over,
+    }
+
+
+# --- multi-turn sessions (ADR 0023 §7, #290): pure, tested in scripts/test_builder_eval.py --
+
+# What a reply must never carry: a validator message, a spec path, a schema detail.
+TECHNICAL = re.compile(
+    r"validator found|couldn't fix this on my own|\bworkflow\.|\bnodes\.\w|\bcontract\.|"
+    r"may be absent|output_schema|input_schema|extra inputs are not permitted|"
+    r"does not match '\^|\byaml\b|json schema",
+    re.IGNORECASE,
+)
+
+
+def technical(reply: str) -> bool:
+    return bool(TECHNICAL.search(reply or ""))
+
+
+def load_sessions(path: Path = SESSIONS) -> list[dict[str, Any]]:
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["sessions"]
+
+
+def _turn(turn: str | dict[str, Any]) -> dict[str, Any]:
+    return {"text": turn, "removes": False} if isinstance(turn, str) else {"removes": False, **turn}
+
+
+def snapshot(state: dict[str, Any]) -> dict[str, Any]:
+    """What scoring needs from a session after a turn."""
+    draft = state.get("draft") or {}
+    results = state.get("results") or {}
+    replies = [m["content"] for m in state.get("messages") or () if m.get("role") == "builder"]
+    return {
+        "publishable": bool(
+            state.get("draft")
+            and (results.get("validation") or {}).get("ok")
+            and (results.get("tests") or {}).get("ok")
+        ),
+        "steps": [str(n.get("id")) for n in (draft.get("workflow") or {}).get("nodes") or ()],
+        "tests": [str(t.get("id")) for t in draft.get("tests") or ()],
+        "retired": list(results.get("retired_tests") or ()),
+        "asked": bool(state.get("questions")),
+        "reply": replies[-1] if replies else "",
+        "cost": float(state.get("cost_credits") or 0),
+    }
+
+
+def score_session(session: dict[str, Any], snaps: list[dict[str, Any]]) -> dict[str, Any]:
+    """snaps[0] is before the first turn; snaps[i] is after turn i."""
+    turns = [_turn(t) for t in session["turns"]]
+    regressions, dropped, leaks = [], [], []
+    for i, turn in enumerate(turns, start=1):
+        before, after = snaps[i - 1], snaps[i]
+        if before["publishable"] and not after["publishable"]:
+            regressions.append(i)
+        steps = [] if turn["removes"] else [x for x in before["steps"] if x not in after["steps"]]
+        allowed = set(after["retired"]) if turn["removes"] else set()
+        tests = [x for x in before["tests"] if x not in after["tests"] and x not in allowed]
+        if steps or tests:
+            dropped.append({"turn": i, "steps": steps, "tests": tests})
+        if technical(after["reply"]):
+            leaks.append(i)
+    final = snaps[-1]["publishable"]
+    return {
+        "id": session["id"],
+        "turns": len(turns),
+        "passed": final and not regressions and not dropped and not leaks,
+        "final_publishable": final,
+        "regressions": regressions,
+        "dropped": dropped,
+        "leaks": leaks,
+        "publishable_by_turn": [s["publishable"] for s in snaps[1:]],
+        "cost_credits": round(snaps[-1]["cost"], 4),
     }
 
 
@@ -313,6 +392,129 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
+async def run_session(session, model, catalog, rates, activities, attempts) -> dict[str, Any]:
+    from agent_engine.rates import RateCard
+    from agent_worker.builder.roles import BuilderPipeline
+    from agent_worker.builder.session import BuilderModels, BuilderStopped, SessionState
+
+    state = SessionState(
+        tenant_id="eval",
+        session_id=f"eval-session-{session['id']}",
+        principal_id="eval",
+        budget_credits=1000.0,
+    )
+    pipeline = BuilderPipeline(catalog, rates, attempts=attempts)
+    models = BuilderModels(activities, state, RateCard.parse(rates), model=model)
+    started = time.monotonic()
+    snaps, replies = [snapshot(state.as_dict())], []
+    try:
+        for turn in session["turns"]:
+            state.turns += 1
+            await pipeline.turn(state, _turn(turn)["text"], models)
+            snaps.append(snapshot(state.as_dict()))
+            replies.append(snaps[-1]["reply"])
+    except BuilderStopped as stopped:
+        state.error = {"code": stopped.code, "message": str(stopped)}
+    except Exception as exc:
+        state.error = {"code": "harness_error", "message": f"{type(exc).__name__}: {exc}"[:300]}
+    while len(snaps) < len(session["turns"]) + 1:  # a turn that didn't finish counts as lost
+        snaps.append({**snaps[-1], "publishable": False, "reply": "", "cost": state.cost_credits})
+    row = score_session(session, snaps)
+    row.update(
+        model=f"{model[0]}/{model[1]}",
+        seconds=round(time.monotonic() - started),
+        tokens=models.usage["input_tokens"] + models.usage["output_tokens"],
+        calls=models.calls,
+        cost_credits=round(float(state.cost_credits), 4),
+        replies=replies,
+        error=state.error,
+    )
+    return row
+
+
+def _activities(provider: str, model_id: str, args: argparse.Namespace) -> Any:
+    if provider == "anthropic":
+        return ClaudeDirect(model_id)
+    if provider == "openai":
+        return OpenAIDirect(model_id)
+    return ProxyActivities(args.proxy, args.token)
+
+
+async def run_sessions(args: argparse.Namespace) -> int:
+    """Each session in turn, resuming; it stops before a session once the run has spent
+    `--budget` credits (sessions are the unit: one isn't stopped halfway)."""
+    import yaml
+
+    from agent_spec.catalog import load_catalog
+
+    load_env()
+    provider, _, model_id = args.model.partition("/")
+    catalog = load_catalog(ROOT / "connectors" / "catalog", ROOT / "examples" / "catalog")
+    rates = yaml.safe_load((ROOT / "deploy" / "model-proxy" / "rates.yaml").read_text())
+    candidates = yaml.safe_load((ROOT / "evals" / "builder" / "rates.yaml").read_text())
+    rates["models"] = [*rates["models"], *candidates["models"]]
+    activities = _activities(provider, model_id, args)
+    out = SESSION_RESULTS / f"{args.label or model_id}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = {r["id"]: r for r in rows_of(out)} if out.exists() else {}
+    spent = sum(r.get("cost_credits", 0) for r in done.values())
+    for session in load_sessions():
+        if session["id"] in done or (args.only and session["id"] not in args.only):
+            continue
+        if spent >= args.budget:
+            print(f"stopped: {spent:.2f} credits spent, budget {args.budget}", flush=True)
+            break
+        row = await run_session(
+            session, (provider, model_id), catalog, rates, activities, args.attempts
+        )
+        spent += row["cost_credits"]
+        with out.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+        print(
+            f"{'PASS' if row['passed'] else 'fail'} {row['id']:26} "
+            f"publishable={row['publishable_by_turn']} regressions={row['regressions']} "
+            f"dropped={len(row['dropped'])} leaks={row['leaks']} "
+            f"{row['cost_credits']:.2f} credits ({spent:.2f} so far) {row['seconds']}s",
+            flush=True,
+        )
+    return 0
+
+
+def session_report() -> str:
+    """docs/evals/builder.md's multi-turn section, from the committed session results."""
+    lines = [
+        "| Run | Passed | Regressions | Lost work | Technical replies | Last draft publishable |"
+        " Credits |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    details = []
+    for path in sorted(SESSION_RESULTS.glob("*.jsonl")):
+        rows = rows_of(path)
+        lines.append(
+            f"| {path.stem} | **{sum(r['passed'] for r in rows)}/{len(rows)}** | "
+            f"{sum(len(r['regressions']) for r in rows)} | "
+            f"{sum(len(r['dropped']) for r in rows)} | {sum(len(r['leaks']) for r in rows)} | "
+            f"{sum(r['final_publishable'] for r in rows)} | "
+            f"{sum(r['cost_credits'] for r in rows):.2f} |"
+        )
+        details.append(
+            f"\n#### {path.stem}\n\n| Session | Passed | Publishable by turn | Regressions | "
+            "Lost work | Technical replies | Credits |\n| --- | --- | --- | --- | --- | --- | --- |"
+        )
+        for r in rows:
+            by_turn = " ".join("✓" if p else "✗" for p in r["publishable_by_turn"])
+            lost = "; ".join(
+                f"turn {d['turn']}: {len(d['steps'])} steps, {len(d['tests'])} tests"
+                for d in r["dropped"]
+            )
+            details.append(
+                f"| {r['id']} | {'yes' if r['passed'] else 'no'} | {by_turn} | "
+                f"{r['regressions'] or '—'} | {lost or '—'} | {r['leaks'] or '—'} | "
+                f"{r['cost_credits']:.2f} |"
+            )
+    return "\n".join(lines + details) + "\n"
+
+
 def rows_of(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
@@ -362,11 +564,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--attempts", type=int, default=3, help="repairs per turn")
     parser.add_argument("--only", nargs="*", help="request IDs to run")
     parser.add_argument("--report", action="store_true", help="print the results table")
+    parser.add_argument("--sessions", action="store_true", help="the multi-turn sessions")
+    parser.add_argument(
+        "--budget", type=float, default=6.0, help="credits a sessions run may spend"
+    )
+    parser.add_argument("--label", help="the sessions results file's name (default: the model)")
     args = parser.parse_args(argv)
     if args.report:
-        print(report())
+        print(session_report() if args.sessions else report())
         return 0
-    return asyncio.run(run(args))
+    return asyncio.run(run_sessions(args) if args.sessions else run(args))
 
 
 if __name__ == "__main__":
