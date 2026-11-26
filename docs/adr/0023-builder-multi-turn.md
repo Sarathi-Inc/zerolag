@@ -1,6 +1,6 @@
 # 0023. The builder: reliable multi-turn editing
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-26
 - Amends: ADR 0013 §1–§2 (the roles and the repair loop)
 
