@@ -27,16 +27,15 @@ import {
   type DeclaredTrigger,
   type TriggerView,
 } from "@/lib/triggers";
-import { Header } from "../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
 
 export default function Agent() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <AgentDetails />
-      </main>
+      </AppShell>
     </Session>
   );
 }

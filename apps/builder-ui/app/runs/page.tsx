@@ -6,17 +6,16 @@
 import { useEffect, useState } from "react";
 import type { RunSummary } from "@/lib/api";
 import { channelName } from "@/lib/channel";
-import { Header } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Status } from "../status";
 import { Session, useSession } from "../session";
 
 export default function Runs() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <RunList />
-      </main>
+      </AppShell>
     </Session>
   );
 }

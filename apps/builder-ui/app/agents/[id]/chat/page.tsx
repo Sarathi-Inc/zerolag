@@ -9,16 +9,15 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { currentUser } from "@/lib/auth";
 import { follow, onEvent, type ChatMessage, type ChatState, type ConversationView, type StreamEvent } from "@/lib/chat";
-import { Header } from "../../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../../session";
 
 export default function Chat() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell wide>
         <ChatPage />
-      </main>
+      </AppShell>
     </Session>
   );
 }

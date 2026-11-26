@@ -13,16 +13,15 @@ import {
   type Connection,
   type Connector,
 } from "@/lib/connections";
-import { Header } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../session";
 
 export default function Connections() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <ConnectionList />
-      </main>
+      </AppShell>
     </Session>
   );
 }

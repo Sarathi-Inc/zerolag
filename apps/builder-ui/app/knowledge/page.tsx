@@ -6,16 +6,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { mediaType, processing, versionText, type Source } from "@/lib/memory";
-import { Header } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../session";
 
 export default function Knowledge() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Sources />
-      </main>
+      </AppShell>
     </Session>
   );
 }

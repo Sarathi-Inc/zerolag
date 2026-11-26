@@ -6,16 +6,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, type ApprovalItem } from "@/lib/api";
-import { Header } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../session";
 
 export default function Approvals() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Inbox />
-      </main>
+      </AppShell>
     </Session>
   );
 }

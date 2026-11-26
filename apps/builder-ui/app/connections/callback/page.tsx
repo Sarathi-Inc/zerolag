@@ -5,16 +5,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { callbackParams, statusText, type Connected } from "@/lib/connections";
-import { Header } from "../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
 
 export default function ConnectionCallback() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Finish />
-      </main>
+      </AppShell>
     </Session>
   );
 }

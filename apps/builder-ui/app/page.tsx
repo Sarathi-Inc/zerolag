@@ -5,16 +5,15 @@
 
 import { useEffect, useState } from "react";
 import type { AgentSummary } from "@/lib/api";
-import { Header } from "./header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "./session";
 
 export default function Home() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Agents />
-      </main>
+      </AppShell>
     </Session>
   );
 }

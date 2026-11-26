@@ -4,16 +4,16 @@
 
 import { useEffect, useState } from "react";
 import type { SessionSummary } from "@/lib/api";
-import { canBuild, Header } from "../header";
+import { canBuild } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../session";
 
 export default function Builder() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <Sessions />
-      </main>
+      </AppShell>
     </Session>
   );
 }

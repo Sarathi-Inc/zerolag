@@ -15,14 +15,15 @@ import {
 } from "@/lib/api";
 import { changed, diffLines } from "@/lib/diff";
 import { explain } from "@/lib/grants";
-import { Header } from "../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
 
 export default function BuilderSession() {
   return (
     <Session>
-      <Header />
-      <Workspace />
+      <AppShell wide>
+        <Workspace />
+      </AppShell>
     </Session>
   );
 }
@@ -107,12 +108,12 @@ function Workspace() {
     }
   }
 
-  if (problem && !view) return <main className="page" role="alert">{problem}</main>;
-  if (!view) return <main className="page" aria-busy="true">Loading the session…</main>;
+  if (problem && !view) return <div role="alert">{problem}</div>;
+  if (!view) return <div aria-busy="true">Loading the session…</div>;
 
   const open = view.status === "open";
   return (
-    <main className="workspace">
+    <div className="workspace">
       <section className="chat" aria-label="Conversation">
         <h1>{view.title ?? "New agent"}</h1>
         <Messages view={view} thinking={thinking} />
@@ -153,7 +154,7 @@ function Workspace() {
           <Publish view={view} onPublished={() => load().then(setView)} />
         )}
       </section>
-    </main>
+    </div>
   );
 }
 

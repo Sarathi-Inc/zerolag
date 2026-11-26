@@ -6,16 +6,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { byAgent, type Memory } from "@/lib/memory";
-import { Header } from "../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../session";
 
 export default function Memories() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <MemoryList />
-      </main>
+      </AppShell>
     </Session>
   );
 }

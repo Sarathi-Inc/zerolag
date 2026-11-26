@@ -9,17 +9,16 @@ import type { RunView } from "@/lib/api";
 import { channelName } from "@/lib/channel";
 import { filesIn, sizeText, type FileRef } from "@/lib/files";
 import { traceUrl } from "@/lib/traces";
-import { Header } from "../../header";
+import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
 import { Status } from "../../status";
 
 export default function Run() {
   return (
     <Session>
-      <Header />
-      <main className="page">
+      <AppShell>
         <RunDetails />
-      </main>
+      </AppShell>
     </Session>
   );
 }
