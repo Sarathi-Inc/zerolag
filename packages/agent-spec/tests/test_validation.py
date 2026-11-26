@@ -390,3 +390,96 @@ def test_required_field_without_properties_entry_is_present(data):
     node(data, "notify")["payload"]["receipt"] = {"ref": "nodes.send.output.receipt"}
     report = validate_data(data)
     assert "optional_reference_unchecked" not in report.codes()
+
+
+# --- {list: [...]} (ADR 0004, amended in #247) -------------------------------------------
+
+
+def with_list(data, items, field_schema, *, required=False, note=None):
+    data["contract"]["input"]["properties"]["note"] = note or {"type": "string"}
+    shape = node(data, "shape_profile")
+    shape["output"]["ids"] = {"list": items}
+    shape["output_schema"] = {"type": "object", "properties": {"ids": field_schema},
+                              **({"required": ["ids"]} if required else {})}  # fmt: skip
+    return data
+
+
+STRINGS = {"type": "array", "maxItems": 3, "items": {"type": "string"}}
+
+
+def test_a_list_of_references_and_constants_checks(data):
+    ok = with_list(data, [{"ref": "input.customer_id"}, {"const": "c_2"}], STRINGS)
+    assert codes(ok) == set()
+
+
+def test_a_lists_items_are_checked_against_the_fields_item_type(data):
+    ints = {**STRINGS, "items": {"type": "integer"}}
+    assert "type_mismatch" in codes(with_list(data, [{"ref": "input.customer_id"}], ints))
+
+
+def test_a_constant_item_is_checked(data):
+    assert "const_type_mismatch" in codes(with_list(data, [{"const": 5}], STRINGS))
+
+
+def test_a_list_fills_only_an_array_field(data):
+    assert "type_mismatch" in codes(
+        with_list(data, [{"ref": "input.customer_id"}], {"type": "string"}))  # fmt: skip
+
+
+def test_a_list_is_no_longer_than_its_field_takes(data):
+    items = [{"const": "a"}, {"const": "b"}]
+    assert "list_too_long" in codes(with_list(data, items, {**STRINGS, "maxItems": 1}))
+    assert "list_too_long" not in codes(with_list(data, items, {**STRINGS, "maxItems": 2}))
+
+
+def test_only_optional_items_cant_fill_a_required_list(data):
+    optional = [{"ref": "input.note"}]  # note isn't required: it may be absent
+    assert "optional_fills_required" in codes(with_list(data, optional, STRINGS, required=True))
+    assert "optional_fills_required" not in codes(with_list(data, optional, STRINGS))
+    at_least_two = {**STRINGS, "minItems": 2}
+    mixed = [{"ref": "input.note"}, {"ref": "input.customer_id"}]
+    assert "optional_fills_required" in codes(with_list(data, mixed, at_least_two))
+    both = [{"const": "x"}, {"ref": "input.customer_id"}]
+    assert "optional_fills_required" not in codes(with_list(data, both, at_least_two))
+
+
+def test_a_lists_bad_reference_is_found(data):
+    bad = with_list(data, [{"ref": "nodes.nowhere.output"}], STRINGS)
+    assert "invalid_reference" in codes(bad)
+
+
+def test_lists_dont_nest_and_arent_empty(data):
+    nested = with_list(data, [{"list": [{"const": "a"}]}], STRINGS)
+    assert "invalid_mapping" in codes(nested) or "union_tag_invalid" in codes(nested)
+    report = validate_data(with_list(yaml.safe_load(FIXTURE.read_text()), [], STRINGS))
+    assert not report.ok and any(i.stage is Stage.SHAPE for i in report.issues)
+    many = [{"const": str(i)} for i in range(51)]
+    report = validate_data(with_list(yaml.safe_load(FIXTURE.read_text()), many, STRINGS))
+    assert any(i.stage is Stage.SHAPE for i in report.issues)
+
+
+def test_a_connector_inputs_list_is_checked_against_the_action():
+    """Gmail's attachments (at most 10) and receiver (strings)."""
+    from agent_spec.catalog import load_catalog
+
+    root, GOOGLE = Path(__file__).resolve().parents[3], "https://www.googleapis.com/auth"
+    spec = yaml.safe_load((root / "examples" / "weekly-report.yaml").read_text())
+    catalog = load_catalog(root / "connectors" / "catalog", root / "examples" / "catalog")
+    send = {"id": "send", "type": "connector", "connector": "mail", "action": "messages.send",
+            "input": {"receiver": {"list": [{"const": 5}]},
+                      "subject": {"const": "Weekly report"},
+                      "body_type": {"const": "plain_text"}, "body": {"const": "Attached."},
+                      "attachments": {"list": [{"ref": "nodes.report.output"}] * 11}},
+            "output_schema": {"type": "object"}}  # fmt: skip
+    scopes = [f"{GOOGLE}/gmail.send", f"{GOOGLE}/userinfo.email"]
+    spec["connectors"]["mail"] = {"connector_id": "gmail", "version": "1.0.0",
+                                  "actions": ["messages.send"], "scopes": scopes}  # fmt: skip
+    spec["permissions"]["connector_actions"] = [
+        *spec["permissions"].get("connector_actions", []), "mail.messages.send"]  # fmt: skip
+    spec["workflow"]["nodes"].append(send)
+    issues = [
+        i for i in validate_data(spec, catalog).issues if i.path.startswith("workflow.send.input")
+    ]
+    messages = " | ".join(f"{i.path}: {i.message}" for i in issues)
+    assert "takes at most 10" in messages, messages
+    assert "receiver.list[0]" in messages, messages

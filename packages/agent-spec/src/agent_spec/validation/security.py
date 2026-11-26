@@ -9,7 +9,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from ..catalog import PLATFORM_ACTIONS, PLATFORM_CONNECTOR, PLATFORM_VERSION, Catalog
-from ..nodes import ApprovalNode, ConnectorNode, Const
+from ..nodes import ApprovalNode, ConnectorNode, Const, ListValue
 from ..spec import Access, AgentSpec
 from .graph import Graph, ScopeInfo
 from .issues import Collector, Issue, Stage
@@ -392,6 +392,18 @@ def _check_action_input(
             errors = list(Draft202012Validator(properties[key]).iter_errors(value.const))
             if errors:
                 c.error(code, f"{path}.input.{key}", errors[0].message)
+        elif isinstance(value, ListValue) and key in properties:  # ADR 0004, amended in #247
+            field = properties[key]
+            most = field.get("maxItems")
+            if isinstance(most, int) and len(value.list) > most:
+                too_many = f"{len(value.list)} items, but '{node.action}' takes at most {most}"
+                c.error(code, f"{path}.input.{key}", too_many)
+            items = field.get("items") if isinstance(field.get("items"), dict) else None
+            for i, item in enumerate(value.list):
+                if isinstance(item, Const) and items is not None:
+                    errors = list(Draft202012Validator(items).iter_errors(item.const))
+                    if errors:
+                        c.error(code, f"{path}.input.{key}.list[{i}]", errors[0].message)
 
 
 def _approved_before(scope: ScopeInfo, node_id: str) -> bool:

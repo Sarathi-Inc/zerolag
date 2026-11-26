@@ -35,7 +35,7 @@ class Const(SpecModel):
     const: Any
 
 
-def _mapping_kind(value: Any) -> str | None:
+def _item_kind(value: Any) -> str | None:
     if isinstance(value, Ref | Const):
         return "ref" if isinstance(value, Ref) else "const"
     if isinstance(value, dict):
@@ -46,12 +46,42 @@ def _mapping_kind(value: Any) -> str | None:
     return None
 
 
-MappingValue = Annotated[
+ItemValue = Annotated[
     Annotated[Ref, Tag("ref")] | Annotated[Const, Tag("const")],
+    Discriminator(
+        _item_kind,
+        custom_error_type="invalid_mapping",
+        custom_error_message="expected { ref: <reference> } or { const: <value> }",
+    ),
+]
+MAX_LIST_ITEMS = 50
+
+
+class ListValue(SpecModel):
+    """A list built from references and constants, in order, e.g.
+    `{ list: [{ ref: nodes.attach.output }] }` (ADR 0004, amended in #247). An item that's
+    an absent optional reference is left out. Lists don't nest: a list of lists, or an
+    object with references inside, is a `transform` node's job."""
+
+    list: tuple[ItemValue, ...] = Field(min_length=1, max_length=MAX_LIST_ITEMS)
+
+
+def _mapping_kind(value: Any) -> str | None:
+    if isinstance(value, ListValue):
+        return "list"
+    if isinstance(value, dict) and "list" in value:
+        return "list"
+    return _item_kind(value)
+
+
+MappingValue = Annotated[
+    Annotated[Ref, Tag("ref")] | Annotated[Const, Tag("const")] | Annotated[ListValue, Tag("list")],
     Discriminator(
         _mapping_kind,
         custom_error_type="invalid_mapping",
-        custom_error_message="expected { ref: <reference> } or { const: <value> }",
+        custom_error_message=(
+            "expected { ref: <reference> }, { const: <value> } or { list: [<ref or const>, ...] }"
+        ),
     ),
 ]
 Mapping = dict[Identifier, MappingValue]

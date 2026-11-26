@@ -60,7 +60,30 @@ actions:
         from: { type: string, format: email, maxLength: 320 }
         # The Message-ID header of an email to thread this one under.
         in_reply_to: { type: string, maxLength: 998, pattern: "^<[^<>\\s]+>$" }
+        # Run files (ADR 0019 §5, #247): each the run's own and clean, its bytes sent in
+        # the call. `name` overrides the file's own name in the email.
+        attachments:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [file]
+            properties:
+              file:
+                type: object
+                format: file
+                required: [file_id]
+                properties:
+                  file_id: { type: string }
+                  name: { type: string }
+                  media_type: { type: string }
+                  size: { type: integer }
+              name: { type: string, minLength: 1, maxLength: 255, pattern: "^[^\\r\\n\"/\\\\]+$" }
+            additionalProperties: false
       additionalProperties: false
+    # Gmail takes a message of at most 25 MB, and the attachments are base64 in it: a
+    # third larger. So at most 18 MB of files a message.
+    max_file_bytes: 18874368
     output_schema:
       type: object
       required: [status, data]

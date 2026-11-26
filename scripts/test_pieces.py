@@ -132,7 +132,7 @@ def test_conformance_cases_pass(entry):
                 "piece": piece,
                 "action": action.binding,
                 "credential": case["credential"],
-                "props": case["input"],
+                "props": with_files(case["input"], case.get("files", {})),
                 "writes": action.writes,
                 "network": case["network"],
             }
@@ -175,6 +175,24 @@ def test_conformance_cases_pass(entry):
                     assert sent[key] == value, f"{name}: {key} is {sent[key]!r}"
 
 
+def with_files(value, files: dict):
+    """The input with each run file reference as the worker sends it to the piece
+    (`RunFiles.inline`): a case's `files` give each one's name and bytes."""
+    from agent_worker.run_files import MARK, is_ref
+
+    if is_ref(value):
+        f = files[value["file_id"]]
+        name = f["name"]
+        return {MARK: True, "filename": name,
+                "extension": name.rsplit(".", 1)[-1] if "." in name else "",
+                "base64": f["base64"]}  # fmt: skip
+    if isinstance(value, dict):
+        return {k: with_files(v, files) for k, v in value.items()}
+    if isinstance(value, list):
+        return [with_files(v, files) for v in value]
+    return value
+
+
 def resolve(document, pointer: str):
     """A JSON Pointer (RFC 6901) into the output, e.g. /results/messages/0/subject."""
     for token in pointer.lstrip("/").split("/"):
@@ -202,6 +220,13 @@ def check_mime(name: str, raw: str, wanted: dict) -> None:
     if "html" in wanted:
         part = message.get_body(("html",))
         assert part is not None and part.get_content().strip() == wanted["html"], name
+    if "attachments" in wanted:  # each: its name, type and bytes, in order
+        got = [
+            {"filename": a.get_filename(), "content_type": a.get_content_type(),
+             "base64": base64.b64encode(a.get_payload(decode=True)).decode()}
+            for a in message.iter_attachments()
+        ]  # fmt: skip
+        assert got == wanted["attachments"], f"{name}: attachments are {got}"
 
 
 def test_a_tampered_bundle_is_refused(tmp_path):

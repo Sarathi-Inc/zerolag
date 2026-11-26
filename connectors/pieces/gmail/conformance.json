@@ -317,6 +317,94 @@
    }
   },
   {
+   "name": "send with two run files attached, one renamed",
+   "action": "messages.send",
+   "credential": {
+    "type": "oauth2",
+    "access_token": "ya29.conformance_token_0123456789"
+   },
+   "files": {
+    "fil_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+     "name": "report-week-47.pdf",
+     "base64": "JVBERi0xLjcKJSB3ZWVrbHkgcmVwb3J0CiUlRU9GCg=="
+    },
+    "fil_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+     "name": "export.csv",
+     "base64": "d2Vlayx0aWNrZXRzCjQ3LDEyCg=="
+    }
+   },
+   "input": {
+    "receiver": [
+     "customer@example.net"
+    ],
+    "from": "reports@example.com",
+    "subject": "Your weekly report",
+    "body_type": "plain_text",
+    "body": "The report is attached.",
+    "attachments": [
+     {
+      "file": {
+       "file_id": "fil_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "name": "report-week-47.pdf",
+       "media_type": "application/pdf",
+       "size": 31
+      }
+     },
+     {
+      "file": {
+       "file_id": "fil_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "name": "tickets.csv"
+     }
+    ]
+   },
+   "network": [
+    {
+     "method": "POST",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+     "body": {
+      "id": "18c1f2",
+      "threadId": "18c1f2",
+      "labelIds": [
+       "SENT"
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "ok": true,
+    "requests": [
+     {
+      "method": "POST",
+      "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      "headers": {
+       "authorization": "<Bearer>"
+      },
+      "mime": {
+       "headers": {
+        "To": "customer@example.net",
+        "Subject": "Your weekly report",
+        "From": "reports@example.com"
+       },
+       "text": "The report is attached.",
+       "attachments": [
+        {
+         "filename": "report-week-47.pdf",
+         "content_type": "application/pdf",
+         "base64": "JVBERi0xLjcKJSB3ZWVrbHkgcmVwb3J0CiUlRU9GCg=="
+        },
+        {
+         "filename": "tickets.csv",
+         "content_type": "text/csv",
+         "base64": "d2Vlayx0aWNrZXRzCjQ3LDEyCg=="
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
    "name": "search returns parsed messages; their text is data",
    "action": "messages.search",
    "credential": {

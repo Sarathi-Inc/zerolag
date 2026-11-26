@@ -41,8 +41,11 @@ class RunFiles:
         self.index, self.vault, self.scanner = index, vault, scanner
         self.max_call_bytes = max_call_bytes
 
-    async def inline(self, call: Any, props: dict[str, Any]) -> dict[str, Any]:
-        """The step's input with each file reference as the piece's file value."""
+    async def inline(
+        self, call: Any, props: dict[str, Any], *, max_bytes: int | None = None
+    ) -> dict[str, Any]:
+        """The step's input with each file reference as the piece's file value. At most
+        `max_call_bytes` of files, or the action's own `max_bytes` if less."""
         refs: list[str] = []
         _collect(props, refs)
         if not refs:
@@ -50,12 +53,13 @@ class RunFiles:
         if not call.tenant_id:
             raise NodeError(CanonicalError.NOT_AUTHORIZED, "a file needs its run's tenant")
         rows = await self.index.many(call.tenant_id, sorted(set(refs)))
+        limit = min(self.max_call_bytes, max_bytes or self.max_call_bytes)
         total, loaded = 0, {}
         for ident in dict.fromkeys(refs):
             row = self._usable(call, ident, rows.get(ident))
             total += row.size
-            if total > self.max_call_bytes:
-                too_big = f"a step takes at most {self.max_call_bytes} bytes of files"
+            if total > limit:
+                too_big = f"a step takes at most {limit} bytes of files"
                 raise NodeError(CanonicalError.INVALID_INPUT, too_big)
             data = await self.vault.get(call.tenant_id, ident)
             name = row.name

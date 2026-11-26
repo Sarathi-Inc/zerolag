@@ -80,6 +80,7 @@ _UNION_TAGS = frozenset(
         "emit",
         "ref",
         "const",
+        "list",
     }
 )
 

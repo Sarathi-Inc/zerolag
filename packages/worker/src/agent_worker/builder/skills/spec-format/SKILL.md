@@ -36,7 +36,11 @@ must be reachable from `start`, and every path must reach an `end`.
 ## Data
 
 A value is `{ ref: input.<field> }`, `{ ref: nodes.<node_id>.output.<field> }` (or
-`.error.code` after a failure), or `{ const: <value> }`. A condition's `when` is a CEL
+`.error.code` after a failure), or `{ const: <value> }`. A field that takes an array can
+also be `{ list: [ <ref or const>, ... ] }`, built in order, e.g.
+`receiver: { list: [ { ref: input.customer_email } ] }`. Lists don't nest: to put an
+object with values from other nodes in a list, build it in a `transform` node first and
+list `{ ref: nodes.<that node>.output }`. A condition's `when` is a CEL
 expression over the same names, without braces: `nodes.classify.output.urgent`,
 `nodes.check.output.amount > 100`, `input.priority == "express"`. Refer only to fields a
 node's `output_schema` lists in `required`. A field that may be absent (optional in the
@@ -107,7 +111,10 @@ data: { ref: ... }, filename: { const: invoice.pdf } }`. The template is always 
 `const` written here (Jinja2: `{{ name }}`, `{% for x in items %}`), never taken from
 the input or a model; values are escaped. It fetches nothing: no links to images,
 stylesheets or fonts (only `data:` URLs). Its output's `file` is the PDF's reference:
-return it, or pass it to a later step (an email attachment, say).
+return it, or pass it to a later step. To email it, a `transform` node builds the
+attachment, `output: { file: { ref: nodes.<render node>.output.file }, name: { const:
+report.pdf } }`, and Gmail's `messages.send` takes `attachments: { list: [ { ref:
+nodes.<transform node>.output } ] }` (at most 10 files, 18 MB in all).
 
 ## Chat agents
 
