@@ -1,6 +1,8 @@
 {
   "realm": "agent-builder",
+  "displayName": "Agent Builder",
   "enabled": true,
+  "loginTheme": "studio",
   "organizationsEnabled": true,
   "accessTokenLifespan": 900,
   "roles": {
@@ -144,6 +146,7 @@
   ],
   "users": [
     {
+      "id": "536221aa-ead5-473d-8738-348e4b26a41b",
       "username": "alice",
       "enabled": true,
       "email": "alice@acme.example",
@@ -168,6 +171,7 @@
       ]
     },
     {
+      "id": "59b2a48d-830d-4fdc-aec6-9f5f3e9e1e20",
       "username": "sam",
       "enabled": true,
       "email": "sam@acme.example",

@@ -251,6 +251,26 @@ metadata:
 data:
 {{ (.Files.Glob "files/keycloak/*.json").AsConfig | indent 2 }}
 ---
+# The sign-in pages' Studio look (deploy/keycloak-themes/studio): each file under one key,
+# "/" written as "__", put back in place by the volume's items. Fonts are binary.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $n }}-keycloak-theme
+  labels: {{- include "ab.labels" . | nindent 4 }}
+data:
+{{- range $path, $_ := .Files.Glob "files/keycloak-themes/studio/**" }}
+{{- if not (hasSuffix ".woff2" $path) }}
+  {{ trimPrefix "files/keycloak-themes/studio/" $path | replace "/" "__" }}: {{ $.Files.Get $path | quote }}
+{{- end }}
+{{- end }}
+binaryData:
+{{- range $path, $_ := .Files.Glob "files/keycloak-themes/studio/**" }}
+{{- if hasSuffix ".woff2" $path }}
+  {{ trimPrefix "files/keycloak-themes/studio/" $path | replace "/" "__" }}: {{ $.Files.Get $path | b64enc }}
+{{- end }}
+{{- end }}
+---
 # Keycloak in development mode, with the local realm (alice and sam, known passwords).
 apiVersion: apps/v1
 kind: Deployment
@@ -280,8 +300,19 @@ spec:
             - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
           ports: [{ containerPort: 8080 }]
           readinessProbe: { httpGet: { path: /realms/agent-builder, port: 8080 }, periodSeconds: 10, failureThreshold: 30 }
-          volumeMounts: [{ name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }]
-      volumes: [{ name: realm, configMap: { name: {{ $n }}-keycloak-realm } }]
+          volumeMounts:
+            - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
+            - { name: theme, mountPath: /opt/keycloak/themes/studio, readOnly: true }
+      volumes:
+        - { name: realm, configMap: { name: {{ $n }}-keycloak-realm } }
+        - name: theme
+          configMap:
+            name: {{ $n }}-keycloak-theme
+            items:
+            {{- range $path, $_ := .Files.Glob "files/keycloak-themes/studio/**" }}
+            {{- $rel := trimPrefix "files/keycloak-themes/studio/" $path }}
+              - { key: {{ replace "/" "__" $rel }}, path: {{ $rel }} }
+            {{- end }}
 ---
 apiVersion: v1
 kind: Service
