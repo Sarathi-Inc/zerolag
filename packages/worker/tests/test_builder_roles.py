@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from agent_spec.catalog import load_catalog
-from agent_worker.builder import roles, skills
+from agent_worker.builder import guard, roles, skills
 from agent_worker.builder.session import SessionState
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -514,7 +514,11 @@ async def test_a_draft_with_only_a_warning_isnt_valid_because_publishing_refuses
 
 
 async def test_each_turn_that_changes_the_draft_is_kept_for_the_diff():
-    models = happy()
+    # A spec writer given the previous draft answers with it, prompts included (#289:
+    # nothing rewrites them on a later turn any more).
+    models = happy(
+        spec_writer=lambda given: {"spec_yaml": given.get("previous_draft") or draft_yaml()}
+    )
     s = state()
     pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
     for turn_number in (1, 2):
@@ -548,6 +552,138 @@ async def test_a_later_turn_edits_the_previous_draft_rather_than_starting_over()
     assert later["latest_message"] == "Don't file tickets for billing questions."
     previous = yaml.safe_load(later["previous_draft"])
     assert previous["id"] == TRIAGE["id"] and "tests" not in previous
+
+
+# --- later turns edit the accepted draft (ADR 0023 §1, #289) ----------------------------
+
+
+def edited(**changes):
+    """The triage spec with some top-level fields or nodes changed, as the spec writer
+    would answer in a later turn (without tests)."""
+    return {"spec_yaml": draft_yaml(**changes)}
+
+
+def nodes_with(**replace):
+    nodes = [dict(n) for n in TRIAGE["workflow"]["nodes"]]
+    return [replace.get(n["id"], n) for n in nodes if replace.get(n["id"], n) is not None]
+
+
+async def two_turns(models, second="Describe it differently.", **second_answers):
+    s = state()
+    pipeline = roles.BuilderPipeline(CATALOG, RATES, attempts=0)
+    s.turns = 1
+    await pipeline.turn(s, "Triage support messages.", models)
+    models.asked.clear()
+    models.answers.update(second_answers)
+    s.turns = 2
+    await pipeline.turn(s, second, models)
+    return s
+
+
+async def test_a_later_turn_keeps_its_tests_and_prompts():
+    """#289: the tests and instructions the user already saw don't change because they
+    sent a message: no prompt writer, no test writer, the same tests."""
+    models = happy()
+    s = await two_turns(
+        models,
+        spec_writer=edited(metadata={**TRIAGE["metadata"], "description": "v2"}),
+        test_writer={"tests": [{**TRIAGE["tests"][0], "id": "should_not_appear"}]},
+    )
+    roles_called = [a["role"] for a in models.asked]
+    assert "prompt_writer" not in roles_called and "test_writer" not in roles_called
+    assert s.draft["tests"] == TRIAGE["tests"]
+    assert s.draft["metadata"]["description"] == "v2"
+    assert s.results["tests"]["ok"], s.results
+
+
+async def test_a_later_turn_writes_prompts_and_tests_only_for_what_changed():
+    classify = {n["id"]: n for n in TRIAGE["workflow"]["nodes"]}["classify"]
+    changed = {**classify, "input": {**classify["input"], "from": {"ref": "input.customer_email"}}}
+    extra = {**TRIAGE["tests"][0], "id": "email_reaches_classify"}
+    overwrite = {**TRIAGE["tests"][0], "expect": {"status": "failed"}}  # an existing id: ignored
+    models = happy()
+    s = await two_turns(
+        models,
+        spec_writer=edited(workflow={**TRIAGE["workflow"], "nodes": nodes_with(classify=changed)}),
+        test_writer={"tests": [overwrite, extra]},
+    )
+    assert [st["node_id"] for st in models.got("prompt_writer")["input"]["steps"]] == ["classify"]
+    given = models.got("test_writer")["input"]
+    assert given["changed_steps"] == ["classify"]
+    assert [t["id"] for t in given["existing_tests"]] == [t["id"] for t in TRIAGE["tests"]]
+    assert [t["id"] for t in s.draft["tests"]] == [
+        *(t["id"] for t in TRIAGE["tests"]),
+        "email_reaches_classify",
+    ]
+    assert s.draft["tests"][0] == TRIAGE["tests"][0]  # the existing test wasn't rewritten
+
+
+async def test_a_test_through_a_removed_step_is_retired_and_the_reply_says_so():
+    """The user asked for the ticket step to go: the test that walks through it can't
+    pass any more, so it's retired, by code, and named; the others stay."""
+    route = {"id": "route", "type": "condition",
+             "cases": [{"when": "nodes.classify.output.urgent", "next": "reply"}],
+             "default": "reply"}  # fmt: skip
+    nodes = nodes_with(route=route, file_ticket=None, reply_filed=None, reply_failed=None)
+    walks = [t["id"] for t in TRIAGE["tests"] if "file_ticket" in t["expect"].get("path", [])]
+    assert walks  # the example has such a test
+    models = happy()
+    s = await two_turns(
+        models,
+        second="Don't file tickets any more.",
+        spec_writer=edited(
+            workflow={**TRIAGE["workflow"], "nodes": nodes},
+            permissions={"connector_actions": [], "side_effects": False},
+            connectors={},
+        ),
+        test_writer={"tests": []},
+    )
+    kept = [t["id"] for t in s.draft["tests"]]
+    assert all(w not in kept for w in walks) and kept
+    assert s.results["retired_tests"] == walks
+    assert all("file_ticket" not in t.get("mocks", {}) for t in s.draft["tests"])
+    assert walks[0] in s.messages[-1]["content"]
+
+
+async def test_a_later_turn_that_drops_an_approval_but_keeps_its_action_is_refused():
+    approve = {
+        "id": "approve",
+        "type": "approval",
+        "approver_roles": ["support_lead"],
+        "payload": {"body": {"ref": "input.message"}},
+        "on_success": "file_ticket",
+        "on_rejected": "reply",
+    }
+    route = {
+        "id": "route",
+        "type": "condition",
+        "cases": [{"when": "nodes.classify.output.urgent", "next": "approve"}],
+        "default": "reply",
+    }
+    with_approval = [*nodes_with(route=route), approve]
+    models = happy(spec_writer=edited(workflow={**TRIAGE["workflow"], "nodes": with_approval}))
+    s = await two_turns(models, second="Make it quicker.", spec_writer=edited())
+    assert any("removes the approval step approve" in p for p in s.results["unresolved"])
+
+
+def test_across_turns_an_approval_stays_while_what_it_guards_stays():
+    """A user's turn may remove a feature with its approval, but never the approval
+    alone (ADR 0023 §1): the guard keeps an approval step whose side effects remain,
+    and an approval rule whose action is still granted."""
+
+    def spec(*nodes, approvals=(), actions=()):
+        return {"workflow": {"nodes": list(nodes)}, "approvals": list(approvals),
+                "permissions": {"connector_actions": list(actions)}}  # fmt: skip
+
+    ask = {"id": "ask", "type": "approval", "on_success": "post"}
+    post = {"id": "post", "type": "connector", "side_effects": True, "on_success": "done"}
+    done = {"id": "done", "type": "end"}
+    rule = {"connector_action": "slack.chat.post", "approver_roles": ["lead"]}
+    before = spec(ask, post, done, approvals=[rule], actions=["slack.chat.post"])
+    alone = guard.check_turn(before, spec(post, done, actions=["slack.chat.post"]))
+    assert any("approval step ask" in p for p in alone)
+    assert any("approval rule for slack.chat.post" in p for p in alone)
+    assert guard.check_turn(before, spec(done)) == []  # the feature went, with its approval
 
 
 async def test_the_reviewer_sees_the_flow_and_is_told_what_the_platform_guarantees():

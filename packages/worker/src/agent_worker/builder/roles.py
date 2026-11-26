@@ -247,7 +247,10 @@ TEST_WRITER = """You write an agent's own tests, following the guidance in `skil
 get its requirements and its spec. Use only node IDs the spec has; every model,
 connector, approval and wait a test's run reaches needs a mock, shaped exactly as
 `mock_shapes` says for that node: a mock is the node's output itself, with exactly
-its schema's fields."""
+its schema's fields.
+If `changed_steps` is given, the spec already has `existing_tests`, which stay as they
+are: write tests only for what those steps now do, each with a new `id`, and don't
+repeat what an existing test checks."""
 
 TESTS = {
     "type": "object",
@@ -467,6 +470,9 @@ class BuilderPipeline:
         results["plan"] = plan
 
         previous = state.draft  # the last turn's: a change is an edit, not a rewrite (#168)
+        # What this turn starts from (ADR 0023 §1, #289): its tests and prompts carry over,
+        # and nothing the user didn't ask to change is rewritten.
+        baseline = copy.deepcopy(previous) if previous else None
         written = await models.ask(
             "spec_writer",
             instructions=SPEC_WRITER,
@@ -498,7 +504,9 @@ class BuilderPipeline:
         for attempt in range(self.attempts + 1):
             refused: list[str] = []
             if candidate is not None:
-                if not candidate.get("tests") and not (draft or {}).get("tests"):
+                if baseline is not None and draft is None:  # this turn's edit of the draft
+                    await self.carry(baseline, candidate, requirements, results, models)
+                elif not candidate.get("tests") and not (draft or {}).get("tests"):
                     await self.write_prompts(candidate, requirements, models)
                     await self.write_tests(candidate, requirements, models)
                 candidate["skills_used"] = [s.use() for s in self._used()]  # never a model's
@@ -511,6 +519,8 @@ class BuilderPipeline:
                     }
                 results["pruned"] = prune_unused(candidate)  # grants no step uses
                 refused = guard.check(draft, candidate, asked)
+                if baseline is not None and draft is None:
+                    refused += guard.check_turn(baseline, candidate)
                 if not refused:
                     draft = candidate
             if attempt:
@@ -690,10 +700,31 @@ class BuilderPipeline:
         state.requirements = requirements
         return requirements
 
-    async def write_prompts(self, draft: dict, requirements: dict, models: BuilderModels):
+    async def carry(self, baseline, candidate, requirements, results, models) -> None:
+        """A later turn's draft keeps what the user already has (ADR 0023 §1, #289): the
+        tests, except those through steps it removed (retired, and said); the prompts,
+        except for model steps that are new or given something new; and new tests only
+        for the steps it changed."""
+        tests, retired = carry_tests(baseline, candidate)
+        candidate["tests"] = tests
+        results["retired_tests"] = retired
+        prompts = needs_prompts(baseline, candidate)
+        if prompts:
+            await self.write_prompts(candidate, requirements, models, only=prompts)
+        changed = changed_steps(baseline, candidate)
+        if changed:
+            await self.add_tests(candidate, requirements, models, changed)
+
+    async def write_prompts(
+        self, draft: dict, requirements: dict, models: BuilderModels, only=None
+    ):
         """The prompt writer's answer replaces only existing model steps' instructions,
         schemas and token limits: it can't add a step, or touch any other field."""
-        steps = [n for n in _nodes(draft) if n.get("type") == "model"]
+        steps = [
+            n
+            for n in _nodes(draft)
+            if n.get("type") == "model" and (only is None or n.get("id") in only)
+        ]
         if not steps:
             return
         answer = await models.ask(
@@ -741,6 +772,28 @@ class BuilderPipeline:
         )
         draft["tests"] = list(answer.get("tests") or ())
 
+    async def add_tests(self, draft: dict, requirements: dict, models: BuilderModels, changed):
+        """Tests for what a later turn changed, added to the ones the draft has: an
+        answer can't rewrite or remove an existing test."""
+        existing = list(draft.get("tests") or ())
+        answer = await models.ask(
+            "test_writer",
+            instructions=TEST_WRITER,
+            input={
+                "requirements": requirements,
+                "spec": copy.deepcopy({k: v for k, v in draft.items() if k != "tests"}),
+                "mock_shapes": mock_shapes(draft),
+                "existing_tests": copy.deepcopy(existing),
+                "changed_steps": list(changed),
+                "skills": skillset.as_input(self._skills("test_writer")),
+            },
+            output_schema=TESTS,
+            max_output_tokens=2500,
+        )
+        taken = {t.get("id") for t in existing}
+        added = [t for t in answer.get("tests") or () if t.get("id") not in taken]
+        draft["tests"] = existing + added
+
     def _used(self) -> list[skillset.Skill]:
         seen: dict[str, skillset.Skill] = {}
         for role in ("planner", "spec_writer", "prompt_writer", "test_writer"):
@@ -782,6 +835,58 @@ def next_free_version(draft: dict, published: dict[str, str]) -> str | None:
     major, minor = [*_semver(latest), 0, 0][:2]
     draft["version"] = f"{major}.{minor + 1}.0"
     return version
+
+
+_PROMPT_FIELDS = ("instructions", "output_schema", "max_output_tokens")
+
+
+def _by_id(draft: dict) -> dict[str, dict]:
+    return {str(n.get("id")): n for n in _nodes(draft)}
+
+
+def changed_steps(before: dict, after: dict) -> list[str]:
+    """The steps a later turn added or changed, in order (a model step's prompt fields
+    aside: they're the prompt writer's)."""
+    was = _by_id(before)
+
+    def shape(node: dict) -> dict:
+        return {k: v for k, v in node.items() if k not in _PROMPT_FIELDS}
+
+    return [
+        str(n.get("id"))
+        for n in _nodes(after)
+        if str(n.get("id")) not in was or shape(n) != shape(was[str(n.get("id"))])
+    ]
+
+
+def needs_prompts(before: dict, after: dict) -> list[str]:
+    """Model steps that are new, or given something new: their prompts are (re)written."""
+    was = _by_id(before)
+    return [
+        str(n.get("id"))
+        for n in _nodes(after)
+        if n.get("type") == "model"
+        and (str(n.get("id")) not in was or n.get("input") != was[str(n.get("id"))].get("input"))
+    ]
+
+
+def carry_tests(before: dict, after: dict) -> tuple[list[dict], list[str]]:
+    """The previous draft's tests, for the new one. A test whose path (or `called`) goes
+    through a step that's gone can't pass, and is retired; mocks of gone steps are
+    dropped. Nothing else about a test changes."""
+    present = set(_by_id(after))
+    kept, retired = [], []
+    for test in before.get("tests") or ():
+        expect = test.get("expect") or {}
+        through = set(expect.get("path") or ()) | set(expect.get("called") or {})
+        if through - present:
+            retired.append(str(test.get("id")))
+            continue
+        test = copy.deepcopy(test)
+        if any(k not in present for k in test.get("mocks") or {}):
+            test["mocks"] = {k: v for k, v in test["mocks"].items() if k in present}
+        kept.append(test)
+    return kept, retired
 
 
 def _as_yaml(draft: dict) -> str:
@@ -960,6 +1065,13 @@ def summary(results: dict[str, Any]) -> str:
         failed = [t["id"] for t in tests["results"] if not t["passed"]]
         total = len(tests["results"])
         lines.append(f"Its tests: {total - len(failed)} of {total} pass.")
+    retired = results.get("retired_tests") or ()
+    if retired:
+        lines.append(
+            "These tests checked steps the agent no longer has, so I retired them: "
+            + ", ".join(retired)
+            + "."
+        )
     repairs = results.get("repairs") or ()
     if repairs:
         refused = sum(1 for r in repairs if r.get("outcome") == "refused")

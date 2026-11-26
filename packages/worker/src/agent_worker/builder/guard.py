@@ -1,7 +1,7 @@
 """The no-weakening guard (ADR 0013 §2, #164): enforced in code, not by instructions.
 
-Each draft is compared with the one before it (the first with an empty draft). It's
-refused if it:
+Each draft is compared with the one before it (a turn's first with an empty draft: the
+user's message may change what the agent does). It's refused if it:
 
 * grants a connector action, a scope or side effects nobody asked for (what was asked
   for: the actions chosen for the requirements, filtered against the catalog);
@@ -9,6 +9,10 @@ refused if it:
 * deletes a test, or loosens one: drops an expectation, lets a `not_called` node be
   called, expects fewer output fields, or changes what a `called` node must be sent
   (#280: a repair mustn't make the test agree with a recipient it added).
+
+Across a turn, `check_turn` adds what a user's message still can't do (ADR 0023 §1):
+remove an approval while keeping what it approved. A later turn's tests carry over in
+code (`roles.carry_tests`), so a model can't drop them.
 
 Only the user widens a draft: by asking, in the chat (a new turn, new requirements),
 then by confirming the permissions they were shown when they publish (`grants_digest`).
@@ -121,6 +125,57 @@ def check(before: dict | None, after: dict, asked: Asked) -> list[str]:
             f"it loosens the test {test_id}: {why}" for why in _loosened(expect, now.tests[test_id])
         )
     return problems
+
+
+def check_turn(before: dict | None, after: dict) -> list[str]:
+    """Across a user's turn (ADR 0023 §1, #289): the first draft of a turn is compared with
+    an empty one by `check`, because the user's message may change what the agent does.
+    It may remove a feature with its approval; never the approval alone. So an approval
+    step stays while a side effect it leads to stays, and an approval rule stays while
+    its action is still granted. (Tests carry across turns in code, not here.)"""
+    if not before:
+        return []
+    was, now = grants_of(before), grants_of(after)
+    problems = [
+        f"it removes the approval rule for {action}, which it still grants"
+        for action in sorted((was.approvals - now.approvals) & now.actions)
+    ]
+    kept = {str(n.get("id")) for n in _nodes(after)}
+    for node, guarded in sorted(_guarded_by_approvals(before).items()):
+        if node not in kept and guarded & kept:
+            problems.append(
+                f"it removes the approval step {node}, but keeps what it approved: "
+                + ", ".join(sorted(guarded & kept))
+            )
+    return problems
+
+
+def _guarded_by_approvals(draft: dict) -> dict[str, set[str]]:
+    """Each approval step, and the side-effect steps it leads to before another approval
+    (a rejection's route isn't approved, so it isn't followed)."""
+    nodes = {str(n.get("id")): n for n in _nodes(draft)}
+
+    def onward(node: dict) -> list[str]:
+        nexts = [node.get("on_success"), node.get("on_failure"), node.get("default")]
+        nexts += [c.get("next") for c in node.get("cases") or () if isinstance(c, dict)]
+        return [str(n) for n in nexts if n]
+
+    guarded: dict[str, set[str]] = {}
+    for start_id, start in nodes.items():
+        if start.get("type") != "approval":
+            continue
+        seen, found, todo = {start_id}, set(), onward(start)
+        while todo:
+            node_id = todo.pop()
+            node = nodes.get(node_id)
+            if node_id in seen or node is None or node.get("type") == "approval":
+                continue
+            seen.add(node_id)
+            if node.get("side_effects") or node.get("type") == "emit":
+                found.add(node_id)
+            todo.extend(onward(node))
+        guarded[start_id] = found
+    return guarded
 
 
 def _loosened(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
