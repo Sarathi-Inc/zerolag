@@ -28,6 +28,15 @@ These are fixed at build time; the Dockerfile takes them as build arguments.
 | `NEXT_PUBLIC_OIDC_CLIENT_ID` | `agent-builder` | A public client whose `webOrigins` lists this site's origin |
 | `GATEWAY_URL` | `http://127.0.0.1:8480` (`http://gateway:8480` in the image) | Where `/api/*` goes |
 
+## Design system
+
+The look is "Studio" (`docs/superpowers/specs/2026-11-26-ui-studio-design.md`): soft stone surfaces, a deep green ink, serif page titles, and a generated mark per agent.
+
+- **Colours** are tokens in `styles/tokens.css`, light and dark. The page follows the system setting unless someone picks a mode in the sidebar, which is remembered in this browser (`lib/theme.ts`). `tests/tokens.test.ts` holds every text pair to 4.5:1 and every control edge to 3:1 (WCAG 2.2 AA).
+- **Type:** Source Serif 4 for page titles, Inter for everything else, both bundled from npm and served by the app (ADR 0022); `ui-monospace` for code.
+- **Components** are in `components/`: `AppShell` (the sidebar, a drawer on phones), `PageHeader`, `Button`, `Field`, `Status`, `List`/`Row`, `Panel`, `Tabs`, `CodeBlock`, `EmptyState`, `Skeleton`, `ConfirmDialog` (for anything that can't be undone), `Toast` and `AgentMark` (`lib/mark.ts`). Their styles are in `app/globals.css`, one section each.
+- **`/design`** shows every component and variant, in both modes. It isn't linked from the app.
+
 ## Licences
 
-`scripts/check_ui_licenses.py` checks the production dependencies against `licenses.toml` (ADR 0006, ADR 0014). `sharp` isn't installed: the app optimizes no images.
+`scripts/check_ui_licenses.py` checks the production dependencies against `licenses.toml` (ADR 0006, ADR 0014). `sharp` isn't installed: the app optimizes no images. The two fonts are OFL-1.1 (ADR 0022); their licence ships in `public/licenses/fonts.txt`.

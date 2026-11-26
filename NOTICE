@@ -7,6 +7,12 @@ The builder UI (apps/builder-ui) is built with caniuse-lite, browser-support dat
 from the Can I Use project by Alexis Deveria, licensed under CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/).
 
+The builder UI serves the Inter font (Copyright 2016 The Inter Project Authors) and the
+Source Serif 4 font (Copyright 2014 - 2021 Adobe Systems Incorporated, with Reserved
+Font Name 'Source'), both unmodified, under the SIL Open Font License 1.1
+(https://openfontlicense.org). The licence and their copyright notices are in
+apps/builder-ui/public/licenses/fonts.txt, served by the UI at /licenses/fonts.txt.
+
 The renderer (deploy/renderer) includes Pyphen (https://github.com/Kozea/Pyphen),
 used under the Mozilla Public License 1.1, unmodified; its source is available from
 PyPI and its repository. Its hyphenation dictionaries are not included.

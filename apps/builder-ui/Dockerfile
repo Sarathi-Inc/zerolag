@@ -23,6 +23,8 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 WORKDIR /app
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
+# The fonts' licence (OFL-1.1 asks that it travel with them, ADR 0022), served at /licenses/fonts.txt.
+COPY --from=build --chown=node:node /app/public ./public
 # node, by number: Kubernetes can only verify a numeric user isn't root (#222).
 USER 1000:1000
 EXPOSE 3000

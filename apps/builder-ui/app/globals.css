@@ -1115,126 +1115,11 @@ a.item-main:focus-visible::after {
 
 /* --- legacy screen classes, re-expressed with tokens (each screen moves to components) ---- */
 
-.bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 12px 20px;
-  background: var(--sunken);
-}
-
-.bar .brand {
-  font: 500 17px var(--font-serif);
-  color: var(--ink);
-  text-decoration: none;
-}
-
-.bar nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-}
-
-.bar .who {
-  margin-inline-start: auto;
-  color: var(--muted);
-}
-
 .centred {
   max-inline-size: 480px;
   margin: 15vh auto;
   padding: 0 20px;
   text-align: center;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-button.primary,
-a.button.primary {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--on-primary);
-}
-
-a.button.primary {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 36px;
-  padding: 0 14px;
-  border-radius: 8px;
-  font-weight: 500;
-  font-size: 14px;
-  text-decoration: none;
-}
-
-button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--primary) 88%, var(--canvas));
-}
-
-button.danger {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-button.danger:hover:not(:disabled) {
-  background: var(--danger-bg);
-}
-
-.badge {
-  display: inline-flex;
-  align-items: center;
-  margin-inline-start: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--sunken);
-  color: var(--muted);
-}
-
-.badge.ok {
-  background: var(--ok-bg);
-  color: var(--ok);
-}
-
-.badge.bad {
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-.badge.info {
-  background: var(--wait-bg);
-  color: var(--wait);
-}
-
-.yaml {
-  font: 12.5px/1.55 var(--font-mono);
-  background: var(--sunken);
-  border-radius: 12px;
-  padding: 14px 16px;
-  overflow: auto;
-  white-space: pre;
-}
-
-.yaml .added {
-  background: var(--ok-bg);
-}
-
-.yaml .removed {
-  background: var(--danger-bg);
-  text-decoration: line-through;
-}
-
-.inbox .yaml,
-.yaml.wrap {
-  white-space: pre-wrap; /* the whole action, wrapped: nothing hidden off to the side */
-  word-break: break-word;
 }
 
 .messages {
@@ -1328,10 +1213,6 @@ button.danger:hover:not(:disabled) {
 
 .release input {
   inline-size: 72px;
-}
-
-.facts th {
-  inline-size: 140px;
 }
 
 .inbox {
