@@ -322,7 +322,8 @@ class DeletionActivities:
             inp.settled_operations,
         )
         counts = {"memories": 0, "versions": 0, "files": 0, "operations": 0, "payloads": 0,
-                  "run_files": 0, "conversations": 0, "push_configs": 0}  # fmt: skip
+                  "run_files": 0, "conversations": 0, "push_configs": 0,
+                  "undecryptable_runs": 0}  # fmt: skip
         cutoff = time.time() - inp.payloads * 86400
         if self.memory is not None:
             counts["memories"] = await self.memory.expire()
@@ -350,6 +351,14 @@ class DeletionActivities:
         counts["payloads"] += await asyncio.to_thread(
             self.objects.delete_older_than, "payloads/sha256/", cutoff
         )
+        if self.client is not None:  # runs stuck on data no key opens (#279)
+            from platform_db.runs import RunIndex
+
+            from .undecryptable import end_undecryptable
+
+            counts["undecryptable_runs"] = await end_undecryptable(
+                self.client, RunIndex(self.deletion.db)
+            )
         return counts
 
     def all(self) -> list[Any]:

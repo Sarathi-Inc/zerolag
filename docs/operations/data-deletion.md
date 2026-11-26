@@ -79,6 +79,8 @@ The `Retention` workflow (schedule it, for example hourly) deletes data no longe
 
 The periods are `RetentionInput` fields. Tenants being deleted are skipped: their deletion removes everything.
 
+Retention also **ends runs whose data can't be decrypted any more** (#279): a run's payloads are sealed with a data key OpenBao wraps, and if that key is gone (a development stack reset, a key deleted by hand) no worker can read the run, and it would show "running" for good. A run is ended only when its current workflow task has failed at least 3 times **and** its own input can't be decrypted because the key service refuses the key. An OpenBao outage never counts: those runs wait for the next sweep. Each one is terminated and recorded as `failed`, "its data can't be decrypted: the key that sealed it is gone"; the result's `undecryptable_runs` counts them. Nothing else about the run is deleted early.
+
 ## What survives deletion, and for how long
 
 | Where | How long | Why |
