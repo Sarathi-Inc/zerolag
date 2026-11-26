@@ -217,6 +217,7 @@ function RunDetails() {
         title="Cancel this run?"
         body={<p>It stops where it is, and steps it hasn't reached never happen. A cancelled run can't be resumed.</p>}
         confirmLabel="Cancel the run"
+        cancelLabel="Keep it running"
         busy={cancelling}
         onConfirm={cancel}
         onCancel={() => setAsking(false)}

@@ -48,7 +48,7 @@ function RunList() {
     <>
       <PageHeader
         title="Runs"
-        description="Every run in your tenant, newest first."
+        description="Your runs, or everyone's if your role may see them all. Newest first."
         actions={
           <label className="inline-field">
             <span>Show</span>

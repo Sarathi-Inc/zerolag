@@ -19,7 +19,7 @@ The policy says adding a licence to `allowed`, or a package to the exceptions, n
 ## Decision
 
 1. **Two named exceptions, not `OFL-1.1` in `allowed`.** The SIL Open Font License is an open licence (OSI-approved, and the FSF calls it free) written for fonts. It allows bundling and redistributing the fonts with any software, commercial or not. The two packages are listed under `[npm-exceptions]` by name and licence, so a change of licence, or a new OFL package, fails the check again until it has a reason of its own.
-2. **The fonts are used unmodified,** so the licence's Reserved Font Name rules don't come into play, and they are never sold on their own.
+2. **The fonts are redistributed as Fontsource publishes them, with no further changes.** Fontsource converts them to WOFF2 and splits them by character range, which the OFL's FAQ counts as modification. The OFL allows that, under the fonts' original names, except for a Reserved Font Name: Source Serif 4 reserves "Source". So we never subset, convert or rename them ourselves. If we ever did, the result would need a new name without "Source". The fonts are never sold on their own.
 3. **The licence travels with the fonts.** The image serves the full OFL text with each font's copyright at `/licenses/fonts.txt` (`apps/builder-ui/public/licenses/fonts.txt`, copied from the packages), and `NOTICE` names both fonts.
 
 ## Consequences

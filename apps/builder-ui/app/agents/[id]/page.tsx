@@ -381,7 +381,7 @@ function Bindings({
   const [bound, setBound] = useState<Record<string, string>>({});
   const [connections, setConnections] = useState<Connection[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const canBind = me.roles.includes("owner") || me.roles.includes("admin");
   const path = `/v1/agents/${encodeURIComponent(agentId)}/bindings`;
 
@@ -404,7 +404,6 @@ function Bindings({
 
   async function save() {
     setProblem(null);
-    setSaved(false);
     try {
       const chosen = Object.fromEntries(Object.entries(bound).filter(([, id]) => id));
       const done = await api.put<{ bindings: Record<string, string> }>(path, {
@@ -412,7 +411,7 @@ function Bindings({
       });
       setBound(done.bindings);
       onChange(done.bindings);
-      setSaved(true);
+      toast("Saved");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     }
@@ -561,9 +560,7 @@ function Triggers({
                     .
                   </>
                 )}
-                {view && view.state !== "on" && (
-                  <span className="trigger-state"> {stateText(view)}</span>
-                )}
+                {view && <span className="trigger-state"> {stateText(view)}.</span>}
               </>
             }
             trailing={

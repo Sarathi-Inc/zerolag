@@ -85,6 +85,16 @@ export function AppShell({ children, wide = false }: { children: ReactNode; wide
   const closeMenu = () => {
     drawer.current?.close();
   };
+  // The drawer exists only on phones: if the screen grows past 767 px while it's open (a phone
+  // turned to landscape), close it, or the page stays inert behind an invisible modal.
+  useEffect(() => {
+    const phone = window.matchMedia("(max-width: 767px)");
+    const onChange = () => {
+      if (!phone.matches && drawer.current?.open) drawer.current.close();
+    };
+    phone.addEventListener("change", onChange);
+    return () => phone.removeEventListener("change", onChange);
+  }, []);
 
   return (
     <ApprovalsContext.Provider value={{ items, refresh }}>
