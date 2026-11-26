@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canTurnOn,
+  checkedText,
   describeTrigger,
   firingText,
   stateText,
@@ -66,5 +67,22 @@ describe("triggers", () => {
   it("knows who may turn one on", () => {
     expect(canTurnOn(["member"])).toBe(false);
     expect(canTurnOn(["operator", "member"])).toBe(true);
+  });
+});
+
+describe("when a trigger last checked (#277)", () => {
+  const now = new Date("2026-11-26T12:00:00Z");
+  it("says nothing before its first poll", () => {
+    expect(checkedText({ ...on, last_checked_at: null }, now)).toBeNull();
+    expect(checkedText(on, now)).toBeNull();
+  });
+  it("says when, and what it found", () => {
+    const at = (iso: string, what: string | null) =>
+      checkedText({ ...on, last_checked_at: iso, last_check: what }, now);
+    expect(at("2026-11-26T11:59:30Z", "nothing new")).toBe("Checked just now: nothing new.");
+    expect(at("2026-11-26T11:55:00Z", "1 new matching email")).toBe(
+      "Checked 5 min ago: 1 new matching email.",
+    );
+    expect(at("2026-11-26T09:00:00Z", null)).toBe("Checked 3 h ago.");
   });
 });

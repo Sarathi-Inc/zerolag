@@ -28,6 +28,8 @@ class TriggerRow:
     position: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    last_checked_at: datetime | None = None  # #277: its last poll, and what it found
+    last_check: str | None = None
 
     def public(self) -> dict[str, Any]:
         return {
@@ -42,6 +44,8 @@ class TriggerRow:
             "failures": self.failures,
             "authorized_until": self.authorized_until.isoformat(),
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "last_checked_at": self.last_checked_at.isoformat() if self.last_checked_at else None,
+            "last_check": self.last_check,
         }
 
 
@@ -65,6 +69,8 @@ def _row(r: Any) -> TriggerRow:
         position=loaded(r["position"]),
         created_at=r["created_at"],
         updated_at=r["updated_at"],
+        last_checked_at=r["last_checked_at"],
+        last_check=r["last_check"],
     )
 
 
@@ -176,6 +182,17 @@ class TriggerStore:
                 name,
             )
         return bool(done)
+
+    async def checked(self, tenant_id: str, agent_id: str, name: str, what: str) -> None:
+        """It just checked (#277), and found this: shown even when it started no run."""
+        async with self.db.tenant(tenant_id) as conn:
+            await conn.execute(
+                """UPDATE triggers SET last_checked_at = now(), last_check = $3
+                   WHERE tenant_id = app_tenant() AND agent_id = $1 AND name = $2""",
+                agent_id,
+                name,
+                what[:300],
+            )
 
     async def save_position(
         self, tenant_id: str, agent_id: str, name: str, position: dict[str, Any]

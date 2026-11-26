@@ -32,6 +32,24 @@ export interface TriggerView {
   authorized_until: string;
   next_firings: string[];
   firings: Firing[];
+  /** A Gmail trigger's last poll, and what it found (#277); null until it has polled. */
+  last_checked_at?: string | null;
+  last_check?: string | null;
+}
+
+/** When it last checked and what it found, e.g. "Checked 3 min ago: nothing new". */
+export function checkedText(view: TriggerView, now: Date = new Date()): string | null {
+  if (!view.last_checked_at) return null;
+  const seconds = Math.max(0, Math.round((now.getTime() - new Date(view.last_checked_at).getTime()) / 1000));
+  const when =
+    seconds < 60
+      ? "just now"
+      : seconds < 3600
+        ? `${Math.floor(seconds / 60)} min ago`
+        : seconds < 86400
+          ? `${Math.floor(seconds / 3600)} h ago`
+          : new Date(view.last_checked_at).toLocaleString();
+  return `Checked ${when}${view.last_check ? `: ${view.last_check}` : ""}.`;
 }
 
 /** What a declared trigger does, in words. */

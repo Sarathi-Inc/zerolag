@@ -296,10 +296,13 @@ class TriggerActivities:
         scheduled = datetime.fromisoformat(req.scheduled_at)
         key = f"trigger:{ref.agent_id}/{ref.name}:poll:{scheduled:%Y-%m-%dT%H:%M:%SZ}"
         if req.failure is not None:
+            await self.store.checked(ref.tenant_id, ref.agent_id, ref.name,
+                                     f"couldn't check: {req.failure}")  # fmt: skip
             await self._refused(ref, key, scheduled, req.failure, pause=False)
             return
         result = req.result
         assert result is not None  # noqa: S101 - one of the two is always set
+        await self.store.checked(ref.tenant_id, ref.agent_id, ref.name, _found(result))
         row = await self.store.get(ref.tenant_id, ref.agent_id, ref.name)
         position = dict(row.position if row else {}) | {"history_id": result.position}
         await self.store.save_position(ref.tenant_id, ref.agent_id, ref.name, position)
@@ -407,6 +410,16 @@ class TriggerActivities:
             await self._pause(
                 ref, f"{failures} runs in a row failed; the last ended {req.status} ({req.reason})"
             )
+
+
+def _found(result: Any) -> str:
+    """What a poll found, in words (#277)."""
+    if result.gap:
+        return "Gmail had lost its place: counting new mail from now (some may be missed)"
+    if result.started:
+        return "counting new mail from now"
+    n = len(result.messages)
+    return "nothing new" if n == 0 else f"{n} new matching email{'' if n == 1 else 's'}"
 
 
 def _owner(tenant_id: str, row: Any) -> Any:
