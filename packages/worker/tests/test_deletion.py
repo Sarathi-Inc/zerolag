@@ -349,7 +349,8 @@ async def test_retention_removes_expired_data_everywhere(env):
             task_queue=s["queue"],
         )
         assert result == {"memories": 1, "versions": 1, "files": 1, "operations": 0, "payloads": 0,
-                          "run_files": 1, "conversations": 1, "push_configs": 1}  # fmt: skip
+                          "run_files": 1, "conversations": 1, "push_configs": 1,
+                          "undecryptable_runs": 0}  # fmt: skip
         assert s["objects"].list_prefix(old) == [] and s["objects"].list_prefix(kept) != []
         assert await conversations_left(s, acme) == (1, 1)  # bob's, still current
         assert await push_configs_left(s, acme) == (1, 1)  # bob's, with its delivery
