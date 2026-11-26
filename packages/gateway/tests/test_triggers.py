@@ -65,7 +65,7 @@ async def publish(gateway, version="1.0.0", triggers=None):
 
 
 @asynccontextmanager
-async def triggers(gateway, env, models=None):
+async def triggers(gateway, env, models=None, connectors=None):
     """The gateway's runs and triggers on the dev server, a run worker, and a triggers
     worker; yields the store and the connectors' fake (to see what ran)."""
     from agent_engine import FakeConnectors
@@ -84,7 +84,7 @@ async def triggers(gateway, env, models=None):
                 sync_budget=3.0, callers=CallerLimits(db, requests_per_minute=None))  # fmt: skip
     gateway["app"].state.runs = runs
     gateway["app"].state.triggers = Triggers(gateway["app"].state.registry, env.client, store)
-    connectors = FakeConnectors({"file_ticket": {"ticket_id": "T-1"}})
+    connectors = connectors or FakeConnectors({"file_ticket": {"ticket_id": "T-1"}})
     async with (
         build_worker(env.client, task_queue=queue, runs=index, max_cached_workflows=0,
                      models=models or triage_models(), connectors=connectors),

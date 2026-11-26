@@ -983,7 +983,7 @@
     },
     "Gmail": {
       "additionalProperties": false,
-      "description": "New email, polled from a saved position (ADR 0018 \u00a75, #242).",
+      "description": "New email, polled from a saved position (ADR 0018 \u00a75, #242).\n\nWhich new messages count: those carrying every one of `labels` (Gmail's label IDs:\nINBOX, UNREAD, a label's own ID), whose sender and subject contain the given text\n(case-insensitive). Not Gmail's search syntax: the poll runs the vetted piece's own\nactions, which filter on these and nothing a message could reshape.",
       "properties": {
         "connector": {
           "maxLength": 63,
@@ -998,6 +998,23 @@
           "title": "Every Minutes",
           "type": "integer"
         },
+        "from_contains": {
+          "default": "",
+          "maxLength": 320,
+          "title": "From Contains",
+          "type": "string"
+        },
+        "labels": {
+          "default": [
+            "INBOX"
+          ],
+          "items": {
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_ /.-]{0,99}$",
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
         "max_messages": {
           "default": 20,
           "maximum": 100,
@@ -1005,10 +1022,10 @@
           "title": "Max Messages",
           "type": "integer"
         },
-        "query": {
+        "subject_contains": {
           "default": "",
           "maxLength": 500,
-          "title": "Query",
+          "title": "Subject Contains",
           "type": "string"
         }
       },

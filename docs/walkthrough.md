@@ -232,7 +232,14 @@ OPENBAO_TOKEN=dev-root-token-local-only uv run agent-connections oauth-app gmail
   --client-id <the client ID>          # then paste the client secret when asked
 ```
 
-The provider sends you back to `http://localhost:3000/connections/callback`. If another app on your machine also listens on port 3000, `localhost` may reach it instead of the UI. In that case, set `CONNECTIONS_REDIRECT_URI` on the gateway to the address that reaches the UI, and register that address at the provider too.
+The provider sends you back to `http://localhost:3000/connections/callback`. If another app on your machine also listens on port 3000, `localhost` may reach it instead of the UI. In that case, register `http://127.0.0.1:3000/connections/callback` at the provider instead, and start the stack with the gateway sending people there:
+
+```bash
+CONNECTIONS_REDIRECT_URI=http://127.0.0.1:3000/connections/callback \
+  docker compose -f deploy/compose/docker-compose.yaml up -d gateway
+```
+
+Google lists this address under *Authorised redirect URIs*. Leave *Authorised JavaScript origins* empty: it takes no path, and the UI doesn't call Google from the browser. A Google app in *Testing* signs in only its test users, and their sign-ins last 7 days before they reconnect.
 
 Google Calendar and Google Sheets use the same Google client: store it for each (`oauth-app google_calendar …`, `oauth-app google_sheets …`) and enable their APIs. For **Notion**, create a *public* integration at notion.so/my-integrations with the same redirect URI, and give it only the *Read content* and *Insert content* capabilities: Notion has no OAuth scopes, so that's where its access is limited. Revoking a Notion connection deletes it here; remove it in Notion's settings too.
 

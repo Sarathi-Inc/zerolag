@@ -141,3 +141,14 @@ What the platform already has, and this builds on:
 3. **Overlap default `skip`, catch-up 10 minutes, pause after 3 failures:** right defaults?
 4. **Gmail:** 5 minutes, at most 20 messages a poll, starting from now with no backfill. Right?
 5. **The triggers worker in the gateway's package,** in its own Deployment. Acceptable, or would you rather it were a separate service?
+
+## Amendment (2026-11-25, #242): what a Gmail trigger matches on
+
+§5 said a Gmail trigger takes a `query` in Gmail's search syntax (`label:support is:unread`). The vetted Gmail piece doesn't take raw queries. Its search builds them from structured fields, so that nothing it's given can reshape them. The poll runs only the piece's own actions, so a trigger matches on what they give:
+
+- **`labels`:** label IDs a new message must all carry (`INBOX` by default; `UNREAD`; a label's own ID). They come with each history record, so this costs no extra call.
+- **`from_contains` and `subject_contains`:** case-insensitive text in the sender and the subject, checked against the message the poll fetches anyway.
+
+The poll runs on the tenant's run workers, where connection secrets and sandboxes are. It uses `profile.get` (from now), `history.list` (since the saved position) and `messages.get`, added to the Gmail catalog entry as read-only actions with conformance cases.
+
+The firing doesn't wait for the runs a poll starts. A run waiting days for an approval mustn't stop the inbox being read. Instead, each poll first records how the previous polls' runs ended, so failures still count.
