@@ -279,7 +279,7 @@ curl -s $GW/v1/knowledge/sources/<id> -H "Authorization: Bearer $ALICE"     # th
 curl -s $GW/v1/memories -H "Authorization: Bearer $ALICE"
 ```
 
-## 10. Agents that start themselves: schedules
+## 10. Agents that start themselves: schedules and new email
 
 A spec declares its triggers ([ADR 0018](adr/0018-triggers-and-schedules.md)); a person turns one on, and every run it fires runs **as them**, with their access rechecked at each firing. [`examples/weekly-report.yaml`](../examples/weekly-report.yaml) fires every Monday at 09:00, London time, and makes a PDF:
 
@@ -314,6 +314,31 @@ curl -s -X POST $GW/v1/agents/weekly-report/triggers/monday_morning/pause -H "Au
 
 On the agent's page in the UI, **Triggers** shows the same: turn one on, pause it, fire it, and see its next and last firings. A trigger is paused after 3 failed firings in a row, or when its owner loses access; the owner renews its authorisation every 30 days by turning it on again.
 
+### When an email arrives
+
+A Gmail trigger polls the connected mailbox every 5 minutes (no Google Pub/Sub: nothing outside the deployment calls in), and starts **one run per new email that matches**, as the person who turned it on. It needs a Gmail connection (§8), bound to the connector the trigger names:
+
+```yaml
+triggers:
+  inbox:
+    gmail:
+      connector: mail             # one of the agent's Gmail connectors
+      labels: [INBOX]             # label IDs every email must carry (INBOX by default)
+      subject_contains: "[summary]"   # and/or from_contains; case doesn't matter
+    input:
+      message_id: { ref: trigger.message.id }
+      from: { ref: trigger.message.from }
+      subject: { ref: trigger.message.subject }
+```
+
+- **From now on.** Turning it on records where the mailbox is; earlier mail never starts a run. Firing it by hand polls now.
+- **Once per email.** A run is keyed by the email's ID: two polls seeing it start one run.
+- **The run reads the email itself.** The trigger gives the run the email's ID, thread, sender, subject, date, labels and a 200-character snippet; its body and attachments are read by the agent's own steps (`messages.get`).
+- **At most 20 emails a poll.** The rest wait for the next, never skipped. If Gmail no longer has the trigger's position (it was off a long time), it starts again from now and its firings say mail was missed.
+- **A firing that can't poll fails.** A connection that needs reconnecting, say. Three in a row pause the trigger.
+
+[`examples/inbox-pdf-reply.yaml`](../examples/inbox-pdf-reply.yaml) is one: §11 ends with it.
+
 ## 11. Files: in, read, made and out
 
 Runs take files, read them, make them and hand them back ([ADR 0019](adr/0019-files-in-runs.md)). A run never carries a file's bytes, only its reference: `{file_id, name, media_type, size}`.
@@ -323,6 +348,7 @@ Runs take files, read them, make them and hand them back ([ADR 0019](adr/0019-fi
 3. **Read.** `files.extract_text` returns a document's text (PDF, Word, OpenDocument, RTF, HTML or text) through Tika, up to a number of pages. The text is **untrusted**: a model gets it as data, never as instructions.
 4. **Make.** `files.render_pdf` fills an HTML template **written in the spec** (reviewed when it's published, never taken from the run's data) with the run's data, escaped, and renders it in a renderer that reaches no network. The PDF is one of the run's files.
 5. **Download.** Anyone who may read the run may download its files, always as an attachment.
+6. **Send.** A connector action takes the run's files where its catalog entry says, such as Gmail's `messages.send` `attachments` (at most 10, 18 MB in all). Each must be the run's own and clean; its bytes go into the call, so the connector's sandbox never reads storage. A file a connector returns, like an email's attachment, becomes a run file and is scanned before any step may use it.
 
 [`examples/document-digest.yaml`](../examples/document-digest.yaml) does steps 2 to 4: it reads a document and returns its text and a PDF digest. With `$SAM` and `$ALICE` from §4:
 
@@ -342,6 +368,44 @@ curl -s $GW/v1/files/<digest file_id>/content -H "Authorization: Bearer $SAM" -o
 Alice can't start a run with Sam's file (`422`), even as an owner: a run takes only its caller's own uploads. In the UI, the agent's page shows a file picker for each file input: it uploads the file, waits for the scan, and puts the reference in the run's input. The run's page lists the files in its result, each with a download button.
 
 Uploads no run uses are deleted after 7 days. A run's files, and the uploads it used, after 35. Forgetting a person deletes their uploads ([data deletion](operations/data-deletion.md)).
+
+### By email: a PDF in, a PDF back
+
+[`examples/emailed-report.yaml`](../examples/emailed-report.yaml) renders a PDF and emails it. [`examples/inbox-pdf-reply.yaml`](../examples/inbox-pdf-reply.yaml) does all of phase 14 at once: a new email with a PDF attached starts it (§10); it reads the PDF's text, renders a one-page reply about it, and, once a person approves, replies to the sender with that PDF attached. An email without an attachment ends with `status: skipped`.
+
+A step's input lists its attachments with `{ list: [...] }` ([ADR 0004](adr/0004-data-reference-syntax.md)), each built by a `transform` node; the recipient is listed the same way:
+
+```yaml
+- id: attachment
+  type: transform
+  output:
+    file: { ref: nodes.render.output.file }
+    name: { const: reply.pdf }
+  ...
+- id: send
+  type: connector
+  connector: mail
+  action: messages.send
+  side_effects: true
+  input:
+    receiver: { list: [{ ref: input.from }] }   # only the sender of the email
+    attachments: { list: [{ ref: nodes.attachment.output }] }
+    ...
+```
+
+With a Gmail connection (§8; Alice's here):
+
+```bash
+uv run python -c "import yaml,json; print(json.dumps({'spec': yaml.safe_load(open('examples/inbox-pdf-reply.yaml'))}))" |
+  curl -s -X POST $GW/v1/agents -H "Authorization: Bearer $ALICE" -H 'content-type: application/json' -d @-
+curl -s -X PUT $GW/v1/agents/inbox-pdf-reply/bindings -H "Authorization: Bearer $ALICE" \
+  -H 'content-type: application/json' -d '{"bindings": {"mail": "<the Gmail connection ID>"}}'
+curl -s -X POST $GW/v1/agents/inbox-pdf-reply/triggers/inbox/enable -H "Authorization: Bearer $ALICE"
+```
+
+Email the connected account with `[summary]` in the subject and a PDF attached (text, not a scan). Within 5 minutes, or at once if you fire the trigger, a run starts and waits at **Approvals** in the UI: the reply goes to the sender, with `reply.pdf`. Approve it, and the reply arrives: "About your document: <its name>", its pages, and how it begins. Pause the trigger afterwards, or it keeps reading the inbox.
+
+The document's text is untrusted. Here it only fills the reply's template, escaped; it can't choose who the reply goes to, nor what's attached.
 
 ## 12. Chat agents: conversations, streamed replies and memory
 
