@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { changed, diffLines } from "@/lib/diff";
 import { explain } from "@/lib/grants";
+import { takeMessage } from "@/lib/handoff";
 import { AppShell } from "@/components/AppShell";
 import { Session, useSession } from "../../session";
 
@@ -226,6 +227,11 @@ function Composer({
   first: boolean;
 }) {
   const [text, setText] = useState("");
+  // From the home page's describe box: filled in once, never sent until the person presses Send.
+  useEffect(() => {
+    const handed = takeMessage(sessionStorage);
+    if (handed && first) setText(handed);
+  }, [first]);
   const submit = () => {
     const t = text.trim();
     if (!t || busy) return;
