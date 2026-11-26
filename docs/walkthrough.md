@@ -223,7 +223,7 @@ Agents reach other services through **connections**: an account someone signed i
 
 Then, on an agent's page, an owner or admin picks the connection each of its connectors uses (**Connections it uses**). Runs use those bindings, and the run form says when one is missing.
 
-**Signing in to Google, Slack or GitHub needs the provider's OAuth client.** You create it at the provider, once per deployment:
+**Signing in to Google, Slack or GitHub needs the provider's OAuth client.** You create it at the provider, once per deployment. [`docs/operations/oauth-clients.md`](operations/oauth-clients.md) has every provider's steps, the redirect URI for each kind of deployment, and Google's Testing / Internal / verified choice. On Compose, for Gmail:
 1. Create an OAuth client at the provider. For Gmail, that's Google Cloud Console → APIs & Services → Credentials → OAuth client ID, type *Web application*.
 2. Add `http://localhost:3000/connections/callback` as an authorised redirect URI.
 3. For Gmail, also enable the Gmail API. While the app is in testing, add yourself as a test user.

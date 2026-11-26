@@ -131,7 +131,7 @@ From then on, the tenant's new runs go only to its pool. They never run on share
    role model-proxy model-providers-read
    ```
 
-   The ServiceAccounts are `<release>-gateway`, `<release>-worker` and `<release>-model-proxy`. Name the roles in `openbao.kubernetes.roles`. `templates/evaluation/state.yaml` shows every step.
+   The ServiceAccounts are `<release>-gateway`, `<release>-worker` and `<release>-model-proxy`. Name the roles in `openbao.kubernetes.roles`. With `oauthClients.existingSecret`, also `role oauth-clients connections-apps-writer`, for `<release>-oauth-clients`. `templates/evaluation/state.yaml` shows every step.
 
    **Alternatively,** `openbao.auth: token` gives every service one token from a Secret. It's simpler, but every service gets every service's policies.
 5. **OIDC.** An issuer whose tokens carry an organisation claim and realm roles. `deploy/keycloak/agent-builder-realm.json` is a working Keycloak realm, with clients for the UI, MCP and A2A.
@@ -143,7 +143,8 @@ From then on, the tenant's new runs go only to its pool. They never run on share
    ```
 
    `my-values.yaml` sets `publicUrls`, `database.existingSecret`, `objectStorage`, `openbao`, `oidc`, `temporal` and `ingress`. [`ci/external.yaml`](ci/external.yaml) is an example. Without them the chart refuses to render and names what's missing.
-7. **Once, a tenant:**
+7. **The OAuth clients** people sign in to Google, Slack, GitHub and Notion with, if you offer them: register one per provider, with the redirect URI `<publicUrls.ui>/connections/callback`, put them in a Secret, and set `oauthClients.existingSecret`. A Job stores them in OpenBao on every install and upgrade. [`docs/operations/oauth-clients.md`](../../../docs/operations/oauth-clients.md) has each provider's steps.
+8. **Once, a tenant:**
 
    ```bash
    kubectl -n agent-builder exec deploy/agent-builder-gateway -- platform-db create-tenant Acme
@@ -174,6 +175,8 @@ The install prints how to port-forward. Sign in as `alice` / `alice-local-only` 
 - **A failed migration stops the new pods before they start.** The old ones keep running.
 - **Two Jobs at once are safe:** migrate takes an advisory lock.
 
+With `oauthClients.existingSecret`, it also runs `<release>-oauth-clients-<revision>`, which stores the Secret's OAuth clients in OpenBao again: a changed secret takes effect there. Nothing waits for it; sign-ins find the new client as soon as it's stored.
+
 Workflows that are already running replay on the new workers. Changes to workflow code are gated by `workflow.patched`, so old histories replay as they ran.
 
 ## Checks
@@ -182,4 +185,5 @@ Workflows that are already running replay on the new workers. Changes to workflo
 - every profile renders, and validates against the Kubernetes schemas (`kubeconform -strict`);
 - the pods' hardening holds;
 - only the migrations Job sees the owner's DSN;
+- only the OAuth-clients Job mounts the OAuth clients' Secret, and logs in as its own role;
 - the chart's copies of the policies and the realm match the originals.
