@@ -226,6 +226,9 @@ spec:
               {{- if .Values.sandbox.launcher.enabled }}
               role launcher agent-packages-verify
               {{- end }}
+              {{- if .Values.oauthClients.existingSecret }}
+              role oauth-clients connections-apps-writer
+              {{- end }}
               {{- end }}
               echo "openbao is ready"; sleep infinity
           volumeMounts: [{ name: policies, mountPath: /policies, readOnly: true }]

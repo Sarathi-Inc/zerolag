@@ -60,6 +60,7 @@ openbao:
     #   <release>-worker       connections-worker, webhooks-worker, payload-codec
     #   <release>-model-proxy  model-providers-read
     #   <release>-launcher     agent-packages-verify (packagePublicKey: openbao)
+    #   <release>-oauth-clients  connections-apps-writer (with oauthClients.existingSecret)
     #   and, with sandboxes, the gateway also agent-packages-signer, agent-packages-verify
     roles:
       triggers: agent-builder-triggers # payload-codec (and agent-packages-verify with sandboxes)
@@ -67,8 +68,17 @@ openbao:
       gateway: agent-builder-gateway
       worker: agent-builder-worker
       modelProxy: agent-builder-model-proxy
+      oauthClients: agent-builder-oauth-clients # connections-apps-writer (oauthClients below)
   existingSecret: "" # auth: token only
   tokenKey: token
+
+# The deployment's OAuth clients (docs/operations/oauth-clients.md, #278): a Secret with
+# a `<connector>.client-id` key per provider, and its `<connector>.client-secret` (none
+# for a public client), e.g. gmail.client-id and gmail.client-secret. A Job stores them in
+# OpenBao on every install and upgrade, logging in as openbao.kubernetes.roles.oauthClients
+# (policy connections-apps-writer). Removing a key doesn't remove its client from OpenBao.
+oauthClients:
+  existingSecret: ""
 
 oidc:
   issuer: "" # e.g. https://id.example.com/realms/agent-builder

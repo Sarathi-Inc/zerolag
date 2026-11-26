@@ -87,7 +87,8 @@ def test_every_platform_pod_runs_hardened():
 
 def test_only_the_migrations_job_sees_the_owner_dsn():
     tools()
-    docs = render("multi-tenant")
+    docs = render("multi-tenant", sets=("oauthClients.existingSecret=oauth",))
+    assert any("-oauth-clients-" in d["metadata"]["name"] for d in docs)  # checked too
     for d in docs:
         if d["kind"] not in ("Deployment", "Job"):
             continue
@@ -95,7 +96,7 @@ def test_only_the_migrations_job_sees_the_owner_dsn():
         for c in spec["containers"] + spec.get("initContainers", []):
             keys = [e["valueFrom"]["secretKeyRef"]["key"] for e in c.get("env", [])
                     if "valueFrom" in e]  # fmt: skip
-            if d["kind"] == "Job":
+            if d["kind"] == "Job" and "-migrate-" in d["metadata"]["name"]:
                 assert keys == ["migrationUrl"]
             else:
                 assert "migrationUrl" not in keys, (d["metadata"]["name"], c["name"])
@@ -491,3 +492,74 @@ def test_the_renderer_reaches_nothing_and_only_workers_reach_it():
     assert renderer["automountServiceAccountToken"] is False
     [c] = renderer["containers"]
     assert c["securityContext"]["readOnlyRootFilesystem"] is True
+
+
+def oauth_job(docs):
+    [job] = [d for d in by_kind(docs, "Job").values() if "-oauth-clients-" in d["metadata"]["name"]]
+    return job
+
+
+def test_no_oauth_clients_secret_no_job():
+    tools()
+    docs = render("multi-tenant")
+    assert not [d for d in docs if "oauth-clients" in d["metadata"]["name"]]
+
+
+def test_oauth_clients_are_stored_from_the_secret_on_every_revision():
+    """#278: the Secret is mounted as files for this Job alone, never in the environment;
+    the Job logs in as its own role, whose policy may only write connections/apps/*."""
+    tools()
+    docs = render("multi-tenant", sets=("oauthClients.existingSecret=oauth",))
+    job = oauth_job(docs)
+    assert job["metadata"]["name"] == "ab-oauth-clients-1"  # a new Job per revision
+    pod = job["spec"]["template"]["spec"]
+    [c] = pod["containers"]
+    assert c["command"] == ["agent-connections", "oauth-apps", "--from",
+                            "/etc/agent-builder/oauth-clients"]  # fmt: skip
+    env = {e["name"]: e.get("value", e.get("valueFrom")) for e in c["env"]}
+    assert env["OPENBAO_K8S_ROLE"] == "agent-builder-oauth-clients" and "OPENBAO_TOKEN" not in env
+    assert pod["serviceAccountName"] == "ab-oauth-clients"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    [secret] = [v["secret"] for v in pod["volumes"] if v["name"] == "oauth-clients"]
+    assert secret == {"secretName": "oauth", "defaultMode": 0o440}
+    assert pod["securityContext"]["fsGroup"] == 10001  # the image user's, so it can read them
+    mounted = {m["name"]: m for m in c["volumeMounts"]}
+    assert mounted["oauth-clients"]["readOnly"] is True and "openbao-token" in mounted
+    # Nothing else mounts the Secret.
+    for d in docs:
+        if d is job or d["kind"] not in ("Deployment", "Job"):
+            continue
+        volumes = d["spec"]["template"]["spec"].get("volumes", [])
+        assert not any(v.get("secret", {}).get("secretName") == "oauth" for v in volumes)
+    sa = by_kind(docs, "ServiceAccount")["ab-oauth-clients"]
+    assert sa["automountServiceAccountToken"] is False
+    policy = (ROOT / "deploy" / "openbao" / "connections-apps-writer.hcl").read_text()
+    assert 'path "connections/data/apps/*"' in policy and '"read"' not in policy
+
+
+def test_oauth_clients_with_a_shared_token():
+    tools()
+    docs = render("multi-tenant", sets=("oauthClients.existingSecret=oauth", "openbao.auth=token"))
+    [c] = oauth_job(docs)["spec"]["template"]["spec"]["containers"]
+    env = {e["name"] for e in c["env"]}
+    assert "OPENBAO_TOKEN" in env and "OPENBAO_K8S_ROLE" not in env
+    assert all(m["name"] != "openbao-token" for m in c["volumeMounts"])
+
+
+def test_evaluation_openbao_creates_the_oauth_clients_role_when_asked():
+    tools()
+    for asked in (False, True):
+        sets = ("oauthClients.existingSecret=oauth",) if asked else ()
+        docs = render("single-tenant", "evaluation", external=False, sets=sets)
+        setup = next(c for c in by_kind(docs, "Deployment")["ab-openbao"]["spec"]["template"]
+                     ["spec"]["containers"] if c["name"] == "setup")  # fmt: skip
+        lines = [ln.split() for ln in setup["args"][0].splitlines()]
+        has = ["role", "oauth-clients", "connections-apps-writer"] in lines
+        assert has is asked
+        if asked:
+            [c] = oauth_job(docs)["spec"]["template"]["spec"]["containers"]
+            env = {e["name"]: e.get("value") for e in c["env"]}
+            assert env["OPENBAO_K8S_ROLE"] == "ab-oauth-clients"
+            assert env["OPENBAO_ADDR"] == "http://ab-openbao:8200"

@@ -1,0 +1,52 @@
+{{- /* The deployment's OAuth clients (#278): stored in OpenBao from the operator's Secret,
+     once per release revision, so nobody runs `agent-connections oauth-app` by hand. An
+     ordinary Job, as migrations is, so it can wait for an OpenBao the same release runs
+     (evaluation): it fails, and is retried, until OpenBao answers. The Secret is mounted
+     as files, never put in the environment, and only this Job sees it. */ -}}
+{{- if .Values.oauthClients.existingSecret }}
+{{- $n := include "ab.name" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $n }}-oauth-clients
+  labels: {{- include "ab.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $n }}-oauth-clients-{{ .Release.Revision }}
+  labels: {{- include "ab.labels" . | nindent 4 }}
+    app.kubernetes.io/component: oauth-clients
+spec:
+  backoffLimit: 20
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: {{- include "ab.labels" . | nindent 8 }}
+        app.kubernetes.io/component: oauth-clients
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ $n }}-oauth-clients
+      automountServiceAccountToken: false
+      # The Secret's files are the image user's group's (10001), readable by it alone.
+      securityContext: { runAsNonRoot: true, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: oauth-clients
+          image: {{ include "ab.image" .Values.images.platform }}
+          imagePullPolicy: {{ .Values.images.platform.pullPolicy }}
+          command: ["agent-connections", "oauth-apps", "--from", "/etc/agent-builder/oauth-clients"]
+          env: {{- include "ab.openbaoEnv" (dict "root" . "key" "oauthClients" "service" "oauth-clients") | nindent 12 }}
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+          {{- include "ab.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - { name: oauth-clients, mountPath: /etc/agent-builder/oauth-clients, readOnly: true }
+            {{- include "ab.openbaoMount" . | nindent 12 }}
+      volumes:
+        - name: oauth-clients
+          secret: { secretName: {{ .Values.oauthClients.existingSecret }}, defaultMode: 0440 }
+        {{- include "ab.openbaoVolume" . | nindent 8 }}
+{{- end }}
