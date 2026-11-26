@@ -8,6 +8,8 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import type { User } from "oidc-client-ts";
 import { client, type WhoAmI } from "@/lib/api";
 import { currentUser, signIn, signOut } from "@/lib/auth";
+import { AgentMark } from "@/components/AgentMark";
+import { Button } from "@/components/Button";
 
 interface SessionValue {
   user: User;
@@ -56,16 +58,22 @@ export function Session({ children }: { children: ReactNode }) {
   if (problem) {
     return (
       <main className="centred">
-        <h1>Can&apos;t reach the platform</h1>
-        <p>{problem}</p>
-        <button onClick={() => signOut()}>Sign out</button>
+        <div className="sheet centred-sheet">
+          <AgentMark id="agent-builder" size={48} />
+          <h1>Can&apos;t reach the platform</h1>
+          <p role="alert" className="alert">
+            {problem}
+          </p>
+          <Button onClick={() => signOut()}>Sign out</Button>
+        </div>
       </main>
     );
   }
   if (!user || !me) {
     return (
       <main className="centred" aria-busy="true">
-        <p>Signing you in…</p>
+        <AgentMark id="agent-builder" size={48} />
+        <p className="centred-line">Signing you in…</p>
       </main>
     );
   }

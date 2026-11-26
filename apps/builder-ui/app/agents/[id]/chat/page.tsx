@@ -9,7 +9,17 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { currentUser } from "@/lib/auth";
 import { follow, onEvent, type ChatMessage, type ChatState, type ConversationView, type StreamEvent } from "@/lib/chat";
+import { Check, ChevronLeft, ChevronRight, Plus, Send } from "lucide-react";
+import { AgentMark } from "@/components/AgentMark";
 import { AppShell } from "@/components/AppShell";
+import { Button, ButtonLink } from "@/components/Button";
+import { CodeBlock } from "@/components/CodeBlock";
+import { EmptyState } from "@/components/EmptyState";
+import { PageHeader } from "@/components/PageHeader";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
+import { useToast } from "@/components/Toast";
+import { exactTime } from "@/lib/time";
 import { Session, useSession } from "../../../session";
 
 export default function Chat() {
@@ -62,26 +72,32 @@ function ChatPage() {
     }
   }
 
-  if (problem && !agent) return <p role="alert">{problem}</p>;
-  if (!agent) return <p aria-busy="true">Loading the agent…</p>;
+  if (problem && !agent) return <p role="alert" className="alert">{problem}</p>;
+  if (!agent) return <Skeleton label="Loading the agent" rows={2} />;
   if (!agent.spec.chat) {
     return (
-      <p role="note">
-        {agent.agent_id} isn&apos;t a chat agent: <a href={`/agents/${encodeURIComponent(id)}`}>run it</a> instead.
-      </p>
+      <EmptyState
+        title={`${agent.agent_id} isn't a chat agent.`}
+        action={<ButtonLink href={`/agents/${encodeURIComponent(id)}`}>Run it instead</ButtonLink>}
+      />
     );
   }
   return (
-    <section className="chat">
-      <p className="muted small">
-        <a href="/">Agents</a> / <a href={`/agents/${encodeURIComponent(id)}`}>{agent.agent_id}</a> / chat
-      </p>
-      <h1>{agent.spec.metadata?.name ?? agent.agent_id}</h1>
-      <div className="chat-layout">
+    <section className="chat-page">
+      <nav className="crumbs" aria-label="Breadcrumb">
+        <a href="/">Agents</a>
+        <ChevronRight size={14} aria-hidden="true" />
+        <a href={`/agents/${encodeURIComponent(id)}`}>{agent.agent_id}</a>
+        <ChevronRight size={14} aria-hidden="true" />
+        <span aria-current="page">Chat</span>
+      </nav>
+      <PageHeader mark={<AgentMark id={agent.agent_id} size={48} />} title={agent.spec.metadata?.name ?? agent.agent_id} />
+      <div className="chat-layout" data-selected={selected ? "true" : "false"}>
         <nav aria-label="Your conversations" className="chat-list">
-          <button className="primary" onClick={start}>
+          <Button variant="primary" onClick={start} className="chat-new">
+            <Plus size={16} aria-hidden="true" />
             New conversation
-          </button>
+          </Button>
           <ul>
             {conversations.map((c) => (
               <li key={c.id}>
@@ -89,21 +105,35 @@ function ChatPage() {
                   href={`/agents/${encodeURIComponent(id)}/chat?c=${encodeURIComponent(c.id)}`}
                   aria-current={c.id === selected ? "page" : undefined}
                 >
-                  {new Date(c.last_message_at ?? c.created_at).toLocaleString()}
-                </a>{" "}
-                <span className="muted small">{c.messages === 1 ? "1 message" : `${c.messages} messages`}</span>
+                  <span title={exactTime(c.last_message_at ?? c.created_at)}>
+                    {new Date(c.last_message_at ?? c.created_at).toLocaleString()}
+                  </span>
+                  <span className="muted small">{c.messages === 1 ? "1 message" : `${c.messages} messages`}</span>
+                </a>
               </li>
             ))}
           </ul>
           <p className="muted small">Conversations are kept 30 days after their last message, unless your organisation says otherwise.</p>
         </nav>
-        {selected ? (
-          <Conversation key={selected} id={selected} onChange={load} />
-        ) : (
-          <p className="muted">Start a conversation, or pick one.</p>
-        )}
+        <div className="chat-main">
+          {selected && (
+            <a className="chat-back" href={`/agents/${encodeURIComponent(id)}/chat`}>
+              <ChevronLeft size={16} aria-hidden="true" />
+              All conversations
+            </a>
+          )}
+          {selected ? (
+            <Conversation key={selected} id={selected} onChange={load} />
+          ) : (
+            <EmptyState title="Start a conversation, or pick one." />
+          )}
+        </div>
       </div>
-      {problem && <p role="alert">{problem}</p>}
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
     </section>
   );
 }
@@ -131,6 +161,7 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
   const [run, setRun] = useState<RunView | null>(null);
   const [gone, setGone] = useState(false);
   const end = useRef<HTMLDivElement>(null);
+  const toast = useToast();
 
   const refresh = useCallback(async () => {
     try {
@@ -219,27 +250,28 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
         decision,
         payload_hash: payloadHash,
       });
+      toast(decision === "approved" ? "Approved" : "Rejected");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     }
   }
 
-  if (gone) return <p role="note">This conversation is gone: it was deleted, or it expired.</p>;
+  if (gone) return <EmptyState title="This conversation is gone: it was deleted, or it expired." />;
   const approvals = (run?.status === "waiting" ? run.pending : []).filter((p) => p.kind === undefined || p.kind === "approval");
   return (
     <div className="chat-pane">
       <ol className="chat-messages" aria-live="polite">
         {state.messages.map((m, i) => (
           <li key={m.seq ?? `pending-${i}`} className={`chat-message ${m.role}`}>
-            <span className="muted small">{m.role === "user" ? "You" : "Agent"}</span>
+            <span className="sr-only">{m.role === "user" ? "You" : "Agent"}: </span>
             <p>{m.text}</p>
             {m.state === "unanswered" && <p className="muted small">No reply: the run didn&apos;t finish.</p>}
           </li>
         ))}
         {state.answering && (
           <li className="chat-message agent" aria-busy={state.draft ? undefined : "true"}>
-            <span className="muted small">Agent</span>
-            <p>{state.draft || "…"}</p>
+            <span className="sr-only">Agent: </span>
+            <p>{state.draft || <span className="typing" aria-label="Answering">…</span>}</p>
           </li>
         )}
       </ol>
@@ -248,16 +280,20 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
         return (
           <div key={p.instance} className="chat-approval" role="status">
             <p>
-              It waits for a person with the {(p.approver_roles ?? []).join(" or ")} role to approve <code>{p.instance}</code>:
+              <Status tone="wait">Waiting</Status> It waits for a person with the{" "}
+              {(p.approver_roles ?? []).join(" or ")} role to approve <code>{p.instance}</code>:
             </p>
-            <pre className="json">{JSON.stringify(p.payload, null, 2)}</pre>
+            <CodeBlock code={JSON.stringify(p.payload, null, 2)} language="json" wrap label="The action to approve" />
             {mine ? (
-              <p>
-                <button className="primary" onClick={() => decide(p.instance, p.payload_hash, "approved")}>
+              <div className="approval-actions">
+                <Button variant="danger" onClick={() => decide(p.instance, p.payload_hash, "rejected")}>
+                  Reject
+                </Button>
+                <Button variant="primary" className="push-end" onClick={() => decide(p.instance, p.payload_hash, "approved")}>
+                  <Check size={16} aria-hidden="true" />
                   Approve
-                </button>{" "}
-                <button onClick={() => decide(p.instance, p.payload_hash, "rejected")}>Reject</button>
-              </p>
+                </Button>
+              </div>
             ) : (
               <p className="muted small">You can&apos;t approve it: it&apos;s in the approvals inbox for those who can.</p>
             )}
@@ -289,11 +325,16 @@ function Conversation({ id, onChange }: { id: string; onChange: () => void }) {
             }
           }}
         />
-        <button className="primary" type="submit" disabled={!text.trim() || Boolean(state.answering)}>
-          Send
-        </button>
+        <Button variant="primary" type="submit" disabled={!text.trim() || Boolean(state.answering)} aria-label="Send">
+          <Send size={16} aria-hidden="true" />
+          <span className="send-word">Send</span>
+        </Button>
       </form>
-      {problem && <p role="alert">{problem}</p>}
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
     </div>
   );
 }

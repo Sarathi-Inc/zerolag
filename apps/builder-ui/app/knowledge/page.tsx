@@ -6,7 +6,18 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { mediaType, processing, versionText, type Source } from "@/lib/memory";
+import { FileText } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { Button } from "@/components/Button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { Field } from "@/components/Field";
+import { List, Row } from "@/components/List";
+import { PageHeader } from "@/components/PageHeader";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
+import { useToast } from "@/components/Toast";
 import { Session, useSession } from "../session";
 
 export default function Knowledge() {
@@ -31,6 +42,9 @@ function Sources() {
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [everyone, setEveryone] = useState(true);
+  const [deleting, setDeleting] = useState<Source | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try {
@@ -58,13 +72,15 @@ function Sources() {
     return () => clearInterval(timer);
   }, [busy, load]);
 
-  async function act(step: () => Promise<unknown>) {
+  async function act(step: () => Promise<unknown>): Promise<boolean> {
     setProblem(null);
     try {
       await step();
       await load();
+      return true;
     } catch (err) {
       setProblem(message(err));
+      return false;
     }
   }
 
@@ -84,30 +100,38 @@ function Sources() {
 
   const path = (s: Source) => `/v1/knowledge/sources/${encodeURIComponent(s.id)}`;
   return (
-    <section>
-      <h1>Knowledge</h1>
-      <p className="muted">
-        Documents agents can search, for the people allowed to read them. A spec names a source by
-        its key or ID.
-      </p>
-      {problem && <p role="alert">{problem}</p>}
+    <>
+      <PageHeader
+        title="Knowledge"
+        description="Documents agents can search, for the people allowed to read them. A spec names a source by its key or ID."
+      />
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
       {sources === null ? (
-        <p aria-busy="true">Loading…</p>
+        <Skeleton label="Loading knowledge sources" rows={2} />
       ) : sources.length === 0 ? (
-        <p>No sources yet.</p>
+        <EmptyState
+          title={admin ? "No sources yet. Create one below, then upload documents to it." : "No sources yet. An owner or admin can create one."}
+        />
       ) : (
         sources.map((s) => (
-          <div key={s.id}>
-            <h2>
-              {s.name} <span className="muted small">{s.key ?? s.id}</span>
-            </h2>
-            <p className="small">
-              Read by: {s.everyone ? "everyone in the tenant" : s.readers.join(", ")}
-              {admin && (
+          <Panel
+            key={s.id}
+            title={
+              <>
+                {s.name} <span className="mono-id muted">{s.key ?? s.id}</span>
+              </>
+            }
+            description={`Read by: ${s.everyone ? "everyone in the tenant" : s.readers.join(", ")}`}
+            labelledBy={`source-${s.id}`}
+            actions={
+              admin && (
                 <>
-                  {" "}
-                  <button
-                    className="small"
+                  <Button
+                    size="sm"
                     onClick={() =>
                       act(() =>
                         api.put(`${path(s)}/access`, {
@@ -118,36 +142,46 @@ function Sources() {
                     }
                   >
                     {s.everyone ? "Make it only mine" : "Share with everyone"}
-                  </button>{" "}
-                  <button className="small" onClick={() => act(() => api.del(path(s)))}>
+                  </Button>
+                  <Button size="sm" variant="quiet" onClick={() => setDeleting(s)}>
                     Delete source
-                  </button>
+                  </Button>
                 </>
-              )}
-            </p>
-            <ul>
-              {(s.versions ?? []).length === 0 && <li className="muted">No documents yet.</li>}
-              {(s.versions ?? []).map((v) => (
-                <li key={v.version}>
-                  v{v.version} {v.filename ?? "(unnamed)"} ·{" "}
-                  <span className={`badge ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "info"}`}>
-                    {versionText(v)}
-                  </span>
-                  {s.active_version === v.version && <span className="muted small"> · in use</span>}
-                </li>
-              ))}
-            </ul>
+              )
+            }
+          >
+            {(s.versions ?? []).length === 0 ? (
+              <p className="muted">No documents yet.</p>
+            ) : (
+              <List label={`Documents in ${s.name}`} className="list-joined">
+                {(s.versions ?? []).map((v) => (
+                  <Row
+                    key={v.version}
+                    mark={<span className="row-icon"><FileText size={18} aria-hidden="true" /></span>}
+                    title={v.filename ?? "(unnamed)"}
+                    detail={`v${v.version}${s.active_version === v.version ? ", in use" : ""}`}
+                    trailing={
+                      <Status tone={v.status === "ready" ? "ok" : v.status === "failed" ? "danger" : "wait"}>
+                        {versionText(v)}
+                      </Status>
+                    }
+                  />
+                ))}
+              </List>
+            )}
             {admin && (
-              <label className="small">
-                Upload a document (PDF, Word, text, Markdown, HTML, CSV):{" "}
+              <div className="field upload">
+                <label htmlFor={`upload-${s.id}`}>Upload a document</label>
                 <input
+                  id={`upload-${s.id}`}
                   type="file"
                   accept=".pdf,.doc,.docx,.odt,.rtf,.txt,.md,.html,.csv"
+                  aria-describedby={`upload-${s.id}-hint`}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     e.target.value = "";
                     if (file)
-                      act(() =>
+                      void act(() =>
                         api.upload(
                           `${path(s)}/documents?filename=${encodeURIComponent(file.name)}`,
                           file,
@@ -156,37 +190,56 @@ function Sources() {
                       );
                   }}
                 />
-              </label>
+                <p id={`upload-${s.id}-hint`} className="field-hint">
+                  PDF, Word, text, Markdown, HTML or CSV.
+                </p>
+              </div>
             )}
-          </div>
+          </Panel>
         ))
       )}
+      <ConfirmDialog
+        open={deleting !== null}
+        title={`Delete ${deleting?.name ?? ""}?`}
+        body={<p>Its documents and their search index are deleted, and agents that search it find nothing there.</p>}
+        confirmLabel="Delete"
+        busy={deleteBusy}
+        onConfirm={async () => {
+          if (!deleting) return;
+          setDeleteBusy(true);
+          const ok = await act(() => api.del(path(deleting)));
+          setDeleteBusy(false);
+          setDeleting(null);
+          if (ok) toast("Deleted");
+        }}
+        onCancel={() => setDeleting(null)}
+      />
       {admin && (
-        <form onSubmit={create}>
-          <h2>New source</h2>
-          <label>
-            Name <input value={name} onChange={(e) => setName(e.target.value)} required />
-          </label>{" "}
-          <label>
-            Key{" "}
-            <input
-              value={key}
-              placeholder="e.g. policies"
-              pattern="[a-z][a-z0-9_\-]{0,62}"
-              onChange={(e) => setKey(e.target.value)}
-            />
-          </label>{" "}
-          <label>
-            <input type="checkbox" checked={everyone} onChange={(e) => setEveryone(e.target.checked)} />{" "}
-            Everyone in the tenant may read it
-          </label>
-          <p>
-            <button className="primary" type="submit">
+        <Panel title="New source" labelledBy="new-source">
+          <form onSubmit={create}>
+            <div className="form-grid">
+              <Field label="Name">
+                <input value={name} onChange={(e) => setName(e.target.value)} required />
+              </Field>
+              <Field label="Key" hint="Lowercase letters, digits, - and _. Specs name the source by it.">
+                <input
+                  value={key}
+                  placeholder="e.g. policies"
+                  pattern="[a-z][a-z0-9_\-]{0,62}"
+                  onChange={(e) => setKey(e.target.value)}
+                />
+              </Field>
+            </div>
+            <label className="check">
+              <input type="checkbox" checked={everyone} onChange={(e) => setEveryone(e.target.checked)} />
+              Everyone in the tenant may read it
+            </label>
+            <Button variant="primary" type="submit">
               Create
-            </button>
-          </p>
-        </form>
+            </Button>
+          </form>
+        </Panel>
       )}
-    </section>
+    </>
   );
 }

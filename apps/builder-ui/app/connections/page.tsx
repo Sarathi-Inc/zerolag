@@ -13,7 +13,18 @@ import {
   type Connection,
   type Connector,
 } from "@/lib/connections";
+import { AgentMark } from "@/components/AgentMark";
 import { AppShell } from "@/components/AppShell";
+import { Button } from "@/components/Button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { Field } from "@/components/Field";
+import { List, Row } from "@/components/List";
+import { PageHeader } from "@/components/PageHeader";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { Status, type Tone } from "@/components/Status";
+import { useToast } from "@/components/Toast";
 import { Session, useSession } from "../session";
 
 export default function Connections() {
@@ -36,6 +47,9 @@ function ConnectionList() {
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const admin = me.roles.includes("owner") || me.roles.includes("admin");
+  const [revoking, setRevoking] = useState<Connection | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try {
@@ -56,11 +70,16 @@ function ConnectionList() {
 
   async function revoke(c: Connection) {
     setProblem(null);
+    setBusy(true);
     try {
       await api.del(`/v1/connections/${encodeURIComponent(c.id)}`);
+      toast("Revoked");
       await load();
     } catch (err) {
       setProblem(message(err));
+    } finally {
+      setBusy(false);
+      setRevoking(null);
     }
   }
 
@@ -78,58 +97,70 @@ function ConnectionList() {
 
   const title = (id: string) => connectors.find((c) => c.id === id)?.title ?? id;
   return (
-    <section>
-      <h1>Connections</h1>
-      <p className="muted">
-        The accounts and keys your agents use. Tokens and keys are kept in the platform&apos;s
-        secret store and never shown again.
-      </p>
-      {problem && <p role="alert">{problem}</p>}
-      {connections === null ? (
-        <p aria-busy="true">Loading…</p>
-      ) : connections.length === 0 ? (
-        <p>No connections yet.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Service</th>
-              <th>For</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {connections.map((c) => (
-              <tr key={c.id}>
-                <td>
-                  {c.display_name}
-                  <div className="muted small">
-                    <code>{c.id}</code>
-                  </div>
-                </td>
-                <td>{title(c.connector_id)}</td>
-                <td>{whoFor(c, me.principal_id)}</td>
-                <td>
-                  <span className={`badge ${c.status === "active" ? "ok" : "bad"}`}>
-                    {statusText(c)}
-                  </span>
-                </td>
-                <td>
-                  {c.can_manage && c.status === "needs_reauth" && (
-                    <button onClick={() => signInAgain(c)}>Sign in again</button>
-                  )}{" "}
-                  {c.can_manage && <button onClick={() => revoke(c)}>Revoke</button>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <>
+      <PageHeader
+        title="Connections"
+        description="The accounts and keys your agents use. Tokens and keys are kept in the platform's secret store and never shown again."
+      />
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
       )}
+      {connections === null ? (
+        <Skeleton label="Loading connections" rows={3} />
+      ) : connections.length === 0 ? (
+        <EmptyState title="No connections yet. Connect an account below, then choose it on an agent's page." />
+      ) : (
+        <List label="Connections">
+          {connections.map((c) => (
+            <Row
+              key={c.id}
+              mark={<AgentMark id={c.connector_id} />}
+              title={c.display_name}
+              detail={
+                <>
+                  {title(c.connector_id)}, {whoFor(c, me.principal_id)}
+                  <span className="mono-id item-sub">{c.id}</span>
+                </>
+              }
+              trailing={
+                <>
+                  <Status tone={connectionTone(c.status)} title={c.status_reason ?? undefined}>
+                    {statusText(c)}
+                  </Status>
+                  {c.can_manage && c.status === "needs_reauth" && (
+                    <Button size="sm" variant="primary" onClick={() => signInAgain(c)}>
+                      Sign in again
+                    </Button>
+                  )}
+                  {c.can_manage && (
+                    <Button size="sm" variant="quiet" onClick={() => setRevoking(c)}>
+                      Revoke
+                    </Button>
+                  )}
+                </>
+              }
+            />
+          ))}
+        </List>
+      )}
+      <ConfirmDialog
+        open={revoking !== null}
+        title={`Revoke ${revoking?.display_name ?? ""}?`}
+        body={<p>Agents using it stop working until you connect again.</p>}
+        confirmLabel="Revoke"
+        busy={busy}
+        onConfirm={() => revoking && revoke(revoking)}
+        onCancel={() => setRevoking(null)}
+      />
       <Connect connectors={connectors} admin={admin} onDone={load} onProblem={setProblem} />
-    </section>
+    </>
   );
+}
+
+function connectionTone(status: Connection["status"]): Tone {
+  return status === "active" ? "ok" : status === "pending" ? "wait" : "danger";
 }
 
 function Connect({
@@ -178,57 +209,56 @@ function Connect({
   }
 
   return (
-    <form onSubmit={connect}>
-      <h2>Connect</h2>
-      <label>
-        Service{" "}
-        <select value={connector} onChange={(e) => setConnector(e.target.value)} required>
-          <option value="">Choose…</option>
-          {connectors.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.title}
-            </option>
-          ))}
-        </select>
-      </label>{" "}
-      <label>
-        Name{" "}
-        <input
-          value={name}
-          placeholder={chosen?.title ?? "e.g. Support inbox"}
-          onChange={(e) => setName(e.target.value)}
-        />
-      </label>
-      {chosen && chosen.auth !== "oauth2" && (
-        <label>
-          {" "}
-          API key{" "}
-          <input
-            type="password"
-            autoComplete="off"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            required
-          />
-        </label>
-      )}
-      {admin && (
-        <label>
-          {" "}
-          <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />{" "}
-          Shared with everyone in the tenant
-        </label>
-      )}
-      {chosen && chosen.scopes.length > 0 && (
-        <p className="muted small">
-          It asks for: {chosen.scopes.map((s) => <code key={s}>{s} </code>)}
-        </p>
-      )}
-      <p>
-        <button className="primary" type="submit" disabled={!chosen || busy}>
+    <Panel title="Connect" labelledBy="connect" className="connect">
+      <form onSubmit={connect}>
+        <div className="form-grid">
+          <Field label="Service">
+            <select value={connector} onChange={(e) => setConnector(e.target.value)} required>
+              <option value="">Choose…</option>
+              {connectors.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Name">
+            <input
+              value={name}
+              placeholder={chosen?.title ?? "e.g. Support inbox"}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          {chosen && chosen.auth !== "oauth2" && (
+            <Field label="API key" hint="Stored in the secret store; never shown again.">
+              <input
+                type="password"
+                autoComplete="off"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                required
+              />
+            </Field>
+          )}
+        </div>
+        {admin && (
+          <label className="check">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Shared with everyone in the tenant
+          </label>
+        )}
+        {chosen && chosen.scopes.length > 0 && (
+          <p className="muted small scopes">
+            It asks for:{" "}
+            {chosen.scopes.map((s) => (
+              <code key={s}>{s}</code>
+            ))}
+          </p>
+        )}
+        <Button variant="primary" type="submit" disabled={!chosen || busy}>
           {chosen?.auth === "oauth2" ? `Sign in to ${chosen.title}` : "Connect"}
-        </button>
-      </p>
-    </form>
+        </Button>
+      </form>
+    </Panel>
   );
 }

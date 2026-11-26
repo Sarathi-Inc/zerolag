@@ -6,7 +6,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { byAgent, type Memory } from "@/lib/memory";
+import { AgentMark } from "@/components/AgentMark";
 import { AppShell } from "@/components/AppShell";
+import { Button } from "@/components/Button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { EmptyState } from "@/components/EmptyState";
+import { List, Row } from "@/components/List";
+import { PageHeader } from "@/components/PageHeader";
+import { Panel } from "@/components/Panel";
+import { Skeleton } from "@/components/Skeleton";
+import { Status } from "@/components/Status";
+import { useToast } from "@/components/Toast";
 import { Session, useSession } from "../session";
 
 export default function Memories() {
@@ -28,6 +38,9 @@ function MemoryList() {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ kind: "one"; memory: Memory } | { kind: "agent"; agent: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   const load = useCallback(async () => {
     try {
@@ -41,102 +54,141 @@ function MemoryList() {
     load();
   }, [load]);
 
-  async function act(step: () => Promise<unknown>) {
+  async function act(step: () => Promise<unknown>): Promise<boolean> {
     setProblem(null);
     try {
       await step();
       setEditing(null);
       await load();
+      return true;
     } catch (err) {
       setProblem(message(err));
+      return false;
     }
+  }
+
+  async function forget() {
+    if (!asking) return;
+    setBusy(true);
+    const ok = await act(() =>
+      asking.kind === "one"
+        ? api.del(`/v1/memories/${id(asking.memory)}`)
+        : api.del(`/v1/memories?agent=${encodeURIComponent(asking.agent)}`),
+    );
+    setBusy(false);
+    const kind = asking.kind;
+    setAsking(null);
+    if (ok) toast(kind === "one" ? "Deleted" : "Forgotten");
   }
 
   const id = (m: Memory) => encodeURIComponent(m.id);
   return (
-    <section>
-      <h1>What agents remember about you</h1>
-      <p className="muted">
-        Small facts and preferences agents stored while working for you. Only you see them.
-        Agents use a pending one only after you confirm it.
-      </p>
-      {problem && <p role="alert">{problem}</p>}
+    <>
+      <PageHeader
+        title="What agents remember about you"
+        description="Small facts and preferences agents stored while working for you. Only you see them. Agents use a pending one only after you confirm it."
+      />
+      {problem && (
+        <p role="alert" className="alert">
+          {problem}
+        </p>
+      )}
       {memories === null ? (
-        <p aria-busy="true">Loading…</p>
+        <Skeleton label="Loading memories" rows={3} />
       ) : memories.length === 0 ? (
-        <p>Nothing yet.</p>
+        <EmptyState title="Nothing yet. When an agent remembers something for you, it shows here for you to check." />
       ) : (
         byAgent(memories).map(([agent, list]) => (
-          <div key={agent}>
-            <h2>
-              {agent}{" "}
-              <button
-                className="small"
-                onClick={() => act(() => api.del(`/v1/memories?agent=${encodeURIComponent(agent)}`))}
-              >
+          <Panel
+            key={agent}
+            title={
+              <span className="panel-agent">
+                <AgentMark id={agent} size={28} />
+                {agent}
+              </span>
+            }
+            labelledBy={`memories-${agent}`}
+            actions={
+              <Button size="sm" variant="quiet" onClick={() => setAsking({ kind: "agent", agent })}>
                 Forget all from this agent
-              </button>
-            </h2>
-            <table>
-              <thead>
-                <tr>
-                  <th>What it remembers</th>
-                  <th>Kind</th>
-                  <th>Status</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {list.map((m) => (
-                  <tr key={m.id}>
-                    <td>
-                      {editing?.id === m.id ? (
-                        <textarea
-                          rows={2}
-                          maxLength={2000}
-                          value={editing.text}
-                          onChange={(e) => setEditing({ id: m.id, text: e.target.value })}
-                        />
-                      ) : (
-                        m.content
-                      )}
-                      <div className="muted small">
-                        {m.source === "user" ? "Corrected by you" : "Stored by the agent"} · kept
-                        until {new Date(m.expires_at).toLocaleDateString()}
-                      </div>
-                    </td>
-                    <td>{m.category}</td>
-                    <td>
-                      <span className={`badge ${m.status === "active" ? "ok" : "info"}`}>
+              </Button>
+            }
+          >
+            <List label={`What ${agent} remembers`} className="list-joined">
+              {list.map((m) => (
+                <Row
+                  key={m.id}
+                  title={
+                    editing?.id === m.id ? (
+                      <textarea
+                        className="memory-edit"
+                        aria-label="Correct what it remembers"
+                        rows={2}
+                        maxLength={2000}
+                        value={editing.text}
+                        onChange={(e) => setEditing({ id: m.id, text: e.target.value })}
+                      />
+                    ) : (
+                      <span className="memory-text">{m.content}</span>
+                    )
+                  }
+                  detail={
+                    <>
+                      {m.category}. {m.source === "user" ? "Corrected by you" : "Stored by the agent"}, kept until{" "}
+                      {new Date(m.expires_at).toLocaleDateString()}
+                    </>
+                  }
+                  trailing={
+                    <>
+                      <Status tone={m.status === "active" ? "ok" : "wait"}>
                         {m.status === "active" ? "In use" : "Waiting for you"}
-                      </span>
-                    </td>
-                    <td>
+                      </Status>
                       {m.status === "pending_confirmation" && (
-                        <button onClick={() => act(() => api.post(`/v1/memories/${id(m)}/confirm`))}>
+                        <Button size="sm" variant="primary" onClick={() => act(() => api.post(`/v1/memories/${id(m)}/confirm`))}>
                           Confirm
-                        </button>
-                      )}{" "}
+                        </Button>
+                      )}
                       {editing?.id === m.id ? (
-                        <button
-                          onClick={() =>
-                            act(() => api.patch(`/v1/memories/${id(m)}`, { content: editing.text }))
-                          }
+                        <Button
+                          size="sm"
+                          onClick={() => act(() => api.patch(`/v1/memories/${id(m)}`, { content: editing.text }))}
                         >
                           Save
-                        </button>
+                        </Button>
                       ) : (
-                        <button onClick={() => setEditing({ id: m.id, text: m.content })}>Correct</button>
-                      )}{" "}
-                      <button onClick={() => act(() => api.del(`/v1/memories/${id(m)}`))}>Delete</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        <Button size="sm" onClick={() => setEditing({ id: m.id, text: m.content })}>
+                          Correct
+                        </Button>
+                      )}
+                      <Button size="sm" variant="quiet" onClick={() => setAsking({ kind: "one", memory: m })}>
+                        Delete
+                      </Button>
+                    </>
+                  }
+                />
+              ))}
+            </List>
+          </Panel>
         ))
       )}
-    </section>
+      <ConfirmDialog
+        open={asking !== null}
+        title={asking?.kind === "agent" ? `Forget everything ${asking.agent} remembers?` : "Delete this memory?"}
+        body={
+          asking?.kind === "agent" ? (
+            <p>Every memory it stored for you is deleted. It starts from nothing next time.</p>
+          ) : (
+            <>
+              <p className="quote">{asking?.kind === "one" ? asking.memory.content : ""}</p>
+              <p>The agent won&apos;t remember this any more.</p>
+            </>
+          )
+        }
+        confirmLabel={asking?.kind === "agent" ? "Forget all" : "Delete"}
+        busy={busy}
+        onConfirm={forget}
+        onCancel={() => setAsking(null)}
+      />
+    </>
   );
 }
