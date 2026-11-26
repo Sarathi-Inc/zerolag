@@ -16,6 +16,7 @@ import {
   type FileView,
 } from "@/lib/files";
 import { sampleInput } from "@/lib/sample";
+import { canCancelRuns, canUnpublish, unpublishedText, type Unpublished } from "@/lib/unpublish";
 import {
   canTurnOn,
   describeTrigger,
@@ -171,7 +172,76 @@ function AgentDetails() {
       <button className="primary" onClick={run} disabled={starting}>
         {starting ? "Starting…" : "Run"}
       </button>
+      <Unpublish agentId={agent.agent_id} />
     </section>
+  );
+}
+
+// Take the agent offline (#276): asked twice, inline (never a browser dialog). New runs,
+// MCP calls and A2A messages are refused; its triggers pause; runs going finish unless
+// you cancel them. Publishing the same spec again brings it back.
+function Unpublish({ agentId }: { agentId: string }) {
+  const { api, me } = useSession();
+  const [asking, setAsking] = useState(false);
+  const [cancelRuns, setCancelRuns] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<Unpublished | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  if (!canUnpublish(me.roles)) return null;
+
+  async function unpublish() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const query = cancelRuns ? "?cancel_runs=true" : "";
+      setDone(await api.del<Unpublished>(`/v1/agents/${encodeURIComponent(agentId)}${query}`));
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (done)
+    return (
+      <>
+        <h2>Unpublished</h2>
+        <p role="status">{unpublishedText(done)}</p>
+        <p>
+          <a href="/">Back to agents</a>
+        </p>
+      </>
+    );
+  return (
+    <>
+      <h2>Take it offline</h2>
+      {!asking ? (
+        <button onClick={() => setAsking(true)}>Unpublish…</button>
+      ) : (
+        <div role="group" aria-label="Unpublish this agent">
+          <p>
+            Nothing new starts on <code>{agentId}</code>, from here, MCP or A2A, and its triggers
+            pause. Its runs and files stay until retention. Publishing the same spec again brings
+            it back.
+          </p>
+          {canCancelRuns(me.roles) && (
+            <label>
+              <input type="checkbox" checked={cancelRuns} onChange={(e) => setCancelRuns(e.target.checked)} />{" "}
+              Also cancel its runs that are still going
+            </label>
+          )}
+          <p>
+            <button className="danger" onClick={unpublish} disabled={busy}>
+              {busy ? "Unpublishing…" : "Yes, unpublish it"}
+            </button>{" "}
+            <button onClick={() => setAsking(false)} disabled={busy}>
+              Keep it
+            </button>
+          </p>
+        </div>
+      )}
+      {problem && <p role="alert">{problem}</p>}
+    </>
   );
 }
 

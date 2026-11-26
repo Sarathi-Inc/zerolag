@@ -839,6 +839,55 @@ def create_app(
         found = await request.app.state.registry.get(me, agent_id, version)
         return {**found.public(), "spec": found.spec}
 
+    @app.delete("/v1/agents/{agent_id}")
+    async def unpublish(
+        agent_id: str, request: Request, me: Me, cancel_runs: bool = False
+    ) -> dict[str, Any]:
+        """(owner, admin, publisher; #276) Take the agent offline. New runs, MCP calls,
+        A2A messages and conversation turns are refused, and it leaves MCP's tools and
+        A2A's cards; its triggers are paused and their schedules removed. Runs already
+        going finish, unless `cancel_runs` (which needs the `cancel` role). Its versions,
+        runs and files stay until retention. Publishing the same spec again brings it
+        back; its triggers then wait to be turned on again."""
+        from .registry import require
+
+        registry, runs = request.app.state.registry, request.app.state.runs
+        if cancel_runs:
+            require(me, "cancel", agent_id=agent_id)  # before anything is changed
+        versions = await registry.unpublish(me, agent_id)
+        stopped = 0
+        if request.app.state.triggers is not None:
+            stopped = await request.app.state.triggers.stop(
+                me.tenant_id, agent_id, f"{agent_id} was unpublished by {me.principal_id}"
+            )
+        going: list[str] = []
+        if runs is not None:
+            for status in ("running", "waiting"):
+                cursor = None
+                while True:
+                    page, cursor = await runs.index.search(
+                        me.tenant_id, agent_id=agent_id, status=status, limit=200, cursor=cursor
+                    )
+                    going += [r.execution_id for r in page]
+                    if cursor is None:
+                        break
+        cancelled = 0
+        if cancel_runs and runs is not None:
+            for execution_id in going:
+                try:
+                    await runs.cancel(me, execution_id)
+                    cancelled += 1
+                except Exception:  # one that ended meanwhile, or can't be reached
+                    log.warning("couldn't cancel %s while unpublishing", execution_id)
+        return {
+            "agent_id": agent_id,
+            "status": "unpublished",
+            "versions": versions,
+            "triggers_paused": stopped,
+            "runs_in_flight": len(going) - cancelled,
+            "runs_cancelled": cancelled,
+        }
+
     from .registry import ReleaseRefused
 
     @app.exception_handler(ReleaseRefused)

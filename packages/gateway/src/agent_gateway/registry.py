@@ -31,6 +31,7 @@ log = logging.getLogger("agent_gateway.registry")
 
 ALLOWED: dict[str, tuple[str, ...]] = {
     "publish": ("owner", "publisher"),
+    "unpublish": ("owner", "admin", "publisher"),  # #276: take it offline
     "bind": ("owner", "admin"),
     "keys": ("owner", "admin"),
     "members": ("owner", "admin"),
@@ -195,16 +196,34 @@ class Registry:
             )
             if missing:
                 raise PublishRefused(f"this deployment doesn't serve {', '.join(missing)}")
+        digest = "sha256:" + hashlib.sha256(canonical(dict(spec_data))).hexdigest()
         async with self.db.tenant(identity.tenant_id) as conn:
-            taken = await conn.fetchval(
-                "SELECT 1 FROM agents WHERE tenant_id = app_tenant() AND agent_id = $1"
-                " AND version = $2",
+            taken = await conn.fetchrow(
+                "SELECT status, spec_digest FROM agents WHERE tenant_id = app_tenant()"
+                " AND agent_id = $1 AND version = $2",
                 spec.id,
                 spec.version,
             )
+            if taken is not None and taken["status"] == "retired":
+                # Unpublished (#276): the same spec brings that version back as it was;
+                # a changed one is a new version, since a version never changes.
+                if taken["spec_digest"] != digest:
+                    raise AlreadyPublished(
+                        f"{spec.id} {spec.version} was published with another spec: "
+                        "publish a new version"
+                    )
+                row = await conn.fetchrow(
+                    """UPDATE agents SET status = 'published', published_by = $3,
+                           published_at = now()
+                       WHERE tenant_id = app_tenant() AND agent_id = $1 AND version = $2
+                       RETURNING *""",
+                    spec.id,
+                    spec.version,
+                    identity.principal_id,
+                )
+                return _published(row)
         if taken:
             raise AlreadyPublished(f"{spec.id} {spec.version} is already published")
-        digest = "sha256:" + hashlib.sha256(canonical(dict(spec_data))).hexdigest()
         package = None
         if self.builder is not None:
             try:
@@ -232,6 +251,26 @@ class Registry:
                 raise AlreadyPublished(f"{spec.id} {spec.version} is already published") from None
             raise
         return _published(row)
+
+    async def unpublish(self, identity: Identity, agent_id: str) -> list[str]:
+        """Take the agent offline (#276): every version retired, so nothing new starts on
+        it, through any channel; and its release pin cleared. Its versions, runs and files
+        stay, for audit, until retention. The versions it retired, newest first."""
+        require(identity, "unpublish", agent_id=agent_id)
+        async with self.db.tenant(identity.tenant_id) as conn:
+            rows = await conn.fetch(
+                """UPDATE agents SET status = 'retired'
+                   WHERE tenant_id = app_tenant() AND agent_id = $1 AND status = 'published'
+                   RETURNING version, published_at""",
+                agent_id,
+            )
+            if not rows:
+                raise AgentNotFound(f"no published agent '{agent_id}'")
+            await conn.execute(
+                "DELETE FROM agent_releases WHERE tenant_id = app_tenant() AND agent_id = $1",
+                agent_id,
+            )
+        return [r["version"] for r in sorted(rows, key=lambda r: r["published_at"], reverse=True)]
 
     # --- reading ------------------------------------------------------------------------
 

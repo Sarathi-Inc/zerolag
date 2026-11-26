@@ -128,6 +128,8 @@ To change anything, say so in the chat ("send nothing if the message is empty").
 
 The builder's own cost (its model calls) is on its session, under the chat.
 
+**Take it offline.** At the bottom of the agent's page, owners, admins and publishers can **Unpublish** it (or `curl -X DELETE $GW/v1/agents/<id>`). Nothing new starts on it: REST runs, MCP calls and A2A messages are refused, and it leaves MCP's tools and A2A's cards. Its triggers pause and their schedules go. Runs already going finish, unless an owner or operator also cancels them (`?cancel_runs=true`). Its versions, runs and files stay until retention, for audit. Publishing the same spec again brings that version back, and its triggers wait to be turned on again; a changed spec needs a new version.
+
 ## 6. From an MCP app: your agents as tools
 
 Any app that speaks MCP 2026-07-28 can use the tenant's published agents as tools at `http://127.0.0.1:8480/mcp` ([ADR 0015](adr/0015-mcp-adapter.md)). Each agent is a tool, with its input and output from its spec and a description that says who approves, if anyone. The four run tools come after the agents: `runs.get`, `runs.result`, `runs.cancel` and `runs.list` (some apps show them as `runs_get` and so on).
