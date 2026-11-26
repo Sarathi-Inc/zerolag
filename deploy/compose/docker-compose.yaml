@@ -209,6 +209,10 @@ services:
       S3_ENDPOINT: http://seaweedfs:8333
       OPENBAO_ADDR: http://openbao:8200
       OPENBAO_TOKEN_FILE: /run/openbao/token # its own, scoped token (#231)
+      # Where providers send a person after they sign in to connect an account: the UI's
+      # callback page, registered at the provider (walkthrough §8). Set it when port 3000
+      # on localhost reaches something else, e.g. http://127.0.0.1:3000/connections/callback.
+      CONNECTIONS_REDIRECT_URI: ${CONNECTIONS_REDIRECT_URI:-http://localhost:3000/connections/callback}
     volumes:
       - openbao-token-gateway:/run/openbao:ro
       - ../../connectors/catalog:/etc/agent-builder/catalog:ro
