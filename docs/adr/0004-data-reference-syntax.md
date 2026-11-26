@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Issue: [#5](https://github.com/Sarathi-Inc/agent-builder/issues/5)
-- Amended: lists of references and constants ([#247](https://github.com/Sarathi-Inc/agent-builder/issues/247), proposed)
+- Amended: lists of references and constants ([#247](https://github.com/Sarathi-Inc/agent-builder/issues/247): proposed and accepted 2026-11-26)
 
 ## Context
 
@@ -96,7 +96,7 @@ A node's input mapping says, field by field, where each value comes from. Each f
 - V1 has no string interpolation in mappings. Combining values is the job of a `transform` node.
 - Prompt templates for `model` nodes will use the same reference grammar. Their templating syntax is decided with the `model` node design, not here.
 
-### Lists (amendment, proposed in #247)
+### Lists (amendment, accepted 2026-11-26, #247)
 
 Many actions take an array: an email's recipients and attachments, or a sheet's rows. A field that could only be one reference or one constant couldn't build an array from values in the run, such as a PDF a step just rendered, or the customer's address. So a field that takes an array may also be a **list of references and constants**:
 
