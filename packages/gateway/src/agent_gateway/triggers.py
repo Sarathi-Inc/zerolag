@@ -135,7 +135,7 @@ async def pause_schedule(client: Any, tenant_id: str, agent_id: str, name: str, 
     try:
         await client.get_schedule_handle(schedule_id(tenant_id, agent_id, name)).pause(note=why)
     except RPCError as exc:
-        if "not found" not in str(exc).lower():
+        if not _gone(exc):
             raise
 
 
@@ -145,8 +145,16 @@ async def delete_schedule(client: Any, tenant_id: str, agent_id: str, name: str)
     try:
         await client.get_schedule_handle(schedule_id(tenant_id, agent_id, name)).delete()
     except RPCError as exc:
-        if "not found" not in str(exc).lower():
+        if not _gone(exc):
             raise
+
+
+def _gone(exc: Any) -> bool:
+    """The schedule isn't there. Temporal says so with NOT_FOUND, worded "not found" or,
+    for one already deleted, "workflow execution already completed" (#276)."""
+    from temporalio.service import RPCStatusCode
+
+    return exc.status == RPCStatusCode.NOT_FOUND or "not found" in str(exc).lower()
 
 
 async def next_firings(client: Any, tenant_id: str, agent_id: str, name: str) -> list[str]:
@@ -287,6 +295,17 @@ class Triggers:
         await self._mine(identity, agent_id, name)
         await delete_schedule(self.client, identity.tenant_id, agent_id, name)
         await self.store.delete(identity.tenant_id, agent_id, name)
+
+    async def stop(self, tenant_id: str, agent_id: str, why: str) -> int:
+        """Every trigger of an agent that was unpublished (#276): paused, its schedule
+        gone. Each keeps its firings; it's turned on again only explicitly."""
+        stopped = 0
+        for row in await self.store.list(tenant_id, agent_id=agent_id):
+            await delete_schedule(self.client, tenant_id, agent_id, row.name)
+            if row.state == "on":
+                await self.store.pause(tenant_id, agent_id, row.name, why)
+            stopped += 1
+        return stopped
 
     async def list(self, identity: Identity, agent_id: str | None = None) -> list[dict[str, Any]]:
         require(identity, "run")
