@@ -135,6 +135,7 @@ From then on, the tenant's new runs go only to its pool. They never run on share
 
    **Alternatively,** `openbao.auth: token` gives every service one token from a Secret. It's simpler, but every service gets every service's policies.
 5. **OIDC.** An issuer whose tokens carry an organisation claim and realm roles. `deploy/keycloak/agent-builder-realm.json` is a working Keycloak realm, with clients for the UI, MCP and A2A.
+   On Keycloak, the sign-in pages can match the UI: mount `deploy/keycloak-themes/studio` at `/opt/keycloak/themes/studio` (CSS and fonts over Keycloak's own login theme, no code) and set the realm's login theme to `studio`. The `evaluation` profile does both.
 6. **Install:**
 
    ```bash

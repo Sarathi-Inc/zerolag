@@ -2,7 +2,9 @@
 Kubernetes schemas; the chart's copies of the OpenBao policies and the Keycloak realm
 match the originals. Skipped without helm and kubeconform, unless AGENT_BUILDER_REQUIRE_HELM."""
 
+import base64
 import filecmp
+import json
 import os
 import shutil
 import subprocess
@@ -140,6 +142,37 @@ def test_the_charts_copies_match_their_originals():
     realm = "agent-builder-realm.json"
     original, copy = ROOT / "deploy" / "keycloak" / realm, CHART / "files" / "keycloak" / realm
     assert filecmp.cmp(original, copy, shallow=False)
+    themes, chart_themes = ROOT / "deploy" / "keycloak-themes", CHART / "files" / "keycloak-themes"
+    originals = sorted(p.relative_to(themes) for p in themes.rglob("*") if p.is_file())
+    assert originals == sorted(p.relative_to(chart_themes) for p in chart_themes.rglob("*")
+                               if p.is_file())  # fmt: skip
+    for rel in originals:
+        assert filecmp.cmp(themes / rel, chart_themes / rel, shallow=False), rel
+
+
+def test_evaluation_keycloak_signs_in_with_the_studio_theme():
+    """The evaluation Keycloak serves the login theme's every file, fonts included, unchanged."""
+    tools()
+    docs = render("single-tenant", "evaluation", external=False)
+    theme = by_kind(docs, "ConfigMap")["ab-keycloak-theme"]
+    keycloak = by_kind(docs, "Deployment")["ab-keycloak"]["spec"]["template"]["spec"]
+    [volume] = [v for v in keycloak["volumes"] if v["name"] == "theme"]
+    [mount] = [m for m in keycloak["containers"][0]["volumeMounts"] if m["name"] == "theme"]
+    assert mount == {"name": "theme", "mountPath": "/opt/keycloak/themes/studio", "readOnly": True}
+    assert volume["configMap"]["name"] == "ab-keycloak-theme"
+    source = ROOT / "deploy" / "keycloak-themes" / "studio"
+    paths = {item["path"]: item["key"] for item in volume["configMap"]["items"]}
+    assert sorted(paths) == sorted(str(p.relative_to(source)) for p in source.rglob("*")
+                                   if p.is_file())  # fmt: skip
+    for path, key in paths.items():
+        original = (source / path).read_bytes()
+        if path.endswith(".woff2"):
+            assert base64.b64decode(theme["binaryData"][key]) == original, path
+        else:
+            assert theme["data"][key] == original.decode(), path
+    realm_map = by_kind(docs, "ConfigMap")["ab-keycloak-realm"]
+    realm = json.loads(realm_map["data"]["agent-builder-realm.json"])
+    assert realm["loginTheme"] == "studio"
 
 
 def env_of(deployment):

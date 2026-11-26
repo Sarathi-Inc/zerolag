@@ -12,7 +12,8 @@ Source Serif 4 font (Copyright 2014 - 2021 Adobe Systems Incorporated, with Rese
 Font Name 'Source'), as published by Fontsource (in WOFF2, split by character range)
 with no further changes, under the SIL Open Font License 1.1
 (https://openfontlicense.org). The licence and their copyright notices are in
-apps/builder-ui/public/licenses/fonts.txt, served by the UI at /licenses/fonts.txt.
+apps/builder-ui/public/licenses/fonts.txt, served by the UI at /licenses/fonts.txt. The Keycloak
+sign-in theme (deploy/keycloak-themes/studio) carries the same font files and licence.
 
 The renderer (deploy/renderer) includes Pyphen (https://github.com/Kozea/Pyphen),
 used under the Mozilla Public License 1.1, unmodified; its source is available from
