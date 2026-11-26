@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent_spec.nodes import Const, Mapping
+from agent_spec.nodes import Const, ListValue, Mapping
 from agent_spec.refs import Index, Name, Root, parse_reference
 
 
@@ -109,11 +109,19 @@ def resolve_mapping(mapping: Mapping, frame: Frame, ctx: RunContext) -> dict[str
     """Build an object from a mapping. Optional references that are absent are left out."""
     out: dict[str, Any] = {}
     for key, value in mapping.items():
-        if isinstance(value, Const):
-            out[key] = value.const
+        if isinstance(value, ListValue):  # in order; an absent optional item is left out
+            out[key] = [v for item in value.list for v in _one(item, frame, ctx)]
             continue
-        try:
-            out[key] = resolve(value.ref, frame, ctx)
-        except Absent:
-            continue
+        for v in _one(value, frame, ctx):
+            out[key] = v
     return out
+
+
+def _one(value: Any, frame: Frame, ctx: RunContext) -> list[Any]:
+    """A reference's or constant's value, or nothing if it's an absent optional one."""
+    if isinstance(value, Const):
+        return [value.const]
+    try:
+        return [resolve(value.ref, frame, ctx)]
+    except Absent:
+        return []

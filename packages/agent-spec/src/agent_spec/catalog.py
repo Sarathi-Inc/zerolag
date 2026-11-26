@@ -106,6 +106,12 @@ class CatalogAction(SpecModel):
     )
     input_schema: JsonSchema = Field(default_factory=dict)
     output_schema: JsonSchema = Field(default_factory=dict)
+    max_file_bytes: int | None = Field(
+        default=None,
+        ge=1,
+        description="At most this many bytes of run files in one call, if less than the "
+        "platform's limit (ADR 0019 §5): an email's attachments, say.",
+    )
 
     @field_validator("input_schema", "output_schema")
     @classmethod

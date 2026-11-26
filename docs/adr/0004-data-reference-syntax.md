@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-11-14 (proposed), 2026-11-14 (accepted)
 - Issue: [#5](https://github.com/Sarathi-Inc/agent-builder/issues/5)
+- Amended: lists of references and constants ([#247](https://github.com/Sarathi-Inc/agent-builder/issues/247), proposed)
 
 ## Context
 
@@ -94,6 +95,31 @@ A node's input mapping says, field by field, where each value comes from. Each f
 - Each mapped field must type-check against the node's input schema. Optional references may only fill optional fields.
 - V1 has no string interpolation in mappings. Combining values is the job of a `transform` node.
 - Prompt templates for `model` nodes will use the same reference grammar. Their templating syntax is decided with the `model` node design, not here.
+
+### Lists (amendment, proposed in #247)
+
+Many actions take an array: an email's recipients and attachments, or a sheet's rows. A field that could only be one reference or one constant couldn't build an array from values in the run, such as a PDF a step just rendered, or the customer's address. So a field that takes an array may also be a **list of references and constants**:
+
+```yaml
+- id: attachment
+  type: transform
+  output:
+    file: { ref: nodes.render.output.file }
+    name: { const: report.pdf }
+  output_schema: { ... }
+- id: send
+  type: connector
+  connector: gmail
+  action: messages.send
+  input:
+    receiver:    { list: [ { ref: input.customer_email } ] }
+    attachments: { list: [ { ref: nodes.attachment.output } ] }
+```
+
+- **Each item is a reference or a constant**, and is checked against the field's item schema. Lists don't nest, and items are never objects with references inside. Building an object is a `transform` node's job, as before.
+- **The list is built in order.** An item that's an absent optional reference is left out. The validator counts only the items that are always there against the field's `minItems`, or against one item if the field is required.
+- **At most 50 items.** A list may not exceed the field's `maxItems`.
+- **Not a new schema version.** No spec that was valid before changes meaning. A worker older than this change refuses a spec that uses a list, rather than misreading it, but workers and the validator ship together.
 
 ### Run-time behaviour
 

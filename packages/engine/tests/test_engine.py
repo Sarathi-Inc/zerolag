@@ -571,3 +571,35 @@ def test_dispatched_entries_record_the_operation():
     assert entry["status"] == "dispatched"
     assert entry["request_hash"].startswith("sha256:")
     assert entry["operation_id"].startswith("op_")
+
+
+def test_a_list_is_built_in_order_and_an_absent_item_is_left_out():
+    """`{list: [...]}` (ADR 0004, amended in #247): what a connector takes as an array,
+    such as an email's recipients or attachments, from references and constants."""
+    data = {
+        "schema_version": "0.2.0", "id": "lists", "version": "1.0.0",
+        "metadata": {"name": "Lists", "description": "Builds a list.", "owner": "t"},
+        "contract": {
+            "input": {"type": "object", "required": ["to"],
+                      "properties": {"to": {"type": "string"}, "cc": {"type": "string"}}},
+            "output": {"type": "object", "required": ["people"],
+                       "properties": {"people": {"type": "array",
+                                                 "items": {"type": "string"}}}},
+        },
+        "limits": {"max_duration_seconds": 60, "max_cost_credits": 1, "max_model_tokens": 1,
+                   "max_connector_calls": 1, "max_parallel_nodes": 1, "max_payload_bytes": 65536,
+                   "max_nesting_depth": 1, "max_expression_length": 200,
+                   "max_expression_depth": 8},
+        "workflow": {"nodes": [
+            {"id": "start", "type": "start", "on_success": "done"},
+            {"id": "done", "type": "end", "output": {"people": {"list": [
+                {"ref": "input.to"}, {"ref": "input.cc"}, {"const": "audit@example.com"}]}}},
+        ]},
+    }  # fmt: skip
+    h = Harness(spec_of(data))
+    both = h.engine.start({"to": "a@example.com", "cc": "b@example.com"})
+    assert both.status is RunStatus.SUCCEEDED, both
+    assert both.output == {"people": ["a@example.com", "b@example.com", "audit@example.com"]}
+    h = Harness(spec_of(data))
+    no_cc = h.engine.start({"to": "a@example.com"})
+    assert no_cc.output == {"people": ["a@example.com", "audit@example.com"]}

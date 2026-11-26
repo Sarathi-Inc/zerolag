@@ -164,7 +164,7 @@ class CatalogConnectors:
             await self._failed(call, entry, outcome["error"], secrets)
         props = dict(call.input)
         if self.files is not None:  # the run's files, as the piece takes them
-            props = await self.files.inline(call, props)
+            props = await self.files.inline(call, props, max_bytes=action.max_file_bytes)
         if action.idempotency_prop:
             props[action.idempotency_prop] = call.idempotency_key
         result = await runtime.run(  # type: ignore[union-attr]

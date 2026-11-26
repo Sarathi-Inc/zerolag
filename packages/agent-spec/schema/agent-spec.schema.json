@@ -89,6 +89,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }
@@ -437,6 +440,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }
@@ -732,6 +738,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }
@@ -830,6 +839,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }
@@ -1147,6 +1159,33 @@
       "title": "Limits",
       "type": "object"
     },
+    "ListValue": {
+      "additionalProperties": false,
+      "description": "A list built from references and constants, in order, e.g.\n`{ list: [{ ref: nodes.attach.output }] }` (ADR 0004, amended in #247). An item that's\nan absent optional reference is left out. Lists don't nest: a list of lists, or an\nobject with references inside, is a `transform` node's job.",
+      "properties": {
+        "list": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Ref"
+              },
+              {
+                "$ref": "#/$defs/Const"
+              }
+            ]
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "title": "List",
+          "type": "array"
+        }
+      },
+      "required": [
+        "list"
+      ],
+      "title": "ListValue",
+      "type": "object"
+    },
     "MemoryPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -1306,6 +1345,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }
@@ -1922,6 +1964,9 @@
                 },
                 {
                   "$ref": "#/$defs/Const"
+                },
+                {
+                  "$ref": "#/$defs/ListValue"
                 }
               ]
             }

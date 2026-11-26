@@ -17,6 +17,7 @@ from ..nodes import (
     FailurePolicy,
     ForeachNode,
     JoinPolicy,
+    ListValue,
     Mapping,
     ParallelNode,
     StartNode,
@@ -350,6 +351,9 @@ def _mapping(
             c.error("unknown_field", fpath, f"'{key}' is not a property of the target schema")
             continue
         field_schema = props.get(key)
+        if isinstance(value, ListValue):
+            _list(c, refs, value, fpath, point, field_schema, key in required)
+            continue
         if isinstance(value, Const):
             if field_schema is not None:
                 try:
@@ -382,3 +386,57 @@ def _mapping(
                 f"{value.ref} has type {sorted(json_types(resolved.schema) or [])} but "
                 f"'{key}' expects {sorted(json_types(field_schema) or [])}",
             )
+
+
+def _list(
+    c: Collector,
+    refs: References,
+    value: ListValue,
+    path: str,
+    point: Point,
+    schema: Schema | None,
+    required: bool,
+) -> None:
+    """A `{list: [...]}` (ADR 0004, amended in #247): an array field, each item of its item
+    type, no longer than it takes; and long enough with only the items always there."""
+    schema = schema or {}
+    types = json_types(schema)
+    if types is not None and "array" not in types:
+        c.error("type_mismatch", path, f"a list fills only an array field, not {sorted(types)}")
+        return
+    items: Schema = schema.get("items") if isinstance(schema.get("items"), dict) else {}
+    most, least = schema.get("maxItems"), schema.get("minItems")
+    if isinstance(most, int) and len(value.list) > most:
+        c.error("list_too_long", path, f"{len(value.list)} items, but it takes at most {most}")
+    always = 0
+    for i, item in enumerate(value.list):
+        ipath = f"{path}.list[{i}]"
+        if isinstance(item, Const):
+            always += 1
+            if items:
+                try:
+                    Draft202012Validator(items).validate(item.const)
+                except (JsonValidationError, SchemaError) as exc:
+                    c.error("const_type_mismatch", ipath, f"constant does not match: {exc.message}")
+            continue
+        try:
+            resolved = refs.resolve(item.ref, point)
+        except ReferenceProblem as exc:
+            c.error("invalid_reference", ipath, str(exc))
+            continue
+        if not resolved.absent_after:
+            always += 1
+        if items and not compatible(resolved.schema, items):
+            c.error(
+                "type_mismatch",
+                ipath,
+                f"{item.ref} has type {sorted(json_types(resolved.schema) or [])} but "
+                f"the list's items are {sorted(json_types(items) or [])}",
+            )
+    need = max(least if isinstance(least, int) else 0, 1 if required else 0)
+    if always < need:
+        c.error(
+            "optional_fills_required",
+            path,
+            f"only {always} of its items are always there, but it needs at least {need} (ADR 0004)",
+        )

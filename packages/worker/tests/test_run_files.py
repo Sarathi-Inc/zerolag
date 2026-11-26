@@ -126,3 +126,98 @@ async def test_an_infected_file_a_piece_writes_is_refused_and_its_bytes_go(world
 
     with pytest.raises(PayloadIntegrityError, match="missing"):  # its bytes are gone
         await world["vault"].get("t1", kept["file_id"])
+
+
+async def test_an_action_can_take_fewer_bytes_than_the_platform(world):
+    """Gmail's send takes 18 MB of attachments, less than a step's 20 MB (#247)."""
+    files = RunFiles(world["index"], world["vault"])
+    ref = {"file_id": world["mine"]}
+    with pytest.raises(NodeError, match=f"at most {len(PDF) - 1} bytes") as refused:
+        await files.inline(call(), {"attachments": [{"file": ref}]}, max_bytes=len(PDF) - 1)
+    assert refused.value.code is CanonicalError.INVALID_INPUT
+    sent = await files.inline(call(), {"attachments": [{"file": ref}]}, max_bytes=len(PDF))
+    assert sent["attachments"][0]["file"][MARK]
+    roomy = RunFiles(world["index"], world["vault"], max_call_bytes=len(PDF) - 1)
+    with pytest.raises(NodeError):  # an action can't take more than the platform does
+        await roomy.inline(call(), {"file": ref}, max_bytes=10 * len(PDF))
+
+
+def test_gmails_send_takes_at_most_18_mb_of_attachments():
+    from pathlib import Path
+
+    from agent_spec.catalog import load_catalog
+
+    root = Path(__file__).resolve().parents[3]
+    send = load_catalog(root / "connectors" / "catalog").get("gmail", "1.0.0").actions[
+        "messages.send"]  # fmt: skip
+    assert send.max_file_bytes == 18 * 1024 * 1024
+    assert send.input_schema["properties"]["attachments"]["maxItems"] == 10
+
+
+async def test_a_connector_step_holds_to_its_actions_limit(monkeypatch):
+    """The worker hands the action's own limit to the files it inlines."""
+    from types import SimpleNamespace
+
+    from agent_worker.connectors import CatalogConnectors
+
+    seen = {}
+
+    class Files:
+        async def inline(self, call, props, *, max_bytes=None):
+            seen["max_bytes"] = max_bytes
+            raise NodeError(CanonicalError.INVALID_INPUT, "stop here")
+
+    connectors = CatalogConnectors.__new__(CatalogConnectors)
+    connectors.files = Files()
+    action = SimpleNamespace(max_file_bytes=1234, idempotency_prop=None)
+    entry = SimpleNamespace(kind=None)
+    monkeypatch.setattr(connectors, "_resolve", lambda c: (entry, action), raising=False)
+
+    async def credential(c, e):
+        return SimpleNamespace(secret={})
+
+    monkeypatch.setattr(connectors, "_credential", credential, raising=False)
+    with pytest.raises(NodeError, match="stop here"):
+        await connectors.run(call())
+    assert seen["max_bytes"] == 1234
+
+
+DATABASE_URL = __import__("os").environ.get("AGENT_BUILDER_DATABASE_URL")
+
+
+@pytest.mark.skipif(not DATABASE_URL, reason="set AGENT_BUILDER_DATABASE_URL")
+async def test_another_tenants_file_is_refused_even_in_the_runs_scope():
+    """Files are found only in the run's own tenant (row-level security): a run naming
+    another tenant's file, even one its scope lists, sends nothing (#247)."""
+    import uuid
+
+    from agent_worker.encryption import InMemoryKeyService
+    from platform_db import Database, connect, migrate
+    from platform_db.files import FileIndex
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    await migrate(DATABASE_URL, schema=schema)
+    db = await Database.connect(DATABASE_URL, schema=schema, role="agent_builder_app")
+    try:
+        acme, globex = await db.create_tenant("Acme"), await db.create_tenant("Globex")
+        index, vault = FileIndex(db), FileVault(InMemoryObjectStore(), InMemoryKeyService())
+        theirs = "fil_" + "e" * 32
+        await vault.put(globex, theirs, PDF)
+        await index.add(globex, theirs, name="salaries.pdf", media_type="application/pdf",
+                        size=len(PDF), sha256="0" * 64, origin="render", run_id="exec_1",
+                        state="clean")  # fmt: skip
+        files = RunFiles(index, vault)
+        in_scope = call(tenant_id=acme, files=(theirs,))
+        with pytest.raises(NodeError) as refused:
+            await files.inline(in_scope, {"attachments": [{"file": {"file_id": theirs}}]})
+        assert refused.value.code is CanonicalError.NOT_AUTHORIZED
+        own = call(tenant_id=globex, files=(theirs,))  # its own tenant's run sends it
+        sent = await files.inline(own, {"attachments": [{"file": {"file_id": theirs}}]})
+        assert sent["attachments"][0]["file"]["filename"] == "salaries.pdf"
+    finally:
+        await db.close()
+        conn = await connect(DATABASE_URL)
+        try:
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        finally:
+            await conn.close()
