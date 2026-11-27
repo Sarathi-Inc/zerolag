@@ -1,21 +1,28 @@
-# Zerolag Agent Studio (UI prototype)
+# Zerolag Agent Studio
 
-A clickable prototype of the Zerolag Agent Studio web app (Next.js, Tailwind, shadcn/ui). It runs entirely on sample data held in the browser session and makes no calls to the Zerolag API. Screens read data only through `lib/data/*`, so a real API can replace the sample layer later.
+The Zerolag Agent Studio web app (Next.js, Tailwind, shadcn/ui). Screens read data only through
+`lib/data/*`. Sign-in, the agents list, Home's recent agents and the creation conversation call the
+Zerolag API (relative `/api/*`, rewritten by `next.config.ts` to `API_URL`). The other agent pages
+still use sample data until later plans; features beyond Level 1 show a "coming in a later level"
+panel whose levels come from `lib/later-levels.ts` (checked against `GET /api/capabilities` in e2e).
 
 ## Commands
 
 ```bash
 npm install
-npm run dev          # http://localhost:3000
+npm run dev          # http://localhost:3000, against the API at API_URL (default http://localhost:8000)
 npm run lint && npm run typecheck
 npm test             # vitest: data layer
-npm run e2e          # Playwright (desktop, tablet, mobile) on its own dev server at http://localhost:3100
+npm run e2e          # Playwright (desktop, tablet, mobile)
 ```
 
-The e2e dev server uses port 3100, so it never collides with the dev server or the Docker container on 3000. The full-route sweep writes screenshots to `screens/` (git-ignored).
+`npm run e2e` starts its own servers: the scripted Anthropic mock (`e2e/mock-anthropic.mjs`,
+port 4010), the Zerolag API on the `zerolag_e2e` database (port 8100) and Next dev (port 3100). It
+needs Postgres running (`docker compose -p zerolag up -d postgres` from the repo root) and makes no
+real model calls. The full-route sweep writes screenshots to `screens/` (git-ignored).
 
 ## Docker
 
-From the repo root: `docker compose up -d --build studio` serves the production build at http://localhost:3000.
-
-See the "Zerolag Agent Studio (UI prototype)" section of the [root README](../../README.md).
+From the repo root, `docker compose -p zerolag up -d --build` serves the production build at
+http://localhost:3000 next to the API (`API_URL=http://api:8000` is a build arg). To try the real
+builder, put `ANTHROPIC_API_KEY` in the repo-root `.env`; see the [root README](../../README.md).
