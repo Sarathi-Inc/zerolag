@@ -1,8 +1,9 @@
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -72,6 +73,57 @@ def cost_usd(model: ModelInfo, u: Usage, fee_multiplier: Decimal = Decimal(1)) -
     return total.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+def _text_of(content: object) -> tuple[int, int]:
+    """(chars, images) in a content value; malformed parts count for nothing."""
+    if isinstance(content, str):
+        return len(content), 0
+    if not isinstance(content, list):
+        return 0, 0
+    chars = images = 0
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "text" and isinstance(block.get("text"), str):
+            chars += len(block["text"])
+        elif kind == "image":
+            images += 1
+        elif kind == "tool_use":
+            try:
+                chars += len(json.dumps(block.get("input")))
+            except (TypeError, ValueError):
+                pass
+        elif kind == "tool_result":
+            c, i = _text_of(block.get("content"))
+            chars += c
+            images += i
+    return chars, images
+
+
+def estimate_usage(request_body: dict, output_chars: int) -> Usage:
+    """Conservative estimate (2 chars per token, 1000 tokens per image)."""
+    chars, images = _text_of(request_body.get("system"))
+    messages = request_body.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict):
+                c, i = _text_of(message.get("content"))
+                chars += c
+                images += i
+    tools = request_body.get("tools")
+    if isinstance(tools, list):
+        for tool in tools:
+            if isinstance(tool, dict):
+                try:
+                    chars += len(json.dumps(tool))
+                except (TypeError, ValueError):
+                    pass
+    return Usage(
+        input_tokens=-(-chars // 2) + 1000 * images,
+        output_tokens=-(-max(output_chars, 0) // 2),
+    )
+
+
 class UsageEvent(Base):
     __tablename__ = "usage_events"
     __table_args__ = (Index("ix_usage_events_owner_id_created_at", "owner_id", "created_at"),)
@@ -90,6 +142,7 @@ class UsageEvent(Base):
     status_code: Mapped[int] = mapped_column(Integer)
     latency_ms: Mapped[int] = mapped_column(Integer)
     streamed: Mapped[bool] = mapped_column(Boolean)
+    estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
 
 
@@ -102,6 +155,7 @@ async def record(
     status_code: int,
     latency_ms: int,
     streamed: bool,
+    estimated: bool = False,
 ) -> UsageEvent:
     event = UsageEvent(
         owner_id=token.owner_id,
@@ -117,6 +171,7 @@ async def record(
         status_code=status_code,
         latency_ms=latency_ms,
         streamed=streamed,
+        estimated=estimated,
     )
     db.add(event)
     await db.flush()
