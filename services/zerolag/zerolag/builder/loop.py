@@ -13,6 +13,7 @@ person's next message is appended to the same user message.
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -80,7 +81,15 @@ def turn_running(project_id: str) -> bool:
     return lock is not None and lock.locked()
 
 
-async def run_turn(app: FastAPI, db: AsyncSession, project: Project, user_text: str) -> Project:
+async def run_turn(
+    app: FastAPI,
+    db: AsyncSession,
+    project: Project,
+    user_text: str,
+    on_message: Callable[[Project], None] | None = None,
+) -> Project:
+    """`on_message` makes further changes to the project that are committed together with
+    the person's message (before the builder is called)."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -92,7 +101,7 @@ async def run_turn(app: FastAPI, db: AsyncSession, project: Project, user_text: 
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
             user_message = ui_message("user", user_text)
             try:
-                await _run(app, db, project, user_text, user_message)
+                await _run(app, db, project, user_text, user_message, on_message)
                 await db.commit()
             except Exception:
                 log.exception("builder turn failed for project %s", project.id)
@@ -174,12 +183,19 @@ async def _fail_safe(
 
 
 async def _run(
-    app: FastAPI, db: AsyncSession, project: Project, user_text: str, user_message: dict[str, Any]
+    app: FastAPI,
+    db: AsyncSession,
+    project: Project,
+    user_text: str,
+    user_message: dict[str, Any],
+    on_message: Callable[[Project], None] | None,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
     _say(project, user_message)
     project.transcript = _with_user_text(list(project.transcript), user_text)
+    if on_message is not None:
+        on_message(project)
     await db.commit()  # the person's message is kept whatever happens next
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))

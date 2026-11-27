@@ -316,3 +316,35 @@ async def test_project_writes_check_login_before_content_type(app):
     ) as anon:
         for url in ("/api/projects", "/api/projects/x/messages", "/api/projects/x/approve"):
             assert (await anon.post(url)).status_code == 401, url
+
+
+async def test_first_message_sets_prompt_and_title_with_the_message(c, upstream_mock):
+    """The prompt and title are committed with the person's first message, not after the
+    reply, so a reload during a long turn already shows them."""
+    d = (await c.post("/api/projects", json={})).json()
+    gate = asyncio.Event()
+    calls = []
+
+    async def slow(request):
+        calls.append(request)
+        await gate.wait()
+        return httpx.Response(200, json=_msg([text("hi")], "end_turn"))
+
+    upstream_mock.client._transport = httpx.MockTransport(slow)
+    url = f"/api/projects/{d['id']}/messages"
+    first = asyncio.create_task(c.post(url, json={"text": "A cafe FAQ bot"}))
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    try:
+        mid = (await c.get(f"/api/projects/{d['id']}")).json()
+        assert [m["role"] for m in mid["messages"]] == ["user"]
+        assert mid["prompt"] == "A cafe FAQ bot"
+        assert mid["title"] == "A cafe FAQ bot"
+        listed = (await c.get("/api/projects")).json()
+        assert listed[0]["title"] == "A cafe FAQ bot"
+    finally:
+        gate.set()
+        r = await first
+    assert r.json()["prompt"] == "A cafe FAQ bot" and r.json()["title"] == "A cafe FAQ bot"

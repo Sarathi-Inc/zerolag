@@ -75,9 +75,22 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
     }
 
 
+def _start_from(text: str):
+    """An empty project starts from its first message: its prompt and title are set with
+    the person's message, so they are committed together."""
+
+    def start(project: Project) -> None:
+        if not project.prompt and project.status == "conversing":
+            project.prompt = text
+            if project.title == UNTITLED:
+                project.title = _title_of(text)
+
+    return start
+
+
 async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
     try:
-        await run_turn(request.app, scope.db, project, text)
+        await run_turn(request.app, scope.db, project, text, _start_from(text))
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await _retitle(scope.db, project)
@@ -122,13 +135,7 @@ async def send_message(
     project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
 ) -> dict[str, Any]:
     project = await scope.get(Project, project_id)
-    first = not project.prompt and project.status == "conversing"
     await _turn(request, scope, project, body.text)
-    if first:  # an empty project starts from its first message
-        project.prompt = body.text
-        if project.title == UNTITLED:
-            project.title = _title_of(body.text)
-        await scope.db.flush()  # _draft refreshes the row
     return await _draft(scope.db, project)
 
 
