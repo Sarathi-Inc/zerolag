@@ -1,7 +1,7 @@
 // How the creation flow recovers: reloads mid-turn, a description queued from
 // Home, failed sends while the person keeps typing, and API errors on Home.
 import { test, expect } from "./fixtures";
-import type { Page } from "@playwright/test";
+import type { APIResponse, Page } from "@playwright/test";
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
 const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
@@ -72,10 +72,75 @@ test("polling stops on an API error and offers Retry", async ({ page }) => {
   down = true;
   await expect(page.getByRole("heading", { name: "Can't reach Zerolag right now" })).toBeVisible();
   await page.waitForTimeout(2000);
-  expect(polls, "no more polling after the error").toBe(1);
+  // two failed polls in a row are retried; the third ends polling
+  expect(polls, "no more polling after three errors in a row").toBe(3);
   await page.unroute(`**/api/projects/${id}`);
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(conversation(page).getByText("Mock reply.")).toBeVisible();
+});
+
+test("one failed poll is retried, not shown as an error", async ({ page }) => {
+  const { id, pending } = await projectMidTurn(page);
+  let down = false;
+  let failed = 0;
+  await page.route(`**/api/projects/${id}`, (route) => {
+    if (down && failed === 0) {
+      failed += 1;
+      return route.fulfill({ status: 500, json: { detail: "Zerolag hit a problem." } });
+    }
+    return failed ? route.continue() : route.fulfill({ json: pending });
+  });
+  await page.goto(`/agents/new/${id}`);
+  await expect(thinking(page)).toBeVisible();
+  down = true;
+  // the real project (no pending message) lands after the one failed poll
+  await expect(conversation(page).getByText(PENDING)).toHaveCount(0);
+  await expect(thinking(page)).toHaveCount(0);
+  expect(failed).toBe(1);
+  await expect(page.getByRole("heading", { name: "Can't reach Zerolag right now" })).toHaveCount(0);
+});
+
+test("a send cut off by the proxy (502) after reaching the server shows Thinking…, then the reply", async ({
+  page,
+}) => {
+  const MESSAGE = "Build a writing assistant";
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  const id = page.url().split("/").pop()!;
+  const before = await (await page.request.get(`/api/projects/${id}`)).json();
+  let served: Promise<APIResponse> | null = null;
+  let cutOff = false;
+  let refetched = 0;
+  let released = false;
+  await page.route("**/api/projects/*/messages", async (route) => {
+    // the real request reaches the server and its turn runs on; the browser gets a 502
+    served = route.fetch();
+    cutOff = true;
+    await route.fulfill({ status: 502, contentType: "text/plain", body: "Bad Gateway" });
+  });
+  // until released, the project reads as the server has it mid-turn: the message stored, no reply yet
+  await page.route(`**/api/projects/${id}`, (route) => {
+    if (released) return route.continue();
+    if (cutOff) refetched += 1;
+    return route.fulfill({
+      json: { ...before, prompt: MESSAGE, title: MESSAGE, messages: [{ id: "m-1", role: "user", text: MESSAGE }] },
+    });
+  });
+  await chatBox(page).fill(MESSAGE);
+  await chatBox(page).press("Enter");
+  await expect.poll(() => refetched).toBeGreaterThan(0);
+  await expect(thinking(page)).toBeVisible();
+  await expect(conversation(page).getByText(MESSAGE)).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+  await expect(chatBox(page)).toHaveValue("");
+
+  const real = await served!;
+  expect(real.status(), "the real request reached the server").toBe(200);
+  released = true;
+  await expect(conversation(page).getByText("Mock reply.")).toBeVisible();
+  await expect(thinking(page)).toHaveCount(0);
+  await expect(conversation(page).locator('[data-testid="message"][data-role="user"]')).toHaveCount(1);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
 });
 
 test("after the polling limit a calm line says it's still working", async ({ page }) => {

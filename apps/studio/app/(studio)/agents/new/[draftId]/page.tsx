@@ -37,6 +37,8 @@ const APPROVED_PLACEHOLDER = "This plan is approved.";
 /** A turn whose reply hasn't landed (e.g. after a refresh mid-turn) is polled for this long. */
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
+/** Failed polls in a row (other than 401/404) that are retried before offering Retry. */
+const POLL_RETRIES = 2;
 const STILL_WORKING = "Still working — refresh in a moment.";
 
 const detailOf = (e: unknown) => errorMessage(e, FAILED);
@@ -89,6 +91,14 @@ function ApprovedCard() {
 /** The person's last message has no reply yet: a turn is (or was) running on the server. */
 const awaitingReply = (d: Draft) => d.status !== "approved" && d.messages.at(-1)?.role === "user";
 
+/** A failure that says nothing about whether the server got the message: a 5xx (e.g. the
+ *  proxy timing out on a long turn) or no response at all. */
+const unknownOutcome = (e: unknown) => !(e instanceof ApiError) || e.status >= 500;
+
+/** The server has stored `text` as a new message since the draft had `before` messages. */
+const stored = (d: Draft, text: string, before: number) =>
+  d.messages.length > before && d.messages.findLast((m) => m.role === "user")?.text === text;
+
 function DraftView({
   initial,
   firstMessage,
@@ -131,6 +141,7 @@ function DraftView({
       shownVersion: prd.version > 1 ? prd.version - 1 : null,
     });
 
+  const before = draft.messages.length;
   /** Sends one message. On an API error: the detail as a toast, false so the text comes back. */
   const send = useCallback(
     async (text: string): Promise<boolean> => {
@@ -144,6 +155,16 @@ function DraftView({
         setViewing(false);
         return true;
       } catch (e) {
+        if (unknownOutcome(e)) {
+          // The message may have reached the server, whose turn runs on: show what it has.
+          const now = await getDraft(initial.id).catch(() => null);
+          if (now && stored(now, text, before)) {
+            setDraft(now);
+            setViewing(false);
+            if (awaitingReply(now)) setPolling(true);
+            return true;
+          }
+        }
         toast(detailOf(e));
         return false;
       } finally {
@@ -151,7 +172,7 @@ function DraftView({
         setSending(null);
       }
     },
-    [initial.id],
+    [initial.id, before],
   );
 
   // A description typed on Home arrives here, so it's sent with the conversation in view.
@@ -167,11 +188,13 @@ function DraftView({
     if (!polling) return;
     let live = true;
     const started = Date.now();
+    let failures = 0;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       try {
         const next = await getDraft(initial.id);
         if (!live) return;
+        failures = 0;
         if (!awaitingReply(next)) {
           setDraft(next);
           setPolling(false);
@@ -180,11 +203,14 @@ function DraftView({
       } catch (e) {
         if (!live) return;
         // a 401 is already on its way to sign-in
-        if (!(e instanceof ApiError && e.status === 401)) {
+        if (e instanceof ApiError && e.status === 401) return;
+        const missing = e instanceof ApiError && e.status === 404;
+        // a blip (a restart, a dropped connection) is retried a couple of times
+        if (missing || ++failures > POLL_RETRIES) {
           setPolling(false);
-          onLost(e instanceof ApiError && e.status === 404 ? "missing" : "failed");
+          onLost(missing ? "missing" : "failed");
+          return;
         }
-        return;
       }
       if (!live) return;
       if (Date.now() - started > POLL_LIMIT_MS) {
