@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 from test_runtime_deploy import login, public_client, ready_project
 
+from zerolag.runtime import proxy
 from zerolag.runtime.models import AgentRuntime
 
 NOT_DEPLOYED = {"detail": "No agent is deployed at this address."}
@@ -61,11 +62,9 @@ async def agent(app, fake_target) -> AsyncIterator[Agent]:
         )
         await s.commit()
     fake = Agent()
-    real_http = app.state.agent_http
-    app.state.agent_http = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
+    app.state.proxy_http = proxy.make_client(httpx.MockTransport(fake.handle))
     yield fake
-    await app.state.agent_http.aclose()
-    app.state.agent_http = real_http
+    await proxy.shutdown(app)
     await c.aclose()
 
 
@@ -166,6 +165,8 @@ async def test_body_over_1mb_is_413(app, agent):
         "/agents/echo/%2e/v1",
         "/agents/echo/a%5cb",
         "/agents/echo/http:%2f%2fevil.example/x",
+        "/agents/echo/%252e%252e/x",
+        "/agents/echo/v1/%252e",
     ],
 )
 async def test_unknown_slugs_and_escaping_paths_are_404(app, agent, path):
@@ -288,3 +289,169 @@ async def test_sse_is_streamed_not_buffered(app, agent):
     done.set()
     await asyncio.wait_for(call, 5)
     assert agent.seen[0].headers["mcp-session-id"] == "sess-3"
+
+
+# --- responses are defused: they are served on Zerolag's origin ----------------------------
+
+SECURITY = {
+    "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cross-origin-resource-policy": "same-origin",
+}
+
+
+async def test_every_response_is_sandboxed(app, agent):
+    agent.respond = lambda r: httpx.Response(
+        200,
+        content=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Content-Security-Policy": "default-src *",
+            "Content-Security-Policy-Report-Only": "default-src *",
+            "X-Content-Type-Options": "sniff-please",
+            "Referrer-Policy": "unsafe-url",
+            "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+    )
+    async with public_client(app) as pub:
+        ok = await pub.get("/agents/echo/v1/runs")
+        agent.respond = lambda r: httpx.Response(500, content=b"boom")
+        err = await pub.get("/agents/echo/v1/runs")
+    for r in (ok, err):
+        for name, value in SECURITY.items():
+            assert r.headers.get_list(name) == [value], (name, r.headers.get_list(name))
+    assert "content-security-policy-report-only" not in ok.headers
+    assert ok.headers["content-type"] == "application/json"
+    assert err.headers["content-type"] == "application/octet-stream"  # none sent: never sniffed
+
+
+@pytest.mark.parametrize(
+    "sent", ["text/html", "text/HTML; charset=utf-8", "application/xhtml+xml", "image/svg+xml"]
+)
+async def test_documents_are_served_as_plain_text(app, agent, sent):
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"<script>steal()</script>", headers={"Content-Type": sent}
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/page")
+    assert r.headers["content-type"] == "text/plain; charset=utf-8"
+    assert r.text == "<script>steal()</script>"  # the bytes are untouched, just inert
+
+
+async def test_headers_that_act_on_the_origin_are_dropped(app, agent):
+    agent.respond = lambda r: httpx.Response(
+        200,
+        content=b"ok",
+        headers={
+            "Content-Type": "text/plain",
+            "Service-Worker-Allowed": "/",
+            "Clear-Site-Data": '"*"',
+            "Refresh": "0; url=http://evil.example",
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Origin": "http://evil.example",
+            "Date": "Mon, 01 Jan 2001 00:00:00 GMT",
+            "Server": "agent/1.0",
+            "Set-Cookie2": "a=b",
+        },
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/x")
+    for name in (
+        "service-worker-allowed",
+        "clear-site-data",
+        "refresh",
+        "access-control-allow-credentials",
+        "set-cookie2",
+        "server",
+    ):
+        assert name not in r.headers, name
+    assert "2001" not in r.headers.get("date", "")
+    assert r.headers["access-control-allow-origin"] == "http://evil.example"  # harmless alone
+
+
+@pytest.mark.parametrize(
+    ("location", "kept"),
+    [
+        ("/agents/echo/v1/runs/1", True),
+        ("/agents/echo/v1/runs?page=2", True),
+        ("/v1/runs/1", False),
+        ("http://evil.example/", False),
+        ("//evil.example/x", False),
+        ("/agents/other/v1", False),
+        ("/agents/echo/../other/v1", False),
+        ("/agents/echo//evil.example", False),
+        ("/agents/echo/a\\b", False),
+        ("runs/1", False),
+    ],
+)
+async def test_redirects_stay_inside_the_agent(app, agent, location, kept):
+    agent.respond = lambda r: httpx.Response(303, headers={"Location": location})
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/runs")
+    assert r.status_code == 303
+    assert (r.headers.get("location") == location) is kept
+    if not kept:
+        assert "location" not in r.headers
+
+
+async def test_agent_cookies_never_reach_another_caller(app, agent):
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"ok", headers={"Set-Cookie": "agent_session=caller-one; Path=/"}
+    )
+    async with public_client(app) as one, public_client(app) as two:
+        await one.get("/agents/echo/login")
+        await two.get("/agents/echo/v1/runs")
+    assert [r.headers.get("cookie") for r in agent.seen] == [None, None]
+    assert not proxy._client(app).cookies
+
+
+async def test_the_proxy_has_its_own_client(app, fake_target):
+    proxy.init_state(app)
+    client = proxy._client(app)
+    assert client is not app.state.agent_http  # its own pool, apart from Zerolag's calls
+    assert proxy._client(app) is client
+    await proxy.shutdown(app)
+    assert app.state.proxy_http is None
+    default = proxy.make_client()  # production: a pool of its own with its own limits
+    default.cookies.extract_cookies(
+        httpx.Response(
+            200,
+            headers={"Set-Cookie": "a=b; Path=/"},
+            request=httpx.Request("GET", "http://zl-deployed-x:8000/"),
+        )
+    )
+    assert not default.cookies
+    await default.aclose()
+
+
+async def test_too_many_requests_in_flight_is_429(app, agent):
+    app.state.proxy_in_flight["echo"] = proxy.MAX_IN_FLIGHT
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/runs")
+        assert r.status_code == 429
+        assert r.json() == {"detail": "This agent is busy — try again shortly."}
+        app.state.proxy_in_flight.clear()
+        assert (await pub.get("/agents/echo/v1/runs")).status_code == 200
+
+        def down(r: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("gone", request=r)
+
+        agent.respond = down
+        assert (await pub.get("/agents/echo/v1/runs")).status_code == 503
+    assert app.state.proxy_in_flight == {}  # every slot was given back
+    assert agent.seen and len(agent.seen) == 2
+
+
+async def test_a_body_that_trickles_in_is_408(app, agent, monkeypatch):
+    monkeypatch.setattr(proxy, "BODY_TIMEOUT_S", 0.1)
+
+    async def slow():
+        yield b"{"
+        await asyncio.sleep(0.5)
+        yield b"}"
+
+    async with public_client(app) as pub:
+        r = await pub.post("/agents/echo/v1/runs", content=slow())
+    assert r.status_code == 408
+    assert agent.seen == []

@@ -475,11 +475,14 @@ async def test_package_zip_never_ships_a_dotenv(app):
     c, owner = await login(app)
     pid, bid = await ready_project(app, owner)
     async with app.state.sessionmaker() as s:
-        s.add(BuildFile(build_id=bid, path=".env", content="AGENT_API_KEY=leak"))
+        for path in (".env", ".env.local", "app/.env.production", "../escape", "/abs", "a//b"):
+            s.add(BuildFile(build_id=bid, path=path, content="AGENT_API_KEY=leak"))
         await s.commit()
     r = await c.get(f"/api/projects/{pid}/package.zip")
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    assert "refund-helper/.env" not in names and b"leak" not in r.content
+    files, _ = package()
+    assert sorted(names) == sorted(f"refund-helper/{p}" for p in files)  # only the package
+    assert "refund-helper/.env.example" in names and b"leak" not in r.content
     await c.aclose()
 
 
@@ -524,3 +527,44 @@ async def test_local_docker_reads_env_of_managed_containers_only():
     assert await docker.env("zl-deployed-c") is None
     with pytest.raises(RuntimeUnavailable):
         await Unavailable().env("x")
+
+
+async def test_a_failed_redeploy_keeps_its_cause(app, upstream_mock, fake_target, agents):
+    from zerolag.runtime.target import BuildFailed
+
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    del fake_target.containers["zl-deployed-refund-helper"]
+    app.state.agent_images.clear()
+
+    async def broken(tag: str, files: dict[str, str]) -> str:
+        raise BuildFailed("pip exploded")
+
+    fake_target.build = broken
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 503
+    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
+    assert shown["status"] == "failed"
+    assert shown["error"] == "Zerolag couldn't build your agent's image — try again."
+    await c.aclose()
+
+
+async def test_redeploy_of_a_new_build_keeps_the_previous_image(
+    app, upstream_mock, fake_target, agents
+):
+    c, owner, pid, _ = await deployed(app, upstream_mock)
+    old_image = fake_target.containers["zl-deployed-refund-helper"].image
+    files, _ = package()
+    async with app.state.sessionmaker() as s:
+        b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b)
+        await s.flush()
+        s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
+        await s.commit()
+        new_id = b.id
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200
+    new_image = fake_target.containers["zl-deployed-refund-helper"].image
+    assert new_image == f"zerolag-agent/refund-helper:{new_id}" != old_image
+    assert {old_image, new_image} <= set(fake_target.images)  # kept for a manual rollback
+    assert (await runtime(app, pid)).deployed_build_id == new_id
+    await c.aclose()

@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
-from zerolag.runtime import agents, images
+from zerolag.runtime import agents, images, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
 from zerolag.runtime.target import (
     BuildFailed,
@@ -60,6 +60,23 @@ class _NotReady(Exception):
 
 def init_state(app: FastAPI) -> None:
     app.state.deploys = {}  # project id -> the deploy or undeploy in flight
+    proxy.init_state(app)
+
+
+async def shutdown(app: FastAPI) -> None:
+    """Deployed containers keep running; only the public proxy's client is closed."""
+    await proxy.shutdown(app)
+
+
+def _failure_message(error: BaseException) -> str:
+    """What the person sees for a failed deploy: the cause when it is known."""
+    if isinstance(error, agents.AgentDidNotStart):
+        return DID_NOT_START_MESSAGE
+    if isinstance(error, BuildFailed):
+        return IMAGE_FAILED_MESSAGE
+    if isinstance(error, RuntimeUnavailable | RunFailed):
+        return str(error)
+    return STOPPED_MESSAGE
 
 
 def _now() -> datetime:
@@ -241,7 +258,7 @@ async def _failed(
             else:
                 runtime.deployed_status = "failed"
                 runtime.deployed_container = name
-                runtime.last_error = STOPPED_MESSAGE
+                runtime.last_error = _failure_message(error)
         await s.commit()
 
 
@@ -399,9 +416,14 @@ async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[
     return _view(app, runtime)
 
 
-def _secret(path: str) -> bool:
-    """Defence in depth: a package never holds secrets, but a `.env` never leaves anyway."""
-    return any(part == ".env" for part in path.split("/"))
+def _shippable(path: str) -> bool:
+    """Defence in depth: a package never holds secrets, but no `.env*` file (other than
+    `.env.example`) and no path outside the package ever leaves anyway."""
+    try:
+        images._safe(path)
+    except ValueError:
+        return False
+    return not any(p.startswith(".env") and p != ".env.example" for p in path.split("/"))
 
 
 @router.get("/{project_id}/package.zip")
@@ -415,7 +437,7 @@ async def package_zip(request: Request, project: Owned) -> Response:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(files):
-            if not _secret(path):
+            if _shippable(path):
                 z.writestr(f"{folder}/{path}", files[path])
     return Response(
         buf.getvalue(),
