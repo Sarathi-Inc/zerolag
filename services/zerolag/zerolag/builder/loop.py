@@ -19,6 +19,7 @@ from typing import Any
 import anthropic
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from zerolag.accounts.models import User
 from zerolag.builder.capabilities import capabilities, capability_text
@@ -38,6 +39,7 @@ __all__ = [
     "TurnError",
     "WrongStateError",
     "run_turn",
+    "turn_running",
 ]
 
 log = logging.getLogger(__name__)
@@ -73,6 +75,11 @@ class WrongStateError(TurnError):
 _locks: dict[str, asyncio.Lock] = {}
 
 
+def turn_running(project_id: str) -> bool:
+    lock = _locks.get(project_id)
+    return lock is not None and lock.locked()
+
+
 async def run_turn(app: FastAPI, db: AsyncSession, project: Project, user_text: str) -> Project:
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
@@ -82,8 +89,14 @@ async def run_turn(app: FastAPI, db: AsyncSession, project: Project, user_text: 
             await db.refresh(project)
             if project.status not in TURN_STATES:
                 raise WrongStateError()
-            await _run(app, db, project, user_text)
-            await db.commit()
+            snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
+            user_message = ui_message("user", user_text)
+            try:
+                await _run(app, db, project, user_text, user_message)
+                await db.commit()
+            except Exception:
+                log.exception("builder turn failed for project %s", project.id)
+                await _fail_safe(db, project, snapshot, user_message)
             return project
     finally:
         if not lock.locked() and _locks.get(project.id) is lock:
@@ -136,9 +149,36 @@ def _request_extras(app: FastAPI, model_name: str) -> dict[str, Any]:
     return {}
 
 
-async def _run(app: FastAPI, db: AsyncSession, project: Project, user_text: str) -> None:
+async def _fail_safe(
+    db: AsyncSession, project: Project, snapshot: dict[str, Any], user_message: dict[str, Any]
+) -> None:
+    """After an unexpected failure: roll back to the last commit and record the plain error.
+    If even that fails, leave the project readable in memory. Never raises."""
+    error = ui_message("assistant", ERROR_MESSAGE)
+    try:
+        await db.rollback()
+        await db.refresh(project)
+        _say(project, error)
+        await db.commit()
+        return
+    except Exception:
+        log.exception("could not record the builder error for project %s", project.id)
+    try:
+        await db.rollback()
+    except Exception:
+        log.exception("rollback failed for project %s", project.id)
+    for key, value in snapshot.items():
+        set_committed_value(project, key, value)
+    messages = _mark_answer(list(snapshot["messages"]), user_message["text"])
+    set_committed_value(project, "messages", [*messages, user_message, error])
+
+
+async def _run(
+    app: FastAPI, db: AsyncSession, project: Project, user_text: str, user_message: dict[str, Any]
+) -> None:
+    """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
-    _say(project, ui_message("user", user_text))
+    _say(project, user_message)
     project.transcript = _with_user_text(list(project.transcript), user_text)
     await db.commit()  # the person's message is kept whatever happens next
 
@@ -168,8 +208,10 @@ async def _run(app: FastAPI, db: AsyncSession, project: Project, user_text: str)
                 ended = False
                 for b in response.content:
                     if b.type == "text":
+                        if not b.text.strip():
+                            continue  # the API rejects empty text blocks on later turns
                         blocks.append({"type": "text", "text": b.text})
-                        if b.text.strip() and not ended:
+                        if not ended:
                             _say(project, ui_message("assistant", b.text.strip()))
                             replied = True
                     elif b.type == "tool_use":
@@ -201,19 +243,16 @@ async def _run(app: FastAPI, db: AsyncSession, project: Project, user_text: str)
     except anthropic.APIError:
         log.warning("builder model call failed for project %s", project.id, exc_info=True)
         _say(project, ui_message("assistant", ERROR_MESSAGE))
-    except Exception:
-        # Unknown failure: drop this turn's unsaved work (the person's message is committed).
-        log.exception("builder turn failed for project %s", project.id)
-        await db.rollback()
-        await db.refresh(project)
-        _say(project, ui_message("assistant", ERROR_MESSAGE))
 
 
 async def _cap_message(app: FastAPI, db: AsyncSession, owner_id: str) -> str:
     """The cap message when the daily cap is what refused the call; otherwise (a provider
-    rate limit passed through) the generic error."""
-    user = await db.get(User, owner_id)
-    cap = effective_cap(user, app.state.settings) if user else None
-    if cap is not None and await spent_today(db, owner_id, datetime.now(UTC)) >= cap:
-        return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+    rate limit passed through) the generic error. Never raises."""
+    try:
+        user = await db.get(User, owner_id)
+        cap = effective_cap(user, app.state.settings) if user else None
+        if cap is not None and await spent_today(db, owner_id, datetime.now(UTC)) >= cap:
+            return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+    except Exception:
+        log.exception("could not check the daily cap for %s", owner_id)
     return ERROR_MESSAGE

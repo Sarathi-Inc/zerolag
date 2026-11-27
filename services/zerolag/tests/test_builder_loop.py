@@ -210,7 +210,6 @@ async def test_invalid_prd_retried_then_gives_up(app, upstream_mock):
     script = Script(upstream_mock, *[_msg([tool("submit_prd", bad)]) for _ in range(6)])
     p = await _turn(app, pid, "An FAQ bot")
     assert len(script.bodies) == 3
-    assert len(script.bodies) <= 6
     errors = [b["messages"][-1]["content"][0] for b in script.bodies[1:]]
     assert all(e["type"] == "tool_result" and e["is_error"] for e in errors)
     assert p.messages[-1]["text"] == GAVE_UP_MESSAGE
@@ -434,3 +433,62 @@ async def test_system_prompt_sent_with_capabilities(app, upstream_mock):
     await _turn(app, pid, "An FAQ bot")
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     assert caps in script.bodies[0]["system"]
+
+
+async def test_empty_text_block_not_stored(app, upstream_mock):
+    _, pid = await _project(app)
+    script = Script(
+        upstream_mock,
+        _msg([text(""), text("  "), tool("ask_question", QUESTION)]),
+        _msg([text("Got it.")], "end_turn"),
+    )
+    p = await _turn(app, pid, "An FAQ bot")
+    assert [m["role"] for m in p.messages] == ["user", "assistant"]
+    await _turn(app, pid, "Customers")
+    for message in script.bodies[1]["messages"]:
+        for block in message["content"]:
+            if block["type"] == "text":
+                assert block["text"].strip()
+
+
+async def test_unknown_exception_becomes_error_message(app, upstream_mock, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("tier lookup failed")
+
+    monkeypatch.setattr("zerolag.builder.tools.tier_for", boom)
+    _, pid = await _project(app)
+    Script(upstream_mock, _msg([tool("show_summary", SUMMARY), tool("submit_prd", prd_input())]))
+    p = await _turn(app, pid, "An FAQ bot")
+    assert [m["text"] for m in p.messages] == ["An FAQ bot", ERROR_MESSAGE]
+    assert p.status == "conversing"
+    assert await _versions(app, pid) == []
+    stored = await _fresh(app, pid)
+    assert [m["text"] for m in stored.messages] == ["An FAQ bot", ERROR_MESSAGE]
+    # the rolled-back turn left a transcript the next turn can continue
+    script = Script(upstream_mock, _msg([text("Sure.")], "end_turn"))
+    await _turn(app, pid, "Try again")
+    [user] = script.bodies[0]["messages"]
+    assert [c["text"] for c in user["content"]] == ["An FAQ bot", "Try again"]
+
+
+async def test_failing_commit_never_escapes(app, upstream_mock):
+    _, pid = await _project(app)
+    Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
+    async with app.state.sessionmaker() as s:
+        p = await s.get(Project, pid)
+        real_commit = s.commit
+        commits = 0
+
+        async def flaky_commit():
+            nonlocal commits
+            commits += 1
+            if commits > 1:
+                raise RuntimeError("database went away")
+            await real_commit()
+
+        s.commit = flaky_commit
+        p = await run_turn(app, s, p, "An FAQ bot")
+        assert [m["text"] for m in p.messages] == ["An FAQ bot", ERROR_MESSAGE]
+        assert p.status == "conversing"
+    stored = await _fresh(app, pid)
+    assert [m["text"] for m in stored.messages] == ["An FAQ bot"]

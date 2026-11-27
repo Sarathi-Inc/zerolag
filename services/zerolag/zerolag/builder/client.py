@@ -4,6 +4,7 @@ Every builder model call goes through the metered gateway with a short-lived `bu
 token, so the builder's spend is recorded and capped like any other call.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -39,8 +40,13 @@ async def builder_client(
                 base_url=BASE_URL, api_key=plaintext, http_client=http, max_retries=0
             )
     finally:
-        async with app.state.sessionmaker() as s:
-            token = await s.get(ModelToken, token_id)
-            if token is not None and token.revoked_at is None:
-                token.revoked_at = datetime.now(UTC)
-            await s.commit()
+        # Shielded: a cancelled turn must still revoke its token.
+        await asyncio.shield(_revoke(app, token_id))
+
+
+async def _revoke(app: FastAPI, token_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        token = await s.get(ModelToken, token_id)
+        if token is not None and token.revoked_at is None:
+            token.revoked_at = datetime.now(UTC)
+        await s.commit()
