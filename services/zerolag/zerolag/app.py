@@ -19,7 +19,7 @@ from zerolag.models_catalog.routing import load_provider_base_urls, load_provide
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
-from zerolag.runtime import deploy, preview
+from zerolag.runtime import deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
@@ -76,6 +76,9 @@ def create_app(
     app.state.provider_keys = keys
     app.state.upstream = upstream or httpx.AsyncClient()
     # Where agent containers run; LocalDocker connects on first use, not here.
+    # ZEROLAG_RUNTIME=inprocess (e2e/dev only) serves agents inside this process instead.
+    if target is None and (target := inprocess.from_env(os.environ)) is not None:
+        agent_http = agent_http or target.client(timeout=AGENT_TIMEOUT_S)
     app.state.target = target if target is not None else default_target(settings.docker_network)
     # Zerolag's own calls to agent containers (tests pass FakeTarget's transport).
     app.state.agent_http = agent_http or httpx.AsyncClient(timeout=AGENT_TIMEOUT_S)

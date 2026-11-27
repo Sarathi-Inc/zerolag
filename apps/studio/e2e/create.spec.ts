@@ -528,7 +528,9 @@ test.describe("the build", () => {
     await expect(results.getByRole("listitem").nth(2)).toContainText("Give me a refund now");
     await expect(page.getByText("Customer Support Agent")).toHaveCount(0);
 
-    for (const tab of ["Test", "Activity", "Deploy"]) {
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Test", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
+    for (const tab of ["Activity", "Deploy"]) {
       await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: tab, exact: true }).click();
       await expect(page.getByText("Arrives in the next update")).toBeVisible();
     }

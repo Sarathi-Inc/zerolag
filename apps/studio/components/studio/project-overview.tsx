@@ -49,7 +49,8 @@ function Bullets({ items }: { items: string[] }) {
   );
 }
 
-function TestResults({ project }: { project: ProjectAgent }) {
+/** The latest build's test cases with their stored results. */
+export function TestResults({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   const conversation = `/agents/new/${draft.id}`;
   if (!build) {

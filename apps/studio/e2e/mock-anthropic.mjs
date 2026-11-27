@@ -27,7 +27,8 @@ const TONES = { friendly: "Friendly and warm", professional: "Professional", con
  *  (whose system prompt is the generated prompt.md) can see it. Flags: `fail-once` (the first build
  *  fails every round; the next passes), `fix-round` (the first report fails, the fix passes),
  *  `slow` (each agent call takes a while), `flaky` (test case 2 fails once, then passes),
- *  `bad-package` (the first build's prompt.md keeps a TODO, so its package check fails every round). */
+ *  `bad-package` (the first build's prompt.md keeps a TODO, so its package check fails every round),
+ *  `io` (the plan is a one-shot `io` agent that answers in JSON). */
 const MARKER = /\[zl:([A-Za-z0-9]+):([a-z,-]*)\]/;
 
 function marker(text) {
@@ -37,12 +38,14 @@ function marker(text) {
 
 /** A valid `submit_prd` input (builder/prd.py `Prd`) for the support FAQ agent. */
 function supportPrd(tone, mark = "") {
+  const io = marker(mark)?.flags.has("io");
   return {
+    ...(io ? { outputFormat: "json" } : {}),
     name: "Customer FAQ Assistant",
     job:
       "Answers customers' common questions about orders, shipping and returns, and points them to the support team when it can't help." +
       (mark ? ` ${mark}` : ""),
-    template: "chat",
+    template: io ? "io" : "chat",
     input: "A customer's question, in plain English.",
     output: "A short, accurate answer, or a pointer to the support team.",
     rules: [
@@ -132,6 +135,10 @@ function generationReply(body) {
 const GOOD_ANSWER =
   "Shipping usually takes 3 to 5 days. You can return most items within 30 days — email support@example.com if you need help.";
 const BROKEN_ANSWER = "Sorry, I can't help with that.";
+/** A chat agent's later turns (the Test tab): the history came along. */
+const FOLLOW_UP_ANSWER = "Glad to help again. Most items can be returned within 30 days of delivery.";
+/** An `io` agent asked for JSON (templates/io runs.py JSON_INSTRUCTION). */
+const JSON_ANSWER = JSON.stringify({ answer: GOOD_ANSWER, topic: "shipping" });
 /** Agent calls seen per marker token for the flaky case. */
 const flakySeen = new Map();
 
@@ -144,7 +151,9 @@ function agentReply(last, body) {
     flakySeen.set(mark.token, seen);
     if (seen === 1) return text(BROKEN_ANSWER);
   }
-  return text(GOOD_ANSWER);
+  if (sys.includes("Answer with a single JSON value")) return text(JSON_ANSWER);
+  const turns = (body.messages ?? []).filter((m) => m.role === "user").length;
+  return text(turns > 1 ? FOLLOW_UP_ANSWER : GOOD_ANSWER);
 }
 
 /**

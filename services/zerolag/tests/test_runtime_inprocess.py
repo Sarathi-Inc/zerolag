@@ -1,0 +1,110 @@
+"""ZEROLAG_RUNTIME=inprocess: the e2e/dev runtime that serves rendered agents in this process."""
+
+import httpx
+import httpx2
+import pytest
+from test_generate_runner import Upstream, package
+from test_runtime_preview import _login, _ready_project
+
+from zerolag.app import create_app
+from zerolag.builder.client import BASE_URL
+from zerolag.runtime import inprocess
+from zerolag.runtime.inprocess import InProcessTarget
+from zerolag.runtime.target import RunFailed, Unavailable
+
+LABELS = {"zerolag.owner": "usr_1", "zerolag.project": "prj_1"}
+ENV = {"AGENT_API_KEY": "k", "MODEL_API_KEY": "zlm_x"}
+
+
+def test_the_mode_is_opt_in_only():
+    assert inprocess.from_env({}) is None
+    assert inprocess.from_env({"ZEROLAG_RUNTIME": "docker"}) is None
+    assert isinstance(inprocess.from_env({"ZEROLAG_RUNTIME": "inprocess"}), InProcessTarget)
+
+
+async def test_create_app_selects_it_from_the_env(settings, monkeypatch):
+    monkeypatch.delenv("ZEROLAG_RUNTIME", raising=False)
+    plain = create_app(settings, provider_keys={})
+    assert isinstance(plain.state.target, Unavailable)  # never the default
+
+    monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
+    app = create_app(settings, provider_keys={})
+    assert isinstance(app.state.target, InProcessTarget)
+    # Zerolag's calls to agents reach the in-process containers.
+    files, _ = package()
+    await app.state.target.build("zerolag-agent/prj_1:bld_1", files)
+    await app.state.target.run("zl-preview-x", "zerolag-agent/prj_1:bld_1", ENV, LABELS, "preview")
+    r = await app.state.agent_http.get(await app.state.target.url("zl-preview-x") + "/health")
+    assert r.status_code == 200
+    await app.state.target.remove("zl-preview-x")
+    await app.state.agent_http.aclose()
+    await app.state.engine.dispose()
+
+    # An explicit target (tests) still wins.
+    other = Unavailable()
+    assert create_app(settings, provider_keys={}, target=other).state.target is other
+
+
+async def test_run_serves_the_built_files_and_remove_closes_it():
+    t = InProcessTarget()
+    files, _ = package()
+    await t.build("img:1", files)
+    await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview")
+    async with t.client() as c:
+        assert (await c.get("http://zl-preview-a:8000/health")).status_code == 200
+        r = await c.post("http://zl-preview-a:8000/v1/conversations")
+        assert r.status_code == 401  # the agent's own bearer auth applies
+        agent = t.containers["zl-preview-a"].app
+        await t.remove("zl-preview-a")
+        assert agent._app is None  # its lifespan ended
+        with pytest.raises(httpx.ConnectError):
+            await c.get("http://zl-preview-a:8000/health")
+
+    with pytest.raises(RunFailed, match="missing"):
+        await t.run("zl-preview-b", "img:nope", ENV, LABELS, "preview")
+
+
+async def test_replacing_or_sweeping_a_container_closes_the_old_agent():
+    t = InProcessTarget()
+    files, _ = package()
+    await t.build("img:1", files)
+    await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview")
+    async with t.client() as c:
+        await c.get("http://zl-preview-a:8000/health")
+        first = t.containers["zl-preview-a"].app
+        await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview")
+        assert first._app is None
+        await c.get("http://zl-preview-a:8000/health")
+        second = t.containers["zl-preview-a"].app
+        await t.remove_orphans("preview", keep=set())
+        assert second._app is None and t.containers == {}
+    await t.aclose()
+
+
+async def test_a_preview_chat_end_to_end(settings, upstream_mock, monkeypatch):
+    """The Test tab's path in inprocess mode: start, chat through the gateway, end."""
+    Upstream(upstream_mock)
+    monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
+    app = create_app(settings, upstream=upstream_mock.client, provider_keys={})
+    gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
+    app.state.target.model_http = gateway  # in e2e the agent reaches the gateway over HTTP
+    c, owner = await _login(app)
+    pid, _ = await _ready_project(app, owner)
+    try:
+        r = await c.post(f"/api/projects/{pid}/preview", json={})
+        assert r.status_code == 200, r.text
+        conv = (await c.post(f"/api/projects/{pid}/preview/conversations", json={})).json()
+        r = await c.post(
+            f"/api/projects/{pid}/preview/conversations/{conv['conversation_id']}/messages",
+            json={"message": "I want my money back"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["output"] == "Sure, what's your order number?"
+        assert (await c.delete(f"/api/projects/{pid}/preview")).status_code == 200
+        assert app.state.target.containers == {}
+    finally:
+        await c.aclose()
+        await app.state.target.aclose()
+        await gateway.aclose()
+        await app.state.agent_http.aclose()
+        await app.state.engine.dispose()
