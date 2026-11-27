@@ -143,7 +143,7 @@ async def test_proxy_rejects_missing_and_revoked_token(app, client, upstream_moc
     r = await client.post(URL, json=_body())
     assert r.status_code == 401
     assert r.json()["error"]["type"] == "authentication_error"
-    assert r.json()["error"]["message"] == "Invalid zerolag model token"
+    assert r.json()["error"]["message"] == "Invalid Zerolag model token"
     r = await client.post(URL, json=_body(), headers={"x-api-key": "zlm_unknown"})
     assert r.status_code == 401
     async with app.state.sessionmaker() as s:
@@ -174,10 +174,10 @@ async def test_proxy_rejects_unknown_and_opus(app, client, upstream_mock):
     r = await client.post(URL, json=_body("gpt-4o"), headers={"x-api-key": token})
     assert r.status_code == 400
     assert r.json()["error"]["type"] == "invalid_request_error"
-    assert r.json()["error"]["message"] == "Model 'gpt-4o' is not available on zerolag"
+    assert r.json()["error"]["message"] == "Model 'gpt-4o' is not available on Zerolag"
     r = await client.post(URL, json=_body(OPUS), headers={"x-api-key": token})
     assert r.status_code == 400
-    assert r.json()["error"]["message"] == f"Model '{OPUS}' is restricted on zerolag"
+    assert r.json()["error"]["message"] == f"Model '{OPUS}' is restricted on Zerolag"
     assert seen == []
 
 
@@ -298,7 +298,7 @@ async def test_proxy_without_provider_key_returns_503(app, client, upstream_mock
         assert r.json()["type"] == "error"
         assert r.json()["error"]["type"] == "api_error"
         assert (
-            r.json()["error"]["message"] == "zerolag has no key configured for provider 'anthropic'"
+            r.json()["error"]["message"] == "Zerolag has no key configured for provider 'anthropic'"
         )
         assert r.headers["x-should-retry"] == "false"
     # token, body and model checks still come first

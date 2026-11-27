@@ -63,7 +63,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
     plaintext = _plaintext_token(request)
     token = await authenticate(db, plaintext) if plaintext else None
     if token is None:
-        return anthropic_error(401, "authentication_error", "Invalid zerolag model token")
+        return anthropic_error(401, "authentication_error", "Invalid Zerolag model token")
 
     raw = await request.body()
     try:
@@ -78,9 +78,9 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
 
     model = resolve_model_name(catalog, name)
     if model is None:
-        return _bad_request(f"Model '{name}' is not available on zerolag")
+        return _bad_request(f"Model '{name}' is not available on Zerolag")
     if not model.enabled:
-        return _bad_request(f"Model '{name}' is restricted on zerolag")
+        return _bad_request(f"Model '{name}' is restricted on Zerolag")
     route = effective_route(
         catalog, model, request.app.state.provider_keys, request.app.state.base_urls
     )
@@ -88,7 +88,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return anthropic_error(
             503,
             "api_error",
-            f"zerolag has no key configured for provider '{model.provider}'",
+            f"Zerolag has no key configured for provider '{model.provider}'",
             headers={"x-should-retry": "false"},
         )
     max_tokens = parsed.get("max_tokens")

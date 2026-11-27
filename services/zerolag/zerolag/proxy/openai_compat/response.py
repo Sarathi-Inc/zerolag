@@ -15,7 +15,7 @@ STOP_REASON: dict[str, str] = {
 }
 
 _UNREADABLE = "The model provider returned an error"
-_REJECTED_CREDENTIALS = "The model provider rejected zerolag's credentials"
+_REJECTED_CREDENTIALS = "The model provider rejected Zerolag's credentials"
 
 
 def _is_count(value: Any) -> bool:

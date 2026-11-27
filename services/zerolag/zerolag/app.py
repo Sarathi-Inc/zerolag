@@ -24,7 +24,7 @@ def create_app(
     base_urls: Mapping[str, str] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
-    app = FastAPI(title="zerolag")
+    app = FastAPI(title="Zerolag")
     engine = make_engine(settings.database_url)
     app.state.settings = settings
     app.state.engine = engine
