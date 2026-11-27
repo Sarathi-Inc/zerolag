@@ -32,10 +32,60 @@ With `ANTHROPIC_API_KEY` in `.env` and the stack running:
    questions about our refund policy: 30 days, unused items, receipt needed."
 3. The builder (Claude Sonnet, through Zerolag's metered gateway) asks a few questions,
    then shows the plan. Ask for changes in the composer to get v2, v3…; approve when it's right.
-4. Agents lists it as Approved.
+4. Approve the plan. Zerolag builds the agent and shows its progress (see below).
 
 Each builder turn is a few real model calls (a few cents) and counts toward the daily spend
-cap. Building, testing and deploying the approved agent arrive in the next update.
+cap, as does a build. Deploying the finished agent is the next step and isn't in this release.
+
+### How a build works
+
+Approving a plan starts a build. The model never writes code: it writes only two files, the
+agent's instructions (`prompt.md`, up to 8,000 characters) and its test cases
+(`tests/cases.yaml`). Everything else is rendered from a template (`templates/chat` or
+`templates/io`, chosen by the plan) and the plan itself.
+
+The build shows six stages: Writing the agent's instructions, Writing test cases, Checking the
+package, Starting the agent, Running test cases, Ready. Zerolag runs the checks itself, in order:
+
+1. `agent.yaml` is valid and matches the plan.
+2. `prompt.md` is non-empty and has no TODO/FIXME/placeholder text.
+3. `cases.yaml` parses and covers every example in the plan, one case each.
+4. The template renders and its own checks pass.
+5. The agent starts in-process and `/health` answers.
+6. Every test case passes.
+
+A test case is an input plus deterministic checks on the reply: `contains`, `not_contains`
+(both case-insensitive), `regex`, `max_words`, `max_chars`, `json_schema_valid` and
+`json_path_equals`. A failed case is re-run once; passing on the re-run counts as passed but is
+marked flaky. If anything fails, the model gets the plain list of failures and may fix the files,
+up to 3 fix rounds. Then the build ends as **Ready** (every case passed) or **Needs attention**
+(with the failing cases and why), where **Try again** starts a new build
+(`POST /api/projects/{id}/rebuild`). Progress is `GET /api/projects/{id}/build`. Builds draw on
+your daily spend cap; hitting it ends the build with that message.
+
+Limits for `json_schema_valid` schemas and an `io` agent's `outputSchema`: only these keywords
+are accepted: `type`, `properties`, `required`, `items`, `enum`, `const`, `minimum`, `maximum`,
+`exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`, `maxItems`,
+`additionalProperties`, `pattern`, `description`, `title` (no `$ref` or combinators). At most 10
+levels deep and 500 schemas in all. Regex patterns are at most 300 characters with at most 2
+counted repeats of 100 or less, and one check gets a 2 second budget. A case file is at most
+64 KB with at most 10 checks per case and no YAML anchors or aliases.
+
+### The generated package
+
+Each agent is a standalone package with no Zerolag dependency: `agent.yaml`, `prompt.md`,
+`tests/cases.yaml`, `app/…`, `Dockerfile`, `.env.example`, `README.md` and `pyproject.toml`.
+Configure it with `MODEL`, `MODEL_API_KEY`, optional `MODEL_BASE_URL`, `AGENT_API_KEY`,
+optional `DATABASE_URL` (SQLite by default) and optional `PUBLIC_URL` (the base URL in the A2A card; defaults to the request URL).
+Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and the agent card:
+
+- REST: `POST /v1/runs` (returns `{run_id, status, output}`), `GET /v1/runs/{id}`,
+  `GET /v1/runs?limit=&cursor=`, `GET /health`. Chat agents also have `POST /v1/conversations`
+  and `POST /v1/conversations/{id}/messages`.
+- MCP at `/mcp`: `run(input)` for `io` agents, `send_message(conversation_id?, message)` for `chat`.
+- A2A: the card at `/.well-known/agent-card.json` and `message/send` at `/a2a`.
+
+Every call, whichever surface, is recorded as a run (input, output, model, tokens, latency, status).
 
 ### What Level 1 covers, and what's beyond it
 
@@ -57,8 +107,8 @@ is the source of truth. Not yet:
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,
-and Integrations) show a "coming in a later level" panel. The other agent pages (test, activity,
-versions, deploy, usage) still show sample data until later plans wire them.
+and Integrations) show a "coming in a later level" panel. The overview of a built agent shows its real build and case results; the other agent pages
+(test, activity, versions, deploy, usage) still show sample data until later plans wire them.
 
 ### Develop and test the app
 
@@ -106,8 +156,9 @@ uv run ruff check .
 
 The test database is created by `deploy/postgres/init.sql` only on a fresh volume. If it is missing, run `docker compose down -v` (this wipes the local `zerolag` data) to recreate it, or `createdb zerolag_test`.
 
-Live smoke tests (opt-in; real calls: one Haiku call through the proxy, well under $0.01,
-plus an in-scope and an out-of-scope builder turn, a few cents):
+Live tests (opt-in; real calls: one Haiku call through the proxy, well under $0.01, an in-scope
+and an out-of-scope builder turn, a few cents, and one full build of the refund agent, under
+$0.25):
 
 ```bash
 ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v

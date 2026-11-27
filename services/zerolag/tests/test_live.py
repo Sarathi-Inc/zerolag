@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import os
 from decimal import Decimal
@@ -201,6 +202,62 @@ async def test_live_builder_out_of_scope(settings):
         assert f"- Models: {', '.join(c.models)}" in last, last
         assert "App integrations (Gmail, Slack…), schedules and approvals (Level 5)" in last, last
         assert last.rstrip().endswith("?"), last
+    finally:
+        await app.state.engine.dispose()
+        await app.state.upstream.aclose()
+
+
+async def test_live_build_refund_agent(settings):
+    """Refund prompt -> plan -> approve -> real build; costs a few cents (cap: $0.25)."""
+    app, client = await _builder_app_and_client(settings, "live-build@example.com")
+    try:
+        async with contextlib.aclosing(client):
+            project = (
+                await client.post(
+                    "/api/projects",
+                    json={
+                        "prompt": "Build an agent that answers questions about our refund "
+                        "policy: 30 days, unused items, receipt needed."
+                    },
+                )
+            ).json()
+            turns = 1
+            while project["status"] != "prd" and turns < 4:
+                question = next(
+                    (
+                        m["question"]
+                        for m in reversed(project["messages"])
+                        if m.get("question") and "answer" not in m["question"]
+                    ),
+                    None,
+                )
+                assert question is not None, f"no question and no PRD: {project['messages'][-1]}"
+                r = await client.post(
+                    f"/api/projects/{project['id']}/messages",
+                    json={"text": question["options"][0]["label"]},
+                )
+                assert r.status_code == 200
+                project = r.json()
+                turns += 1
+            assert project["status"] == "prd", f"no PRD after {turns} turns"
+
+            r = await client.post(f"/api/projects/{project['id']}/approve", json={})
+            assert r.status_code == 200, r.text
+
+            # The build is a background task on this app's event loop: keep the loop alive.
+            build: dict = {}
+            for _ in range(90):  # up to 180 s
+                await asyncio.sleep(2)
+                r = await client.get(f"/api/projects/{project['id']}/build")
+                assert r.status_code == 200, r.text
+                build = r.json()
+                if build["status"] != "building":
+                    break
+            assert build["status"] == "ready", build
+            assert build["cases"], build
+            assert all(c["passed"] for c in build["cases"]), build["cases"]
+            spend = await _spend(app)
+            assert Decimal(0) < spend < Decimal("0.25"), spend
     finally:
         await app.state.engine.dispose()
         await app.state.upstream.aclose()
