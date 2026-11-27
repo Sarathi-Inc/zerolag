@@ -1,0 +1,31 @@
+# zerolag API. Build from the repo root:  docker compose build api
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Dependencies first, so source edits don't re-install them.
+COPY pyproject.toml uv.lock ./
+COPY services/zerolag/pyproject.toml services/zerolag/pyproject.toml
+RUN uv sync --frozen --no-dev --package zerolag --no-install-workspace
+
+# Source, migrations and the model catalog. Layout mirrors the repo, because
+# Settings resolves config/models.yaml from the repo root.
+COPY services/zerolag/zerolag services/zerolag/zerolag
+COPY services/zerolag/migrations services/zerolag/migrations
+COPY services/zerolag/alembic.ini services/zerolag/alembic.ini
+COPY config config
+RUN uv sync --frozen --no-dev --package zerolag
+
+ENV PATH="/app/.venv/bin:$PATH"
+
+RUN useradd --create-home --uid 10001 zerolag
+USER zerolag
+
+EXPOSE 8000
+# Apply migrations, then serve.
+CMD ["sh", "-c", "alembic -c services/zerolag/alembic.ini upgrade head && exec uvicorn zerolag.app:create_app --factory --host 0.0.0.0 --port 8000"]

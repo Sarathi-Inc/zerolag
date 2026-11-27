@@ -4,6 +4,18 @@ Starting fresh.
 
 The previous system (a declarative-spec agent platform: gateway, engine, workers, chat builder, connectors, UI, Helm chart; phases 1–18) is archived at the tag [`v1-spec-platform`](https://github.com/Sarathi-Inc/agent-builder/tree/v1-spec-platform), with its full history.
 
+## Run locally with Docker
+
+```bash
+cp .env.example .env          # then set ANTHROPIC_API_KEY
+docker compose up -d --build  # Postgres + the zerolag API on http://localhost:8000
+curl localhost:8000/health    # {"status":"ok"}
+```
+
+The API container applies database migrations on start. `.env` is read at run time
+and never copied into the image. Interactive API docs: http://localhost:8000/docs.
+Stop with `docker compose down` (add `-v` to also delete the database).
+
 ## Develop
 
 **zerolag** is a metering Claude proxy with accounts and a model catalog (Level 1, foundation).

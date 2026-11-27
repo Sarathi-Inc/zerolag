@@ -18,5 +18,26 @@ services:
       timeout: 3s
       retries: 10
 
+  api:
+    build:
+      context: .
+      dockerfile: services/zerolag/Dockerfile
+    # Secrets (ANTHROPIC_API_KEY) are read from .env at run time, never baked into the image.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ZEROLAG_DATABASE_URL: postgresql+asyncpg://zerolag:zerolag@postgres:5432/zerolag
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
 volumes:
   zerolag-pg:
