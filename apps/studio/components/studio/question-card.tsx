@@ -119,7 +119,7 @@ export function QuestionCard({
               className={cn(
                 "group flex h-11 w-full items-center gap-3 rounded-input border border-border bg-surface px-3 text-left text-[15px] font-medium text-text transition-colors duration-150 outline-none",
                 "hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary data-[state=checked]:border-primary data-[state=checked]:bg-primary-soft",
-                "data-[pending]:border-dashed data-[pending]:bg-surface",
+                "data-[pending]:data-[state=checked]:border-dashed data-[pending]:data-[state=checked]:bg-surface",
                 "disabled:cursor-default disabled:hover:bg-surface data-[state=unchecked]:disabled:text-muted data-[state=checked]:disabled:hover:bg-primary-soft",
               )}
             >
@@ -127,9 +127,9 @@ export function QuestionCard({
               <span className="flex-1">{o.label}</span>
               <span
                 aria-hidden="true"
-                className="flex size-4 shrink-0 items-center justify-center rounded-full border border-input group-data-[state=checked]:border-primary group-data-[state=checked]:bg-primary-solid group-data-[pending]:bg-surface"
+                className="flex size-4 shrink-0 items-center justify-center rounded-full border border-input group-data-[state=checked]:border-primary group-data-[state=checked]:bg-primary-solid group-data-[pending]:group-data-[state=checked]:bg-surface"
               >
-                <span className="size-1.5 rounded-full bg-primary-foreground opacity-0 group-data-[state=checked]:opacity-100 group-data-[pending]:bg-primary" />
+                <span className="size-1.5 rounded-full bg-primary-foreground opacity-0 group-data-[state=checked]:opacity-100 group-data-[pending]:group-data-[state=checked]:bg-primary" />
               </span>
             </RadioGroupPrimitive.Item>
           );
