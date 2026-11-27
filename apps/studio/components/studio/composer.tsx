@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plug, Plus, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,13 +15,13 @@ import {
 const LINE_HEIGHT = 24;
 const MAX_LINES = 8;
 
-const CHIPS: { label: string; hint: string; icon: LucideIcon }[] = [
-  { label: "Attach", hint: "Use the attached file: ", icon: Paperclip },
-  { label: "Knowledge", hint: "Use my knowledge base: ", icon: BookOpen },
-  { label: "Tools", hint: "Connect these tools: ", icon: Plug },
-  { label: "Browser", hint: "Browse the web to: ", icon: Globe },
-  { label: "Skills", hint: "Give it these skills: ", icon: Layers },
-  { label: "Schedule", hint: "Run it on a schedule: ", icon: CalendarClock },
+const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
+  { label: "Attach", tip: "Documents arrive in Level 4", icon: Paperclip },
+  { label: "Knowledge", tip: "Documents arrive in Level 4", icon: BookOpen },
+  { label: "Tools", tip: "Tools arrive in Level 2", icon: Plug },
+  { label: "Browser", tip: "Browsing arrives in Level 2", icon: Globe },
+  { label: "Skills", tip: "Skills arrive in Level 9", icon: Layers },
+  { label: "Schedule", tip: "Schedules arrive in Level 5", icon: CalendarClock },
 ];
 
 export interface ComposerProps {
@@ -86,11 +87,6 @@ export function Composer({
     }
   }
 
-  function addHint(hint: string) {
-    setValue((v) => (v && !/\s$/.test(v) ? `${v} ${hint}` : `${v}${hint}`));
-    ref.current?.focus();
-  }
-
   const textarea = (
     <textarea
       id={id}
@@ -154,10 +150,13 @@ export function Composer({
               ref.current?.focus();
             }}
           >
-            {CHIPS.map(({ label, hint, icon: Icon }) => (
-              <DropdownMenuItem key={label} onSelect={() => addHint(hint)}>
+            {CHIPS.map(({ label, tip, icon: Icon }) => (
+              <DropdownMenuItem key={label} aria-disabled="true" onSelect={(e) => e.preventDefault()} className="text-muted">
                 <Icon aria-hidden="true" />
-                {label}
+                <span className="flex flex-col">
+                  {label}
+                  <span className="text-xs">{tip}</span>
+                </span>
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -180,17 +179,21 @@ export function Composer({
       <div className="mt-3 flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap gap-1.5">
           {chips
-            ? CHIPS.map(({ label, hint, icon: Icon }) => (
-                <button
-                  key={label}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => addHint(hint)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-button border border-border bg-surface px-2.5 text-[13px] text-text transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none disabled:opacity-50"
-                >
-                  <Icon className="size-3.5" aria-hidden="true" />
-                  {label}
-                </button>
+            ? CHIPS.map(({ label, tip, icon: Icon }) => (
+                <Tooltip key={label}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-disabled="true"
+                      onClick={(e) => e.preventDefault()}
+                      className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-button border border-border bg-surface px-2.5 text-[13px] text-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+                    >
+                      <Icon className="size-3.5" aria-hidden="true" />
+                      {label}
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{tip}</TooltipContent>
+                </Tooltip>
               ))
             : null}
         </div>

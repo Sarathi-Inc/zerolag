@@ -10,20 +10,13 @@ import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const noun = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-const CARDS: {
-  key: CapabilityKey;
-  name: string;
-  icon: LucideIcon;
-  summary: (n: number) => string;
-}[] = [
-  { key: "knowledge", name: "Knowledge", icon: BookOpen, summary: (n) => (n ? noun(n, "source") : "No sources yet") },
-  { key: "tools", name: "Tools", icon: Plug, summary: (n) => (n ? noun(n, "integration") : "No integrations yet") },
-  { key: "browser", name: "Browser use", icon: Globe, summary: () => "Web automation" },
-  { key: "skills", name: "Skills", icon: Layers, summary: (n) => (n ? noun(n, "skill") : "No skills yet") },
-  { key: "memory", name: "Memory", icon: Brain, summary: () => "Persistent, user & agent" },
-  { key: "schedule", name: "Scheduler", icon: CalendarClock, summary: (n) => (n ? noun(n, "schedule") : "No schedules yet") },
+const CARDS: { key: CapabilityKey; name: string; icon: LucideIcon; summary: string }[] = [
+  { key: "knowledge", name: "Knowledge", icon: BookOpen, summary: "Arrives in Level 4" },
+  { key: "tools", name: "Tools", icon: Plug, summary: "Arrives in Level 2" },
+  { key: "browser", name: "Browser use", icon: Globe, summary: "Arrives in Level 2" },
+  { key: "skills", name: "Skills", icon: Layers, summary: "Arrives in Level 9" },
+  { key: "memory", name: "Memory", icon: Brain, summary: "Arrives in Level 6" },
+  { key: "schedule", name: "Scheduler", icon: CalendarClock, summary: "Arrives in Level 5" },
 ];
 
 function Section({ id, title, action, children }: { id: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
@@ -118,15 +111,13 @@ export default function Page() {
       <Section id="cap-h" title="Agent capabilities">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {CARDS.map((c) => {
-            const cap = agent.capabilities[c.key];
             return (
               <CapabilityCard
                 key={c.key}
                 href={`/agents/${agent.id}/${c.key}`}
                 icon={c.icon}
                 name={c.name}
-                summary={c.summary(cap.count)}
-                status={cap.state}
+                summary={c.summary}
               />
             );
           })}

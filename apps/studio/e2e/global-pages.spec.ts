@@ -57,20 +57,6 @@ test("usage numbers", async ({ page }) => {
   await expect(page.getByText("Customer Support Agent").first()).toBeVisible();
 });
 
-test("integration connect", async ({ page }) => {
-  await page.goto("/integrations");
-  for (const n of ["Gmail", "Slack", "Shopify", "Notion", "Postgres", "Webhook", "MCP server", "Google Drive", "HubSpot", "Stripe"]) {
-    await expect(page.getByRole("listitem").filter({ hasText: n }).first()).toBeVisible();
-  }
-  const card = page.getByRole("listitem").filter({ hasText: "Slack" });
-  await card.getByRole("button", { name: "Connect" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Authorize" }).click();
-  await expect(card.getByText("Connected")).toBeVisible();
-  await page.getByPlaceholder("Search integrations").fill("sto");
-  await expect(page.getByRole("listitem").filter({ hasText: "Stripe" })).toBeVisible();
-  await expect(page.getByRole("listitem").filter({ hasText: "Slack" })).toHaveCount(0);
-});
-
 for (const path of ["/usage", "/settings", "/integrations"]) {
   test(`no horizontal scroll at ${path}`, async ({ page }) => {
     await page.goto(path);
@@ -81,7 +67,7 @@ for (const path of ["/usage", "/settings", "/integrations"]) {
   test(`a11y ${path}`, async ({ page }) => {
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByText(/Claude Sonnet|Laptop|Gmail/).first()).toBeVisible();
+    await expect(page.getByText(/Claude Sonnet|Laptop|Right now Zerolag can build/).first()).toBeVisible();
     await expectNoA11yViolations(page);
   });
 }

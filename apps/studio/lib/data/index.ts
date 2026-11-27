@@ -15,3 +15,4 @@ export * from "./tokens";
 export * from "./test-playground";
 export * from "./creation";
 export { sampleDelayMs } from "./delay";
+export * from "./capabilities";

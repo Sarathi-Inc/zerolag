@@ -24,12 +24,7 @@ test("overview content", async ({ page }) => {
   await expect(page.getByText("Answers questions, checks orders, and escalates issues.")).toBeVisible();
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(6);
-  await expect(caps.getByRole("link", { name: /Knowledge/ })).toContainText("3 sources");
-  await expect(caps.getByRole("link", { name: /Tools/ })).toContainText("6 integrations");
-  await expect(caps.getByRole("link", { name: /Browser use/ })).toContainText("Web automation");
-  await expect(caps.getByRole("link", { name: /Skills/ })).toContainText("4 skills");
-  await expect(caps.getByRole("link", { name: /Memory/ })).toContainText("Persistent, user & agent");
-  await expect(caps.getByRole("link", { name: /Scheduler/ })).toContainText("3 schedules");
+  for (const link of await caps.getByRole("link").all()) await expect(link).toContainText("Later level");
   await expect(page.getByRole("list", { name: "Recent activity" }).getByRole("listitem")).toHaveCount(5);
   const ver = page.getByRole("region", { name: "Version" });
   await expect(ver.getByText("v3", { exact: true })).toBeVisible();

@@ -94,12 +94,6 @@ test("composer keyboard rules", async ({ page }) => {
   expect(h2).toBeLessThanOrEqual(200);
 });
 
-test("chips insert a hint", async ({ page }) => {
-  await page.goto("/home");
-  await page.getByRole("button", { name: "Knowledge", exact: true }).click();
-  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue("Use my knowledge base: ");
-});
-
 test("agents filter and search", async ({ page }) => {
   await page.goto("/agents");
   await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toBeVisible();

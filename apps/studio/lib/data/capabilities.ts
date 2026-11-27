@@ -1,0 +1,28 @@
+import { api } from "@/lib/api";
+
+export interface NotYet {
+  feature: string;
+  level: string;
+}
+
+export interface Capabilities {
+  can_build: string;
+  checked: string;
+  use: string;
+  history: string;
+  models: string[];
+  not_yet: NotYet[];
+}
+
+let cached: Promise<Capabilities> | null = null;
+
+/** What Zerolag can build right now. Public endpoint, cached for the session; a failure is not cached. */
+export function getCapabilities(): Promise<Capabilities> {
+  if (!cached) {
+    cached = api<Capabilities>("/api/capabilities");
+    cached.catch(() => {
+      cached = null;
+    });
+  }
+  return cached;
+}
