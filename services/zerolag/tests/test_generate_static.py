@@ -278,3 +278,39 @@ def test_json_path_equals_is_strict_about_types() -> None:
     assert fails(one, '{"a": 1.0}') == []
     assert fails(chk(kind="json_path_equals", path="a", value=True), '{"a": 1}') != []
     assert fails(one, '{"a": 2}') != []
+
+
+@pytest.mark.parametrize("order", ["pp_first", "keyword_first"])
+@pytest.mark.parametrize("keyword", ["additionalProperties", "unevaluatedProperties"])
+def test_pattern_properties_with_extra_keywords_time_out_fast(keyword: str, order: str) -> None:
+    import time
+
+    pp = ("patternProperties", {"(a|aa)+$": {}})
+    pairs = [pp, (keyword, False)] if order == "pp_first" else [(keyword, False), pp]
+    c = chk(kind="json_schema_valid", schema=dict(pairs))
+    start = time.monotonic()
+    out = fails(c, '{"' + "a" * 40 + '!": 1}')
+    assert time.monotonic() - start < 2
+    assert out == ["The check's pattern took too long to evaluate."]
+
+
+def test_additional_and_unevaluated_properties_still_work() -> None:
+    c = chk(
+        kind="json_schema_valid",
+        schema={
+            "patternProperties": {"^x_": {}},
+            "properties": {"a": {}},
+            "additionalProperties": False,
+        },
+    )
+    assert fails(c, '{"a": 1, "x_b": 2}') == []
+    assert (
+        "do not match any of the regexes" in fails(c, '{"a": 1, "z": 2}')[0]
+        or "does not" in fails(c, '{"z": 2}')[0]
+    )
+    u = chk(
+        kind="json_schema_valid",
+        schema={"patternProperties": {"^x_": {}}, "unevaluatedProperties": False},
+    )
+    assert fails(u, '{"x_b": 2}') == []
+    assert "Unevaluated" in fails(u, '{"z": 2}')[0]

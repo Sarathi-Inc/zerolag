@@ -9,17 +9,17 @@ import regex
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-MAX_OUTPUT_CHARS = 100_000
-MAX_CASES_BYTES = 64 * 1024
-MAX_CHECKS = 10
-MAX_PATTERN = 300
-
 from zerolag.generate.schema import (
+    MAX_PATTERN,
     REGEX_TIMEOUT,
     TIMEOUT_SENTENCE,
     SafeValidator,
     vet_schema,
 )
+
+MAX_OUTPUT_CHARS = 100_000
+MAX_CASES_BYTES = 64 * 1024
+MAX_CHECKS = 10
 
 
 class _Strict(BaseModel):
