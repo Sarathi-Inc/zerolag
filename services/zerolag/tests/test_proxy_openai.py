@@ -777,3 +777,22 @@ async def test_openai_failures_logged_without_secrets(app, client, upstream_mock
     logged = "\n".join(messages)
     for secret in ("secret-body", token, "test-openai-key"):
         assert secret not in logged
+
+
+async def test_openai_reasoning_off_without_tools_and_retry(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    seen = []
+    usage = {"prompt_tokens": 3, "completion_tokens": 1}
+
+    def handler(request):
+        seen.append(request)
+        if len(seen) == 1:
+            err = {"error": {"message": "Unsupported parameter: reasoning_effort"}}
+            return httpx.Response(400, json=err)
+        return httpx.Response(200, json=_completion("ok", usage))
+
+    upstream_mock.handler = handler
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 200
+    assert json.loads(seen[0].content)["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in json.loads(seen[1].content)

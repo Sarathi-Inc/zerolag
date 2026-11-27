@@ -213,7 +213,8 @@ def test_sampling_and_stop(openai_model, openai_route):
 def test_reasoning_off_for_openai_with_tools(openai_model, openai_route, groq_model, groq_route):
     tools = [{"name": "f", "input_schema": {"type": "object"}}]
     assert convert({"tools": tools}, openai_model, openai_route)["reasoning_effort"] == "none"
-    assert "reasoning_effort" not in convert({}, openai_model, openai_route)
+    # R14: hidden reasoning would spend max_completion_tokens and leave the reply empty
+    assert convert({}, openai_model, openai_route)["reasoning_effort"] == "none"
     off = convert({"tools": tools}, openai_model, openai_route, reasoning_off=False)
     assert "reasoning_effort" not in off
     forced = convert({}, openai_model, openai_route, reasoning_off=True)
@@ -419,3 +420,11 @@ def test_tool_choice_requires_tools(choice, openai_model, openai_route):
 def test_tool_choice_auto_none_without_tools_dropped(choice, openai_model, openai_route):
     out = convert({"tool_choice": choice}, openai_model, openai_route)
     assert "tool_choice" not in out
+
+
+def test_reasoning_off_by_default_for_openai_only(
+    openai_model, openai_route, groq_model, groq_route
+):
+    assert convert({}, openai_model, openai_route)["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in convert({}, groq_model, groq_route)
+    assert "reasoning_effort" not in convert({}, openai_model, openai_route, reasoning_off=False)

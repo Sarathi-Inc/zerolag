@@ -95,7 +95,9 @@ def to_openai_request(
             if choice.get("disable_parallel_tool_use"):
                 out["parallel_tool_calls"] = False
     if reasoning_off is None:
-        reasoning_off = route.provider.name == "openai" and bool(tools)
+        # OpenAI: always off. Tools reject reasoning, and without tools hidden reasoning can
+        # spend all of max_completion_tokens and leave the reply empty.
+        reasoning_off = route.provider.name == "openai"
     if reasoning_off:
         out["reasoning_effort"] = "none"
     return out
