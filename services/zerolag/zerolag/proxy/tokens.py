@@ -1,0 +1,71 @@
+import hashlib
+import secrets
+from datetime import UTC, datetime
+from typing import Literal
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
+
+from zerolag.db import Base
+from zerolag.ids import new_id
+
+PREFIX = "zlm_"
+Purpose = Literal["builder", "preview", "agent", "dev"]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def hash_token(plaintext: str) -> str:
+    return hashlib.sha256(plaintext.encode()).hexdigest()
+
+
+class ModelToken(Base):
+    __tablename__ = "model_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ('builder','preview','agent','dev')", name="ck_model_tokens_purpose"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("mtk"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    agent_id: Mapped[str | None] = mapped_column(String, default=None)
+    purpose: Mapped[Purpose] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    token_hash: Mapped[str] = mapped_column(String, unique=True)
+    prefix: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+async def issue_token(
+    db: AsyncSession, owner_id: str, purpose: str, name: str, agent_id: str | None = None
+) -> tuple[str, ModelToken]:
+    plaintext = PREFIX + secrets.token_urlsafe(32)
+    row = ModelToken(
+        owner_id=owner_id,
+        agent_id=agent_id,
+        purpose=purpose,
+        name=name,
+        token_hash=hash_token(plaintext),
+        prefix=plaintext[:12],
+    )
+    db.add(row)
+    await db.flush()
+    return plaintext, row
+
+
+async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
+    """Internal proxy path: look a token up by hash. Not for user-facing routes."""
+    if not plaintext.startswith(PREFIX):
+        return None
+    row = await db.scalar(select(ModelToken).where(ModelToken.token_hash == hash_token(plaintext)))
+    if row is None or row.revoked_at is not None:
+        return None
+    row.last_used_at = _now()
+    await db.flush()
+    return row

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from zerolag.accounts.routes import router as auth_router
 from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
+from zerolag.proxy.token_routes import router as token_router
 
 
 def create_app(
@@ -22,5 +23,6 @@ def create_app(
         return {"status": "ok"}
 
     app.include_router(auth_router)
+    app.include_router(token_router)
 
     return app
