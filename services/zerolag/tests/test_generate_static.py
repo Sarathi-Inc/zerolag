@@ -227,7 +227,7 @@ def test_benign_schema_pattern_validates_and_long_one_is_rejected() -> None:
     assert "doesn't match the expected shape" in fails(c, '{"a": {"id": "AB1"}}')[0]
     with pytest.raises(ValueError, match="300 characters"):
         chk(kind="json_schema_valid", schema={"type": "string", "pattern": "a" * 301})
-    chk(kind="json_schema_valid", schema={"enum": ["pattern"], "default": {"pattern": "x"}})
+    chk(kind="json_schema_valid", schema={"enum": ["pattern"], "description": "pattern"})
 
 
 def test_prd_output_schema_is_bounded() -> None:
@@ -280,37 +280,164 @@ def test_json_path_equals_is_strict_about_types() -> None:
     assert fails(one, '{"a": 2}') != []
 
 
-@pytest.mark.parametrize("order", ["pp_first", "keyword_first"])
-@pytest.mark.parametrize("keyword", ["additionalProperties", "unevaluatedProperties"])
-def test_pattern_properties_with_extra_keywords_time_out_fast(keyword: str, order: str) -> None:
-    import time
+D7 = "http://json-schema.org/draft-07/schema#"
+SLOW = "(a|aa)+$"
+# Schemas that once got a catastrophic regex past the time-limited validator.
+BYPASSES: list[tuple[dict[str, Any], Any]] = [
+    ({"properties": {"x": {"$schema": D7, "pattern": SLOW}}}, {"x": "a" * 5000 + "!"}),
+    (
+        {
+            "properties": {
+                "x": {
+                    "$schema": D7,
+                    "additionalProperties": False,
+                    "patternProperties": {SLOW: {}},
+                }
+            }
+        },
+        {"x": {"a" * 40 + "!": 1}},
+    ),
+    ({"$schema": D7, "pattern": SLOW}, "a" * 5000 + "!"),
+    (
+        {"$ref": "#/$defs/d", "$defs": {"d": {"$id": "urn:d", "$schema": D7, "pattern": SLOW}}},
+        "a" * 5000 + "!",
+    ),
+    ({"patternProperties": {SLOW: {}}, "additionalProperties": False}, {"a" * 40 + "!": 1}),
+    ({"patternProperties": {SLOW: {}}, "unevaluatedProperties": False}, {"a" * 40 + "!": 1}),
+]
 
-    pp = ("patternProperties", {"(a|aa)+$": {}})
-    pairs = [pp, (keyword, False)] if order == "pp_first" else [(keyword, False), pp]
-    c = chk(kind="json_schema_valid", schema=dict(pairs))
-    start = time.monotonic()
-    out = fails(c, '{"' + "a" * 40 + '!": 1}')
-    assert time.monotonic() - start < 2
-    assert out == ["The check's pattern took too long to evaluate."]
+_PROBE = """
+import json, sys
+from pydantic import TypeAdapter
+from zerolag.builder.prd import Prd
+from zerolag.generate import cases
+from zerolag.generate.cases import Case, Check
+schema, instance, _ = json.loads(sys.stdin.read())
+out = []
+try:
+    TypeAdapter(Check).validate_python({"kind": "json_schema_valid", "schema": schema})
+    out.append("accepted by cases.yaml")
+except ValueError as e:
+    out.append(str(e))
+try:
+    Prd.model_validate({"outputSchema": schema})
+except ValueError as e:
+    out.append("prd: " + ("doesn't support" in str(e) and "rejected" or str(e)))
+check = cases.JsonSchemaValid.model_construct(kind="json_schema_valid", schema_=schema)
+out.append("eval: " + repr(cases.evaluate(Case(example=0, input="x", checks=[check]),
+                                          json.dumps(instance))))
+print(json.dumps(out))
+"""
 
 
-def test_additional_and_unevaluated_properties_still_work() -> None:
+@pytest.mark.parametrize("index", range(len(BYPASSES)))
+def test_schema_bypasses_are_rejected_fast(index: int) -> None:
+    import json
+    import subprocess
+    import sys
+
+    schema, instance = BYPASSES[index]
+    done = subprocess.run(
+        [sys.executable, "-c", _PROBE],
+        input=json.dumps([schema, instance, "z"]),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    assert "which Zerolag doesn't support" in out[0], out
+    assert out[1] == "prd: rejected", out
+    # Even a schema that skipped parsing is vetted again before it is evaluated.
+    assert "which Zerolag doesn't support" in out[2], out
+
+
+def test_unsupported_keyword_message_lists_the_allowlist() -> None:
+    from zerolag.generate.schema import ALLOWED_KEYWORDS
+
+    with pytest.raises(ValueError) as e:
+        chk(kind="json_schema_valid", schema={"type": "object", "anyOf": []})
+    msg = str(e.value)
+    assert "The schema uses 'anyOf', which Zerolag doesn't support. Use: " in msg
+    assert all(k in msg for k in ALLOWED_KEYWORDS)
+    for bad in ("$ref", "$defs", "$id", "format", "not", "if", "propertyNames", "default"):
+        with pytest.raises(ValueError, match=f"'\\{bad}'" if bad.startswith("$") else bad):
+            chk(kind="json_schema_valid", schema={"properties": {"a": {bad: {}}}})
+
+
+def test_schema_values_are_checked() -> None:
+    for schema in (
+        {"type": 12},
+        {"type": "text"},
+        {"properties": []},
+        {"properties": {"a": "string"}},
+        {"items": [{}]},
+        {"required": "a"},
+        {"enum": "a"},
+        {"minimum": "1"},
+        {"minLength": -1},
+        {"additionalProperties": {"type": "string"}},
+        {"pattern": "("},
+        {"pattern": 5},
+        {"title": 5},
+        [],
+    ):
+        with pytest.raises(ValueError):
+            chk(kind="json_schema_valid", schema=schema)
+
+
+def test_allowed_schemas_still_validate() -> None:
+    schema = {
+        "title": "Order",
+        "description": "An order",
+        "type": "object",
+        "required": ["id", "items", "status"],
+        "additionalProperties": False,
+        "properties": {
+            "id": {"type": "string", "pattern": "^[A-Z]{3}$", "minLength": 3, "maxLength": 3},
+            "status": {"enum": ["open", "closed"]},
+            "kind": {"const": "order"},
+            "total": {"type": ["number", "null"], "minimum": 0, "exclusiveMaximum": 1000},
+            "items": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "items": {"type": "object", "properties": {"n": {"type": "integer"}}},
+            },
+        },
+    }
+    c = chk(kind="json_schema_valid", schema=schema)
+    good = '{"id": "ABC", "status": "open", "items": [{"n": 1}], "total": 5}'
+    assert fails(c, good) == []
+    for bad in (
+        '{"id": "abc", "status": "open", "items": [{"n": 1}]}',
+        '{"id": "ABC", "status": "lost", "items": [{"n": 1}]}',
+        '{"id": "ABC", "status": "open", "items": []}',
+        '{"id": "ABC", "status": "open", "items": [{"n": "1"}]}',
+        '{"id": "ABC", "status": "open", "items": [{"n": 1}], "extra": 1}',
+        '{"id": "ABC", "status": "open", "items": [{"n": 1}], "kind": "x"}',
+        '{"id": "ABC", "status": "open", "items": [{"n": 1}], "total": 1000}',
+        '{"id": "ABC", "items": [{"n": 1}]}',
+    ):
+        assert "doesn't match the expected shape" in fails(c, bad)[0], bad
+
+
+def test_property_names_are_names_not_schemas() -> None:
+    # A property called "$ref" or "anyOf" is just a name.
     c = chk(
         kind="json_schema_valid",
-        schema={
-            "patternProperties": {"^x_": {}},
-            "properties": {"a": {}},
-            "additionalProperties": False,
-        },
+        schema={"properties": {"$ref": {"type": "string"}, "anyOf": {"type": "number"}}},
     )
-    assert fails(c, '{"a": 1, "x_b": 2}') == []
-    assert (
-        "do not match any of the regexes" in fails(c, '{"a": 1, "z": 2}')[0]
-        or "does not" in fails(c, '{"z": 2}')[0]
-    )
-    u = chk(
-        kind="json_schema_valid",
-        schema={"patternProperties": {"^x_": {}}, "unevaluatedProperties": False},
-    )
-    assert fails(u, '{"x_b": 2}') == []
-    assert "Unevaluated" in fails(u, '{"z": 2}')[0]
+    assert fails(c, '{"$ref": "x", "anyOf": 1}') == []
+    assert fails(c, '{"$ref": 1}') != []
+
+
+def test_validator_is_pinned_to_its_own_class() -> None:
+    from zerolag.generate.schema import SafeValidator
+
+    v = SafeValidator({"properties": {"x": {}}})
+    evolved = v.evolve(schema={"$schema": D7, "pattern": SLOW})
+    assert type(evolved) is SafeValidator
+    with pytest.raises(Exception, match="too long"):
+        list(evolved.iter_errors("a" * 5000 + "!"))

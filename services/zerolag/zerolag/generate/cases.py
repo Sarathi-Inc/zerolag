@@ -9,13 +9,8 @@ import regex
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from zerolag.generate.schema import (
-    MAX_PATTERN,
-    REGEX_TIMEOUT,
-    TIMEOUT_SENTENCE,
-    SafeValidator,
-    vet_schema,
-)
+from zerolag.generate import schema as safe_schema
+from zerolag.generate.schema import MAX_PATTERN, REGEX_TIMEOUT, TIMEOUT_SENTENCE, vet_schema
 
 MAX_OUTPUT_CHARS = 100_000
 MAX_CASES_BYTES = 64 * 1024
@@ -154,7 +149,7 @@ def _check(check: Check, output: str) -> str | None:
             try:
                 found = regex.search(check.pattern, output, timeout=REGEX_TIMEOUT)
             except TimeoutError:
-                return "The check's pattern took too long to evaluate."
+                return TIMEOUT_SENTENCE
             except regex.error:
                 return f"The pattern '{check.pattern}' isn't a valid regular expression"
             if not found:
@@ -173,14 +168,11 @@ def _check(check: Check, output: str) -> str | None:
             except ValueError:
                 return "The reply isn't valid JSON"
             try:
-                SafeValidator.check_schema(check.schema_)
-                errors = list(SafeValidator(check.schema_).iter_errors(data))
-            except jsonschema.SchemaError:
-                return "The expected JSON shape in this test is not a valid JSON Schema"
+                errors = safe_schema.validate(check.schema_, data)
+            except ValueError as e:  # an unsupported schema (vetted again here, defensively)
+                return str(e)
             except jsonschema.ValidationError as e:  # a pattern that couldn't be evaluated
                 return e.message
-            if any(e.message == TIMEOUT_SENTENCE for e in errors):
-                return TIMEOUT_SENTENCE
             if errors:
                 e = jsonschema.exceptions.best_match(errors)
                 where = ".".join(str(p) for p in e.absolute_path)
