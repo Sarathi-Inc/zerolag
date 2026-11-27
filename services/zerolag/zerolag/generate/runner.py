@@ -291,7 +291,8 @@ async def _attempt(
         if CAP_STATUS_MARKER in error and (message := await _cap_message(app, owner_id)):
             raise CapReached(message)
         return [error]
-    return evaluate(case, result.get("output") or "")
+    # CPU-bound (regex, JSON Schema): off the event loop.
+    return await asyncio.to_thread(evaluate, case, result.get("output") or "")
 
 
 async def _post(

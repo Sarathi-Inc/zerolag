@@ -450,7 +450,7 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
         await _save(app, state)
         return "Saved prompt.md.", False
     try:
-        parse_cases(slot.content)
+        await asyncio.to_thread(parse_cases, slot.content)  # CPU-bound: off the event loop
     except ValueError as e:
         return f"{e}. Fix it and write tests/cases.yaml again.", True
     state.slots["tests/cases.yaml"] = slot.content
@@ -480,9 +480,11 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     state.set(CHECK, "in_progress")
     await _save(app, state)
 
-    files = templates.render(state.prd, state.slots)
+    # Rendering, the static checks and parsing are CPU-bound: run them off the event loop.
+    files = await asyncio.to_thread(templates.render, state.prd, state.slots)
     state.files = files
-    failed = [c for c in checks.static(state.prd, files) if not c.passed]
+    static = await asyncio.to_thread(checks.static, state.prd, files)
+    failed = [c for c in static if not c.passed]
     if failed:
         state.set(CHECK, "failed")
         lines = [f"- {c.name}: {c.detail}" for c in failed]
@@ -491,7 +493,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     state.set(CHECK, "completed")
     state.set(START, "in_progress")
     await _save(app, state)
-    cases = parse_cases(state.slots["tests/cases.yaml"])
+    cases = await asyncio.to_thread(parse_cases, state.slots["tests/cases.yaml"])
 
     async def on_case(result: CaseResult) -> None:
         if state.stages[START]["status"] != "completed":
