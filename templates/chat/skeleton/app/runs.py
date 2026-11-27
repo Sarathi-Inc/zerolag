@@ -22,6 +22,7 @@ from .model import Model, ModelError, Usage
 log = logging.getLogger("agent.runs")
 
 MAX_HISTORY_TURNS = 40  # earlier turns sent with each message
+MAX_ID_CHARS = 200
 
 
 class ConversationNotFound(LookupError):
@@ -35,7 +36,7 @@ class Base(DeclarativeBase):
 class Conversation(Base):
     __tablename__ = "conversations"
 
-    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    id: Mapped[str] = mapped_column(String(MAX_ID_CHARS), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -55,7 +56,9 @@ class Run(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    conversation_id: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(MAX_ID_CHARS), nullable=True, index=True
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +103,8 @@ class Runner:
 
     async def ensure_conversation(self, conversation_id: str) -> None:
         """Make sure a conversation with this id exists (an A2A context id, say)."""
+        if len(conversation_id) > MAX_ID_CHARS:
+            raise ValueError(f"A conversation id has at most {MAX_ID_CHARS} characters.")
         async with self.sessions() as s:
             if await s.get(Conversation, conversation_id) is not None:
                 return

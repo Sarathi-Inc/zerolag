@@ -46,3 +46,26 @@ curl -s localhost:8000/v1/conversations/conv_…/messages \
 - `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
 - `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page.
 - `GET /health`: liveness, no key needed.
+
+## MCP
+
+`/mcp` is an MCP server (streamable HTTP) with one tool,
+`send_message(message, conversation_id?) → {conversation_id, reply}`; leave
+`conversation_id` out to start a conversation. Point any
+MCP client at `http://localhost:8000/mcp` with the header
+`Authorization: Bearer $AGENT_API_KEY`.
+
+## A2A
+
+The agent card is at `/.well-known/agent-card.json` (public). Send A2A JSON-RPC
+`message/send` (or `SendMessage`) to `/a2a` with the same bearer key. An A2A `contextId` is a conversation:
+messages with the same one share their history.
+
+```sh
+curl -s localhost:8000/a2a \
+  -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message":
+       {"role": "user", "messageId": "1", "parts": [{"kind": "text", "text": "…"}]}}}'
+```
+
+Every call, through any of REST, MCP or A2A, is one recorded run in `GET /v1/runs`.

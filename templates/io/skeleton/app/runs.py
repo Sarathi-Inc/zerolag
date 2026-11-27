@@ -85,7 +85,8 @@ class Runner:
         await self.engine.dispose()
 
     async def run(self, input: str, conversation_id: str | None = None) -> Run:
-        """One input → one output. `conversation_id` is only recorded (an A2A context)."""
+        """One input → one output. `io` has no conversations; `conversation_id` is only
+        recorded, for callers that track their own."""
         started = time.monotonic()
         text: str | None = None
         usage = Usage()
