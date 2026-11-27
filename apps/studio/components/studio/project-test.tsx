@@ -11,6 +11,7 @@ import {
   isSessionGone,
   jsonOutput,
   runPreview,
+  runTokens,
   sendPreviewMessage,
   startPreview,
   startPreviewConversation,
@@ -148,6 +149,7 @@ function Session({ projectId, name, template }: { projectId: string; name: strin
 
   async function end() {
     setEnding(true);
+    setError(null); // a stale error never sits beside a fresh attempt
     try {
       await endPreview(projectId);
       setEnded(false);
@@ -251,7 +253,7 @@ function seconds(ms: number) {
 
 /** "1.2 s · 15 tokens" for a run whose details came back. */
 function RunFacts({ run, className }: { run: PreviewRun; className?: string }) {
-  const tokens = (run.input_tokens ?? 0) + (run.output_tokens ?? 0);
+  const tokens = runTokens(run);
   return (
     <ul aria-label="Run details" className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted", className)}>
       {run.latency_ms != null ? (
@@ -260,7 +262,7 @@ function RunFacts({ run, className }: { run: PreviewRun; className?: string }) {
           {seconds(run.latency_ms)}
         </li>
       ) : null}
-      <li>{tokens.toLocaleString()} tokens</li>
+      {tokens != null ? <li>{tokens.toLocaleString()} tokens</li> : null}
     </ul>
   );
 }

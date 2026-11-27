@@ -71,6 +71,12 @@ export async function sendPreviewMessage(id: string, conversationId: string, mes
 }
 
 /** The session is gone (ended, expired, or never started): the person starts again. */
+/** A run's total tokens, or null when the agent didn't report them (never a made-up 0). */
+export function runTokens(run: Pick<PreviewRun, "input_tokens" | "output_tokens">): number | null {
+  if (run.input_tokens == null && run.output_tokens == null) return null;
+  return (run.input_tokens ?? 0) + (run.output_tokens ?? 0);
+}
+
 export function isSessionGone(e: unknown): boolean {
   return (
     e instanceof ApiError &&

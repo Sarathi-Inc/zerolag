@@ -130,6 +130,47 @@ test.describe("the Test tab", () => {
     await expectNoSecrets(page);
   });
 
+  test("unknown token counts aren't shown as 0 tokens", async ({ page }) => {
+    const id = await builtProject(page, "io");
+    await page.route("**/api/projects/*/preview/runs/*", async (route) => {
+      const r = await route.fetch();
+      await route.fulfill({ response: r, json: { ...(await r.json()), input_tokens: null, output_tokens: null } });
+    });
+    await page.goto(`/agents/${id}/test`);
+    await startButton(page).click();
+    const input = page.getByRole("textbox", { name: "Input" });
+    await expect(input).toBeVisible({ timeout: 30_000 });
+    await input.fill("How long does shipping take?");
+    await page.getByRole("button", { name: "Run" }).click();
+    const details = page.getByRole("region", { name: "Output" }).getByRole("list", { name: "Run details" });
+    await expect(details).toContainText(/\d+(\.\d+)?\s?m?s/);
+    await expect(details).not.toContainText("tokens");
+  });
+
+  test("ending again clears the last end's error first", async ({ page }) => {
+    const id = await builtProject(page);
+    await page.goto(`/agents/${id}/test`);
+    await startButton(page).click();
+    await expect(chatBox(page)).toBeVisible({ timeout: 30_000 });
+    let calls = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/api/projects/*/preview", async (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      calls += 1;
+      if (calls === 1) return route.fulfill({ status: 502, json: { detail: "Zerolag couldn't reach Docker." } });
+      await held;
+      await route.fallback();
+    });
+    await page.getByRole("button", { name: "End session" }).click();
+    await expect(page.getByText("Zerolag couldn't reach Docker.")).toBeVisible();
+    await page.getByRole("button", { name: "End session" }).click();
+    await expect.poll(() => calls).toBe(2);
+    await expect(page.getByText("Zerolag couldn't reach Docker.")).toHaveCount(0); // gone while it runs
+    release();
+    await expect(startButton(page)).toHaveText("Start a test session");
+  });
+
   test("an agent that isn't ready keeps the placeholder", async ({ page }) => {
     const id = await builtProject(page, "fail-once", "build_failed");
     await page.goto(`/agents/${id}/test`);
