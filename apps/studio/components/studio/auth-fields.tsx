@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { FieldError } from "./auth-split";
+import { FieldError } from "./field-error";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -56,7 +56,7 @@ export function PasswordField({
           {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
         </button>
       </div>
-      <FieldError id={errId} message={error} />
+      {error ? <FieldError id={errId}>{error}</FieldError> : null}
       {below}
     </div>
   );

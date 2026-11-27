@@ -4,7 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PasswordField, validateEmail } from "@/components/studio/auth-fields";
-import { AuthSplit, FieldError, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { AuthSplit, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -28,7 +29,7 @@ export default function SignUpPage() {
 
   return (
     <AuthSplit
-      headline="Get started with zerolag Agent Studio"
+      headline="Get started with Zerolag Agent Studio"
       ticks={["Create your first agent in minutes", "No credit card required", "Free tier to explore"]}
     >
       <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your account</h1>
@@ -48,7 +49,7 @@ export default function SignUpPage() {
             aria-invalid={!!errors.name}
             aria-describedby={errors.name ? "name-error" : undefined}
           />
-          <FieldError id="name-error" message={errors.name} />
+          {errors.name ? <FieldError id="name-error">{errors.name}</FieldError> : null}
         </div>
         <div>
           <label htmlFor="email" className="mb-1.5 block text-[13px] font-medium text-text">Work email</label>
@@ -62,7 +63,7 @@ export default function SignUpPage() {
             aria-describedby={errors.email ? "email-error" : undefined}
             placeholder="you@company.com"
           />
-          <FieldError id="email-error" message={errors.email} />
+          {errors.email ? <FieldError id="email-error">{errors.email}</FieldError> : null}
         </div>
         <PasswordField value={password} onChange={setPassword} error={errors.password} autoComplete="new-password" />
         <Button type="submit" className="w-full">Create account</Button>

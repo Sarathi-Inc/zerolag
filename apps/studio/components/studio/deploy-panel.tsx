@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { MetricCard } from "@/components/studio/metric-card";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const KEY = "$AGENT_API_KEY";
@@ -78,9 +79,22 @@ export function DeployPanel({
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" disabled={!canRollBack} onClick={() => setConfirm("rollback")}>
-              <Undo2 aria-hidden="true" /> Roll back
-            </Button>
+            {canRollBack ? (
+              <Button variant="secondary" onClick={() => setConfirm("rollback")}>
+                <Undo2 aria-hidden="true" /> Roll back
+              </Button>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0} className="inline-flex rounded-button focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none">
+                    <Button variant="secondary" disabled className="pointer-events-none">
+                      <Undo2 aria-hidden="true" /> Roll back
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>Already on the first version</TooltipContent>
+              </Tooltip>
+            )}
             <Button onClick={() => setConfirm("update")}>
               <RefreshCw aria-hidden="true" /> Update deployment
             </Button>
@@ -112,6 +126,7 @@ export function DeployPanel({
             </TabsContent>
           ))}
         </Tabs>
+        <p className="mt-4 text-[13px] text-muted">Prototype — sample data, not connected to a live API.</p>
         <div className="mt-5 border-t border-border pt-4">
           <h3 className="text-[15px] font-semibold text-text">Authentication</h3>
           <p className="mt-1 text-[13px] text-muted">
@@ -126,7 +141,7 @@ export function DeployPanel({
         open={confirm === "update"}
         onOpenChange={(o) => !o && setConfirm(null)}
         title="Update deployment?"
-        description={`This publishes ${deployment.version} again with your latest changes. The endpoints stay the same.`}
+        description="This publishes your agent's current version. The endpoints stay the same."
         confirmLabel="Update deployment"
         onConfirm={onUpdate}
       />

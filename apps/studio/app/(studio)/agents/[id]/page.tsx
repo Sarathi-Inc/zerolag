@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
-import { listActivity, listVersions, type Agent, type CapabilityKey, type Run, type Version } from "@/lib/data";
+import { getAgent, listActivity, listVersions, type Agent, type CapabilityKey, type Run, type Version } from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { CapabilityCard } from "@/components/studio/capability-card";
 import { relativeTime } from "@/components/studio/agent-row";
@@ -97,18 +97,21 @@ function VersionCard({ agent, versions }: { agent: Agent; versions: Version[] | 
 }
 
 export default function Page() {
-  const agent = useAgent();
+  const base = useAgent();
+  const [agent, setAgent] = useState<Agent>(base);
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [versions, setVersions] = useState<Version[] | null>(null);
 
   useEffect(() => {
     let live = true;
+    // The layout stays mounted between tabs, so re-read the agent for fresh capability counts.
+    getAgent(base.id).then((a) => live && a && setAgent(a));
     listActivity(agent.id).then((r) => live && setRuns(r));
     listVersions(agent.id).then((v) => live && setVersions(v));
     return () => {
       live = false;
     };
-  }, [agent.id]);
+  }, [agent.id, base.id]);
 
   return (
     <div className="flex flex-col gap-10">

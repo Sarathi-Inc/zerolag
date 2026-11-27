@@ -6,13 +6,13 @@ const SUPPORT_PROMPT =
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
 const panel = (page: Page) => page.getByTestId("prd-panel");
-const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message zerolag Agent Studio|What should change/ });
+const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
 
 /** /agents/new → empty draft → send the support prompt. */
 async function startSupport(page: Page) {
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message zerolag Agent Studio…");
+  const box = page.getByPlaceholder("Message Zerolag Agent Studio…");
   await expect(box).toBeFocused();
   await box.fill(SUPPORT_PROMPT);
   await box.press("Enter");

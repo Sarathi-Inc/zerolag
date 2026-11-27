@@ -37,7 +37,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </SheetTrigger>
             <SheetContent side="left" className="w-72 p-0" showCloseButton={false}>
               <SheetTitle className="sr-only">Navigation</SheetTitle>
-              <SheetDescription className="sr-only">Main navigation for zerolag Agent Studio</SheetDescription>
+              <SheetDescription className="sr-only">Main navigation for Zerolag Agent Studio</SheetDescription>
               <SidebarBody onNavigate={() => setOpen(false)} />
             </SheetContent>
           </Sheet>

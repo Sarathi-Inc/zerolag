@@ -15,7 +15,7 @@ export function DemoDialog() {
       </DialogTrigger>
       <DialogContent className="sm:max-w-2xl">
         <DialogTitle>Watch demo</DialogTitle>
-        <DialogDescription className="sr-only">A two minute walkthrough of zerolag Agent Studio.</DialogDescription>
+        <DialogDescription className="sr-only">A two minute walkthrough of Zerolag Agent Studio.</DialogDescription>
         <div className="flex aspect-video items-center justify-center rounded-card border border-border bg-surface-muted">
           <p className="text-[15px] text-muted">Demo video coming soon</p>
         </div>

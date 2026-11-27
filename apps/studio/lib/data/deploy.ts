@@ -1,4 +1,5 @@
 import { SAMPLE_DEPLOYMENTS } from "../sample/deploy";
+import { SAMPLE_VERSIONS } from "../sample/versions";
 import { useStudio } from "../store";
 import { clone, delay } from "./delay";
 import { setAgentStatus } from "./agents";
@@ -41,12 +42,13 @@ export async function deployAgent(agentId: string): Promise<Deployment> {
   return clone(d);
 }
 
-/** Prototype action: republishes the current version. */
+/** Prototype action: republishes the agent's current version. */
 export async function updateDeployment(agentId: string): Promise<Deployment | null> {
   await delay();
   const d = current(agentId);
   if (!d) return null;
-  const next = { ...clone(d), status: "live" as const, updatedAt: new Date().toISOString() };
+  const cur = (useStudio.getState().versionsBy[agentId] ?? SAMPLE_VERSIONS[agentId] ?? []).find((v) => v.current);
+  const next = { ...clone(d), version: cur?.id ?? d.version, status: "live" as const, updatedAt: new Date().toISOString() };
   useStudio.getState().setDeploymentOf(agentId, next);
   return clone(next);
 }

@@ -6,7 +6,7 @@ import { Bot, BarChart3, CalendarClock, Headset, Zap, ArrowRight } from "lucide-
 import type { LucideIcon } from "lucide-react";
 import { Logo } from "@/components/studio/logo";
 import { Stepper } from "@/components/studio/stepper";
-import { FieldError } from "@/components/studio/auth-split";
+import { FieldError } from "@/components/studio/field-error";
 import { WaveMotif } from "@/components/studio/wave-motif";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,7 +87,7 @@ export default function OnboardingPage() {
                 aria-describedby={error ? "ws-name-error" : undefined}
                 autoComplete="organization"
               />
-              <FieldError id="ws-name-error" message={error} />
+              {error ? <FieldError id="ws-name-error">{error}</FieldError> : null}
             </div>
             <div>
               <label htmlFor="ws-url" className="mb-1.5 block text-[13px] font-medium text-text">Workspace URL</label>

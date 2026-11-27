@@ -159,13 +159,14 @@ export default function Page() {
         <Section
           id="tokens-h"
           title="Model tokens"
-          description="Tokens let your own tools call zerolag models. Only the start of each token is shown."
+          description="Tokens let your own tools call Zerolag models. Only the start of each token is shown."
           action={
             <Button onClick={() => setCreating(true)}>
               <Plus aria-hidden="true" /> Create token
             </Button>
           }
         >
+          <p className="mb-3 text-[13px] text-muted">Prototype — sample data, not connected to a live API.</p>
           {tokens ? (
             <TokenTable tokens={tokens} onRevoke={revokeToken} />
           ) : (

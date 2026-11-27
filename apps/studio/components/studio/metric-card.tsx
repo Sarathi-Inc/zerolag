@@ -19,6 +19,7 @@ export function MetricCard({
       {delta ? (
         <p className="mt-2 inline-flex items-center gap-1 text-[13px] font-medium text-text">
           <Arrow className={`size-3.5 ${toneClass}`} aria-hidden="true" />
+          <span className="sr-only">{delta.direction === "down" ? "Down " : "Up "}</span>
           {delta.text}
         </p>
       ) : null}

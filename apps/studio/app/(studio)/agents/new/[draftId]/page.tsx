@@ -19,7 +19,7 @@ import { toast } from "sonner";
 
 const FAILED = "Something went wrong — try again";
 
-const CHAT_PLACEHOLDER = "Message zerolag Agent Studio…";
+const CHAT_PLACEHOLDER = "Message Zerolag Agent Studio…";
 const CHANGES_PLACEHOLDER = "What should change?";
 
 function Header({ title }: { title: string }) {

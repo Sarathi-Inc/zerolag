@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight } from "lucide-react";
@@ -54,9 +54,17 @@ function HomeContent() {
     };
   }, [storeAgents]);
 
+  const starting = useRef(false);
   async function start(text: string) {
-    const id = await createDraft(text);
-    router.push(`/agents/new/${id}`);
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      const id = await createDraft(text);
+      router.push(`/agents/new/${id}`);
+    } catch (e) {
+      starting.current = false;
+      throw e;
+    }
   }
 
   return (

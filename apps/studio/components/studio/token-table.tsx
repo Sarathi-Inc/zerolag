@@ -40,7 +40,7 @@ export function TokenTable({
   }
 
   if (tokens.length === 0) {
-    return <EmptyState icon={KeyRound} title="No model tokens yet" body="Create a token to use zerolag models from your own tools." />;
+    return <EmptyState icon={KeyRound} title="No model tokens yet" body="Create a token to use Zerolag models from your own tools." />;
   }
 
   return (

@@ -29,6 +29,9 @@ export function AgentHeader({ agent }: { agent: Agent }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const refresh = useRefreshAgent();
   const paused = agent.status === "paused";
+  // Only a live agent can be paused; resuming always returns it to Active. Drafts and
+  // agents needing attention would be misstated by either action.
+  const canToggle = paused || agent.status === "active";
   const base = `/agents/${agent.id}`;
 
   async function share() {
@@ -79,18 +82,20 @@ export function AgentHeader({ agent }: { agent: Agent }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => toast(`Duplicated as "${agent.name} (copy)"`)}>
+              <DropdownMenuItem onSelect={() => toast("Duplicate is a prototype action. Nothing was copied.")}>
                 <Copy aria-hidden="true" /> Duplicate
               </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={async () => {
-                  await setAgentStatus(agent.id, paused ? "active" : "paused");
-                  await refresh();
-                  toast(paused ? "Agent resumed" : "Agent paused");
-                }}
-              >
-                {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {paused ? "Resume" : "Pause"}
-              </DropdownMenuItem>
+              {canToggle ? (
+                <DropdownMenuItem
+                  onSelect={async () => {
+                    await setAgentStatus(agent.id, paused ? "active" : "paused");
+                    await refresh();
+                    toast(paused ? "Agent resumed" : "Agent paused");
+                  }}
+                >
+                  {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {paused ? "Resume" : "Pause"}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}>
                 <Trash2 aria-hidden="true" /> Delete

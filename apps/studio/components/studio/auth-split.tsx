@@ -82,11 +82,3 @@ export function OrDivider() {
     </div>
   );
 }
-
-export function FieldError({ id, message }: { id: string; message?: string }) {
-  return message ? (
-    <p id={id} className="mt-1.5 text-[13px] text-danger">
-      {message}
-    </p>
-  ) : null;
-}

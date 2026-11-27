@@ -4,7 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PasswordField, validateEmail } from "@/components/studio/auth-fields";
-import { AuthSplit, FieldError, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { AuthSplit, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -34,7 +35,7 @@ export default function SignInPage() {
       ]}
     >
       <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Welcome back</h1>
-      <p className="mt-1 mb-6 text-[15px] text-muted">Sign in to your zerolag Agent Studio account</p>
+      <p className="mt-1 mb-6 text-[15px] text-muted">Sign in to your Zerolag Agent Studio account</p>
       <ProviderButtons onSelect={() => router.push("/home")} />
       <div className="my-5">
         <OrDivider />
@@ -52,7 +53,7 @@ export default function SignInPage() {
             aria-describedby={errors.email ? "email-error" : undefined}
             placeholder="you@company.com"
           />
-          <FieldError id="email-error" message={errors.email} />
+          {errors.email ? <FieldError id="email-error">{errors.email}</FieldError> : null}
         </div>
         <PasswordField
           value={password}

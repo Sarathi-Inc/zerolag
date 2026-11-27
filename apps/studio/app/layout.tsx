@@ -8,7 +8,7 @@ import { StoreHydrator } from "@/components/studio/store-hydrator";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
-  title: "zerolag Agent Studio",
+  title: "Zerolag Agent Studio",
   description: "Build, test and deploy agents by describing what you need.",
 };
 

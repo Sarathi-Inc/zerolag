@@ -40,7 +40,7 @@ test.describe("sidebar", () => {
 
   test("logo goes home", async ({ page }) => {
     await page.goto("/usage");
-    await page.getByTestId("sidebar").getByRole("link", { name: /zerolag Agent Studio/ }).click();
+    await page.getByTestId("sidebar").getByRole("link", { name: /Zerolag Agent Studio/ }).click();
     await expect(page).toHaveURL(/\/home$/);
   });
 
@@ -169,7 +169,7 @@ test("auth split shows left panel from tablet up", async ({ page }, info) => {
 test("mobile top-bar logo goes home", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "mobile only");
   await page.goto("/usage");
-  await page.getByRole("link", { name: "zerolag Agent Studio" }).click();
+  await page.getByRole("link", { name: "Zerolag Agent Studio" }).click();
   await expect(page).toHaveURL(/\/home$/);
 });
 

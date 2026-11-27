@@ -40,7 +40,7 @@ export function AppPreview() {
         <div className="flex w-[240px] shrink-0 flex-col gap-1 border-r border-border bg-surface p-3">
           <div className="flex h-12 items-center gap-2.5 px-2">
             <LogoMark />
-            <span className="text-[15px] font-semibold tracking-tight text-text">zerolag Agent Studio</span>
+            <span className="text-[15px] font-semibold tracking-tight text-text">Zerolag Agent Studio</span>
           </div>
           <div className="mb-2 flex h-10 items-center justify-between rounded-button border border-border px-3 text-[13px] text-text">
             Aankit&apos;s workspace <ChevronDown className="size-4 text-muted" />
@@ -94,7 +94,7 @@ export function AppPreview() {
           </div>
           <div className="mx-5 mb-5 flex h-12 items-center gap-3 rounded-input border border-border bg-surface px-3 text-[15px] text-muted">
             <Plus className="size-4" />
-            <span className="flex-1">Message zerolag Agent Studio...</span>
+            <span className="flex-1">Message Zerolag Agent Studio...</span>
             <span className="flex size-8 items-center justify-center rounded-button bg-primary-solid text-primary-foreground">
               <ArrowUp className="size-4" />
             </span>
