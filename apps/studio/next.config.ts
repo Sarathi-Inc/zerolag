@@ -8,6 +8,9 @@ const API_URL = process.env.API_URL ?? "http://localhost:8000";
 const nextConfig: NextConfig = {
   devIndicators: false,
   output: "standalone",
+  // A builder turn runs inside its request and can take well over Next's default 30 s
+  // proxy timeout; past that the browser got an error while the turn carried on.
+  experimental: { proxyTimeout: 180_000 },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${API_URL}/api/:path*` }];
   },
