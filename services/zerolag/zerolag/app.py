@@ -7,6 +7,7 @@ from zerolag.db import make_engine, make_sessionmaker
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
+from zerolag.usage.routes import router as usage_router
 
 
 def create_app(
@@ -19,7 +20,7 @@ def create_app(
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)
     app.state.catalog = Catalog.load(settings.models_config)
-    app.state.upstream = upstream or httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=10.0))
+    app.state.upstream = upstream or httpx.AsyncClient()
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -28,5 +29,6 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(token_router)
     app.include_router(proxy_router)
+    app.include_router(usage_router)
 
     return app
