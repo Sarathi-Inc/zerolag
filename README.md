@@ -50,7 +50,7 @@ package, Starting the agent, Running test cases, Ready. Zerolag runs the checks 
 1. `agent.yaml` is valid and matches the plan.
 2. `prompt.md` is non-empty and has no TODO/FIXME/placeholder text.
 3. `cases.yaml` parses and covers every example in the plan, one case each.
-4. The template renders and its own checks pass.
+4. The package renders and its code parses.
 5. The agent starts in-process and `/health` answers.
 6. Every test case passes.
 
@@ -66,10 +66,20 @@ your daily spend cap; hitting it ends the build with that message.
 Limits for `json_schema_valid` schemas and an `io` agent's `outputSchema`: only these keywords
 are accepted: `type`, `properties`, `required`, `items`, `enum`, `const`, `minimum`, `maximum`,
 `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`, `maxItems`,
-`additionalProperties`, `pattern`, `description`, `title` (no `$ref` or combinators). At most 10
-levels deep and 500 schemas in all. Regex patterns are at most 300 characters with at most 2
-counted repeats of 100 or less, and one check gets a 2 second budget. A case file is at most
-64 KB with at most 10 checks per case and no YAML anchors or aliases.
+`additionalProperties`, `pattern`, `description`, `title` (no `$schema`, `$ref`, combinators or
+other keywords). At most 10 levels deep and 500 schemas in all.
+
+Patterns (in a `regex` check or a schema's `pattern`) are checked against a whitelist
+(`PATTERN_SYNTAX` in `services/zerolag/zerolag/generate/schema.py`) before they are compiled.
+Allowed: plain characters; a backslash before a symbol (`\.` `\(` `\$` …); `\d \D \w \W \s \S
+\b \B \n \t`; character classes like `[A-Za-z0-9_]` or `[^,]`; `.` `^` `$` and `|`; groups `(...)`
+and `(?:...)` nested at most 5 deep; repeats `? * + {n} {n,} {n,m}`. A pattern is at most 300
+characters, with at most 2 counted repeats and each count at most 100. Only a leading `(?i)` is
+allowed as a flag. Rejected: lookarounds, backreferences, named groups, lazy or possessive
+repeats, other flags and other escapes. All the pattern searches in one check share a single
+2-second budget.
+
+A case file is at most 64 KB with at most 10 checks per case and no YAML anchors or aliases.
 
 ### The generated package
 
@@ -107,8 +117,9 @@ is the source of truth. Not yet:
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,
-and Integrations) show a "coming in a later level" panel. The overview of a built agent shows its real build and case results; the other agent pages
-(test, activity, versions, deploy, usage) still show sample data until later plans wire them.
+and Integrations) show a "coming in a later level" panel. The overview of a built agent shows its real build and case results; for a real project the
+other agent pages (test, activity, versions, deploy) say "Arrives in the next update"
+(the sample agents keep their sample data).
 
 ### Develop and test the app
 
@@ -161,8 +172,13 @@ and an out-of-scope builder turn, a few cents, and one full build of the refund 
 $0.25):
 
 ```bash
-ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v
+docker compose -p zerolag exec -T postgres createdb -U zerolag zerolag_live
+ZEROLAG_LIVE=1 ZEROLAG_TEST_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_live \
+  uv run --package zerolag pytest services/zerolag/tests -m live -v
 ```
+
+Give live runs their own database (`ZEROLAG_TEST_DATABASE_URL`, as above) so they never share
+`zerolag_test` with a default run going on at the same time.
 
 ### Using the gateway with the Anthropic SDK
 
