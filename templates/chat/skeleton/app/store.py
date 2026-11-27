@@ -1,0 +1,145 @@
+"""Run history (the `runs` table) and the checks every input gets, on every surface.
+
+SQLite by default, Postgres when `DATABASE_URL` says so.
+"""
+
+import json
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import JSON, DateTime, Integer, String, Text, select
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from .model import Usage
+
+MAX_INPUT_CHARS = 100_000
+MAX_ID_CHARS = 200
+UNEXPECTED = "Something went wrong running the agent."
+
+
+class InvalidInput(ValueError):
+    """The input can't be run. The message is safe to show the caller."""
+
+
+def check_input(text: str) -> None:
+    if len(text) > MAX_INPUT_CHARS:
+        raise InvalidInput(f"The input is too long (max {MAX_INPUT_CHARS:,} characters).")
+    if not text.strip():
+        raise InvalidInput("The input is empty.")
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Run(Base):
+    __tablename__ = "runs"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(
+        String(16)
+    )  # succeeded | failed (queued | running reserved)
+    input: Mapped[Any] = mapped_column(JSON)
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str] = mapped_column(String(200))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(MAX_ID_CHARS), nullable=True, index=True
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "created_at": self.created_at.isoformat(),
+            "status": self.status,
+            "input": self.input,
+            "output": self.output,
+            "model": self.model,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "latency_ms": self.latency_ms,
+            "error": self.error,
+            "conversation_id": self.conversation_id,
+        }
+
+
+class Store:
+    def __init__(self, database_url: str) -> None:
+        self.engine: AsyncEngine = create_async_engine(database_url)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+
+    async def start(self) -> None:
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    async def stop(self) -> None:
+        await self.engine.dispose()
+
+    async def get(self, run_id: str) -> Run | None:
+        async with self.sessions() as s:
+            return (await s.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
+
+    async def page(self, limit: int, cursor: int | None) -> tuple[list[Run], int | None]:
+        """Newest first. The cursor is the `seq` of the last run on the previous page."""
+        query = select(Run).order_by(Run.seq.desc()).limit(limit + 1)
+        if cursor is not None:
+            query = query.where(Run.seq < cursor)
+        async with self.sessions() as s:
+            rows = list((await s.execute(query)).scalars())
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return rows, (rows[-1].seq if more else None)
+
+    async def record(
+        self,
+        *,
+        model: str,
+        input: Any,
+        output: str | None,
+        usage: Usage,
+        error: str | None,
+        conversation_id: str | None,
+        latency_ms: int,
+    ) -> Run:
+        run = Run(
+            id=f"run_{uuid.uuid4().hex}",
+            created_at=datetime.now(UTC),
+            status="failed" if error else "succeeded",
+            input=input,
+            output=output,
+            model=model,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            latency_ms=latency_ms,
+            error=error,
+            conversation_id=conversation_id,
+        )
+        async with self.sessions() as s:
+            s.add(run)
+            await s.commit()
+        return run
+
+
+def log_line(run: Run, truncated: bool) -> str:
+    """One structured line per run, with OpenTelemetry semantic-convention field names."""
+    return json.dumps(
+        {
+            "event": "run",
+            "run.id": run.id,
+            "run.status": run.status,
+            "run.truncated": truncated,
+            "gen_ai.request.model": run.model,
+            "gen_ai.usage.input_tokens": run.input_tokens,
+            "gen_ai.usage.output_tokens": run.output_tokens,
+            "duration_ms": run.latency_ms,
+            "conversation.id": run.conversation_id,
+            "error.message": run.error,
+        }
+    )

@@ -3,15 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
-import { ArrowLeft, CircleCheck, CloudOff } from "lucide-react";
+import { ArrowLeft, CloudOff } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   SKIP_REPLY,
   advanceDraft,
   approvePrd,
+  getBuild,
   getDraft,
+  rebuild,
   takeQueuedMessage,
+  type Build,
   type Draft,
   type DraftMessage,
   type ModelTierName,
@@ -22,13 +25,13 @@ import { Conversation, useReveal } from "@/components/studio/conversation";
 import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { LogoMark } from "@/components/studio/logo";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { BuildProgress } from "@/components/studio/build-progress";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
-import { cn } from "@/lib/utils";
 
 const FAILED = "Something went wrong — try again.";
-const APPROVED_TEXT = "Plan approved. Building and testing agents arrives in the next update of Zerolag.";
+const BUILD_LOST = "Can't reach Zerolag right now. The build keeps going on our side.";
 
 const CHAT_PLACEHOLDER = "Message Zerolag Agent Studio…";
 const CHANGES_PLACEHOLDER = "What should change?";
@@ -72,24 +75,11 @@ function EmptyConversation() {
   );
 }
 
-/** Shown once the plan is approved. No build exists yet in Level 1, so no progress is faked. */
-function ApprovedCard() {
-  return (
-    <section
-      aria-label="Plan approved"
-      className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200 sm:flex-row sm:items-center sm:p-5"
-    >
-      <CircleCheck className="size-5 shrink-0 text-success" aria-hidden="true" />
-      <p className="flex-1 text-[15px] text-text">{APPROVED_TEXT}</p>
-      <Link href="/agents" className={cn(buttonVariants({ variant: "secondary", size: "sm" }), "w-fit")}>
-        Back to Agents
-      </Link>
-    </section>
-  );
-}
+/** The plan is still being written: the conversation is open. */
+const conversing = (d: Draft) => d.status === "conversing" || d.status === "prd";
 
 /** The person's last message has no reply yet: a turn is (or was) running on the server. */
-const awaitingReply = (d: Draft) => d.status !== "approved" && d.messages.at(-1)?.role === "user";
+const awaitingReply = (d: Draft) => conversing(d) && d.messages.at(-1)?.role === "user";
 
 /** A failure that says nothing about whether the server got the message: a 5xx (e.g. the
  *  proxy timing out on a long turn) or no response at all. */
@@ -118,6 +108,11 @@ function DraftView({
   /** plan version the reader closed; the panel opens again for a newer one */
   const [closedFor, setClosedFor] = useState<number | null>(null);
   const [viewing, setViewing] = useState(false);
+  /** the latest build, polled while it runs */
+  const [build, setBuild] = useState<Build | null>(initial.build);
+  /** polling the build failed a few times in a row */
+  const [buildLost, setBuildLost] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusComposerOnClose = useRef(false);
   const inFlight = useRef(false);
@@ -127,7 +122,8 @@ function DraftView({
 
   const prd = draft.prd;
   const reviewing = draft.status === "prd";
-  const approved = draft.status === "approved";
+  const approved = !conversing(draft);
+  const building = build ? build.status === "building" : draft.status === "building";
   const thinking = !!sending || polling;
   const panelOpen =
     !!prd &&
@@ -225,6 +221,71 @@ function DraftView({
     };
   }, [polling, initial.id, onLost]);
 
+  // While the build runs, its stages and case results are polled from the server, so a
+  // reload (or another tab) shows the same live progress.
+  const watching = building && !buildLost;
+  useEffect(() => {
+    if (!watching) return;
+    let live = true;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const next = await getBuild(initial.id);
+        if (!live) return;
+        failures = 0;
+        setBuild(next);
+        if (next.status !== "building") {
+          // the project's own status moves with the build
+          const now = await getDraft(initial.id).catch(() => null);
+          if (live && now) setDraft(now);
+          return;
+        }
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof ApiError && e.status === 401) return;
+        if (e instanceof ApiError && e.status === 404) {
+          onLost("missing");
+          return;
+        }
+        if (++failures > POLL_RETRIES) {
+          setBuildLost(true);
+          return;
+        }
+      }
+      if (live) timer = setTimeout(tick, POLL_MS);
+    };
+    timer = setTimeout(tick, POLL_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [watching, initial.id, onLost]);
+
+  const retryFlight = useRef(false);
+  /** Try again (or a first build of a plan approved before builds existed). */
+  async function buildAgain() {
+    if (retryFlight.current) return;
+    retryFlight.current = true;
+    setRetrying(true);
+    try {
+      const next = await rebuild(draft.id);
+      setDraft(next);
+      setBuild(next.build);
+    } catch (e) {
+      toast(detailOf(e));
+      // e.g. already building in another tab: show what the server has
+      const now = await getDraft(draft.id).catch(() => null);
+      if (now) {
+        setDraft(now);
+        setBuild(now.build);
+      }
+    } finally {
+      retryFlight.current = false;
+      setRetrying(false);
+    }
+  }
+
   function answer(optionId: string) {
     const q = draft.messages.findLast((m) => m.question && m.question.answer === undefined)?.question;
     const label = q?.options.find((o) => o.id === optionId)?.label ?? optionId;
@@ -251,11 +312,18 @@ function DraftView({
       setClosedFor(next.prd?.version ?? null);
       setViewing(false);
       setDraft(next);
+      setBuild(next.build);
       return true;
     } catch (e) {
       toast(detailOf(e));
       // the plan may have moved on (e.g. approved in another tab): show what the server has
-      getDraft(draft.id).then(setDraft, () => {});
+      getDraft(draft.id).then(
+        (now) => {
+          setDraft(now);
+          setBuild(now.build);
+        },
+        () => {},
+      );
       return false;
     }
   }
@@ -287,7 +355,23 @@ function DraftView({
                       setViewing(true);
                     }}
                   />
-                  {approved ? <ApprovedCard /> : null}
+                  {approved ? (
+                    <BuildProgress
+                      projectId={draft.id}
+                      build={build}
+                      starting={draft.status === "building"}
+                      onRetry={buildAgain}
+                      retrying={retrying}
+                    />
+                  ) : null}
+                  {buildLost ? (
+                    <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-muted">
+                      <span>{BUILD_LOST}</span>
+                      <Button variant="secondary" size="sm" onClick={() => setBuildLost(false)}>
+                        Retry
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null
             }

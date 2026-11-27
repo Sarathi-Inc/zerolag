@@ -1,0 +1,18 @@
+# Rendered by Zerolag from the approved plan. prompt.md holds the agent's instructions.
+name: {{ prd.name | tojson }}
+template: {{ template.name }}@{{ template.version }}
+model: {{ prd.modelTier.modelId | tojson }}
+job: {{ prd.job | tojson }}
+input:
+  description: {{ prd.input | tojson }}
+  format: text
+output:
+  description: {{ prd.output | tojson }}
+  format: {{ output_format }}
+{%- if output_schema %}
+  schema: {{ output_schema | tojson }}
+{%- endif %}
+rules: {{ prd.rules | tojson }}
+out_of_scope: {{ prd.outOfScope | tojson }}
+tone: {{ prd.tone | tojson }}
+plan_version: {{ prd.version }}

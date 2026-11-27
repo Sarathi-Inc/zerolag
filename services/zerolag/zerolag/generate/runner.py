@@ -1,0 +1,344 @@
+"""Run a rendered agent package in-process and check it against its test cases.
+
+The package is template code only (the model writes no code). It is written to a temp dir
+and imported under a unique module name, so builds never share cached modules. Its model
+calls go through Zerolag's own metered gateway, in-process, with a short-lived `preview`
+token, so case runs are recorded and capped under the owner like any other call.
+"""
+
+import asyncio
+import contextlib
+import importlib
+import importlib.util
+import inspect
+import logging
+import secrets
+import shutil
+import sys
+import tempfile
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx2
+import yaml
+from fastapi import FastAPI
+
+from zerolag.accounts.models import User
+from zerolag.builder.client import BASE_URL
+from zerolag.builder.loop import CAP_MESSAGE
+from zerolag.generate.cases import Case, evaluate
+from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.tokens import ModelToken, issue_token
+
+log = logging.getLogger(__name__)
+
+TOKEN_NAME = "Preview run"
+AGENT_BASE_URL = "http://agent.preview"
+# One attempt of a case (all its turns). A timed-out attempt is a plain failure.
+ATTEMPT_TIMEOUT_S = 90
+TIMEOUT_MESSAGE = "The agent didn't answer in time."
+# The templates' model adapter words a gateway refusal as
+# "The model call failed (<status>): <message>" (templates/*/skeleton/app/model.py).
+# A 429 in that text plus the owner being at the cap is how a cap refusal is recognised;
+# tests/test_generate_runner.py pins the wording.
+CAP_STATUS_MARKER = "(429)"
+
+
+class CapReached(Exception):
+    """The owner's daily spend cap refused a case run. The message is safe to show."""
+
+
+class StartFailed(Exception):
+    """The agent didn't start or didn't answer /health (check 5). The message is plain."""
+
+
+@dataclass
+class CaseResult:
+    index: int
+    input: str | list[dict[str, str]]
+    passed: bool
+    flaky: bool = False
+    failures: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+OnCase = Callable[[CaseResult], Awaitable[None] | None]
+OnStarted = Callable[[], Awaitable[None] | None]
+
+
+async def run_cases(
+    app: FastAPI,
+    owner_id: str,
+    files: dict[str, str],
+    cases: list[Case],
+    on_case: OnCase,
+    on_started: OnStarted | None = None,
+) -> list[CaseResult]:
+    """Start the agent from `files`, check /health (then call `on_started`), run every case
+    (a failure is rerun once; passing then marks it flaky) and call `on_case` after each. Raises `StartFailed` when
+    the agent doesn't start and `CapReached` when the daily cap refuses a model call."""
+    tmp = Path(tempfile.mkdtemp(prefix="zerolag-preview-"))
+    module_name = f"zl_agent_{uuid.uuid4().hex}"
+    token_id: str | None = None
+    try:
+        package = _write(tmp / "package", files)
+        template = _template(files)
+        async with app.state.sessionmaker() as s:
+            plaintext, row = await issue_token(s, owner_id, "preview", TOKEN_NAME)
+            token_id = row.id
+            await s.commit()
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=BASE_URL
+        ) as gateway:
+            agent_key = secrets.token_urlsafe(32)
+            agent = _build(module_name, package, tmp, plaintext, agent_key, gateway)
+            try:
+                lifespan = agent.router.lifespan_context(agent)
+                await lifespan.__aenter__()
+            except Exception as e:
+                raise StartFailed(f"The agent didn't start: {e}") from e
+            try:
+                return await _serve(
+                    app, owner_id, agent, agent_key, template, cases, on_case, on_started
+                )
+            finally:
+                try:
+                    await lifespan.__aexit__(None, None, None)
+                except Exception:
+                    # Never let shutdown replace the real outcome (CapReached, StartFailed).
+                    log.warning("the preview agent didn't shut down cleanly", exc_info=True)
+    finally:
+        try:
+            for name in [
+                m for m in sys.modules if m == module_name or m.startswith(module_name + ".")
+            ]:
+                del sys.modules[name]
+            shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            if token_id is not None:
+                await _revoke_shielded(app, token_id)
+
+
+async def _serve(
+    app: FastAPI,
+    owner_id: str,
+    agent: Any,
+    agent_key: str,
+    template: str,
+    cases: list[Case],
+    on_case: OnCase,
+    on_started: OnStarted | None,
+) -> list[CaseResult]:
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=agent),
+        base_url=AGENT_BASE_URL,
+        headers={"Authorization": f"Bearer {agent_key}"},
+    ) as client:
+        await _health(client)
+        if on_started is not None:
+            started = on_started()
+            if inspect.isawaitable(started):
+                await started
+        results: list[CaseResult] = []
+        for index, case in enumerate(cases):
+            result = await _run_case(app, owner_id, client, template, index, case)
+            results.append(result)
+            done = on_case(result)
+            if inspect.isawaitable(done):
+                await done
+        return results
+
+
+_REVOKING: set["asyncio.Future[None]"] = set()
+
+
+async def _revoke_shielded(app: FastAPI, token_id: str) -> None:
+    """Shielded so a cancelled build still revokes its token; a failure is logged, never
+    raised, so it can't replace the original outcome. On cancellation the revoke keeps
+    running in its own task while the CancelledError propagates."""
+    task = asyncio.ensure_future(_revoke(app, token_id))
+    _REVOKING.add(task)  # a strong reference while it runs on after a cancellation
+    task.add_done_callback(_REVOKING.discard)
+    task.add_done_callback(_log_revoke_failure)
+    with contextlib.suppress(Exception):  # logged by the callback
+        await asyncio.shield(task)
+
+
+def _log_revoke_failure(task: "asyncio.Future[None]") -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.error("could not revoke preview token", exc_info=task.exception())
+
+
+def _write(root: Path, files: dict[str, str]) -> Path:
+    root.mkdir(parents=True)
+    for path, content in files.items():
+        out = (root / path).resolve()
+        if not out.is_relative_to(root.resolve()):
+            raise StartFailed(f"The package has a file outside it: {path}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(content)
+    return root
+
+
+def _template(files: dict[str, str]) -> str:
+    try:
+        spec = yaml.safe_load(files["agent.yaml"])
+        return str(spec["template"]).partition("@")[0]
+    except Exception as e:
+        raise StartFailed("The package's agent.yaml doesn't name its template.") from e
+
+
+def _import_main(module_name: str, package: Path) -> ModuleType:
+    init = package / "app" / "__init__.py"
+    spec = importlib.util.spec_from_file_location(
+        module_name, init, submodule_search_locations=[str(init.parent)]
+    )
+    if spec is None or spec.loader is None:
+        raise StartFailed("The package has no app to start.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return importlib.import_module(f"{module_name}.main")
+
+
+def _build(
+    module_name: str,
+    package: Path,
+    tmp: Path,
+    model_token: str,
+    agent_key: str,
+    gateway: httpx2.AsyncClient,
+) -> Any:
+    try:
+        main = _import_main(module_name, package)
+        settings = main.Settings(
+            agent_api_key=agent_key,
+            model_api_key=model_token,
+            model_base_url=BASE_URL,
+            database_url=f"sqlite+aiosqlite:///{tmp / 'runs.db'}",
+            root=package,
+        )
+        return main.create_app(settings, http_client=gateway)
+    except StartFailed:
+        raise
+    except Exception as e:
+        raise StartFailed(f"The agent didn't start: {e}") from e
+
+
+async def _health(client: httpx2.AsyncClient) -> None:
+    try:
+        r = await client.get("/health")
+    except Exception as e:
+        raise StartFailed(f"The agent didn't answer /health: {e}") from e
+    if r.status_code != 200:
+        raise StartFailed(f"The agent's /health answered {r.status_code}.")
+
+
+async def _run_case(
+    app: FastAPI,
+    owner_id: str,
+    client: httpx2.AsyncClient,
+    template: str,
+    index: int,
+    case: Case,
+) -> CaseResult:
+    shown = case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
+    failures = await _timed_attempt(app, owner_id, client, template, case)
+    if not failures:
+        return CaseResult(index, shown, passed=True)
+    if not await _timed_attempt(app, owner_id, client, template, case):
+        return CaseResult(index, shown, passed=True, flaky=True)
+    return CaseResult(index, shown, passed=False, failures=failures)
+
+
+async def _timed_attempt(
+    app: FastAPI, owner_id: str, client: httpx2.AsyncClient, template: str, case: Case
+) -> list[str]:
+    """A timed-out attempt is a failure like any other. The gateway runs an in-flight model
+    call to completion in its own task, so its usage is still recorded."""
+    try:
+        async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
+            return await _attempt(app, owner_id, client, template, case)
+    except TimeoutError:
+        return [TIMEOUT_MESSAGE]
+
+
+async def _attempt(
+    app: FastAPI, owner_id: str, client: httpx2.AsyncClient, template: str, case: Case
+) -> list[str]:
+    """One try of a case: plain-sentence failures, empty when it passes."""
+    if isinstance(case.input, str):
+        turns = [case.input]
+    else:
+        turns = [m.content for m in case.input if m.role == "user"]
+    if not turns:
+        return ["The test case has no user message to send."]
+    if template == "chat" and len(turns) > 1:
+        r = await client.post("/v1/conversations")
+        if r.status_code != 201:
+            return [f"The agent couldn't start a conversation ({r.status_code})."]
+        conversation_id = r.json()["conversation_id"]
+        result: dict[str, Any] = {}
+        for turn in turns:
+            result, failure = await _post(
+                client, f"/v1/conversations/{conversation_id}/messages", {"message": turn}
+            )
+            if failure:
+                return [failure]
+            if result["status"] != "succeeded":
+                break
+    else:
+        text = turns[0] if len(turns) == 1 else "\n\n".join(turns)
+        result, failure = await _post(client, "/v1/runs", {"input": text})
+        if failure:
+            return [failure]
+    if result["status"] != "succeeded":
+        error = result.get("error") or "The agent's run failed."
+        if CAP_STATUS_MARKER in error and (message := await _cap_message(app, owner_id)):
+            raise CapReached(message)
+        return [error]
+    # CPU-bound (regex, JSON Schema): off the event loop.
+    return await asyncio.to_thread(evaluate, case, result.get("output") or "")
+
+
+async def _post(
+    client: httpx2.AsyncClient, path: str, body: dict[str, str]
+) -> tuple[dict[str, Any], str | None]:
+    r = await client.post(path, json=body)
+    if r.status_code != 200:
+        detail = ""
+        try:
+            d = r.json().get("detail")
+            detail = f": {d}" if isinstance(d, str) else ""
+        except ValueError:
+            pass
+        return {}, f"The agent refused the message ({r.status_code}){detail}"
+    return r.json(), None
+
+
+async def _cap_message(app: FastAPI, owner_id: str) -> str | None:
+    """The cap message when the daily cap is what refused the call; None for a provider
+    rate limit passed through (that is a plain case failure)."""
+    async with app.state.sessionmaker() as s:
+        user = await s.get(User, owner_id)
+        if user is None:
+            return None
+        cap = effective_cap(user, app.state.settings)
+        if await spent_today(s, owner_id, datetime.now(UTC)) >= cap:
+            return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+    return None
+
+
+async def _revoke(app: FastAPI, token_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        token = await s.get(ModelToken, token_id)
+        if token is not None and token.revoked_at is None:
+            token.revoked_at = datetime.now(UTC)
+        await s.commit()

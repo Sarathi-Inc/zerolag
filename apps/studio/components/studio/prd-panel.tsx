@@ -11,7 +11,7 @@ import { DESKTOP, MOBILE, useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 
 const TEMPLATE_LABEL: Record<Prd["template"], string> = { chat: "Chat agent", io: "One-shot tool" };
-const TIER_LABEL: Record<ModelTierName, string> = { small: "Small model", standard: "Standard model" };
+export const TIER_LABEL: Record<ModelTierName, string> = { small: "Small model", standard: "Standard model" };
 const TIER_SHORT: Record<ModelTierName, string> = { small: "Small", standard: "Standard" };
 const TIER_HINT: Record<ModelTierName, string> = {
   small: "Fast and low-cost.",
@@ -107,6 +107,8 @@ function TierSwitch({ value, onChange }: { value: ModelTierName; onChange: (t: M
 }
 
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+/** The server's reason for the model size, as a sentence (its "small: " prefix dropped). */
+export const tierReason = (prd: Prd) => capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
 
 function PrdFields({
   prd,
@@ -119,7 +121,7 @@ function PrdFields({
   onTier: ((t: ModelTierName) => void) | null;
 }) {
   const changed = (f: PrdField) => !!prd.changed?.includes(f);
-  const reason = capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
+  const reason = tierReason(prd);
   const suggested = prd.modelTier.tier;
   const f = (id: PrdField, label: string, body: ReactNode) => (
     <Field id={id} label={label} changed={changed(id)} version={prd.version}>

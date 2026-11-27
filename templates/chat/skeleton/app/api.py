@@ -1,0 +1,93 @@
+"""The REST API: conversations, single runs, and the run history."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .runs import ConversationNotFound, Run, Runner
+from .store import InvalidInput
+
+Message = Annotated[str, Field(strict=True)]  # length and blank checks: Runner.run
+
+router = APIRouter()
+
+
+class RunIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    input: Message
+    conversation_id: str | None = None
+
+
+class MessageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: Message
+
+
+def _runner(request: Request) -> Runner:
+    return request.app.state.runner
+
+
+def _result(run: Run) -> dict[str, Any]:
+    return {
+        "run_id": run.id,
+        "status": run.status,
+        "output": run.output,
+        "error": run.error,
+        "conversation_id": run.conversation_id,
+    }
+
+
+async def _run(request: Request, message: str, conversation_id: str | None) -> dict[str, Any]:
+    try:
+        return _result(await _runner(request).run(message, conversation_id))
+    except InvalidInput as e:
+        raise HTTPException(422, str(e)) from None
+    except ConversationNotFound:
+        raise HTTPException(404, "No conversation with that id.") from None
+
+
+@router.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.post("/v1/runs")
+async def create_run(body: RunIn, request: Request) -> dict[str, Any]:
+    return await _run(request, body.input, body.conversation_id)
+
+
+@router.post("/v1/conversations", status_code=201)
+async def create_conversation(request: Request) -> dict[str, Any]:
+    conv = await _runner(request).new_conversation()
+    return {"conversation_id": conv.id, "created_at": conv.created_at.isoformat()}
+
+
+@router.post("/v1/conversations/{conversation_id}/messages")
+async def send_message(conversation_id: str, body: MessageIn, request: Request) -> dict[str, Any]:
+    return await _run(request, body.message, conversation_id)
+
+
+@router.get("/v1/runs/{run_id}")
+async def get_run(run_id: str, request: Request) -> dict[str, Any]:
+    run = await _runner(request).get(run_id)
+    if run is None:
+        raise HTTPException(404, "No run with that id.")
+    return run.to_dict()
+
+
+@router.get("/v1/runs")
+async def list_runs(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    if cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 18):
+        raise HTTPException(400, "That cursor isn't valid; use next_cursor from the last page.")
+    runs, next_seq = await _runner(request).page(limit, int(cursor) if cursor else None)
+    return {
+        "runs": [r.to_dict() for r in runs],
+        "next_cursor": str(next_seq) if next_seq is not None else None,
+    }

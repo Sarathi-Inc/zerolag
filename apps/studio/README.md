@@ -6,6 +6,11 @@ Zerolag API (relative `/api/*`, rewritten by `next.config.ts` to `API_URL`). The
 still use sample data until later plans; features beyond Level 1 show a "coming in a later level"
 panel whose levels come from `lib/later-levels.ts` (checked against `GET /api/capabilities` in e2e).
 
+After you approve a plan, the draft page shows the real build: six stages, each test case's
+result as it lands, then **Ready** (open the agent, whose overview lists the case results) or
+**Needs attention** with the failing cases and **Try again**. See "How a build works" in the
+[root README](../../README.md).
+
 ## Commands
 
 ```bash

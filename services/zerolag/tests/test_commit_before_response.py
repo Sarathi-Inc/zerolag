@@ -179,6 +179,6 @@ async def test_approval_is_visible_immediately(app, upstream_mock):
         url = f"/api/projects/{d['id']}/approve"
         probed.arm("POST", url, status)
         assert (await c.post(url, json={})).status_code == 200
-        assert probed.result == "approved"
+        assert probed.result == "building"  # approving starts the build (Plan 3)
     finally:
         await c.aclose()

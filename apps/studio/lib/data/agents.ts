@@ -1,8 +1,9 @@
-import { api } from "../api";
+import { api, ApiError } from "../api";
+import { getDraft } from "./creation";
 import { SAMPLE_AGENTS } from "../sample/agents";
 import { useStudio } from "../store";
 import { clone, delay } from "./delay";
-import type { Agent, AgentStatus, ProjectSummary } from "./types";
+import type { Agent, AgentStatus, Build, Draft, ProjectSummary } from "./types";
 
 /**
  * The person's agents (their projects), newest first. Agents list and Home show
@@ -35,4 +36,47 @@ export async function getAgent(id: string): Promise<Agent | null> {
 export async function setAgentStatus(id: string, status: AgentStatus): Promise<void> {
   await delay();
   useStudio.getState().setAgentStatusOf(id, status);
+}
+
+// --- Real agents: a project whose plan is approved ----------------------------------------
+
+/** Real projects have server ids (`prj_…`); anything else under /agents/[id] is a sample agent. */
+export const isProjectId = (id: string) => id.startsWith("prj_");
+
+export interface ProjectAgent {
+  draft: Draft;
+  build: Build | null;
+}
+
+/** A real project for its agent pages; null when it doesn't exist or isn't the reader's. */
+export async function getProjectAgent(id: string): Promise<ProjectAgent | null> {
+  try {
+    const draft = await getDraft(id);
+    return { draft, build: draft.build };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+const PROJECT_AGENT_STATUS: Record<Draft["status"], AgentStatus> = {
+  conversing: "draft",
+  prd: "draft",
+  approved: "draft",
+  building: "draft",
+  ready: "active",
+  build_failed: "needs_attention",
+};
+
+/** The project as the shared agent shape (header, tabs). */
+export function agentFromProject({ draft }: ProjectAgent): Agent {
+  return {
+    id: draft.id,
+    name: draft.prd?.name ?? draft.title,
+    description: draft.prd?.job ?? draft.prompt,
+    status: PROJECT_AGENT_STATUS[draft.status],
+    template: draft.prd?.template ?? "chat",
+    model: draft.prd?.modelTier.modelId ?? "",
+    updatedAt: draft.updatedAt,
+  };
 }

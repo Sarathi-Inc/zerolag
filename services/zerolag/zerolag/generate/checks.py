@@ -1,0 +1,120 @@
+"""Static checks 1-4 on a rendered package (design 5.5). Status is computed here, not by the
+model."""
+
+import ast
+import re
+from typing import Any
+
+import yaml
+from pydantic import BaseModel
+
+from zerolag.builder.prd import PrdView
+from zerolag.generate import templates
+from zerolag.generate.cases import parse_cases
+
+PLACEHOLDER = re.compile(
+    r"\b(?:TODO|FIXME)\b|lorem\s+ipsum|\[\s*(?:placeholder|insert|your)[^\]]*\]"
+    r"|\{\{.*?\}\}|<\s*insert\b[^>]*>",
+    re.IGNORECASE,
+)
+PROMPT_MAX = 8000
+
+CHECK_NAMES = (
+    "The plan file is valid and matches the plan",
+    "The instructions are complete",
+    "The test cases cover every example",
+    "The package builds",
+)
+
+
+class CheckResult(BaseModel):
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+def _agent_yaml(prd: PrdView, files: dict[str, str]) -> str:
+    try:
+        data = yaml.safe_load(files.get("agent.yaml", ""))
+    except yaml.YAMLError:
+        return "agent.yaml is not valid YAML"
+    if not isinstance(data, dict):
+        return "agent.yaml is missing or empty"
+    expected: dict[str, Any] = {
+        "name": prd.name,
+        "model": prd.model_tier.model_id,
+        "job": prd.job,
+        "rules": prd.rules,
+        "out_of_scope": prd.out_of_scope,
+        "tone": prd.tone,
+        "plan_version": prd.version,
+    }
+    for key, want in expected.items():
+        if data.get(key) != want:
+            return f"agent.yaml '{key}' doesn't match the approved plan"
+    if not str(data.get("template", "")).startswith(f"{prd.template}@"):
+        return "agent.yaml uses a different template than the plan"
+    if (data.get("output") or {}).get("format") != prd.output_format:
+        return "agent.yaml's output format doesn't match the plan"
+    return ""
+
+
+def _prompt(files: dict[str, str]) -> str:
+    text = files.get("prompt.md", "")
+    if not text.strip():
+        return "prompt.md is missing or empty"
+    if len(text) > PROMPT_MAX:
+        return f"prompt.md is {len(text)} characters; the limit is {PROMPT_MAX}"
+    if m := PLACEHOLDER.search(text):
+        return f"prompt.md still contains placeholder text ('{m.group(0)}')"
+    return ""
+
+
+def _cases(prd: PrdView, files: dict[str, str]) -> str:
+    text = files.get("tests/cases.yaml")
+    if text is None or not text.strip():
+        return "tests/cases.yaml is missing or empty"
+    try:
+        cases = parse_cases(text)
+    except ValueError as e:
+        return str(e)
+    want = len(prd.examples)
+    if len(cases) != want:
+        return f"There are {len(cases)} test cases but the plan has {want} examples"
+    indexes = sorted(c.example for c in cases)
+    if indexes != list(range(want)):
+        missing = sorted(set(range(want)) - set(indexes))
+        if missing:
+            return "No test case for example " + ", ".join(str(i + 1) for i in missing)
+        return "Each example needs exactly one test case"
+    return ""
+
+
+def _builds(prd: PrdView, files: dict[str, str]) -> str:
+    try:
+        expected = templates.render(prd, {})
+    except Exception as e:  # noqa: BLE001 - any render failure is a failed check
+        return f"The template didn't render: {e}"
+    missing = sorted(p for p in expected if p not in files)
+    if missing:
+        return f"Missing files: {', '.join(missing)}"
+    for path, text in files.items():
+        if path.endswith(".py"):
+            try:
+                ast.parse(text)
+            except SyntaxError:
+                return f"{path} isn't valid Python"
+    return ""
+
+
+def static(prd: PrdView, files: dict[str, str]) -> list[CheckResult]:
+    details = [
+        _agent_yaml(prd, files),
+        _prompt(files),
+        _cases(prd, files),
+        _builds(prd, files),
+    ]
+    return [
+        CheckResult(name=n, passed=not d, detail=d)
+        for n, d in zip(CHECK_NAMES, details, strict=True)
+    ]

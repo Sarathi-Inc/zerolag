@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Bot } from "lucide-react";
 import type { Agent, DraftStatus, ProjectSummary } from "@/lib/data";
-import { StatusChip } from "./status-chip";
+import { StatusChip, type Status } from "./status-chip";
 
 export function relativeTime(iso: string, now = Date.now()): string {
   const mins = Math.max(0, Math.round((now - new Date(iso).getTime()) / 60000));
@@ -41,21 +41,38 @@ export function AgentRow({ agent }: { agent: Agent }) {
   );
 }
 
-/** Level 1 project states as the lists show them. */
-export const PROJECT_STATUS_LABEL: Record<DraftStatus, "Draft" | "Approved"> = {
+export type ProjectStatusLabel = "Draft" | "Approved" | "Building" | "Ready" | "Needs attention";
+
+/** Level 1 project states as the lists show them. `approved` is a plan approved before builds existed. */
+export const PROJECT_STATUS_LABEL: Record<DraftStatus, ProjectStatusLabel> = {
   conversing: "Draft",
   prd: "Draft",
   approved: "Approved",
+  building: "Building",
+  ready: "Ready",
+  build_failed: "Needs attention",
 };
 
-/** One of the person's projects; opens its conversation. */
+const PROJECT_CHIP: Record<DraftStatus, Status> = {
+  conversing: "draft",
+  prd: "draft",
+  approved: "completed",
+  building: "in_progress",
+  ready: "completed",
+  build_failed: "needs_attention",
+};
+
+export function ProjectStatusChip({ status, className }: { status: DraftStatus; className?: string }) {
+  return <StatusChip status={PROJECT_CHIP[status]} label={PROJECT_STATUS_LABEL[status]} className={className} />;
+}
+
+/** One of the person's projects: a ready agent opens its overview, anything else its conversation. */
 export function ProjectRow({ project }: { project: ProjectSummary }) {
-  const approved = project.status === "approved";
   return (
     <Row
-      href={`/agents/new/${project.id}`}
+      href={project.status === "ready" ? `/agents/${project.id}` : `/agents/new/${project.id}`}
       name={project.title}
-      chip={<StatusChip status={approved ? "completed" : "draft"} label={PROJECT_STATUS_LABEL[project.status]} />}
+      chip={<ProjectStatusChip status={project.status} />}
       updatedAt={project.updatedAt}
     />
   );

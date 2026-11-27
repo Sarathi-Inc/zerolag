@@ -4,7 +4,8 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clock, RotateCcw, Sparkles } from "lucide-react";
 import { startDraft, sendTestMessage, type TestReply } from "@/lib/data";
-import { useAgent } from "@/components/studio/agent-context";
+import { useAgent, useProject } from "@/components/studio/agent-context";
+import { NextUpdate } from "@/components/studio/project-overview";
 import { Citation } from "@/components/studio/citation";
 import { Composer } from "@/components/studio/composer";
 import { Message } from "@/components/studio/message";
@@ -22,7 +23,7 @@ interface Turn {
   animate: boolean;
 }
 
-export default function Page() {
+function SamplePage() {
   const agent = useAgent();
   const router = useRouter();
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -144,4 +145,9 @@ export default function Page() {
       </Dialog>
     </div>
   );
+}
+
+export default function Page() {
+  // a real agent's test arrives in the next update; sample agents keep the prototype
+  return useProject() ? <NextUpdate area="test" /> : <SamplePage />;
 }

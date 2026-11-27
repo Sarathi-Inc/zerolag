@@ -15,7 +15,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from zerolag.db import Base
 from zerolag.ids import new_id
 
-PROJECT_STATUSES = ("conversing", "prd", "approved", "building", "ready")
+PROJECT_STATUSES = ("conversing", "prd", "approved", "building", "ready", "build_failed")
 
 
 def _now() -> datetime:
@@ -26,7 +26,7 @@ class Project(Base):
     __tablename__ = "projects"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('conversing','prd','approved','building','ready')",
+            "status IN ('conversing','prd','approved','building','ready','build_failed')",
             name="ck_projects_status",
         ),
     )

@@ -15,6 +15,10 @@ Purpose = Literal["builder", "preview", "agent", "dev"]
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
+# A preview token lives for one case run inside a build (revoked when the run ends) and a
+# build never outlasts BUILD_TIMEOUT, so it gets the same bound.
+PREVIEW_TOKEN_TTL = BUILDER_TOKEN_TTL
+_TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL}
 
 
 def _now() -> datetime:
@@ -69,7 +73,8 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
     row = await db.scalar(select(ModelToken).where(ModelToken.token_hash == hash_token(plaintext)))
     if row is None or row.revoked_at is not None:
         return None
-    if row.purpose == "builder" and row.created_at < _now() - BUILDER_TOKEN_TTL:
+    ttl = _TTL.get(row.purpose)
+    if ttl is not None and row.created_at < _now() - ttl:
         return None
     row.last_used_at = _now()
     await db.flush()

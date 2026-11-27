@@ -1,0 +1,14 @@
+name: io
+version: 1
+fits: "A one-shot tool: one input in, one output back (text or JSON) — e.g. summarise a ticket, pull fields out of a receipt, classify a message."
+slots: [prompt.md, tests/cases.yaml]
+test_screen: io
+api: v1
+prd_fields:
+  output_format:
+    type: string
+    enum: [text, json]
+    default: text
+  output_schema:
+    type: object
+    description: JSON Schema the output must match (only when output_format is json).

@@ -1,0 +1,72 @@
+# {{ prd.name }}
+
+{{ prd.job }}
+
+Built with Zerolag from an approved plan. It is a small FastAPI app with no Zerolag
+dependency: `prompt.md` holds its instructions, `agent.yaml` its spec, and
+`tests/cases.yaml` the test cases it was checked against.
+
+- **Input:** {{ prd.input }}
+- **Output:** {{ prd.output }}
+- **Model:** `{{ prd.modelTier.modelId }}`
+
+## Run it
+
+```sh
+cp .env.example .env    # then fill in MODEL_API_KEY and AGENT_API_KEY
+docker build -t agent .
+docker run --env-file .env -p 8000:8000 agent
+```
+
+Or without Docker: `uv run --env-file .env uvicorn --factory app.main:create_app`.
+
+| Variable | |
+|---|---|
+| `MODEL` | The model, as `provider/model`. |
+| `MODEL_API_KEY` | Your Anthropic API key. |
+| `MODEL_BASE_URL` | Optional Anthropic-compatible base URL. |
+| `AGENT_API_KEY` | The key callers must send. |
+| `DATABASE_URL` | Optional; run history goes to SQLite at `data/runs.db` by default. |
+| `PUBLIC_URL` | Optional public base URL for the A2A agent card; defaults to the request's URL. |
+
+## Call it
+
+Every call except `/health` needs `Authorization: Bearer $AGENT_API_KEY`.
+
+```sh
+# Start a conversation, then send messages to it; earlier turns are sent along each time.
+curl -s -X POST localhost:8000/v1/conversations -H "Authorization: Bearer $AGENT_API_KEY"
+# → {"conversation_id": "conv_…", "created_at": "…"}
+curl -s localhost:8000/v1/conversations/conv_…/messages \
+  -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
+  -d '{"message": "…"}'
+# → {"run_id": "run_…", "status": "succeeded", "output": "…", "error": null, "conversation_id": "conv_…"}
+```
+
+- `POST /v1/runs` with `{"input": "…"}` (and optionally `"conversation_id"`): one message.
+- `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
+- `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page.
+- `GET /health`: liveness, no key needed.
+
+## MCP
+
+`/mcp` is an MCP server (streamable HTTP) with one tool,
+`send_message(message, conversation_id?) → {conversation_id, reply}`; leave
+`conversation_id` out to start a conversation. Point any
+MCP client at `http://localhost:8000/mcp` with the header
+`Authorization: Bearer $AGENT_API_KEY`.
+
+## A2A
+
+The agent card is at `/.well-known/agent-card.json` (public). Send A2A JSON-RPC
+`message/send` (or `SendMessage`) to `/a2a` with the same bearer key. An A2A `contextId` is a conversation:
+messages with the same one share their history.
+
+```sh
+curl -s localhost:8000/a2a \
+  -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message":
+       {"role": "user", "messageId": "1", "parts": [{"kind": "text", "text": "…"}]}}}'
+```
+
+Every call, through any of REST, MCP or A2A, is one recorded run in `GET /v1/runs`.

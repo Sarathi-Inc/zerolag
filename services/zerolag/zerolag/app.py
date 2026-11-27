@@ -1,5 +1,7 @@
+import logging
 import os
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
@@ -9,6 +11,8 @@ from zerolag.builder.capabilities import router as capabilities_router
 from zerolag.builder.routes import router as projects_router
 from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
+from zerolag.generate.build import recover_interrupted, stop_builds
+from zerolag.generate.routes import router as builds_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
@@ -16,6 +20,18 @@ from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
 from zerolag.usage.routes import router as usage_router
+
+log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    try:
+        await recover_interrupted(app)
+    except Exception:
+        log.exception("could not mark interrupted builds as failed")
+    yield
+    await stop_builds()
 
 
 def create_app(
@@ -26,7 +42,7 @@ def create_app(
     base_urls: Mapping[str, str] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
-    app = FastAPI(title="Zerolag")
+    app = FastAPI(title="Zerolag", lifespan=_lifespan)
     engine = make_engine(settings.database_url)
     app.state.settings = settings
     app.state.engine = engine
@@ -61,5 +77,6 @@ def create_app(
     app.include_router(models_router)
     app.include_router(capabilities_router)
     app.include_router(projects_router)
+    app.include_router(builds_router)
 
     return app

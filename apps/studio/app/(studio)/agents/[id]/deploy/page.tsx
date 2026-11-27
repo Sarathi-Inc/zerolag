@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import {
   deployAgent, getDeployment, rollbackDeployment, updateDeployment, type Deployment,
 } from "@/lib/data";
-import { useAgent, useRefreshAgent } from "@/components/studio/agent-context";
+import { useAgent, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import { NextUpdate } from "@/components/studio/project-overview";
 import { DeployPanel, DeployProgress } from "@/components/studio/deploy-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 const STEPS = ["Packaging the agent", "Publishing endpoints", "Running a health check"];
 const STEP_MS = 450;
 
-export default function Page() {
+function SamplePage() {
   const { id } = useAgent();
   const refresh = useRefreshAgent();
   const [deployment, setDeployment] = useState<Deployment | null | undefined>(undefined);
@@ -85,4 +86,9 @@ export default function Page() {
       }}
     />
   );
+}
+
+export default function Page() {
+  // a real agent's deploy arrives in the next update; sample agents keep the prototype
+  return useProject() ? <NextUpdate area="deploy" /> : <SamplePage />;
 }

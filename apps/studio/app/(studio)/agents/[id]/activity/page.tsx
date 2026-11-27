@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { Activity } from "lucide-react";
 import { listActivity, type Run } from "@/lib/data";
-import { useAgent } from "@/components/studio/agent-context";
+import { useAgent, useProject } from "@/components/studio/agent-context";
+import { NextUpdate } from "@/components/studio/project-overview";
 import { EmptyState } from "@/components/studio/empty-state";
 import { RunRow } from "@/components/studio/run-row";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ const FILTERS = [
   { label: "Errors", match: (r: Run) => r.kind === "error" || r.status === "failed" },
 ];
 
-export default function Page() {
+function SamplePage() {
   const { id } = useAgent();
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [filter, setFilter] = useState("All");
@@ -67,4 +68,9 @@ export default function Page() {
       )}
     </section>
   );
+}
+
+export default function Page() {
+  // a real agent's activity arrives in the next update; sample agents keep the prototype
+  return useProject() ? <NextUpdate area="activity" /> : <SamplePage />;
 }
