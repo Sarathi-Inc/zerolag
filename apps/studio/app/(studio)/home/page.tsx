@@ -1,6 +1,132 @@
-import { PageHeader } from "@/components/studio/page-header";
+"use client";
 
-// Placeholder: replaced by a later task.
+import { Suspense, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowRight } from "lucide-react";
+import { createDraft, listAgents, listTemplates, type Agent, type Template } from "@/lib/data";
+import { useStudio } from "@/lib/store";
+import { Composer } from "@/components/studio/composer";
+import { TemplateCard } from "@/components/studio/template-card";
+import { AgentRow } from "@/components/studio/agent-row";
+import { Skeleton } from "@/components/ui/skeleton";
+
+/** Thin line motif, Home only. Colour from currentColor, never above 6% opacity. */
+function LineMotif() {
+  return (
+    <svg
+      viewBox="0 0 400 320"
+      fill="none"
+      aria-hidden="true"
+      className="pointer-events-none absolute top-0 right-0 hidden h-full w-[420px] text-primary opacity-[0.06] lg:block"
+    >
+      {Array.from({ length: 18 }, (_, i) => (
+        <path
+          key={i}
+          d={`M0 ${40 + i * 10} C 90 ${-10 + i * 12}, 170 ${260 - i * 6}, 260 ${140 + i * 5} S 370 ${20 + i * 8}, 400 ${60 + i * 6}`}
+          stroke="currentColor"
+          strokeWidth="1"
+        />
+      ))}
+    </svg>
+  );
+}
+
+function HomeContent() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const urlPrompt = params.get("prompt") ?? "";
+  const [picked, setPicked] = useState<{ text: string; n: number; base: string } | null>(null);
+  const live = picked && picked.base === urlPrompt ? picked : null;
+  const seed = { text: live?.text ?? urlPrompt, key: `${urlPrompt}|${live?.n ?? 0}` };
+  const [templates, setTemplates] = useState<Template[] | null>(null);
+  const [agents, setAgents] = useState<Agent[] | null>(null);
+  const storeAgents = useStudio((s) => s.agents);
+
+  useEffect(() => {
+    listTemplates().then((t) => setTemplates(t.slice(0, 4)));
+  }, []);
+  useEffect(() => {
+    let live = true;
+    listAgents().then((a) => live && setAgents(a.slice(0, 4)));
+    return () => {
+      live = false;
+    };
+  }, [storeAgents]);
+
+  async function start(text: string) {
+    const id = await createDraft(text);
+    router.push(`/agents/new/${id}`);
+  }
+
+  return (
+    <div className="mx-auto w-full max-w-[1100px] pt-6 pb-8 md:pt-12">
+      <section className="relative">
+        <LineMotif />
+        <div className="relative max-w-[760px]">
+          <p className="text-xs font-medium tracking-[0.14em] text-muted">AGENT BUILDER</p>
+          <h1 className="mt-4 text-[32px] leading-[1.1] font-semibold tracking-tight text-text md:text-4xl lg:text-[44px]">
+            Build intelligent agents for your business
+          </h1>
+          <p className="mt-4 max-w-[560px] text-[15px] text-muted">
+            Describe what you need in plain English. I&apos;ll design, build, and deploy a production-ready AI agent
+            for you.
+          </p>
+          <Composer
+            key={seed.key}
+            className="mt-8"
+            placeholder="What would you like to build?"
+            chips
+            initialValue={seed.text}
+            autoFocus={!!seed.text}
+            onSubmit={start}
+          />
+        </div>
+      </section>
+
+      <section className="mt-12" aria-labelledby="tpl-h">
+        <div className="flex items-center justify-between">
+          <h2 id="tpl-h" className="text-xl font-semibold text-text">
+            Get started with a template
+          </h2>
+          <Link
+            href="/templates"
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-primary-ink hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+          >
+            View all <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {templates
+            ? templates.map((t) => (
+                <TemplateCard key={t.id} template={t} onSelect={(tpl) => setPicked((p) => ({ text: tpl.prompt, n: (p?.n ?? 0) + 1, base: urlPrompt }))} />
+              ))
+            : Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[120px] rounded-card" />)}
+        </div>
+      </section>
+
+      <section className="mt-12" aria-labelledby="recent-h">
+        <h2 id="recent-h" className="text-xl font-semibold text-text">
+          Recent agents
+        </h2>
+        <ul className="mt-4 flex flex-col gap-2">
+          {agents
+            ? agents.map((a) => <AgentRow key={a.id} agent={a} />)
+            : Array.from({ length: 3 }, (_, i) => (
+                <li key={i}>
+                  <Skeleton className="h-[62px] rounded-card" />
+                </li>
+              ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
 export default function Page() {
-  return <PageHeader title="Home" description="Describe what you need and the studio builds it." />;
+  return (
+    <Suspense>
+      <HomeContent />
+    </Suspense>
+  );
 }

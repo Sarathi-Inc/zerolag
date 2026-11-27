@@ -137,6 +137,7 @@ test("sign-up → onboarding → home", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
   await page.getByRole("link", { name: "Go to your workspace" }).click();
   await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20support%20agent/);
+  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer support agent/);
   if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
   await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
 });
