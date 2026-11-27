@@ -270,7 +270,7 @@ function KitSection({ theme }: { theme: "light" | "dark" }) {
         />
         <div className="grid gap-4 sm:grid-cols-2">
           <MetricCard label="Conversations" value="12.4K" delta={{ direction: "up", text: "24%" }} />
-          <MetricCard label="Avg response time" value="1.2s" delta={{ direction: "down", text: "18%" }} />
+          <MetricCard label="Avg response time" value="1.2s" delta={{ direction: "down", text: "18%", tone: "good" }} />
         </div>
         <EmptyState
           icon={BookOpen}

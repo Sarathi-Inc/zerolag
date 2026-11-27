@@ -1,9 +1,60 @@
 @import "tailwindcss";
 
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
-
 @custom-variant dark (&:where(.dark, .dark *));
+
+/* Radix state variants used by the primitives */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
 
 :root {
   --primary: #7566d8;
@@ -17,8 +68,12 @@
   --success: #169b61;
   --warning: #c58a32;
   --danger: #c65353;
+  --input: #7d8595;
+  --primary-solid: #7566d8;
+  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 88%, black);
   --primary-foreground: #ffffff;
-  --danger-solid: color-mix(in srgb, var(--danger) 85%, var(--text));
+  --danger-solid: color-mix(in srgb, var(--danger) 70%, black);
+  --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
   --danger-foreground: #ffffff;
   --shadow-float-value: 0 8px 24px -4px rgb(31 32 39 / 0.12), 0 2px 6px rgb(31 32 39 / 0.06);
   color-scheme: light;
@@ -36,9 +91,13 @@
   --success: #3dbe86;
   --warning: #d9a24e;
   --danger: #e07070;
-  --primary-foreground: #141416;
-  --danger-solid: var(--danger);
-  --danger-foreground: #141416;
+  --input: #7a7a86;
+  --primary-solid: #7566d8;
+  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 88%, black);
+  --primary-foreground: #ffffff;
+  --danger-solid: color-mix(in srgb, var(--danger) 70%, black);
+  --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
+  --danger-foreground: #ffffff;
   --shadow-float-value: 0 8px 24px -4px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
   color-scheme: dark;
 }
@@ -67,7 +126,10 @@
   --color-secondary-foreground: var(--text);
   --color-primary-foreground: var(--primary-foreground);
   --color-ring: var(--primary);
-  --color-input: color-mix(in srgb, var(--border) 70%, var(--muted));
+  --color-input: var(--input);
+  --color-primary-solid: var(--primary-solid);
+  --color-primary-solid-hover: var(--primary-solid-hover);
+  --color-destructive-hover: var(--danger-solid-hover);
   --color-destructive: var(--danger-solid);
   --color-danger-foreground: var(--danger-foreground);
   --color-primary-ink: color-mix(in srgb, var(--primary) 70%, var(--text));

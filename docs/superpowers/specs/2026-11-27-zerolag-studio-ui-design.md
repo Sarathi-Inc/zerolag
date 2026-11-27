@@ -105,6 +105,14 @@ Dark (Claude's call, keeping the same hierarchy and AA contrast):
 - **Motion:** 150–220 ms with ease-out. Everything respects `prefers-reduced-motion`.
 - **Theme:** follows the system setting by default. Settings can override it (Light / Dark / System), stored in localStorage. There is no flash on load.
 
+**Token additions** (added in Task 2 to meet WCAG contrast; the base tokens above are unchanged):
+
+- `--input`: control boundary (inputs, unchecked checkbox/radio, switch track), at least 3:1 on background and surface. Light `#7d8595`, dark `#7a7a86`. `--border` stays for decorative edges.
+- `--primary-solid` (`#7566d8` in both themes) and `--primary-solid-hover` (88% toward black): every primary fill. `--primary` stays for text, links, rings and icons.
+- `--primary-foreground`: white in both themes, on primary fills.
+- `--danger-solid` (`--danger` 70% toward black) and `--danger-solid-hover`, with `--danger-foreground` white: destructive fills, at least 4.5:1.
+- `--primary-ink`: primary mixed 70% with text, for small text on `--primary-soft` (the Prototype tag).
+
 ### 5.2 Layout and navigation (guide §4)
 
 - **Global sidebar** (240 px; collapsed 68 px; drawer on mobile):

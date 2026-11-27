@@ -28,6 +28,44 @@ test("kit shows all button variants", async ({ page }) => {
   await expect(primary).toHaveCSS("border-radius", "10px");
 });
 
+test("dark primary button is white text on lavender", async ({ page }) => {
+  await page.goto("/kit");
+  const primary = page.getByTestId("kit-dark").getByRole("button", { name: "Primary", exact: true });
+  await expect(primary).toHaveCSS("color", "rgb(255, 255, 255)");
+  await expect(primary).toHaveCSS("background-color", "rgb(117, 102, 216)");
+});
+
+function parse(rgb: string): [number, number, number] {
+  const m = rgb.match(/[\d.]+/g)!.map(Number);
+  return [m[0], m[1], m[2]];
+}
+function lum([r, g, b]: [number, number, number]) {
+  const f = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+function contrast(a: string, b: string) {
+  const [l1, l2] = [lum(parse(a)), lum(parse(b))].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`control borders have 3:1 contrast (${theme})`, async ({ page }) => {
+    await page.goto("/kit");
+    const scope = page.getByTestId(`kit-${theme}`);
+    const bg = await scope.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const radio = scope.getByRole("radio", { name: "MCP" });
+    const input = scope.getByLabel("Agent name");
+    const textarea = scope.getByLabel("Instructions");
+    for (const el of [radio, input, textarea]) {
+      const border = await el.evaluate((e) => getComputedStyle(e).borderTopColor);
+      expect(contrast(border, bg)).toBeGreaterThanOrEqual(3);
+    }
+  });
+}
+
 test("status chips carry text", async ({ page }) => {
   await page.goto("/kit");
   const scope = page.getByTestId("kit-light");

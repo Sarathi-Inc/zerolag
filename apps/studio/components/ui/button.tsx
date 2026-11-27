@@ -9,13 +9,13 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: "bg-primary text-primary-foreground hover:bg-primary/90",
+        primary: "bg-primary-solid text-primary-foreground hover:bg-primary-solid-hover",
         secondary:
           "border-border bg-surface text-text hover:bg-surface-muted aria-expanded:bg-surface-muted",
         tertiary:
           "text-text hover:bg-surface-muted aria-expanded:bg-surface-muted",
         destructive:
-          "bg-destructive text-danger-foreground hover:bg-destructive/90 focus-visible:ring-destructive",
+          "bg-destructive text-danger-foreground hover:bg-destructive-hover focus-visible:ring-destructive",
       },
       size: {
         sm: "h-8 px-3 text-[13px]",
