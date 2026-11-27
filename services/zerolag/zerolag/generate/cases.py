@@ -2,19 +2,26 @@
 
 import json
 import re
+import time
 from typing import Annotated, Any, Literal
 
 import jsonschema
-import regex
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zerolag.generate import schema as safe_schema
-from zerolag.generate.schema import MAX_PATTERN, REGEX_TIMEOUT, TIMEOUT_SENTENCE, vet_schema
+from zerolag.generate.schema import (
+    MAX_PATTERN,
+    TIME_BUDGET,
+    TIMEOUT_SENTENCE,
+    vet_pattern,
+    vet_schema,
+)
 
 MAX_OUTPUT_CHARS = 100_000
 MAX_CASES_BYTES = 64 * 1024
 MAX_CHECKS = 10
+NO_ALIASES = "cases.yaml can't use YAML anchors or aliases."
 
 
 class _Strict(BaseModel):
@@ -34,6 +41,12 @@ class NotContains(_Strict):
 class Regex(_Strict):
     kind: Literal["regex"]
     pattern: Annotated[str, Field(min_length=1, max_length=MAX_PATTERN)]
+
+    @field_validator("pattern")
+    @classmethod
+    def _bounded_pattern(cls, pattern: str) -> str:
+        vet_pattern(pattern)
+        return pattern
 
 
 class MaxWords(_Strict):
@@ -93,7 +106,7 @@ def parse_cases(text: str) -> list[Case]:
     if len(text.encode()) > MAX_CASES_BYTES:
         raise ValueError("tests/cases.yaml is too large (over 64 KB)")
     try:
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=_NoAliasLoader)
     except yaml.YAMLError:
         raise ValueError("tests/cases.yaml is not valid YAML") from None
     if not isinstance(data, list) or not data:
@@ -107,6 +120,17 @@ def parse_cases(text: str) -> list[Case]:
             where = ".".join(str(p) for p in first["loc"])
             raise ValueError(f"Test case {i} is invalid at '{where}': {first['msg']}") from None
     return cases
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses anchors and aliases, so a small file can't expand into a huge
+    (or shared) graph."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise ValueError(NO_ALIASES)
+        return super().compose_node(parent, index)
 
 
 def _walk(data: Any, path: str) -> Any:
@@ -147,11 +171,11 @@ def _check(check: Check, output: str) -> str | None:
                 return f"The reply mentions '{check.value}', which it shouldn't"
         case Regex():
             try:
-                found = regex.search(check.pattern, output, timeout=REGEX_TIMEOUT)
+                found = safe_schema.search(check.pattern, output, time.monotonic() + TIME_BUDGET)
             except TimeoutError:
                 return TIMEOUT_SENTENCE
-            except regex.error:
-                return f"The pattern '{check.pattern}' isn't a valid regular expression"
+            except ValueError as e:
+                return str(e)
             if not found:
                 return f"The reply doesn't match the pattern '{check.pattern}'"
         case MaxWords():

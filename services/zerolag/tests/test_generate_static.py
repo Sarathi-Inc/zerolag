@@ -147,7 +147,8 @@ def test_regex() -> None:
     assert fails(chk(kind="regex", pattern=r"\d{3}"), "none") == [
         r"The reply doesn't match the pattern '\d{3}'"
     ]
-    assert "isn't a valid regular expression" in fails(chk(kind="regex", pattern="("), "x")[0]
+    with pytest.raises(ValueError, match="isn't a valid regular expression"):
+        chk(kind="regex", pattern="(")
 
 
 def test_max_words_and_chars() -> None:
@@ -441,3 +442,151 @@ def test_validator_is_pinned_to_its_own_class() -> None:
     assert type(evolved) is SafeValidator
     with pytest.raises(Exception, match="too long"):
         list(evolved.iter_errors("a" * 5000 + "!"))
+
+
+_RUN = """
+import json, sys, time
+from zerolag.generate import cases
+from zerolag.generate.cases import Case
+kind, payload, output = json.loads(sys.stdin.read())
+start = time.monotonic()
+try:
+    if kind == "yaml":
+        cases.parse_cases(payload)
+        out = "accepted"
+    else:
+        check = cases.parse_cases(json.dumps([{"example": 0, "input": "x", "checks": [payload]}]))
+        out = cases.evaluate(check[0], output)
+except ValueError as e:
+    out = str(e)
+print(json.dumps([out, time.monotonic() - start]))
+"""
+
+
+def _run(kind: str, payload: Any, output: str = "") -> tuple[Any, float]:
+    import json
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-c", _RUN],
+        input=json.dumps([kind, payload, output]),
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    out, secs = json.loads(done.stdout)
+    return out, secs
+
+
+REPEATS = "The pattern repeats too much; keep repeat counts at 100 or less."
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(?:a{4294967294}){4294967294}",
+        "(?:(?:(?:a{1,1000}){1,1000}){1,1000})$",
+        "(?:a{100000}){100000}",
+        "a{101}",
+        "a{,101}",
+        "a{5,}b{5}c{5}",
+    ],
+)
+@pytest.mark.parametrize("where", ["schema", "regex"])
+def test_counted_repeats_are_bounded_before_compiling(pattern: str, where: str) -> None:
+    check = (
+        {"kind": "regex", "pattern": pattern}
+        if where == "regex"
+        else {"kind": "json_schema_valid", "schema": {"type": "string", "pattern": pattern}}
+    )
+    out, _ = _run("check", check, '"a"')
+    assert REPEATS in out
+
+
+def test_small_repeats_and_braced_escapes_are_allowed() -> None:
+    from zerolag.generate.schema import vet_pattern
+
+    for ok in (r"^\d{3}-\d{4}$", r"a{100}", r"\p{L}\N{SPACE}{2}\p{Lu}{100}", r"\{5000\}", r"[{]"):
+        vet_pattern(ok)
+
+
+class _SlowRegex:
+    """Stands in for the regex module: every search takes 0.4s (or times out sooner)."""
+
+    def __init__(self) -> None:
+        import regex
+
+        self.timeouts: list[float] = []
+        self.error = regex.error
+        self.compile = regex.compile
+
+    def search(self, pattern: str, text: str, timeout: float) -> object:
+        import time
+
+        self.timeouts.append(timeout)
+        if timeout < 0.4:
+            time.sleep(timeout)
+            raise TimeoutError
+        time.sleep(0.4)
+        return object()
+
+
+def test_one_time_budget_per_schema_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from zerolag.generate import schema as safe_schema
+
+    fake = _SlowRegex()
+    monkeypatch.setattr(safe_schema, "regex", fake)
+    slow = {"type": "string", "pattern": "^a"}
+    c = chk(
+        kind="json_schema_valid",
+        schema={"type": "object", "properties": {f"p{i}": slow for i in range(10)}},
+    )
+    reply = "{" + ", ".join(f'"p{i}": "a"' for i in range(10)) + "}"
+    start = time.monotonic()
+    out = fails(c, reply)
+    assert time.monotonic() - start < 2.3
+    assert out == ["The check's pattern took too long to evaluate."]
+    assert len(fake.timeouts) < 10 and fake.timeouts == sorted(fake.timeouts, reverse=True)
+    assert fake.timeouts[0] <= 2.0
+
+
+def test_regex_check_has_a_time_budget() -> None:
+    out, secs = _run("check", {"kind": "regex", "pattern": "(a|aa)+$"}, "a" * 5000 + "!")
+    assert out == ["The check's pattern took too long to evaluate."]
+    assert secs < 3
+
+
+@pytest.mark.parametrize("fan", [3, 10])
+def test_yaml_alias_graphs_are_rejected(fan: int) -> None:
+    nodes = ["&n0 {type: string}"]
+    for d in range(1, 9):
+        props = ", ".join(f"p{i}: *n{d - 1}" for i in range(fan))
+        nodes.append(f"&n{d} {{type: object, properties: {{{props}}}}}")
+    text = (
+        "- example: 0\n  input: hi\n  checks:\n  - kind: json_schema_valid\n"
+        "    schema: {type: object, enum: [" + ", ".join(nodes) + "]}\n"
+        "  - kind: json_schema_valid\n    schema: *n8\n"
+    )
+    out, _ = _run("yaml", text)
+    assert out == "cases.yaml can't use YAML anchors or aliases."
+
+
+def test_plain_anchor_is_rejected() -> None:
+    with pytest.raises(ValueError, match="anchors or aliases"):
+        cases.parse_cases("- &a {example: 0, input: hi, checks: [{kind: contains, value: x}]}")
+
+
+def test_schema_node_budget() -> None:
+    from zerolag.generate.schema import vet_schema
+
+    vet_schema({"type": "object", "properties": {f"p{i}": {} for i in range(400)}})
+    with pytest.raises(ValueError, match="500"):
+        vet_schema({"type": "object", "properties": {f"p{i}": {} for i in range(500)}})
+    wide = {"type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(30)}}
+    with pytest.raises(ValueError, match="500"):
+        vet_schema({"type": "object", "properties": {f"q{i}": wide for i in range(20)}})

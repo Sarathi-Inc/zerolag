@@ -13,6 +13,7 @@ dependencies = [
   "pyyaml>=6",
   "jinja2>=3.1.6",
   "jsonschema>=4.26.0",
+  "attrs>=22.2",
   "argon2-cffi>=23",
   "python-dotenv>=1.0",
   "anthropic>=2.14.0",
