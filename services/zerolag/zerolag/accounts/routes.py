@@ -9,7 +9,7 @@ from zerolag.accounts.deps import COOKIE, Db, current_user
 from zerolag.accounts.models import User
 from zerolag.http import require_json
 
-router = APIRouter(prefix="/api/auth", dependencies=[Depends(require_json)])
+router = APIRouter(prefix="/api/auth")
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$")
 
@@ -40,7 +40,7 @@ def _set_cookie(request: Request, response: Response, token: str) -> None:
     )
 
 
-@router.post("/signup", status_code=201)
+@router.post("/signup", status_code=201, dependencies=[Depends(require_json)])
 async def signup(body: Credentials, request: Request, response: Response, db: Db) -> dict:
     try:
         user = await service.signup(db, body.email, body.password)
@@ -51,7 +51,7 @@ async def signup(body: Credentials, request: Request, response: Response, db: Db
     return {"id": user.id, "email": user.email}
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(require_json)])
 async def login(body: Credentials, request: Request, response: Response, db: Db) -> dict:
     settings = request.app.state.settings
     try:
@@ -67,7 +67,10 @@ async def login(body: Credentials, request: Request, response: Response, db: Db)
 
 @router.post("/logout", status_code=204)
 async def logout(
-    request: Request, response: Response, db: Db, _user: Annotated[User, Depends(current_user)]
+    request: Request,
+    db: Db,
+    _user: Annotated[User, Depends(current_user)],  # auth first (R9), then the CSRF guard
+    _json: Annotated[None, Depends(require_json)],
 ) -> Response:
     await service.logout(db, request.cookies[COOKIE])
     response = Response(status_code=204)

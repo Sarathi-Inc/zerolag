@@ -61,19 +61,23 @@ async def test_login_throttled_after_10_failures(client):
     assert r.json() == {"detail": "Too many attempts. Try again in a few minutes."}
 
 
-async def test_logout_invalidates_session(client):
-    await _signup(client)
+async def test_logout_invalidates_session(client, app):
+    r = await _signup(client)
+    token = r.cookies["zl_session"]
     assert (await client.post("/api/auth/logout", json={})).status_code == 204
     client.cookies.clear()
-    assert (await client.get("/api/auth/me")).status_code == 401
+    me = await client.get("/api/auth/me", cookies={"zl_session": token})
+    assert me.status_code == 401
+    async with app.state.sessionmaker() as s:
+        assert (await s.scalar(select(LoginSession.id))) is None
 
 
 async def test_logout_requires_login(client):
     assert (await client.post("/api/auth/logout", json={})).status_code == 401
 
 
-async def test_unauthenticated_empty_body_is_401_not_422(client):
-    assert (await client.post("/api/auth/logout", json={})).status_code == 401
+async def test_logout_unauthenticated_without_content_type_is_401(client):
+    assert (await client.post("/api/auth/logout")).status_code == 401
 
 
 async def test_expired_session_rejected(client, app):
