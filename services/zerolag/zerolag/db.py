@@ -16,6 +16,7 @@ class Base(DeclarativeBase):
 
 def import_all_models() -> None:
     """Import every ORM module so Base.metadata is complete. Later tasks extend this."""
+    import zerolag.accounts.models  # noqa: F401
 
 
 def make_engine(url: str) -> AsyncEngine:

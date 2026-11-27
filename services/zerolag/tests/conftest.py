@@ -5,7 +5,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from zerolag.app import create_app
 from zerolag.config import Settings
@@ -19,29 +19,31 @@ TEST_DB_URL = os.environ.get(
 
 @pytest.fixture(scope="session")
 def settings() -> Settings:
-    return Settings(database_url=TEST_DB_URL)
+    return Settings(_env_file=None, database_url=TEST_DB_URL, anthropic_api_key="test-upstream-key")
+
+
+@pytest_asyncio.fixture(scope="session")
+async def _engine() -> AsyncIterator[AsyncEngine]:
+    engine = create_async_engine(TEST_DB_URL)
+    yield engine
+    await engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
-async def _schema() -> AsyncIterator[None]:
+async def _schema(_engine: AsyncEngine) -> None:
     import_all_models()
-    engine = create_async_engine(TEST_DB_URL)
-    async with engine.begin() as conn:
+    async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
-    yield
-    await engine.dispose()
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _truncate(_schema: None) -> None:
+async def _truncate(_schema: None, _engine: AsyncEngine) -> None:
     tables = [f'"{t.name}"' for t in Base.metadata.sorted_tables]
     if not tables:
         return
-    engine = create_async_engine(TEST_DB_URL)
-    async with engine.begin() as conn:
+    async with _engine.begin() as conn:
         await conn.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
-    await engine.dispose()
 
 
 class UpstreamMock:
@@ -57,9 +59,11 @@ class UpstreamMock:
         return self.handler(request)
 
 
-@pytest.fixture
-def upstream_mock() -> UpstreamMock:
-    return UpstreamMock()
+@pytest_asyncio.fixture
+async def upstream_mock() -> AsyncIterator[UpstreamMock]:
+    mock = UpstreamMock()
+    yield mock
+    await mock.client.aclose()
 
 
 @pytest_asyncio.fixture
