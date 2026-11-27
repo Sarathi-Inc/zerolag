@@ -1,3 +1,6 @@
+import os
+from collections.abc import Mapping
+
 import httpx
 from fastapi import FastAPI
 
@@ -5,13 +8,18 @@ from zerolag.accounts.routes import router as auth_router
 from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.models_catalog.catalog import Catalog
+from zerolag.models_catalog.routes import router as models_router
+from zerolag.models_catalog.routing import load_provider_keys
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
 from zerolag.usage.routes import router as usage_router
 
 
 def create_app(
-    settings: Settings | None = None, *, upstream: httpx.AsyncClient | None = None
+    settings: Settings | None = None,
+    *,
+    upstream: httpx.AsyncClient | None = None,
+    provider_keys: Mapping[str, str] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="zerolag")
@@ -20,6 +28,15 @@ def create_app(
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)
     app.state.catalog = Catalog.load(settings.models_config)
+    if provider_keys is None:
+        keys = load_provider_keys(
+            app.state.catalog, env_file=settings.model_config["env_file"], environ=os.environ
+        )
+    else:
+        keys = dict(provider_keys)
+    if anthropic_key := settings.anthropic_api_key.get_secret_value():
+        keys["anthropic"] = anthropic_key
+    app.state.provider_keys = keys
     app.state.upstream = upstream or httpx.AsyncClient()
 
     @app.get("/health")
@@ -30,5 +47,6 @@ def create_app(
     app.include_router(token_router)
     app.include_router(proxy_router)
     app.include_router(usage_router)
+    app.include_router(models_router)
 
     return app

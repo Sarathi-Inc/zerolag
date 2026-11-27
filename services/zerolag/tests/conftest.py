@@ -68,7 +68,9 @@ async def upstream_mock() -> AsyncIterator[UpstreamMock]:
 
 @pytest_asyncio.fixture
 async def app(settings: Settings, upstream_mock: UpstreamMock):
-    application = create_app(settings, upstream=upstream_mock.client)
+    application = create_app(
+        settings, upstream=upstream_mock.client, provider_keys={"openai": "test-openai-key"}
+    )
     yield application
     await application.state.engine.dispose()
 

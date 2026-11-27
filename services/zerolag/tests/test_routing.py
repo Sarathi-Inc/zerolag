@@ -1,0 +1,75 @@
+from pathlib import Path
+
+import pytest
+
+from zerolag.config import Settings
+from zerolag.models_catalog.catalog import Catalog
+from zerolag.models_catalog.routing import (
+    configured_providers,
+    effective_route,
+    load_provider_keys,
+    resolve_model_name,
+)
+
+
+@pytest.fixture(scope="module")
+def catalog() -> Catalog:
+    return Catalog.load(Settings(_env_file=None).models_config)
+
+
+def test_route_direct(catalog):
+    route = effective_route(catalog, catalog.get("openai/gpt-6-luna"), {"openai": "k"})
+    assert route is not None
+    assert route.provider.name == "openai"
+    assert route.api_model == "gpt-6-luna"
+    assert route.key == "k"
+
+
+def test_route_openai_never_via_openrouter(catalog):
+    keys = {"openrouter": "r"}
+    assert effective_route(catalog, catalog.get("openai/gpt-6-luna"), keys) is None
+    assert effective_route(catalog, catalog.get("anthropic/claude-haiku-5-5"), keys) is None
+
+
+def test_route_openrouter_fallback(catalog):
+    route = effective_route(catalog, catalog.get("moonshot/kimi-k2.7-code"), {"openrouter": "r"})
+    assert route is not None
+    assert route.provider.name == "openrouter"
+    assert route.api_model == "moonshotai/kimi-k2.7-code"
+
+
+def test_route_none_without_keys(catalog):
+    assert all(effective_route(catalog, m, {}) is None for m in catalog.models)
+
+
+def test_route_repr_hides_key(catalog):
+    route = effective_route(catalog, catalog.get("openai/gpt-6-luna"), {"openai": "sekret-123"})
+    assert "sekret-123" not in repr(route)
+
+
+def test_configured_providers():
+    assert configured_providers(None, {"openai": "k", "groq": ""}) == {"openai"}
+
+
+def test_resolve_model_name(catalog):
+    assert resolve_model_name(catalog, "claude-haiku-5-5").id == "anthropic/claude-haiku-5-5"
+    assert (
+        resolve_model_name(catalog, "anthropic/claude-haiku-5-5").id == "anthropic/claude-haiku-5-5"
+    )
+    assert resolve_model_name(catalog, "openai/gpt-6-luna").id == "openai/gpt-6-luna"
+    assert resolve_model_name(catalog, "gpt-6-luna") is None
+    assert resolve_model_name(catalog, "nope") is None
+
+
+def test_load_provider_keys_precedence(catalog, tmp_path: Path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("OPENAI_API_KEY=file\nGROQ_API_KEY=\n")
+    keys = load_provider_keys(catalog, env_file=env_file, environ={"OPENAI_API_KEY": "env"})
+    assert keys == {"openai": "env"}
+
+
+def test_load_provider_keys_missing_file(catalog, tmp_path: Path):
+    assert load_provider_keys(catalog, env_file=tmp_path / "none", environ={}) == {}
+    assert load_provider_keys(catalog, env_file=None, environ={"GROQ_API_KEY": "g"}) == {
+        "groq": "g"
+    }
