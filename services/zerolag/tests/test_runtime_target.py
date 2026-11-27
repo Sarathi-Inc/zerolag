@@ -1,18 +1,27 @@
 import io
 import tarfile
 from typing import Any
+from uuid import uuid4
 
+import docker.errors
 import httpx
 import pytest
+import requests
 from fastapi import FastAPI
 
+from zerolag.accounts.models import User
 from zerolag.app import create_app
+from zerolag.builder.models import Project
 from zerolag.config import Settings
+from zerolag.generate.models import Build, BuildFile
 from zerolag.runtime import images, target
 from zerolag.runtime.target import (
     UNAVAILABLE_MESSAGE,
+    BuildFailed,
     FakeTarget,
     LocalDocker,
+    NameConflict,
+    RunFailed,
     RuntimeUnavailable,
     Unavailable,
 )
@@ -50,7 +59,9 @@ def test_context_holds_every_file() -> None:
             assert member.read().decode() == content
 
 
-@pytest.mark.parametrize("bad", ["/etc/passwd", "../escape", "a/../../b", ""])
+@pytest.mark.parametrize(
+    "bad", ["/etc/passwd", "../escape", "a/../../b", "", ".", "a//b", "a/./b", "a/", "./a"]
+)
 def test_context_rejects_paths_outside_the_package(bad: str) -> None:
     with pytest.raises(ValueError):
         images.context({bad: "x", "Dockerfile": "FROM scratch\n"})
@@ -140,12 +151,18 @@ class StubContainer:
         self.status = status
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
+        self.gone = False  # True: vanished after listing, so docker says NotFound
+
     def stop(self, **kw: Any) -> None:
         self.calls.append(("stop", kw))
+        if self.gone:
+            raise docker.errors.NotFound("gone")
         self.status = "exited"
 
     def remove(self, **kw: Any) -> None:
         self.calls.append(("remove", kw))
+        if self.gone:
+            raise docker.errors.NotFound("gone")
 
 
 class StubContainers:
@@ -153,9 +170,12 @@ class StubContainers:
         self.items: list[StubContainer] = []
         self.run_kwargs: dict[str, Any] = {}
         self.list_filters: list[dict[str, Any]] = []
+        self.run_error: Exception | None = None
 
     def run(self, image: str, **kw: Any) -> StubContainer:
         self.run_kwargs = {"image": image, **kw}
+        if self.run_error is not None:
+            raise self.run_error
         c = StubContainer(kw["name"], kw["labels"])
         self.items.append(c)
         return c
@@ -174,21 +194,38 @@ class StubImage:
 class StubImages:
     def __init__(self) -> None:
         self.build_kwargs: dict[str, Any] = {}
+        self.error: Exception | None = None
 
     def build(self, **kw: Any) -> tuple[StubImage, list[dict[str, str]]]:
         self.build_kwargs = kw
+        if self.error is not None:
+            raise self.error
         kw["fileobj"].read()
         return StubImage(), [{"stream": "ok"}]
 
 
+class StubNetworks:
+    def __init__(self, existing: list[str] | None = None) -> None:
+        self.existing = list(existing or [])
+        self.created: list[tuple[str, dict[str, Any]]] = []
+
+    def list(self, names: list[str]) -> list[str]:
+        return [n for n in self.existing if n in names]
+
+    def create(self, name: str, **kw: Any) -> None:
+        self.created.append((name, kw))
+        self.existing.append(name)
+
+
 class StubClient:
-    def __init__(self) -> None:
+    def __init__(self, networks: list[str] | None = None) -> None:
         self.containers = StubContainers()
         self.images = StubImages()
+        self.networks = StubNetworks(["zerolag_agents"] if networks is None else networks)
 
 
 def local(client: StubClient) -> LocalDocker:
-    return LocalDocker(network="zerolag_default", client_factory=lambda: client)
+    return LocalDocker(network="zerolag_agents", client_factory=lambda: client)
 
 
 async def test_local_build_uses_in_memory_context_and_labels() -> None:
@@ -200,6 +237,7 @@ async def test_local_build_uses_in_memory_context_and_labels() -> None:
     assert kw["tag"] == "zerolag-agent/a:bld_1"
     assert kw["labels"]["zerolag.managed"] == "true"
     assert kw["rm"] is True and kw["forcerm"] is True
+    assert kw["timeout"] == target.BUILD_TIMEOUT_S == 300
 
 
 @pytest.mark.parametrize(("role", "restart"), [("preview", "no"), ("deployed", "unless-stopped")])
@@ -219,7 +257,9 @@ async def test_local_run_applies_labels_and_limits(role: str, restart: str) -> N
         "zerolag.project": "prj_1",
         "zerolag.role": role,
     }
-    assert kw["network"] == "zerolag_default"
+    assert kw["network"] == "zerolag_agents"
+    assert kw["cap_drop"] == ["ALL"]
+    assert kw["security_opt"] == ["no-new-privileges"]
     assert kw["mem_limit"] == "512m"
     assert kw["nano_cpus"] == 1_000_000_000
     assert kw["pids_limit"] == 256
@@ -288,6 +328,123 @@ async def test_local_remove_orphans_only_that_role_and_not_kept() -> None:
     assert keep.calls == [] and deployed.calls == [] and foreign.calls == []
     filters = client.containers.list_filters[-1]
     assert filters == {"label": ["zerolag.managed=true", "zerolag.role=preview"]}
+
+
+async def test_local_build_failure_carries_the_log_tail() -> None:
+    client = StubClient()
+    client.images.error = docker.errors.BuildError(
+        "failed", [{"stream": "Step 1/5\n"}, {"error": "pip: no such package"}]
+    )
+    with pytest.raises(BuildFailed, match="no such package"):
+        await local(client).build("t", FILES)
+
+
+async def test_local_build_timeout_is_build_failed() -> None:
+    client = StubClient()
+    client.images.error = requests.exceptions.ReadTimeout("slow")
+    with pytest.raises(BuildFailed, match="longer than 5 minutes"):
+        await local(client).build("t", FILES)
+
+
+async def test_local_run_name_conflict_with_a_foreign_container() -> None:
+    client = StubClient()
+    response = requests.Response()
+    response.status_code = 409
+    client.containers.run_error = docker.errors.APIError("Conflict", response=response)
+    with pytest.raises(NameConflict) as err:
+        await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert isinstance(err.value, RuntimeError) and isinstance(err.value, RunFailed)
+    assert str(err.value) == (
+        "A container that Zerolag didn't create already uses the name zl-preview-a."
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (docker.errors.ImageNotFound("No such image: img"), "The agent image img is missing"),
+        (docker.errors.NotFound("network zerolag_agents not found"), "network zerolag_agents"),
+    ],
+)
+async def test_local_run_missing_image_or_network(error: Exception, message: str) -> None:
+    client = StubClient()
+    client.containers.run_error = error
+    with pytest.raises(RunFailed, match=message):
+        await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+
+
+async def test_local_vanished_containers_are_a_no_op() -> None:
+    client = StubClient()
+    m = {"zerolag.managed": "true", "zerolag.role": "preview"}
+    c = StubContainer("zl-preview-a", m)
+    orphan = StubContainer("zl-preview-b", m)
+    c.gone = orphan.gone = True
+    client.containers.items += [c, orphan]
+    docker_target = local(client)
+    await docker_target.stop("zl-preview-a")
+    await docker_target.remove("zl-preview-a")
+    await docker_target.remove_orphans("preview", keep=set())
+    await docker_target.run("zl-preview-a", "img", {}, LABELS, "preview")  # replace path
+    assert ("stop", {"timeout": 10}) in c.calls and ("remove", {"force": True}) in orphan.calls
+
+
+async def test_local_lost_connection_is_unavailable() -> None:
+    client = StubClient()
+
+    def lost(*a: Any, **kw: Any) -> None:
+        raise requests.exceptions.ConnectionError("daemon went away")
+
+    client.containers.list = lost  # type: ignore[method-assign]
+    with pytest.raises(RuntimeUnavailable, match="Docker isn't available"):
+        await local(client).status("zl-preview-a")
+
+
+async def test_local_creates_the_agent_network_once_when_missing() -> None:
+    client = StubClient(networks=[])
+    docker_target = local(client)
+    await docker_target.run("zl-preview-a", "img", {}, LABELS, "preview")
+    await docker_target.run("zl-preview-b", "img", {}, LABELS, "preview")
+    assert client.networks.created == [
+        (
+            "zerolag_agents",
+            {"driver": "bridge", "internal": False, "labels": {"zerolag.managed": "true"}},
+        )
+    ]
+
+
+async def test_local_uses_an_existing_network() -> None:
+    client = StubClient(networks=["zerolag_agents"])
+    await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert client.networks.created == []
+
+
+@pytest.mark.parametrize("missing", ["zerolag.owner", "zerolag.project"])
+async def test_run_requires_owner_and_project_labels(missing: str) -> None:
+    labels = {k: v for k, v in LABELS.items() if k != missing}
+    client = StubClient()
+    with pytest.raises(ValueError, match=missing):
+        await local(client).run("zl-preview-a", "img", {}, labels, "preview")
+    with pytest.raises(ValueError, match=missing):
+        await FakeTarget().run("zl-preview-a", "img", {}, labels, "preview")
+    assert client.containers.run_kwargs == {}
+
+
+async def test_package_files_reads_the_build_rows(app: FastAPI) -> None:
+    async with app.state.sessionmaker() as s:
+        user = User(email=f"{uuid4().hex}@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        project = Project(owner_id=user.id, title="x", prompt="x")
+        s.add(project)
+        await s.flush()
+        build = Build(project_id=project.id, owner_id=user.id, prd_version=1)
+        other = Build(project_id=project.id, owner_id=user.id, prd_version=1)
+        s.add_all([build, other])
+        await s.flush()
+        s.add_all([BuildFile(build_id=build.id, path=p, content=c) for p, c in FILES.items()])
+        s.add(BuildFile(build_id=other.id, path="other.txt", content="no"))
+        await s.commit()
+        assert await images.package_files(s, build.id) == FILES
 
 
 async def test_local_without_a_daemon_is_unavailable() -> None:
@@ -366,7 +523,7 @@ def test_docker_available_checks_socket_or_host(
 
 def test_runtime_settings_defaults() -> None:
     s = Settings(_env_file=None)
-    assert s.docker_network == "zerolag_default"
+    assert s.docker_network == "zerolag_agents"
     assert s.agent_gateway_url == "http://api:8000/gateway"
     assert s.public_base_url == "http://localhost:8000"
     assert s.agent_public_url("refund-helper") == "http://localhost:8000/agents/refund-helper"

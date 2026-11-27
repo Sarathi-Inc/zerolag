@@ -1,8 +1,8 @@
-"""Opt-in: builds the rendered refund agent into a real image and runs it on the compose
-network through LocalDocker. Run with `ZEROLAG_DOCKER=1 ... pytest -m docker`.
+"""Opt-in: builds the rendered refund agent into a real image and runs it on the agents'
+own network (`zerolag_agents`, created by LocalDocker if missing) through LocalDocker. Run with `ZEROLAG_DOCKER=1 ... pytest -m docker`.
 
-Only the container and image this test creates are removed, and only if they carry the
-`zerolag.managed=true` label."""
+Only the container, image and (if this test created it) network the test makes are
+removed, and only if they carry the `zerolag.managed=true` label."""
 
 import asyncio
 import os
@@ -20,7 +20,7 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1"),
 ]
 
-NETWORK = os.environ.get("ZEROLAG_DOCKER_NETWORK", "zerolag_default")
+NETWORK = os.environ.get("ZEROLAG_DOCKER_NETWORK", "zerolag_agents")
 PRD = {
     "name": "Refund helper",
     "job": "Answers refund questions for customers of a small online shop.",
@@ -51,27 +51,39 @@ CASES = """\
   checks: [{kind: max_words, value: 50}]
 """
 PROMPT = "You help shop customers with refund questions.\n"
+# The agents' network must not reach Postgres (it lives on the compose default network).
+NO_POSTGRES = (
+    "import socket\n"
+    "try:\n"
+    "    socket.create_connection(('postgres', 5432), timeout=2)\n"
+    "    print('reachable')\n"
+    "except OSError:\n"
+    "    print('unreachable')\n"
+)
 HEALTH = (
     "import urllib.request;"
     "print(urllib.request.urlopen('http://localhost:8000/health', timeout=2).status)"
 )
 
 
-def _cleanup(client, name: str, tag: str) -> None:
+def _cleanup(client, name: str, tag: str, network_created: bool) -> None:
     for c in client.containers.list(all=True, filters={"label": f"{MANAGED}=true", "name": name}):
         if c.name == name and c.labels.get(MANAGED) == "true":
             c.remove(force=True)
     for img in client.images.list(filters={"label": f"{MANAGED}=true"}):
         if tag in img.tags and img.labels.get(MANAGED) == "true":
             client.images.remove(img.id, force=True)
+    if network_created:
+        for net in client.networks.list(names=[NETWORK]):
+            if net.name == NETWORK and (net.attrs.get("Labels") or {}).get(MANAGED) == "true":
+                net.remove()
 
 
 async def test_build_and_run_refund_agent_on_the_network() -> None:
     import docker
 
     client = docker.from_env()
-    if not client.networks.list(names=[NETWORK]):
-        pytest.skip(f"compose network {NETWORK} does not exist")
+    network_created = not client.networks.list(names=[NETWORK])
 
     suffix = secrets.token_hex(4)
     slug = f"refund-test-{suffix}"
@@ -101,7 +113,12 @@ async def test_build_and_run_refund_agent_on_the_network() -> None:
         assert attrs["HostConfig"]["Memory"] == 512 * 1024 * 1024
         assert attrs["HostConfig"]["PidsLimit"] == 256
         assert not attrs["HostConfig"].get("PortBindings")
+        assert attrs["HostConfig"]["CapDrop"] == ["ALL"]
         assert list(attrs["NetworkSettings"]["Networks"]) == [NETWORK]
+        net = client.networks.get(NETWORK)
+        assert net.attrs["Internal"] is False
+        if network_created:
+            assert net.attrs["Labels"][MANAGED] == "true"
 
         output = b""
         for _ in range(60):
@@ -114,6 +131,8 @@ async def test_build_and_run_refund_agent_on_the_network() -> None:
                 break
             await asyncio.sleep(1)
         assert output.strip() == b"200", output
+        probe = container.exec_run(["python", "-c", NO_POSTGRES])
+        assert probe.output.strip() == b"unreachable", probe.output
         assert await target.url(name) == f"http://{name}:8000"
 
         await target.stop(name)
@@ -121,5 +140,5 @@ async def test_build_and_run_refund_agent_on_the_network() -> None:
         await target.remove(name)
         assert await target.status(name) == "missing"
     finally:
-        await asyncio.to_thread(_cleanup, client, name, tag)
+        await asyncio.to_thread(_cleanup, client, name, tag, network_created)
         client.close()

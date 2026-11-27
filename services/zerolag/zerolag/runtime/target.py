@@ -37,6 +37,12 @@ NANO_CPUS = 1_000_000_000
 PIDS_LIMIT = 256
 RESTART = {"preview": "no", "deployed": "unless-stopped"}
 STOP_TIMEOUT_S = 10
+BUILD_TIMEOUT_S = 300
+# Agents bind 8000 as a non-root user and need no Linux capabilities. The root filesystem
+# stays writable: the agent keeps its run history in SQLite under /agent/data.
+CAP_DROP = ["ALL"]
+SECURITY_OPT = ["no-new-privileges"]
+REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
 
 
 class RuntimeUnavailable(Exception):
@@ -46,6 +52,15 @@ class RuntimeUnavailable(Exception):
 
 class BuildFailed(Exception):
     """The agent image did not build; the message carries the end of the build log."""
+
+
+class RunFailed(RuntimeError):
+    """The agent container could not be started; the message says why in plain words."""
+
+
+class NameConflict(RunFailed):
+    def __init__(self, name: str) -> None:
+        super().__init__(f"A container that Zerolag didn't create already uses the name {name}.")
 
 
 def container_name(role: str, slug: str) -> str:
@@ -60,6 +75,9 @@ def _check_role(role: str) -> None:
 
 def _labels(labels: dict[str, str], role: str) -> dict[str, str]:
     _check_role(role)
+    missing = [k for k in REQUIRED_LABELS if not labels.get(k)]
+    if missing:
+        raise ValueError(f"labels must include {', '.join(missing)}")
     if labels.get(MANAGED, "true") != "true" or labels.get("zerolag.role", role) != role:
         raise ValueError("labels may not override zerolag.managed or zerolag.role")
     return {**labels, MANAGED: "true", "zerolag.role": role}
@@ -122,6 +140,7 @@ class LocalDocker:
         self.network = network
         self._factory = client_factory or docker.from_env
         self._client: Any = None
+        self._network_ready = False
 
     def _docker(self) -> Any:
         if self._client is None:
@@ -163,6 +182,21 @@ class LocalDocker:
         found = self._managed(client, [], name)
         return found[0] if found else None
 
+    def _ensure_network(self, client: Any) -> None:
+        """Agents get a network of their own (never the one Postgres is on). The API joins
+        it too, so agents can reach the gateway. Created here if it does not exist yet."""
+        if self._network_ready:
+            return
+        if not client.networks.list(names=[self.network]):
+            try:
+                client.networks.create(
+                    self.network, driver="bridge", internal=False, labels={MANAGED: "true"}
+                )
+            except docker.errors.APIError as e:
+                if e.status_code != 409:  # 409: created concurrently, fine
+                    raise
+        self._network_ready = True
+
     def _build(self, client: Any, tag: str, files: dict[str, str]) -> str:
         try:
             image, _logs = client.images.build(
@@ -172,7 +206,12 @@ class LocalDocker:
                 labels={MANAGED: "true"},
                 rm=True,
                 forcerm=True,
+                timeout=BUILD_TIMEOUT_S,
             )
+        except requests.exceptions.ReadTimeout as e:
+            raise BuildFailed(
+                f"The agent image took longer than {BUILD_TIMEOUT_S // 60} minutes to build."
+            ) from e
         except docker.errors.BuildError as e:
             tail = "".join(
                 str(line.get("stream") or line.get("error") or "") for line in e.build_log
@@ -185,30 +224,44 @@ class LocalDocker:
         role: str,
     ) -> str:  # fmt: skip
         all_labels = _labels(labels, role)
+        self._ensure_network(client)
         if (old := self._get(client, name)) is not None:
-            old.remove(force=True)
-        container = client.containers.run(
-            image,
-            name=name,
-            detach=True,
-            environment=env,
-            labels=all_labels,
-            network=self.network,
-            mem_limit=MEM_LIMIT,
-            nano_cpus=NANO_CPUS,
-            pids_limit=PIDS_LIMIT,
-            restart_policy={"Name": RESTART[role]},
-            security_opt=["no-new-privileges"],
-        )
+            _ignore_missing(old.remove, force=True)
+        try:
+            container = client.containers.run(
+                image,
+                name=name,
+                detach=True,
+                environment=env,
+                labels=all_labels,
+                network=self.network,
+                mem_limit=MEM_LIMIT,
+                nano_cpus=NANO_CPUS,
+                pids_limit=PIDS_LIMIT,
+                restart_policy={"Name": RESTART[role]},
+                cap_drop=CAP_DROP,
+                security_opt=SECURITY_OPT,
+            )
+        except docker.errors.ImageNotFound as e:
+            raise RunFailed(f"The agent image {image} is missing. Build the agent again.") from e
+        except docker.errors.NotFound as e:
+            if "network" in str(e).lower():
+                self._network_ready = False
+                raise RunFailed(f"The agent network {self.network} is missing.") from e
+            raise RunFailed(f"The agent image {image} is missing. Build the agent again.") from e
+        except docker.errors.APIError as e:
+            if e.status_code == 409:
+                raise NameConflict(name) from e
+            raise
         return container.id
 
     def _stop(self, client: Any, name: str) -> None:
         if (c := self._get(client, name)) is not None:
-            c.stop(timeout=STOP_TIMEOUT_S)
+            _ignore_missing(c.stop, timeout=STOP_TIMEOUT_S)
 
     def _remove(self, client: Any, name: str) -> None:
         if (c := self._get(client, name)) is not None:
-            c.remove(force=True)
+            _ignore_missing(c.remove, force=True)
 
     def _status(self, client: Any, name: str) -> Status:
         c = self._get(client, name)
@@ -220,7 +273,7 @@ class LocalDocker:
         _check_role(role)
         for c in self._managed(client, [f"zerolag.role={role}"]):
             if c.name not in keep:
-                c.remove(force=True)
+                _ignore_missing(c.remove, force=True)
 
     # --- DeployTarget -------------------------------------------------------------------------
 
@@ -247,6 +300,14 @@ class LocalDocker:
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None:
         await self._call(self._remove_orphans, role, keep)
+
+
+def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
+    """A container that vanished between listing and acting on it is already gone."""
+    try:
+        fn(**kw)
+    except docker.errors.NotFound:
+        pass
 
 
 def default_target(network: str) -> "DeployTarget":

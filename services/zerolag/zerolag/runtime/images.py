@@ -1,6 +1,7 @@
 """Docker build context for an agent package. The package's own Dockerfile builds it."""
 
 import io
+import posixpath
 import tarfile
 from pathlib import PurePosixPath
 
@@ -16,9 +17,17 @@ def image_tag(slug: str, build_id: str) -> str:
 
 def _safe(path: str) -> str:
     p = PurePosixPath(path)
-    if not path or p.is_absolute() or ".." in p.parts or "\\" in path:
+    normal = posixpath.normpath(path) if path else ""
+    if (
+        not path
+        or p.is_absolute()
+        or ".." in p.parts
+        or "\\" in path
+        or normal in (".", "")
+        or normal != path
+    ):
         raise ValueError(f"package path outside the package: {path!r}")
-    return p.as_posix()
+    return path
 
 
 def context(files: dict[str, str]) -> bytes:
