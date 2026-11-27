@@ -242,6 +242,8 @@ async def test_proxy_upstream_unreachable(app, client, upstream_mock):
     events = await _events(app)
     assert len(events) == 1
     assert events[0].status_code == 502
+    assert events[0].estimated is False  # never sent: nothing to bill
+    assert events[0].cost_usd == Decimal(0)
 
 
 async def test_proxy_rejects_non_boolean_stream(app, client, upstream_mock):
@@ -312,7 +314,10 @@ async def test_proxy_uses_configured_base_url(settings, upstream_mock):
     from zerolag.app import create_app
 
     application = create_app(
-        settings, upstream=upstream_mock.client, base_urls={"anthropic": "http://mock.local/"}
+        settings,
+        upstream=upstream_mock.client,
+        provider_keys={"openai": "test-openai-key"},
+        base_urls={"anthropic": "http://mock.local/"},
     )
     try:
         token, _, _ = await _setup(application)
@@ -334,5 +339,38 @@ async def test_proxy_uses_configured_base_url(settings, upstream_mock):
             for body in (_body(), {**_body(), "stream": True}):
                 await c.post(URL, json=body, headers={"x-api-key": token})
         assert [str(r.url) for r in seen] == ["http://mock.local/v1/messages"] * 2
+        assert {r.url.host for r in seen} == {"mock.local"}
     finally:
         await application.state.engine.dispose()
+
+
+async def test_proxy_read_timeout_after_send_records_estimate(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.ReadTimeout("slow"))
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].estimated is True
+    assert events[0].input_tokens == 1  # "hi" = 2 chars / 2
+    assert events[0].cost_usd > 0
+
+
+async def test_proxy_bound_cutoff_records_estimate(app, client, upstream_mock, monkeypatch):
+    from zerolag.proxy import routes
+
+    monkeypatch.setattr(routes, "UPSTREAM_BOUND_S", 0.1)
+    token, _, _ = await _setup(app)
+
+    async def hang(request):
+        await asyncio.sleep(5)
+
+    upstream_mock.handler = hang
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    assert r.json()["error"]["message"] == "Could not reach the model provider"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 502
+    assert events[0].estimated is True
+    assert events[0].cost_usd > 0

@@ -17,7 +17,9 @@ from zerolag.proxy.metered import (
     Checked,
     MeteredStream,
     estimate,
+    may_have_reached_provider,
     record_fresh,
+    record_upstream_failure,
     run_to_completion,
     stream_finisher,
 )
@@ -93,7 +95,7 @@ def _output_chars(message: dict) -> int:
 
 async def _nonstream(request: Request, checked: Checked, started: float) -> Response:
     client, route = request.app.state.upstream, checked.route
-    response = None
+    response, failure = None, None
     with anyio.move_on_after(UPSTREAM_BOUND_S) as bound:
         try:
             response = await _send_with_retries(
@@ -103,14 +105,13 @@ async def _nonstream(request: Request, checked: Checked, started: float) -> Resp
             )
         except httpx.HTTPError as exc:
             log.warning("model provider request failed: %s", type(exc).__name__)
-    if bound.cancelled_caught:
-        # Cut off while the provider may still be generating (and billing): estimate.
-        log.warning("model provider request exceeded %ss", UPSTREAM_BOUND_S)
-        usage = estimate(checked.parsed, 0)
-        await record_fresh(request, checked, usage, 502, started, streamed=False, estimated=True)
-        return anthropic_error(502, "api_error", UNREACHABLE)
-    if response is None:
-        await record_fresh(request, checked, Usage(), 502, started, streamed=False)
+            failure = exc
+    if bound.cancelled_caught or response is None:
+        if bound.cancelled_caught:
+            log.warning("model provider request exceeded %ss", UPSTREAM_BOUND_S)
+        # Cut off after the request may have reached the provider (which may bill): estimate.
+        billable = failure is None or may_have_reached_provider(failure)
+        await record_upstream_failure(request, checked, started, streamed=False, billable=billable)
         return anthropic_error(502, "api_error", UNREACHABLE)
 
     headers = _headers(response)
@@ -144,7 +145,8 @@ async def _stream(request: Request, checked: Checked, started: float) -> Respons
             checked,
             stream=True,
         )
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
+        log.warning("model provider stream request failed: %s", type(exc).__name__)
         await record_fresh(request, checked, Usage(), 502, started, streamed=True)
         return anthropic_error(502, "api_error", UNREACHABLE)
 
@@ -152,7 +154,8 @@ async def _stream(request: Request, checked: Checked, started: float) -> Respons
     if response.status_code != 200:
         try:
             await response.aread()
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            log.warning("reading the model provider error body failed: %s", type(exc).__name__)
             await record_fresh(request, checked, Usage(), 502, started, streamed=True)
             return anthropic_error(502, "api_error", UNREACHABLE)
         finally:

@@ -430,6 +430,90 @@ async def test_openai_upstream_unreachable(app, client, upstream_mock, stream):
     events = await _events(app)
     assert len(events) == 1
     assert events[0].status_code == 502
+    assert events[0].estimated is False  # connect failure: never sent, nothing to bill
+    assert events[0].cost_usd == Decimal(0)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("cut"), httpx.ReadError("reset")],
+)
+async def test_openai_nonstream_failure_after_send_records_estimate(
+    app, client, upstream_mock, exc
+):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, exc)
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    assert r.json()["error"]["message"] == "Could not reach the model provider"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 502
+    assert events[0].estimated is True
+    assert events[0].input_tokens == 4
+    assert events[0].cost_usd > 0
+
+
+@pytest.mark.parametrize("exc", [httpx.ConnectTimeout("t"), httpx.PoolTimeout("p")])
+async def test_openai_connect_phase_failure_is_zero(app, client, upstream_mock, exc):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, exc)
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].estimated is False
+    assert events[0].cost_usd == Decimal(0)
+
+
+async def test_openai_base_url_override(settings, upstream_mock):
+    application = create_app(
+        settings,
+        upstream=upstream_mock.client,
+        provider_keys={"openai": "test-openai-key"},
+        base_urls={"openai": "http://mock.local/v1"},
+    )
+    try:
+        token, _, _ = await _setup(application)
+        seen = []
+
+        def handler(request):
+            seen.append(request)
+            if json.loads(request.content).get("stream"):
+                return _sse(NO_USAGE)
+            return httpx.Response(200, json=_completion("x", None))
+
+        upstream_mock.handler = handler
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application), base_url="http://test"
+        ) as c:
+            for stream in (False, True):
+                r = await c.post(URL, json=_body(stream=stream), headers={"x-api-key": token})
+                assert r.status_code == 200
+        assert [str(r.url) for r in seen] == ["http://mock.local/v1/chat/completions"] * 2
+        assert {r.url.host for r in seen} == {"mock.local"}
+    finally:
+        await application.state.engine.dispose()
+
+
+async def test_openai_stream_open_failures_logged(app, client, upstream_mock, caplog):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.ConnectError("boom secret-body"))
+    with caplog.at_level("WARNING"):
+        await client.post(URL, json=_body(stream=True), headers={"x-api-key": token})
+
+    async def broken():
+        yield b'{"error": secret-body'
+        raise httpx.ReadError("reset secret-body")
+
+    _counting(upstream_mock, httpx.Response(500, content=broken()))
+    with caplog.at_level("WARNING"):
+        await client.post(URL, json=_body(stream=True), headers={"x-api-key": token})
+    messages = [r.getMessage() for r in caplog.records if r.name.endswith("gateway")]
+    assert any("stream" in m and "ConnectError" in m for m in messages), messages
+    assert any("error body" in m and "ReadError" in m for m in messages), messages
+    assert "secret-body" not in "\n".join(messages)
+    assert token not in "\n".join(messages)
 
 
 @pytest_asyncio.fixture

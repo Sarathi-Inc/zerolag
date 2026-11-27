@@ -69,7 +69,7 @@ def effective_route(
     if own is not None and keys.get(model.provider):
         url = base_urls.get(model.provider, "")
         return Route(own, model.api_model, keys[model.provider], url)
-    if model.provider in _DIRECT_ONLY:
+    if model.provider in _DIRECT_ONLY or (own is not None and not own.openrouter_fallback):
         return None
     gateway = catalog.provider(OPENROUTER)
     if model.openrouter_model and gateway is not None and keys.get(OPENROUTER):

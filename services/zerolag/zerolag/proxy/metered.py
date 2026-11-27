@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import anyio
+import httpx
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
@@ -39,6 +40,25 @@ def estimate(parsed: dict, output_chars: int) -> Usage:
     usage = estimate_usage(parsed, output_chars)
     usage.input_tokens = max(usage.input_tokens, 1)
     return usage
+
+
+# Raised before the request left zerolag: the provider never saw it, so nothing to bill.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def may_have_reached_provider(exc: httpx.HTTPError) -> bool:
+    return not isinstance(exc, _NEVER_SENT)
+
+
+async def record_upstream_failure(
+    request: Request, checked: Checked, started: float, *, streamed: bool, billable: bool
+) -> None:
+    """A 502 with no reply: an estimate if the provider may have billed it, else zero usage."""
+    if billable:
+        usage = estimate(checked.parsed, 0)
+        await record_fresh(request, checked, usage, 502, started, streamed=streamed, estimated=True)
+    else:
+        await record_fresh(request, checked, Usage(), 502, started, streamed=streamed)
 
 
 _RUNNING: set[asyncio.Task] = set()

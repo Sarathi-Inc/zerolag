@@ -19,7 +19,9 @@ from zerolag.proxy.metered import (
     UPSTREAM_BOUND_S,
     Checked,
     MeteredStream,
+    may_have_reached_provider,
     record_fresh,
+    record_upstream_failure,
     run_to_completion,
     stream_finisher,
 )
@@ -187,8 +189,8 @@ async def _stream_response(request: Request, checked: Checked, started: float) -
 
 
 async def _forward_and_record(request: Request, checked: Checked, started: float) -> Response:
-    upstream_response = None
-    with anyio.move_on_after(UPSTREAM_BOUND_S):
+    upstream_response, failure = None, None
+    with anyio.move_on_after(UPSTREAM_BOUND_S) as bound:
         try:
             upstream_response = await upstream.forward(
                 request.app.state.upstream,
@@ -196,10 +198,12 @@ async def _forward_and_record(request: Request, checked: Checked, started: float
                 _anthropic_body(checked),
                 request.headers,
             )
-        except httpx.HTTPError:
-            upstream_response = None
-    if upstream_response is None:
-        await record_fresh(request, checked, Usage(), 502, started, streamed=False)
+        except httpx.HTTPError as exc:
+            failure = exc
+    if bound.cancelled_caught or upstream_response is None:
+        # After the request may have reached the provider (which may bill), record an estimate.
+        billable = failure is None or may_have_reached_provider(failure)
+        await record_upstream_failure(request, checked, started, streamed=False, billable=billable)
         return anthropic_error(502, "api_error", UNREACHABLE)
 
     # Committed before the response is returned, so a failed send cannot roll it back.

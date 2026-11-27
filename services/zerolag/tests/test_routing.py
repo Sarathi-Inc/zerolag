@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -106,3 +107,15 @@ def test_route_base_url_defaults_to_catalog(catalog):
         {"moonshot": "http://ignored-for-openrouter"},
     )
     assert gateway.base_url == "https://openrouter.ai/api/v1"
+
+
+def test_route_honours_openrouter_fallback_false(catalog):
+    model = catalog.get("moonshot/kimi-k2.7-code")
+    providers = catalog.providers
+    providers["moonshot"] = replace(providers["moonshot"], openrouter_fallback=False)
+    strict = Catalog(catalog.models, providers)
+    assert effective_route(strict, model, {"openrouter": "r"}) is None
+    # its own key still routes directly
+    assert effective_route(strict, model, {"moonshot": "m"}).provider.name == "moonshot"
+    # the shipped catalog (fallback true) still falls back
+    assert effective_route(catalog, model, {"openrouter": "r"}).provider.name == "openrouter"
