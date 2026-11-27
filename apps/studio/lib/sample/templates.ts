@@ -11,11 +11,13 @@ const i = (id: string, name: string, description: string, category: string, conn
 
 export const SAMPLE_INTEGRATIONS: Integration[] = [
   i("int-gmail", "Gmail", "Read and send email.", "Communication", true),
-  i("int-slack", "Slack", "Post and read channel messages.", "Communication", true),
+  i("int-slack", "Slack", "Post and read channel messages.", "Communication"),
   i("int-shopify", "Shopify", "Orders, customers and products.", "Commerce", true),
   i("int-notion", "Notion", "Pages and databases.", "Knowledge"),
   i("int-postgres", "Postgres", "Read-only SQL queries.", "Data"),
   i("int-hubspot", "HubSpot", "Contacts, deals and companies.", "CRM"),
   i("int-webhook", "Webhook", "Send events to any URL.", "Developer", true),
   i("int-mcp", "MCP server", "Connect any MCP server.", "Developer"),
+  i("int-drive", "Google Drive", "Read files and folders.", "Knowledge"),
+  i("int-stripe", "Stripe", "Payments, invoices and customers.", "Commerce"),
 ];

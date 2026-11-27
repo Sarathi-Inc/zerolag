@@ -18,6 +18,8 @@ export interface StudioState {
   tokens: ModelToken[];
   /** token id -> revoked_at, for sample tokens revoked this session */
   revokedTokens: Record<string, string>;
+  /** integration ids connected this session */
+  connectedIntegrations: string[];
 }
 
 export interface StudioActions {
@@ -30,6 +32,7 @@ export interface StudioActions {
   removeSourceFrom: (id: string) => void;
   addToken: (token: ModelToken) => void;
   revokeTokenAt: (id: string, at: string) => void;
+  connectIntegration: (id: string) => void;
 }
 
 export const initialStudioState = (): StudioState => ({
@@ -42,6 +45,7 @@ export const initialStudioState = (): StudioState => ({
   removedSourceIds: [],
   tokens: [],
   revokedTokens: {},
+  connectedIntegrations: [],
 });
 
 // sessionStorage holds everything except sidebarCollapsed, which lives in
@@ -99,6 +103,8 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
           })),
         removeSourceFrom: (id) => set((s) => ({ removedSourceIds: [...s.removedSourceIds, id] })),
         addToken: (token) => set((s) => ({ tokens: [token, ...s.tokens] })),
+        connectIntegration: (id) =>
+          set((s) => ({ connectedIntegrations: [...new Set([...s.connectedIntegrations, id])] })),
         revokeTokenAt: (id, at) =>
           set((s) => ({
             tokens: s.tokens.map((t) => (t.id === id ? { ...t, revoked_at: at } : t)),
@@ -119,6 +125,7 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
           removedSourceIds: s.removedSourceIds,
           tokens: s.tokens,
           revokedTokens: s.revokedTokens,
+          connectedIntegrations: s.connectedIntegrations,
         }),
       },
     ),
