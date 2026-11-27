@@ -1,0 +1,82 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { PasswordField, validateEmail } from "@/components/studio/auth-fields";
+import { AuthSplit, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { FieldError } from "@/components/studio/field-error";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+
+export default function SignUpPage() {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [errors, setErrors] = useState<{ name?: string; email?: string; password?: string }>({});
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const next: typeof errors = {};
+    if (!name.trim()) next.name = "Enter your name";
+    next.email = validateEmail(email);
+    if (!password) next.password = "Enter a password";
+    else if (password.length < 8) next.password = "Use at least 8 characters";
+    setErrors(next);
+    if (!next.name && !next.email && !next.password) router.push("/onboarding");
+  }
+
+  return (
+    <AuthSplit
+      headline="Get started with Zerolag Agent Studio"
+      ticks={["Create your first agent in minutes", "No credit card required", "Free tier to explore"]}
+    >
+      <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your account</h1>
+      <p className="mt-1 mb-6 text-[15px] text-muted">Start building AI agents today</p>
+      <ProviderButtons onSelect={() => router.push("/onboarding")} />
+      <div className="my-5">
+        <OrDivider />
+      </div>
+      <form aria-label="Create account" noValidate onSubmit={submit} className="flex flex-col gap-4">
+        <div>
+          <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-text">Full name</label>
+          <Input
+            id="name"
+            autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            aria-invalid={!!errors.name}
+            aria-describedby={errors.name ? "name-error" : undefined}
+          />
+          {errors.name ? <FieldError id="name-error">{errors.name}</FieldError> : null}
+        </div>
+        <div>
+          <label htmlFor="email" className="mb-1.5 block text-[13px] font-medium text-text">Work email</label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            aria-invalid={!!errors.email}
+            aria-describedby={errors.email ? "email-error" : undefined}
+            placeholder="you@company.com"
+          />
+          {errors.email ? <FieldError id="email-error">{errors.email}</FieldError> : null}
+        </div>
+        <PasswordField value={password} onChange={setPassword} error={errors.password} autoComplete="new-password" />
+        <Button type="submit" className="w-full">Create account</Button>
+      </form>
+      <p className="mt-4 text-center text-[13px] text-muted">
+        By creating an account, you agree to our{" "}
+        <Link href="#" className="font-medium text-primary-ink hover:underline">Terms of Service</Link> and{" "}
+        <Link href="#" className="font-medium text-primary-ink hover:underline">Privacy Policy</Link>.
+      </p>
+      <p className="mt-6 text-center text-[13px] text-muted">
+        Already have an account?{" "}
+        <Link href="/sign-in" className="font-medium text-primary-ink hover:underline">Sign in</Link>
+      </p>
+    </AuthSplit>
+  );
+}

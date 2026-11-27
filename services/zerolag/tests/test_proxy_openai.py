@@ -401,7 +401,7 @@ async def test_openai_provider_401_is_502(app, client, upstream_mock):
     assert r.status_code == 502
     assert r.json()["error"] == {
         "type": "api_error",
-        "message": "The model provider rejected zerolag's credentials",
+        "message": "The model provider rejected Zerolag's credentials",
     }
     events = await _events(app)
     assert len(events) == 1
@@ -538,7 +538,7 @@ async def test_unrouted_model_503(keyless_app, upstream_mock, model):
             assert r.headers["x-should-retry"] == "false"
             assert r.json()["error"] == {
                 "type": "api_error",
-                "message": f"zerolag has no key configured for provider '{provider}'",
+                "message": f"Zerolag has no key configured for provider '{provider}'",
             }
     assert seen == []
     assert await _events(keyless_app) == []

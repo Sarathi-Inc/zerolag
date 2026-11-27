@@ -216,7 +216,7 @@ def test_dict_arguments_used_as_is():
 
 
 _UNREADABLE = "The model provider returned an error"
-_CREDS = "The model provider rejected zerolag's credentials"
+_CREDS = "The model provider rejected Zerolag's credentials"
 
 
 def _body(msg="boom"):
