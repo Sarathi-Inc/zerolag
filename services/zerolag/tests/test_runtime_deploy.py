@@ -30,6 +30,7 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import (
     UNAVAILABLE_MESSAGE,
     FakeTarget,
+    ImageMissing,
     RuntimeUnavailable,
     Unavailable,
 )
@@ -52,9 +53,33 @@ async def agents(app, fake_target: FakeTarget):
 
     fake_target.app_factory = factory
     yield made
+    await settle_all(app)  # deploys still building in the background
     for a in made:
         await a.aclose()
     await gateway.aclose()
+
+
+@pytest.fixture(autouse=True)
+async def _no_deploy_outlives_its_test(app):
+    yield
+    await settle_all(app)
+
+
+async def settle_all(app) -> None:
+    for pid in list(app.state.deploys):
+        await deploy.settle(app, pid)
+
+
+async def deploy_now(
+    app, c: httpx.AsyncClient, pid: str, body: dict | None = None
+) -> tuple[httpx.Response, dict]:
+    """POST /deploy (it answers at once), let the background part finish, then read the
+    deployment: (the POST's response, the settled deployment)."""
+    r = await c.post(f"/api/projects/{pid}/deploy", json=body if body is not None else {})
+    if r.status_code == 200:
+        assert r.json()["status"] == "deploying", r.text
+        await deploy.settle(app, pid)
+    return r, (await c.get(f"/api/projects/{pid}/deployment")).json()
 
 
 async def login(app) -> tuple[httpx.AsyncClient, str]:
@@ -99,9 +124,10 @@ async def deployed(app, upstream_mock) -> tuple[httpx.AsyncClient, str, str, dic
     Upstream(upstream_mock)
     c, owner = await login(app)
     pid, _ = await ready_project(app, owner)
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200, r.text
-    return c, owner, pid, r.json()
+    assert shown["status"] == "running", shown
+    return c, owner, pid, {**shown, "apiKey": r.json().get("apiKey")}
 
 
 def public_client(app) -> httpx.AsyncClient:
@@ -258,9 +284,9 @@ async def test_redeploy_replaces_the_container_and_keeps_the_key(
     first = fake_target.containers[name]
     [token] = await agent_tokens(app, owner)
 
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    r, shown = await deploy_now(app, c, pid)
     assert r.status_code == 200, r.text
-    assert "apiKey" not in r.json()
+    assert "apiKey" not in r.json() and shown["status"] == "running"
     second = fake_target.containers[name]
     assert second.id != first.id
     assert [n for n, x in fake_target.containers.items() if x.role == "deployed"] == [name]
@@ -280,7 +306,7 @@ async def test_redeploy_after_the_container_vanished_makes_new_secrets(
 ):
     c, owner, pid, out = await deployed(app, upstream_mock)
     del fake_target.containers["zl-deployed-refund-helper"]  # its env (the keys) went with it
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200
     new_key = r.json()["apiKey"]
     assert new_key != out["apiKey"]
@@ -294,8 +320,9 @@ async def test_redeploy_after_the_container_vanished_makes_new_secrets(
 
 async def test_rotate_key(app, upstream_mock, agents):
     c, _, pid, out = await deployed(app, upstream_mock)
-    r = await c.post(f"/api/projects/{pid}/deploy", json={"rotateKey": True})
+    r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
     assert r.status_code == 200, r.text
+    assert shown["status"] == "running"
     new_key = r.json()["apiKey"]
     assert new_key != out["apiKey"] and new_key.startswith("zla_")
     assert (await runtime(app, pid)).agent_key_hash == hash_token(new_key)
@@ -324,8 +351,8 @@ async def test_undeploy_stops_the_agent(app, upstream_mock, fake_target, agents)
     assert (await c.get(f"/api/projects/{pid}/deployment")).json()["status"] == "stopped"
 
     # Deploying again keeps the address and makes a new key.
-    again = await c.post(f"/api/projects/{pid}/deploy", json={})
-    assert again.status_code == 200
+    again, shown = await deploy_now(app, c, pid)
+    assert again.status_code == 200 and shown["status"] == "running"
     assert again.json()["slug"] == "refund-helper" and again.json()["apiKey"] != out["apiKey"]
     await c.aclose()
 
@@ -344,17 +371,30 @@ async def test_double_deploy_is_409(app, upstream_mock, fake_target, agents, mon
         return await real_build(tag, files)
 
     monkeypatch.setattr(fake_target, "build", slow_build)
-    first = asyncio.create_task(c.post(f"/api/projects/{pid}/deploy", json={}))
+    # The first answers while its image is still building: with the key, `deploying`.
+    first = await asyncio.wait_for(c.post(f"/api/projects/{pid}/deploy", json={}), 5)
+    assert first.status_code == 200
+    assert first.json()["status"] == "deploying" and first.json()["apiKey"].startswith("zla_")
     await asyncio.wait_for(entered.wait(), 5)
+    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
+    assert shown["status"] == "deploying" and "apiKey" not in shown
     second = await c.post(f"/api/projects/{pid}/deploy", json={})
     assert second.status_code == 409
     assert second.json() == {"detail": "Zerolag is already deploying this agent."}
     stop = await c.post(f"/api/projects/{pid}/undeploy", json={})
     assert stop.status_code == 409
     release.set()
-    r = await first
-    assert r.status_code == 200 and "apiKey" in r.json()
+    await deploy.settle(app, pid)
+    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
+    assert shown["status"] == "running"
     assert len(await agent_tokens(app, owner)) == 1
+    async with public_client(app) as pub:
+        ok = await pub.post(
+            "/agents/refund-helper/v1/runs",
+            json={"input": "hi"},
+            headers=bearer(first.json()["apiKey"]),
+        )
+    assert ok.status_code == 200  # the key shown before the agent started is its key
     await c.aclose()
 
 
@@ -382,13 +422,12 @@ async def test_agent_that_never_gets_healthy_fails(app, fake_target, monkeypatch
     monkeypatch.setattr(deploy, "HEALTH_TIMEOUT_S", 0.2)
     c, owner = await login(app)
     pid, _ = await ready_project(app, owner)
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
-    assert r.status_code == 502
-    assert r.json() == {"detail": "Your agent didn't start — deploy again."}
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200
     assert "zl-deployed-refund-helper" not in fake_target.containers
     assert all(t.revoked_at is not None for t in await agent_tokens(app, owner))
-    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
-    assert shown["status"] == "failed" and shown["error"] == r.json()["detail"]
+    assert shown["status"] == "failed"
+    assert shown["error"] == "Your agent didn't start — deploy again."
     async with public_client(app) as pub:
         r = await pub.get("/agents/refund-helper/v1/runs")
     assert r.status_code == 503
@@ -429,8 +468,8 @@ async def test_names_that_collide_get_a_suffix(app, upstream_mock, agents):
     c, owner = await login(app)
     one, _ = await ready_project(app, owner)
     two, _ = await ready_project(app, owner)
-    a = await c.post(f"/api/projects/{one}/deploy", json={})
-    b = await c.post(f"/api/projects/{two}/deploy", json={})
+    a, _ = await deploy_now(app, c, one)
+    b, _ = await deploy_now(app, c, two)
     assert [a.json()["slug"], b.json()["slug"]] == ["refund-helper", "refund-helper-2"]
     await c.aclose()
 
@@ -558,9 +597,8 @@ async def test_a_failed_redeploy_keeps_its_cause(app, upstream_mock, fake_target
         raise BuildFailed("pip exploded")
 
     fake_target.build = broken
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
-    assert r.status_code == 503
-    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200
     assert shown["status"] == "failed"
     assert shown["error"] == "Zerolag couldn't build your agent's image — try again."
     await c.aclose()
@@ -579,7 +617,7 @@ async def test_redeploy_of_a_new_build_keeps_the_previous_image(
         s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
         await s.commit()
         new_id = b.id
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200
     new_image = fake_target.containers["zl-deployed-refund-helper"].image
     assert new_image == f"zerolag-agent/refund-helper:{new_id}" != old_image
@@ -612,7 +650,7 @@ async def test_a_key_without_the_prefix_is_kept_on_redeploy(
         rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
         rt.agent_key_hash = hash_token("legacy-key-without-prefix")
         await s.commit()
-    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    r, _ = await deploy_now(app, c, pid)
     assert r.status_code == 200 and "apiKey" not in r.json()
     new = fake_target.containers["zl-deployed-refund-helper"]
     assert new.env["AGENT_API_KEY"] == "legacy-key-without-prefix"
@@ -636,3 +674,139 @@ async def test_builds_stop_on_shutdown_even_if_deploy_shutdown_fails(app, monkey
         async with app.router.lifespan_context(app):
             pass
     assert stopped == [True]
+
+
+# --- the background part of a deploy -------------------------------------------------------
+
+
+async def test_a_first_deploy_that_fails_says_why(app, upstream_mock, fake_target, agents):
+    from zerolag.runtime.target import BuildFailed
+
+    async def broken(tag: str, files: dict[str, str]) -> str:
+        raise BuildFailed("pip exploded")
+
+    fake_target.build = broken
+    Upstream(upstream_mock)
+    c, owner = await login(app)
+    pid, _ = await ready_project(app, owner)
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200 and r.json()["apiKey"]
+    assert shown["status"] == "failed"
+    assert shown["error"] == "Zerolag couldn't build your agent's image — try again."
+    assert all(t.revoked_at is not None for t in await agent_tokens(app, owner))
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/refund-helper/v1/runs")
+    assert r.status_code == 404  # nothing was ever started there
+    await c.aclose()
+
+
+async def test_a_redeploy_that_fails_early_keeps_the_agent_and_its_key(
+    app, upstream_mock, fake_target, agents
+):
+    """A rotation whose image build fails never replaced the container: the agent keeps
+    serving with its old key, and the record says so (and why the redeploy failed)."""
+    from zerolag.runtime.target import BuildFailed
+
+    c, _, pid, out = await deployed(app, upstream_mock)
+    app.state.agent_images.clear()
+
+    async def broken(tag: str, files: dict[str, str]) -> str:
+        raise BuildFailed("pip exploded")
+
+    fake_target.build = broken
+    r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
+    assert r.status_code == 200 and r.json()["apiKey"] != out["apiKey"]
+    assert shown["status"] == "running"
+    assert shown["error"] == "Zerolag couldn't build your agent's image — try again."
+    assert (await runtime(app, pid)).agent_key_hash == hash_token(out["apiKey"])
+    async with public_client(app) as pub:
+        ok = await pub.post(
+            "/agents/refund-helper/v1/runs", json={"input": "hi"}, headers=bearer(out["apiKey"])
+        )
+    assert ok.status_code == 200
+    await c.aclose()
+
+
+async def test_a_vanished_image_is_built_again(app, upstream_mock, fake_target, agents):
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    tag = fake_target.containers["zl-deployed-refund-helper"].image
+    assert tag in app.state.agent_images
+    real_run = fake_target.run
+
+    async def image_gone(name, image, env, labels, role):
+        raise ImageMissing(image)
+
+    fake_target.run = image_gone
+    _, shown = await deploy_now(app, c, pid)
+    assert shown["status"] == "running"  # the previous container still serves
+    assert "is missing" in shown["error"]
+    assert tag not in app.state.agent_images  # not trusted any more
+    builds: list[str] = []
+    real_build = fake_target.build
+
+    async def counting(t: str, files: dict[str, str]) -> str:
+        builds.append(t)
+        return await real_build(t, files)
+
+    fake_target.build = counting
+    fake_target.run = real_run
+    _, shown = await deploy_now(app, c, pid)
+    assert shown["status"] == "running" and builds == [tag]
+    await c.aclose()
+
+
+async def test_undeploy_when_docker_errors_is_a_plain_503(app, upstream_mock, fake_target, agents):
+    import docker.errors
+
+    c, _, pid, _ = await deployed(app, upstream_mock)
+
+    async def broken(name: str) -> None:
+        raise docker.errors.APIError("500 Server Error: driver failed")
+
+    fake_target.remove = broken
+    r = await c.post(f"/api/projects/{pid}/undeploy", json={})
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Zerolag couldn't stop your agent — try again."}
+    await c.aclose()
+
+
+async def test_startup_removes_deployed_containers_no_record_knows(
+    app, upstream_mock, fake_target, agents
+):
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    labels = {"zerolag.owner": "usr_x", "zerolag.project": "prj_x"}
+    await fake_target.run("zl-deployed-orphan", "img", {}, labels, "deployed")
+    await fake_target.run("zl-preview-other", "img", {}, labels, "preview")
+    async with app.router.lifespan_context(app):
+        assert "zl-deployed-orphan" not in fake_target.containers
+        assert "zl-deployed-refund-helper" in fake_target.containers  # its record keeps it
+        assert (await runtime(app, pid)).deployed_status == "running"
+    await c.aclose()
+
+
+async def test_startup_removes_nothing_when_the_records_cant_be_read(
+    app, upstream_mock, fake_target, agents, monkeypatch
+):
+    c, _, _, _ = await deployed(app, upstream_mock)
+    real = app.state.sessionmaker
+
+    def broken():
+        raise RuntimeError("database down")
+
+    app.state.sessionmaker = broken
+    try:
+        await deploy.startup(app)
+    finally:
+        app.state.sessionmaker = real
+    assert "zl-deployed-refund-helper" in fake_target.containers
+    await c.aclose()
+
+
+async def test_startup_marks_an_exited_agent_failed(app, upstream_mock, fake_target, agents):
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    fake_target.containers["zl-deployed-refund-helper"].status = "exited"
+    await deploy.startup(app)
+    rt = await runtime(app, pid)
+    assert rt.deployed_status == "failed"
+    assert rt.last_error == "The agent stopped — deploy again."
+    await c.aclose()

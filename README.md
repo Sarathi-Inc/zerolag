@@ -43,6 +43,9 @@ Open a Ready agent. The **Test** tab starts a throwaway container with your agen
 you chat with it (or fill in its form, for input/output agents) before anything is public.
 When it behaves, open **Deploy**, press Deploy, and **copy the API key: it is shown once**
 (deploy again with a new key from the same page if you lose it). Stop takes the agent down.
+A deploy answers at once with the key and builds and starts the agent in the background (the
+first build can take a few minutes); the page follows it until the agent is live, or says why
+it failed.
 
 Agents run as Docker containers on the machine that runs Zerolag, on their own network
 (`zerolag_agents`). They reach models only through Zerolag's gateway (`http://api:8000/gateway`),
@@ -99,6 +102,15 @@ headers gets through, answers are never cached (`Cache-Control: private, no-stor
 challenge is always plain `Bearer`, and HTML or unknown types are never rendered. It passes no
 CORS headers either: in Level 1 agents are called **server-to-server** (keep the key on your
 server), so browser code on another site can't call them.
+
+Deployed containers keep running when the API restarts. On start, Zerolag removes deployed
+containers that no record knows of (for example after the database was wiped). So before
+`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). To remove every
+container Zerolag made, by hand:
+
+```bash
+docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
+```
 
 The agent's run history is kept inside its container and is lost when it is replaced
 (the history page arrives in the next update).
@@ -223,6 +235,10 @@ uv sync
 uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head
 uv run --package zerolag uvicorn zerolag.app:create_app --factory --reload
 ```
+
+An API started this way can't run agents: **Test and Deploy need the compose stack**
+(`docker compose -p zerolag up -d --build`), whose `api` container is on the `zerolag_agents`
+network that compose makes, where agents are reached by container name.
 
 Tests (no network; they use a mocked upstream and the `zerolag_test` database):
 

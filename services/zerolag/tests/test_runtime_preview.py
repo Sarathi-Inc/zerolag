@@ -321,6 +321,9 @@ async def test_lifespan_runs_the_reaper_and_sweeps_orphans(app, fake_target, mon
                 preview_container="zl-preview-old",
                 preview_started_at=datetime.now(UTC),
                 preview_last_used_at=datetime.now(UTC),
+                slug="kept",
+                deployed_container="zl-deployed-kept",
+                deployed_status="running",
             )
         )
         await s.commit()
@@ -333,7 +336,9 @@ async def test_lifespan_runs_the_reaper_and_sweeps_orphans(app, fake_target, mon
     monkeypatch.setattr(preview, "reap", fake_reap)
     async with app.router.lifespan_context(app):
         assert "zl-preview-old" not in fake_target.containers
-        assert "zl-deployed-kept" in fake_target.containers  # deployed agents are left alone
+        assert (
+            "zl-deployed-kept" in fake_target.containers
+        )  # a recorded deployed agent is left alone
         rt = await _runtime(app, pid)
         assert rt is not None and rt.preview_container is None
         task = app.state.preview_reaper
