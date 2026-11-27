@@ -147,3 +147,81 @@ async def test_websockets_are_refused(make_agent):
         auth.app = inner
     assert called == []
     assert sent == [{"type": "websocket.close", "code": 1008}]
+
+
+async def test_slow_schema_pattern_times_out_as_a_failed_run(make_agent):
+    import time
+
+    prd = {"outputFormat": "json", "outputSchema": {"type": "string", "pattern": "(a|aa)+$"}}
+    reply = json.dumps("a" * 5000 + "!")
+    async with make_agent(replies=[reply], prd=prd) as agent:
+        started = time.monotonic()
+        r = await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
+        elapsed = time.monotonic() - started
+        run = (await agent.client.get(f"/v1/runs/{r.json()['run_id']}", headers=agent.auth)).json()
+    assert elapsed < 5
+    assert r.json()["status"] == "failed"
+    assert r.json()["error"] == "The reply couldn't be checked against the output shape in time."
+    assert run["status"] == "failed"
+
+
+async def test_schema_patterns_still_work(make_agent):
+    prd = {
+        "outputFormat": "json",
+        "outputSchema": {
+            "type": "object",
+            "properties": {"code": {"type": "string", "pattern": "^[A-Z]{3}$"}},
+            "patternProperties": {"^x_": {"type": "number"}},
+        },
+    }
+    replies = ['{"code": "ABC", "x_n": 1}', '{"code": "abc"}', '{"x_n": "one"}']
+    async with make_agent(replies=replies, prd=prd) as agent:
+        results = [
+            (await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)).json()
+            for _ in replies
+        ]
+    assert [r["status"] for r in results] == ["succeeded", "failed", "failed"]
+    assert results[1]["error"].startswith("The reply didn't match the output schema")
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "additionalProperties": False, "patternProperties": {"(a|aa)+$": {}}},
+        {"type": "object", "patternProperties": {"(a|aa)+$": {}}, "additionalProperties": False},
+        {"type": "object", "unevaluatedProperties": False, "patternProperties": {"(a|aa)+$": {}}},
+        {"type": "object", "patternProperties": {"(a|aa)+$": {}}, "unevaluatedProperties": False},
+    ],
+)
+async def test_slow_property_patterns_time_out(make_agent, schema):
+    import time
+
+    reply = json.dumps({"a" * 40 + "!": 1})
+    prd = {"outputFormat": "json", "outputSchema": schema}
+    async with make_agent(replies=[reply], prd=prd) as agent:
+        started = time.monotonic()
+        r = await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
+        elapsed = time.monotonic() - started
+    assert elapsed < 5
+    assert r.json()["status"] == "failed"
+    assert r.json()["error"] == "The reply couldn't be checked against the output shape in time."
+
+
+async def test_additional_and_unevaluated_properties_still_work(make_agent):
+    schemas = [
+        {"type": "object", "properties": {"a": {}}, "additionalProperties": False},
+        {"type": "object", "patternProperties": {"^x_": {}}, "unevaluatedProperties": False},
+    ]
+    results = []
+    for schema in schemas:
+        replies = (
+            ['{"a": 1}', '{"a": 1, "b": 2}']
+            if "properties" in schema
+            else ['{"x_1": 1}', '{"x_1": 1, "y": 2}']
+        )
+        prd = {"outputFormat": "json", "outputSchema": schema}
+        async with make_agent(replies=replies, prd=prd) as agent:
+            for _ in replies:
+                r = await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
+                results.append(r.json()["status"])
+    assert results == ["succeeded", "failed", "succeeded", "failed"]

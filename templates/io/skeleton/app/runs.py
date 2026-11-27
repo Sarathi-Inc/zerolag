@@ -8,9 +8,8 @@ import logging
 import re
 import time
 
-import jsonschema
-
 from .model import Model, ModelError, Usage
+from .schema import check as check_schema
 from .settings import Settings
 from .store import UNEXPECTED, Run, Store, check_input, log_line
 
@@ -84,15 +83,8 @@ class Runner(Store):
             value = json.loads(text)
         except (ValueError, RecursionError):
             return text, INVALID_JSON
-        if self.output_schema:
-            try:
-                jsonschema.validate(value, self.output_schema)
-            except jsonschema.SchemaError as e:
-                return text, f"The output schema isn't a valid JSON Schema: {e.message}"
-            except jsonschema.ValidationError as e:
-                return text, f"The reply didn't match the output schema: {e.message}"
-            except RecursionError:
-                return text, "The reply didn't match the output schema: it is nested too deeply."
+        if self.output_schema and (problem := check_schema(value, self.output_schema)):
+            return text, problem
         return text, None
 
 
