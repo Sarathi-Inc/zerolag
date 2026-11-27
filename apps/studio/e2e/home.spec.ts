@@ -70,7 +70,9 @@ test("composer keyboard rules", async ({ page }) => {
   await box.fill("   ");
   await expect(send).toBeDisabled();
   await box.press("Enter");
+  await page.waitForTimeout(300);
   await expect(page).toHaveURL(/\/home$/);
+  await expect(box).toHaveValue("   ");
 
   await box.fill("line one");
   await box.press("Shift+Enter");
@@ -84,14 +86,16 @@ test("composer keyboard rules", async ({ page }) => {
     const ev = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
     el.dispatchEvent(ev);
   });
+  await page.waitForTimeout(300);
   await expect(page).toHaveURL(/\/home$/);
+  await expect(box).toHaveValue("line one\nline two");
 
   // Auto-grow: many lines grow the box, capped at 8 lines.
   const h1 = (await box.boundingBox())!.height;
   await box.fill(Array.from({ length: 20 }, (_, i) => `l${i}`).join("\n"));
   const h2 = (await box.boundingBox())!.height;
   expect(h2).toBeGreaterThan(h1);
-  expect(h2).toBeLessThan(8 * 30 + 24);
+  expect(h2).toBeLessThanOrEqual(200);
 });
 
 test("chips insert a hint", async ({ page }) => {
@@ -119,3 +123,13 @@ for (const path of ["/home", "/templates", "/agents"]) {
     await expectNoA11yViolations(page);
   });
 }
+
+test("H1 breaks as on the board", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop wrap only");
+  await page.goto("/home");
+  const a = await page.getByTestId("h1-first").boundingBox();
+  const b = await page.getByTestId("h1-for").boundingBox();
+  const h1 = await page.getByRole("heading", { level: 1 }).boundingBox();
+  expect(b!.y).toBeGreaterThan(a!.y + 20);
+  expect(h1!.height).toBeLessThan(44 * 1.1 * 2 + 8);
+});

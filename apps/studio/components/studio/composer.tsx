@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plug, type LucideIcon } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 
 const LINE_HEIGHT = 24;
@@ -19,7 +20,8 @@ const CHIPS: { label: string; hint: string; icon: LucideIcon }[] = [
 export interface ComposerProps {
   placeholder: string;
   chips?: boolean;
-  onSubmit: (text: string) => void;
+  /** Resolve to keep going; reject (or return false) to keep the text and show an error toast. */
+  onSubmit: (text: string) => void | boolean | Promise<void | boolean>;
   autoFocus?: boolean;
   disabled?: boolean;
   initialValue?: string;
@@ -56,10 +58,15 @@ export function Composer({
     }
   }, [autoFocus]);
 
-  function send() {
+  async function send() {
     if (!canSend) return;
-    onSubmit(value.trim());
-    setValue("");
+    try {
+      const ok = await onSubmit(value.trim());
+      if (ok === false) throw new Error("rejected");
+      setValue("");
+    } catch {
+      toast("Couldn't start that — try again");
+    }
   }
 
   function addHint(hint: string) {
