@@ -85,12 +85,9 @@ test("support flow end to end", async ({ page }) => {
   const href = await open.getAttribute("href");
   expect(href).toMatch(/^\/agents\/customer-support-agent-[\w-]+$/);
   await expect(page.getByRole("link", { name: "Test it" })).toHaveAttribute("href", `${href}/test`);
-  // The agent pages arrive in Task 8: until then, stub the route so its 404 does not trip the console guard.
-  await page.route(new RegExp(`${href}(\\?|$)`), (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>stub</title>" }),
-  );
   await open.click();
   await page.waitForURL(new RegExp(`${href}$`));
+  await expect(page.getByRole("heading", { level: 2, name: "Agent capabilities" })).toBeVisible();
 
   await page.goto("/agents");
   const first = page.getByRole("list", { name: "Agents" }).getByRole("link").first();
@@ -143,7 +140,7 @@ test("double approve creates one agent", async ({ page }) => {
   await expect(page.getByText("Your agent is ready to test")).toBeVisible();
   await page.goto("/agents");
   const links = page.getByRole("list", { name: "Agents" }).getByRole("link");
-  await expect(links).toHaveCount(5);
+  await expect(links).toHaveCount(6);
   await expect(links.filter({ hasText: "Customer Support Agent" })).toHaveCount(2);
 });
 

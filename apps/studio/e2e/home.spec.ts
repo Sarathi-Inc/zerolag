@@ -106,7 +106,7 @@ test("agents filter and search", async ({ page }) => {
   await page.getByRole("radio", { name: "Draft" }).click();
   await expect(page.getByRole("link", { name: /Research Assistant/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toHaveCount(0);
-  await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(1);
+  await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(2);
   await page.getByRole("radio", { name: "All" }).click();
   await page.getByRole("searchbox", { name: "Search agents" }).fill("zzz");
   await expect(page.getByText("No agents match")).toBeVisible();

@@ -1,0 +1,150 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
+import { listActivity, listVersions, type Agent, type CapabilityKey, type Run, type Version } from "@/lib/data";
+import { useAgent } from "@/components/studio/agent-context";
+import { CapabilityCard } from "@/components/studio/capability-card";
+import { relativeTime } from "@/components/studio/agent-row";
+import { StatusChip } from "@/components/studio/status-chip";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const noun = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const CARDS: {
+  key: CapabilityKey;
+  name: string;
+  icon: LucideIcon;
+  summary: (n: number) => string;
+}[] = [
+  { key: "knowledge", name: "Knowledge", icon: BookOpen, summary: (n) => (n ? noun(n, "source") : "No sources yet") },
+  { key: "tools", name: "Tools", icon: Plug, summary: (n) => (n ? noun(n, "integration") : "No integrations yet") },
+  { key: "browser", name: "Browser use", icon: Globe, summary: () => "Web automation" },
+  { key: "skills", name: "Skills", icon: Layers, summary: (n) => (n ? noun(n, "skill") : "No skills yet") },
+  { key: "memory", name: "Memory", icon: Brain, summary: () => "Persistent, user & agent" },
+  { key: "schedule", name: "Scheduler", icon: CalendarClock, summary: (n) => (n ? noun(n, "schedule") : "No schedules yet") },
+];
+
+function Section({ id, title, action, children }: { id: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="min-w-0">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id={id} className="text-xl font-semibold text-text">
+          {title}
+        </h2>
+        {action}
+      </div>
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+const linkClass =
+  "text-[13px] font-medium text-primary-ink hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
+
+function RecentActivity({ runs }: { runs: Run[] | null }) {
+  if (!runs) return <Skeleton className="h-60 rounded-card" />;
+  if (runs.length === 0)
+    return (
+      <p className="rounded-card border border-border bg-surface p-5 text-[15px] text-muted">
+        Nothing has run yet. Test your agent to see activity here.
+      </p>
+    );
+  return (
+    <ul aria-label="Recent activity" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
+      {runs.slice(0, 5).map((r) => (
+        <li key={r.id} className="flex items-center gap-3 px-4 py-3">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[15px] font-medium text-text">{r.title}</span>
+            <span className="block truncate text-[13px] text-muted">
+              {r.detail} · {relativeTime(r.at)}
+            </span>
+          </span>
+          <StatusChip status={r.status} className="shrink-0" />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function VersionCard({ agent, versions }: { agent: Agent; versions: Version[] | null }) {
+  if (!versions) return <Skeleton className="h-32 rounded-card" />;
+  const current = versions.find((v) => v.current) ?? versions[0];
+  return (
+    <div className="rounded-card border border-border bg-surface p-5">
+      {current ? (
+        <>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-medium text-primary-ink">
+              {current.id}
+            </span>
+            <span className="text-[13px] text-muted">Current version</span>
+          </div>
+          <p className="mt-3 text-[15px] text-text">{current.summary}</p>
+          <p className="mt-1 text-[13px] text-muted">
+            {current.author} · {relativeTime(current.createdAt)}
+          </p>
+        </>
+      ) : (
+        <p className="text-[15px] text-muted">No versions yet. Updated {relativeTime(agent.updatedAt)}.</p>
+      )}
+      <Link href={`/agents/${agent.id}/versions`} className={`${linkClass} mt-4 inline-block`}>
+        View versions
+      </Link>
+    </div>
+  );
+}
+
+export default function Page() {
+  const agent = useAgent();
+  const [runs, setRuns] = useState<Run[] | null>(null);
+  const [versions, setVersions] = useState<Version[] | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    listActivity(agent.id).then((r) => live && setRuns(r));
+    listVersions(agent.id).then((v) => live && setVersions(v));
+    return () => {
+      live = false;
+    };
+  }, [agent.id]);
+
+  return (
+    <div className="flex flex-col gap-10">
+      <Section id="cap-h" title="Agent capabilities">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {CARDS.map((c) => {
+            const cap = agent.capabilities[c.key];
+            return (
+              <CapabilityCard
+                key={c.key}
+                href={`/agents/${agent.id}/${c.key}`}
+                icon={c.icon}
+                name={c.name}
+                summary={c.summary(cap.count)}
+                status={cap.state}
+              />
+            );
+          })}
+        </div>
+      </Section>
+      <div className="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <Section
+          id="act-h"
+          title="Recent activity"
+          action={
+            <Link href={`/agents/${agent.id}/activity`} className={linkClass}>
+              View all
+            </Link>
+          }
+        >
+          <RecentActivity runs={runs} />
+        </Section>
+        <Section id="ver-h" title="Version">
+          <VersionCard agent={agent} versions={versions} />
+        </Section>
+      </div>
+    </div>
+  );
+}

@@ -38,13 +38,14 @@ beforeEach(() => {
 });
 
 describe("sample data", () => {
-  it("listAgents returns the 4 sample agents in order", async () => {
+  it("listAgents returns the sample agents in order", async () => {
     const agents = await listAgents();
     expect(agents.map((a) => [a.name, a.status])).toEqual([
       ["Customer Support Agent", "active"],
       ["Research Assistant", "draft"],
       ["Lead Qualifier", "needs_attention"],
       ["Daily Report Bot", "paused"],
+      [expect.stringMatching(/^Long Name Fixture/), "draft"],
     ]);
   });
 
@@ -156,7 +157,7 @@ describe("creation", () => {
     expect(x).toBeTruthy();
     expect(y).toBeTruthy();
     expect(x).not.toBe(y);
-    expect((await listAgents()).length).toBe(6);
+    expect((await listAgents()).length).toBe(7);
   });
 
   it("an empty draft starts the script with the first message", async () => {
@@ -195,6 +196,6 @@ describe("creation", () => {
     await advanceDraft(planned, "Shopify");
     await advanceDraft(planned, "later");
     expect(await finishDraft(planned)).toBeNull();
-    expect((await listAgents()).length).toBe(4);
+    expect((await listAgents()).length).toBe(5);
   });
 });

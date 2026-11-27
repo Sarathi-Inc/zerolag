@@ -70,4 +70,23 @@ export const SAMPLE_AGENTS: Agent[] = [
       schedule: { count: 1, state: "paused" },
     },
   },
+  {
+    // Review fixture for long names: last, so Home's recent list (first 4) never shows it.
+    id: "long-name-fixture",
+    name:
+      "Long Name Fixture: an agent whose name keeps going on well past any sensible width, so the header and tabs have to cope.",
+    description: "A fixture for checking how very long names are shown.",
+    status: "draft",
+    template: "chat",
+    model: "Claude Haiku",
+    updatedAt: ago(60 * 24 * 7),
+    capabilities: {
+      knowledge: { count: 0, state: "draft" },
+      tools: { count: 0, state: "draft" },
+      browser: { count: 0, state: "draft" },
+      skills: { count: 0, state: "draft" },
+      memory: { count: 0, state: "draft" },
+      schedule: { count: 0, state: "draft" },
+    },
+  },
 ];
