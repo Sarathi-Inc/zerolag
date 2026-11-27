@@ -13,7 +13,9 @@ from zerolag.generate import templates
 from zerolag.generate.cases import parse_cases
 
 PLACEHOLDER = re.compile(
-    r"\b(TODO|FIXME|lorem|ipsum|placeholder)\b|\[(?:insert|your)[^\]]*\]", re.IGNORECASE
+    r"\b(?:TODO|FIXME)\b|lorem\s+ipsum|\[\s*(?:placeholder|insert|your)[^\]]*\]"
+    r"|\{\{.*?\}\}|<\s*insert\b[^>]*>",
+    re.IGNORECASE,
 )
 PROMPT_MAX = 8000
 

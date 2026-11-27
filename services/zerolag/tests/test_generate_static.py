@@ -84,7 +84,7 @@ def test_agent_yaml_must_match_prd() -> None:
     assert not r.passed and "'name'" in r.detail
 
 
-@pytest.mark.parametrize("word", ["TODO", "lorem ipsum", "FIXME", "placeholder"])
+@pytest.mark.parametrize("word", ["TODO", "lorem ipsum", "FIXME", "[PLACEHOLDER]"])
 def test_placeholder_text_is_caught(word: str) -> None:
     p = prd()
     r = checks.static(p, package(p, **{"prompt.md": f"Be nice. {word} later"}))[1]
@@ -187,3 +187,74 @@ def test_case_schema_accepts_message_lists_and_rejects_unknown_kinds() -> None:
     assert parsed[0].input[0].role == "user"  # type: ignore[index]
     with pytest.raises(ValueError, match="Test case 1"):
         cases.parse_cases("- {example: 0, input: x, checks: [{kind: llm_judge, value: x}]}")
+
+
+def test_catastrophic_regex_times_out_fast() -> None:
+    import time
+
+    start = time.monotonic()
+    out = fails(chk(kind="regex", pattern="(a|aa)+$"), "a" * 50 + "!")
+    assert time.monotonic() - start < 3
+    assert out == ["The check's pattern took too long to evaluate."]
+    # The classic (a+)+$ is optimised away by the regex engine; it must still be fast.
+    assert len(fails(chk(kind="regex", pattern="(a+)+$"), "a" * 50 + "!")) == 1
+
+
+def test_pattern_length_cap() -> None:
+    with pytest.raises(ValueError):
+        chk(kind="regex", pattern="a" * 301)
+
+
+def test_schema_pattern_rejected_but_property_named_pattern_allowed() -> None:
+    for schema in (
+        {"type": "string", "pattern": "(a+)+$"},
+        {"properties": {"a": {"patternProperties": {"x": {}}}}},
+    ):
+        with pytest.raises(ValueError, match="Schemas can't use 'pattern'"):
+            chk(kind="json_schema_valid", schema=schema)
+    chk(kind="json_schema_valid", schema={"properties": {"pattern": {"type": "string"}}})
+
+
+def test_schema_depth_cap() -> None:
+    deep: dict[str, Any] = {}
+    node = deep
+    for _ in range(12):
+        node["items"] = {}
+        node = node["items"]
+    with pytest.raises(ValueError, match="10 levels"):
+        chk(kind="json_schema_valid", schema=deep)
+
+
+def test_huge_output_not_checked() -> None:
+    assert fails(chk(kind="contains", value="x"), "x" * 100_001) == [
+        "The reply is too long to check (over 100,000 characters)."
+    ]
+
+
+def test_cases_file_limits() -> None:
+    with pytest.raises(ValueError, match="too large"):
+        cases.parse_cases("# " + "x" * 70_000)
+    many = ", ".join(["{kind: contains, value: x}"] * 11)
+    with pytest.raises(ValueError, match="Test case 1"):
+        cases.parse_cases(f"- {{example: 0, input: hi, checks: [{many}]}}")
+    with pytest.raises(ValueError, match="end with a user"):
+        cases.parse_cases(
+            "- example: 0\n  input: [{role: user, content: a}, {role: assistant, content: b}]\n"
+            "  checks: [{kind: contains, value: x}]\n"
+        )
+
+
+def test_plain_word_placeholder_allowed_but_markers_caught() -> None:
+    p = prd()
+    ok = package(p, **{"prompt.md": "Never reveal placeholder values."})
+    assert checks.static(p, ok)[1].passed
+    for bad in ("Hello [PLACEHOLDER]", "Hi {{ name }}", "Say <insert greeting>", "Lorem  ipsum"):
+        assert not checks.static(p, package(p, **{"prompt.md": bad}))[1].passed, bad
+
+
+def test_json_path_equals_is_strict_about_types() -> None:
+    one = chk(kind="json_path_equals", path="a", value=1)
+    assert fails(one, '{"a": true}') != []
+    assert fails(one, '{"a": 1.0}') == []
+    assert fails(chk(kind="json_path_equals", path="a", value=True), '{"a": 1}') != []
+    assert fails(one, '{"a": 2}') != []
