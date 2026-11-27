@@ -10,14 +10,6 @@ export const SAMPLE_AGENTS: Agent[] = [
     template: "chat",
     model: "Claude Sonnet",
     updatedAt: ago(125),
-    capabilities: {
-      knowledge: { count: 3, state: "connected" },
-      tools: { count: 6, state: "connected" },
-      browser: { count: 0, state: "enabled" },
-      skills: { count: 4, state: "enabled" },
-      memory: { count: 3, state: "enabled" },
-      schedule: { count: 3, state: "active" },
-    },
   },
   {
     id: "research-assistant",
@@ -27,14 +19,6 @@ export const SAMPLE_AGENTS: Agent[] = [
     template: "chat",
     model: "Claude Sonnet",
     updatedAt: ago(60 * 26),
-    capabilities: {
-      knowledge: { count: 0, state: "draft" },
-      tools: { count: 0, state: "draft" },
-      browser: { count: 0, state: "draft" },
-      skills: { count: 0, state: "draft" },
-      memory: { count: 0, state: "draft" },
-      schedule: { count: 0, state: "draft" },
-    },
   },
   {
     id: "lead-qualifier",
@@ -44,14 +28,6 @@ export const SAMPLE_AGENTS: Agent[] = [
     template: "io",
     model: "Claude Haiku",
     updatedAt: ago(60 * 5),
-    capabilities: {
-      knowledge: { count: 1, state: "needs_attention" },
-      tools: { count: 2, state: "connected" },
-      browser: { count: 0, state: "draft" },
-      skills: { count: 1, state: "enabled" },
-      memory: { count: 0, state: "draft" },
-      schedule: { count: 0, state: "draft" },
-    },
   },
   {
     id: "daily-report-bot",
@@ -61,14 +37,6 @@ export const SAMPLE_AGENTS: Agent[] = [
     template: "io",
     model: "Claude Haiku",
     updatedAt: ago(60 * 24 * 3),
-    capabilities: {
-      knowledge: { count: 0, state: "draft" },
-      tools: { count: 2, state: "connected" },
-      browser: { count: 0, state: "draft" },
-      skills: { count: 1, state: "enabled" },
-      memory: { count: 0, state: "draft" },
-      schedule: { count: 1, state: "paused" },
-    },
   },
   {
     // Review fixture for long names: last, so Home's recent list (first 4) never shows it.
@@ -80,13 +48,5 @@ export const SAMPLE_AGENTS: Agent[] = [
     template: "chat",
     model: "Claude Haiku",
     updatedAt: ago(60 * 24 * 7),
-    capabilities: {
-      knowledge: { count: 0, state: "draft" },
-      tools: { count: 0, state: "draft" },
-      browser: { count: 0, state: "draft" },
-      skills: { count: 0, state: "draft" },
-      memory: { count: 0, state: "draft" },
-      schedule: { count: 0, state: "draft" },
-    },
   },
 ];

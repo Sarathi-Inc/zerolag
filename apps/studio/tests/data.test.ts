@@ -1,13 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  addSource,
   createDraft,
   createToken,
   getDeployment,
   getDraft,
   getUsage,
   listAgents,
-  listSources,
   listTokens,
   listTemplates,
   advanceDraft,
@@ -53,14 +51,7 @@ describe("sample data", () => {
     );
   });
 
-  it("has the board's knowledge sources and templates", async () => {
-    const [support] = await listAgents();
-    const sources = await listSources(support.id);
-    expect(sources.map((s) => [s.name, s.detail, s.status])).toEqual([
-      ["Product Documentation.pdf", "4.2 MB · 124 pages", "indexed"],
-      ["help.acme.com", "323 pages · Auto-sync (daily)", "indexed"],
-      ["Returns & Refund Policy.pdf", "1.1 MB · 16 pages", "indexed"],
-    ]);
+  it("has the Level 1 templates", async () => {
     const templates = await listTemplates();
     expect(templates.map((t) => t.name)).toEqual([
       "Customer FAQ assistant",
@@ -69,15 +60,6 @@ describe("sample data", () => {
       "Meeting-notes summarizer",
     ]);
     expect(templates.every((t) => t.prompt.startsWith("Build a"))).toBe(true);
-  });
-
-  it("addSource then listSources includes the new source as processing", async () => {
-    const [support] = await listAgents();
-    const added = await addSource(support.id, { kind: "website", name: "docs.acme.com" });
-    expect(added.status).toBe("processing");
-    const sources = await listSources(support.id);
-    expect(sources).toHaveLength(4);
-    expect(sources.find((s) => s.id === added.id)?.status).toBe("processing");
   });
 
   it("usage is $0.42 of $5.00 as the API returns it", async () => {
@@ -130,11 +112,51 @@ describe("creation", () => {
     ]);
   });
 
+  it("every write is a JSON request with a JSON body (the API's CSRF guard)", async () => {
+    const writes: { headers: HeadersInit | undefined; body: BodyInit | null | undefined }[] = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      writes.push({ headers: init?.headers, body: init?.body });
+      return new Response(JSON.stringify({ id: "prj_1" }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    await createDraft("");
+    await advanceDraft("prj_1", "Friendly");
+    await approvePrd("prj_1");
+    expect(writes).toHaveLength(3);
+    for (const w of writes) {
+      expect(w.headers).toEqual({ "Content-Type": "application/json" });
+      expect(() => JSON.parse(String(w.body))).not.toThrow();
+    }
+  });
+
   it("startDraft makes an empty project and queues the description once", async () => {
     const id = await startDraft("Build a FAQ bot");
     expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: {} }]);
     expect(takeQueuedMessage(id)).toBe("Build a FAQ bot");
     expect(takeQueuedMessage(id)).toBeNull();
+  });
+
+  it("the queued description survives a reload in the same tab (sessionStorage)", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      },
+    });
+    try {
+      const id = await startDraft("Build a FAQ bot");
+      expect(store.get(`zl-queued:${id}`)).toBe("Build a FAQ bot");
+      // a reload drops the in-memory queue; only sessionStorage is left
+      store.set("zl-queued:prj_reloaded", "Answer refund questions");
+      expect(takeQueuedMessage("prj_reloaded")).toBe("Answer refund questions");
+      expect(store.has("zl-queued:prj_reloaded")).toBe(false);
+      expect(takeQueuedMessage("prj_reloaded")).toBeNull();
+      expect(takeQueuedMessage(id)).toBe("Build a FAQ bot");
+      expect(store.has(`zl-queued:${id}`)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("an API error surfaces its detail", async () => {

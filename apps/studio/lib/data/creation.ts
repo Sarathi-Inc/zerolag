@@ -40,16 +40,38 @@ export async function approvePrd(id: string, tierOverride?: ModelTierName): Prom
 
 // A description typed on Home is sent from the conversation page, so the
 // person sees their message and the builder thinking instead of waiting on Home.
+// It is also kept in sessionStorage, so a reload in the same tab still sends it.
 const queued = new Map<string, string>();
+const queueKey = (id: string) => `zl-queued:${id}`;
+
+function session(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
 
 export function queueFirstMessage(id: string, text: string) {
   queued.set(id, text);
+  try {
+    session()?.setItem(queueKey(id), text);
+  } catch {
+    /* storage unavailable: memory only */
+  }
 }
 
 /** The queued first message for a project, once. */
 export function takeQueuedMessage(id: string): string | null {
-  const text = queued.get(id) ?? null;
+  let text = queued.get(id) ?? null;
   queued.delete(id);
+  try {
+    const store = session();
+    text ??= store?.getItem(queueKey(id)) ?? null;
+    store?.removeItem(queueKey(id));
+  } catch {
+    /* storage unavailable */
+  }
   return text;
 }
 

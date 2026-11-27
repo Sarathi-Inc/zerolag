@@ -8,7 +8,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from zerolag.builder.models import Project
-from zerolag.builder.routes import draft
+from zerolag.builder.routes import Json, draft
 from zerolag.builder.tools import latest_version
 from zerolag.generate.build import (
     BUILDING_MESSAGE,
@@ -42,7 +42,7 @@ async def get_build(project_id: str, scope: Scope) -> dict[str, Any]:
 
 
 @router.post("/{project_id}/rebuild")
-async def rebuild(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) -> dict[str, Any]:
     db = scope.db
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a second rebuild waits, then sees building

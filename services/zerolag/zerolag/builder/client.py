@@ -1,7 +1,8 @@
 """An Anthropic SDK client that calls Zerolag's own gateway in-process.
 
 Every builder model call goes through the metered gateway with a short-lived `builder`
-token, so the builder's spend is recorded and capped like any other call.
+token, so the builder's spend is recorded and capped like any other call. The token is
+revoked when the turn ends, and the gateway refuses it after `BUILDER_TOKEN_TTL` anyway.
 """
 
 import asyncio

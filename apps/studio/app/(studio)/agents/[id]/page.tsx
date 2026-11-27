@@ -3,20 +3,21 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
-import { getAgent, listActivity, listVersions, type Agent, type CapabilityKey, type Run, type Version } from "@/lib/data";
+import { getAgent, listActivity, listVersions, type Agent, type Run, type Version } from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { CapabilityCard } from "@/components/studio/capability-card";
 import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-const CARDS: { key: CapabilityKey; name: string; icon: LucideIcon; summary: string }[] = [
-  { key: "knowledge", name: "Knowledge", icon: BookOpen, summary: "Arrives in Level 4" },
-  { key: "tools", name: "Tools", icon: Plug, summary: "Arrives in Level 2" },
-  { key: "browser", name: "Browser use", icon: Globe, summary: "Arrives in Level 2" },
-  { key: "skills", name: "Skills", icon: Layers, summary: "Arrives in Level 9" },
-  { key: "memory", name: "Memory", icon: Brain, summary: "Arrives in Level 6" },
-  { key: "schedule", name: "Scheduler", icon: CalendarClock, summary: "Arrives in Level 5" },
+const CARDS: { key: Exclude<LaterArea, "integrations">; name: string; icon: LucideIcon }[] = [
+  { key: "knowledge", name: "Knowledge", icon: BookOpen },
+  { key: "tools", name: "Tools", icon: Plug },
+  { key: "browser", name: "Browser use", icon: Globe },
+  { key: "skills", name: "Skills", icon: Layers },
+  { key: "memory", name: "Memory", icon: Brain },
+  { key: "schedule", name: "Scheduler", icon: CalendarClock },
 ];
 
 function Section({ id, title, action, children }: { id: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
@@ -117,7 +118,7 @@ export default function Page() {
                 href={`/agents/${agent.id}/${c.key}`}
                 icon={c.icon}
                 name={c.name}
-                summary={c.summary}
+                summary={`Arrives in ${LATER_LEVELS[c.key].level}`}
               />
             );
           })}

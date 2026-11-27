@@ -23,12 +23,15 @@ from zerolag.generate.build import (
     start_build,
     summary,
 )
+from zerolag.http import require_json
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.scoped import OwnerScope, owner_scope
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
+# CSRF guard, declared after `Scope` on each write route so login is checked first.
+Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 UNTITLED = "New agent"
@@ -84,16 +87,31 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
 draft = _draft  # for the build routes
 
 
+def _start_from(text: str):
+    """An empty project starts from its first message: its prompt and title are set with
+    the person's message, so they are committed together."""
+
+    def start(project: Project) -> None:
+        if not project.prompt and project.status == "conversing":
+            project.prompt = text
+            if project.title == UNTITLED:
+                project.title = _title_of(text)
+
+    return start
+
+
 async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
     try:
-        await run_turn(request.app, scope.db, project, text)
+        await run_turn(request.app, scope.db, project, text, _start_from(text))
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     await _retitle(scope.db, project)
 
 
 @router.post("", status_code=201)
-async def create_project(request: Request, scope: Scope, body: CreateBody) -> dict[str, Any]:
+async def create_project(
+    request: Request, scope: Scope, _json: Json, body: CreateBody
+) -> dict[str, Any]:
     prompt = body.prompt or ""
     project = scope.add(
         Project(title=_title_of(prompt) or UNTITLED, prompt=prompt, status="conversing")
@@ -108,7 +126,13 @@ async def create_project(request: Request, scope: Scope, body: CreateBody) -> di
 async def list_projects(scope: Scope) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
     return [
-        {"id": p.id, "title": p.title, "status": p.status, "updatedAt": _iso(p.updated_at)}
+        {
+            "id": p.id,
+            "title": p.title,
+            "status": p.status,
+            "updatedAt": _iso(p.updated_at),
+            "messageCount": len(p.messages or []),
+        }
         for p in projects
     ]
 
@@ -120,22 +144,20 @@ async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
 
 @router.post("/{project_id}/messages")
 async def send_message(
-    project_id: str, request: Request, scope: Scope, body: MessageBody
+    project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
 ) -> dict[str, Any]:
     project = await scope.get(Project, project_id)
-    first = not project.prompt and project.status == "conversing"
     await _turn(request, scope, project, body.text)
-    if first:  # an empty project starts from its first message
-        project.prompt = body.text
-        if project.title == UNTITLED:
-            project.title = _title_of(body.text)
-        await scope.db.flush()  # _draft refreshes the row
     return await _draft(scope.db, project)
 
 
 @router.post("/{project_id}/approve")
 async def approve_project(
-    project_id: str, request: Request, scope: Scope, body: ApproveBody | None = None
+    project_id: str,
+    request: Request,
+    scope: Scope,
+    _json: Json,
+    body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     db = scope.db
     project = await scope.get(Project, project_id)

@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { Hourglass } from "lucide-react";
 import { getCapabilities, type Capabilities } from "@/lib/data/capabilities";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
 /**
  * Calm, honest panel for a feature beyond Level 1: what Zerolag can build today
  * (straight from the API) and what is not available yet. Deliberately no primary action.
  */
-export function LaterLevel({ feature, level }: { feature: string; level: string }) {
+export function LaterLevel({ area }: { area: LaterArea }) {
+  const { feature, level } = LATER_LEVELS[area];
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [failed, setFailed] = useState(false);
 

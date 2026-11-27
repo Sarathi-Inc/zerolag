@@ -4,6 +4,8 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight } from "lucide-react";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
 import { listProjects, listTemplates, startDraft, type ProjectSummary, type Template } from "@/lib/data";
 import { Composer } from "@/components/studio/composer";
 import { TemplateCard } from "@/components/studio/template-card";
@@ -65,7 +67,8 @@ function HomeContent() {
       router.push(`/agents/new/${id}`);
     } catch (e) {
       starting.current = false;
-      throw e;
+      toast(errorMessage(e, "Couldn't start that — try again."));
+      return false;
     }
   }
 

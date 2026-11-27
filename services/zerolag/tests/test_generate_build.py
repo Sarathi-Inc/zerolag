@@ -375,7 +375,7 @@ async def test_double_build_is_409(app, upstream_mock):
     assert again.status_code == 409
     assert again.json() == {"detail": BUILDING_MESSAGE}
     assert BUILDING_MESSAGE == "Zerolag is already building this agent."
-    rebuild = await c.post(f"/api/projects/{pid}/rebuild")
+    rebuild = await c.post(f"/api/projects/{pid}/rebuild", json={})
     assert rebuild.status_code == 409
     assert rebuild.json() == {"detail": BUILDING_MESSAGE}
     up.gate.set()
@@ -402,7 +402,7 @@ async def test_rebuild_from_failed_then_ready_and_wrong_state(app, upstream_mock
     up.builder.extend(
         [_msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()])]
     )
-    r = await c.post(f"/api/projects/{pid}/rebuild")
+    r = await c.post(f"/api/projects/{pid}/rebuild", json={})
     assert r.status_code == 200
     assert r.json()["status"] == "building"
     await settle()
@@ -415,7 +415,7 @@ async def test_rebuild_from_failed_then_ready_and_wrong_state(app, upstream_mock
         assert len((await s.scalars(select(Build).where(Build.project_id == pid))).all()) == 2
 
     other = await _project(app, owner, status="prd")
-    r = await c.post(f"/api/projects/{other}/rebuild")
+    r = await c.post(f"/api/projects/{other}/rebuild", json={})
     assert r.status_code == 409
     assert r.json() == {"detail": "This agent can't be rebuilt until its plan is approved."}
     assert (await c.get(f"/api/projects/{other}/build")).status_code == 404
@@ -545,7 +545,7 @@ async def test_other_users_build_is_404(app, upstream_mock):
     await a.post(f"/api/projects/{pid}/approve", json={})
     await settle()
     assert (await b.get(f"/api/projects/{pid}/build")).status_code == 404
-    assert (await b.post(f"/api/projects/{pid}/rebuild")).status_code == 404
+    assert (await b.post(f"/api/projects/{pid}/rebuild", json={})).status_code == 404
     assert (await a.get(f"/api/projects/{pid}/build")).status_code == 200
     await a.aclose()
     await b.aclose()

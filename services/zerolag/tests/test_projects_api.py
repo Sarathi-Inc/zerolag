@@ -104,7 +104,7 @@ async def test_plan_flow_list_get_message_title(c, upstream_mock):
     other = (await c.post("/api/projects", json={"prompt": "Second"})).json()
     listed = (await c.get("/api/projects")).json()
     assert [p["id"] for p in listed] == [other["id"], d["id"]]
-    assert set(listed[0]) == {"id", "title", "status", "updatedAt"}
+    assert set(listed[0]) == {"id", "title", "status", "updatedAt", "messageCount"}
     assert listed[1]["title"] == "Cafe FAQ bot"
 
 
@@ -122,7 +122,9 @@ async def test_approve_latest(c, upstream_mock):
 async def test_approve_without_body(c, upstream_mock):
     Script(upstream_mock, _plan())
     d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
-    assert (await c.post(f"/api/projects/{d['id']}/approve")).status_code == 200
+    url = f"/api/projects/{d['id']}/approve"
+    r = await c.post(url, headers={"Content-Type": "application/json"})
+    assert r.status_code == 200
 
 
 async def test_approve_with_tier_override_makes_new_version(c, app, upstream_mock):
@@ -233,6 +235,15 @@ async def test_empty_message_rejected(c, upstream_mock):
     assert r.status_code == 422
 
 
+async def test_list_counts_messages(c, upstream_mock):
+    Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    empty = (await c.post("/api/projects", json={})).json()
+    talked = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    counts = {p["id"]: p["messageCount"] for p in (await c.get("/api/projects")).json()}
+    assert counts == {empty["id"]: 0, talked["id"]: len(talked["messages"])}
+    assert counts[talked["id"]] == 2
+
+
 async def test_list_only_own_projects(app, c, upstream_mock):
     Script(upstream_mock, _msg([text("hi")], "end_turn"))
     await c.post("/api/projects", json={"prompt": "mine"})
@@ -293,3 +304,60 @@ async def test_approve_override_without_routable_model_is_409(c, app, upstream_m
     assert r.status_code == 409
     assert r.json() == {"detail": "That model size isn't available right now."}
     assert (await c.get(f"/api/projects/{d['id']}")).json()["status"] == "prd"
+
+
+async def test_project_writes_require_json(c, upstream_mock):
+    s = Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    calls = len(s.bodies)
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    for url, body in (
+        ("/api/projects", b"prompt=x"),
+        (f"/api/projects/{d['id']}/messages", b"text=x"),
+        (f"/api/projects/{d['id']}/approve", b""),
+    ):
+        r = await c.post(url, content=body, headers=form)
+        assert r.status_code == 415, url
+    assert len(s.bodies) == calls
+    listed = (await c.get("/api/projects")).json()
+    assert len(listed) == 1 and listed[0]["status"] == "prd"
+
+
+async def test_project_writes_check_login_before_content_type(app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as anon:
+        for url in ("/api/projects", "/api/projects/x/messages", "/api/projects/x/approve"):
+            assert (await anon.post(url)).status_code == 401, url
+
+
+async def test_first_message_sets_prompt_and_title_with_the_message(c, upstream_mock):
+    """The prompt and title are committed with the person's first message, not after the
+    reply, so a reload during a long turn already shows them."""
+    d = (await c.post("/api/projects", json={})).json()
+    gate = asyncio.Event()
+    calls = []
+
+    async def slow(request):
+        calls.append(request)
+        await gate.wait()
+        return httpx.Response(200, json=_msg([text("hi")], "end_turn"))
+
+    upstream_mock.client._transport = httpx.MockTransport(slow)
+    url = f"/api/projects/{d['id']}/messages"
+    first = asyncio.create_task(c.post(url, json={"text": "A cafe FAQ bot"}))
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    try:
+        mid = (await c.get(f"/api/projects/{d['id']}")).json()
+        assert [m["role"] for m in mid["messages"]] == ["user"]
+        assert mid["prompt"] == "A cafe FAQ bot"
+        assert mid["title"] == "A cafe FAQ bot"
+        listed = (await c.get("/api/projects")).json()
+        assert listed[0]["title"] == "A cafe FAQ bot"
+    finally:
+        gate.set()
+        r = await first
+    assert r.json()["prompt"] == "A cafe FAQ bot" and r.json()["title"] == "A cafe FAQ bot"
