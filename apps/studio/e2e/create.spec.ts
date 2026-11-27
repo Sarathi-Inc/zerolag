@@ -1,14 +1,18 @@
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+// The creation conversation against the real Zerolag API, with the scripted
+// Anthropic mock (e2e/mock-anthropic.mjs) standing in for the model.
+import { test, expect, expectNoA11yViolations, formReady, uniqueEmail, PASSWORD } from "./fixtures";
 import type { Page } from "@playwright/test";
 
-const SUPPORT_PROMPT =
-  "Build a customer support agent that can answer questions using our documentation, check order status and escalate complex issues to our support team.";
+const SUPPORT_PROMPT = "Build a customer support agent that answers questions about orders and returns.";
+const PLAN_NAME = "Customer FAQ Assistant";
+const APPROVED_TEXT = "Plan approved. Building and testing agents arrives in the next update of Zerolag.";
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
 const panel = (page: Page) => page.getByTestId("prd-panel");
 const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
+const toneQuestion = (page: Page) => conversation(page).getByRole("radiogroup", { name: "How should the agent sound?" });
 
-/** /agents/new → empty draft → send the support prompt. */
+/** /agents/new → empty project → send the support prompt. */
 async function startSupport(page: Page) {
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
@@ -17,6 +21,7 @@ async function startSupport(page: Page) {
   await box.fill(SUPPORT_PROMPT);
   await box.press("Enter");
   await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expect(toneQuestion(page)).toBeVisible();
 }
 
 /** Waits for entrance animations, so contrast is measured on final colours. */
@@ -26,123 +31,241 @@ async function settle(page: Page) {
 
 async function toPrd(page: Page) {
   await startSupport(page);
-  await page.getByRole("radio", { name: "Shopify" }).click();
-  await page.getByRole("radio", { name: "Friendly" }).click();
+  await toneQuestion(page).getByRole("radio", { name: "Friendly" }).click();
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByText("v1", { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder("What should change?")).toBeVisible();
 }
 
-test("support flow end to end", async ({ page }) => {
-  await page.goto("/home");
-  const home = page.getByPlaceholder("What would you like to build?");
-  await home.fill(SUPPORT_PROMPT);
-  await home.press("Enter");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+async function send(page: Page, text: string) {
+  const box = chatBox(page);
+  await box.fill(text);
+  await box.press("Enter");
+}
 
+test.describe("signed out", () => {
+  test.use({ signedIn: false });
+
+  test("full flow: sign up, describe, answer, change, approve, listed as Approved", async ({ page, account }) => {
+    await page.goto("/sign-up");
+    await formReady(page);
+    await page.getByLabel("Full name").fill("Test Person");
+    await page.getByLabel("Work email").fill(account.email);
+    await page.getByLabel("Password", { exact: true }).fill(account.password);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page).toHaveURL(/\/onboarding$/);
+
+    await page.goto("/home");
+    const home = page.getByPlaceholder("What would you like to build?");
+    await home.fill(SUPPORT_PROMPT);
+    await home.press("Enter");
+    await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+
+    const log = conversation(page);
+    await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
+    await expect(log.getByText("I can build that for you. Here's what I'm thinking:")).toBeVisible();
+    await expect(log.getByRole("list", { name: "Proposed plan" }).getByRole("listitem")).toHaveCount(3);
+    const q = toneQuestion(page);
+    await expect(q.getByRole("radio")).toHaveText(["Friendly", "Professional", "Concise"]);
+    await q.getByRole("radio", { name: "Friendly" }).click();
+    await expect(q.getByRole("radio", { name: "Friendly" })).toBeChecked();
+
+    const prd = panel(page);
+    await expect(prd).toBeVisible();
+    await expect(log.getByText(/^Here's the plan/)).toBeVisible();
+    await expect(prd.getByRole("heading", { name: PLAN_NAME })).toBeVisible();
+    await expect(prd.getByText("v1", { exact: true })).toBeVisible();
+    for (const field of ["Job", "Template", "Input", "Output", "Rules", "Not doing", "Tone", "Examples", "Model"]) {
+      await expect(prd.getByRole("term").filter({ hasText: new RegExp(`^${field}$`) })).toBeVisible();
+    }
+    await expect(prd.getByText("Chat agent")).toBeVisible();
+    await expect(prd.getByTestId("prd-field-tone")).toContainText("Friendly and warm");
+    // the model line shows the server's reason
+    await expect(prd.getByTestId("prd-field-modelTier")).toContainText("Fast and low-cost — a short, single-purpose job.");
+
+    await prd.getByRole("button", { name: "Request changes" }).click();
+    await send(page, "Make it more formal");
+    await expect(log.getByText("Make it more formal")).toBeVisible();
+    await expect(prd.getByText("v2", { exact: true })).toBeVisible();
+    await expect(prd.getByTestId("prd-field-tone")).toHaveAttribute("data-changed", "true");
+    await expect(prd.getByTestId("prd-field-tone")).toContainText("Formal and courteous");
+    await expect(prd.getByTestId("prd-field-tone")).toContainText("Updated in v2");
+    await expect(prd.getByTestId("prd-field-job")).toHaveAttribute("data-changed", "false");
+
+    await prd.getByRole("button", { name: "Approve" }).click();
+    await expect(prd).toBeHidden();
+    await expect(log.getByText(APPROVED_TEXT)).toBeVisible();
+    await expect(page.getByText(/\d+\s*%/)).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Build stages" })).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "This plan is approved." })).toBeDisabled();
+
+    await log.getByRole("link", { name: "Back to Agents" }).click();
+    await expect(page).toHaveURL(/\/agents$/);
+    const row = page.getByRole("list", { name: "Agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("Approved");
+    await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(1);
+  });
+});
+
+test("a request beyond Level 1 gets the decline, and no plan", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await send(page, "Build an agent that reads my Gmail");
+  const log = conversation(page);
+  const caps: { can_build: string } = await (await page.request.get("/api/capabilities")).json();
+  await expect(log.getByText(/^I can't build that yet\./)).toBeVisible();
+  await expect(log.getByText("What I can build today:")).toBeVisible();
+  await expect(log.locator("strong", { hasText: "What I can build today:" })).toBeVisible();
+  await expect(log.getByRole("listitem").filter({ hasText: caps.can_build })).toBeVisible();
+  await expect(log.getByRole("listitem").filter({ hasText: "(Level 5)" })).toBeVisible();
+  await expect(log.getByText(/\*\*/)).toHaveCount(0);
+  await expect(panel(page)).toHaveCount(0);
+  await expect(log.getByRole("button", { name: "View plan" })).toHaveCount(0);
+  await expect(chatBox(page)).toBeEnabled();
+});
+
+test("while a turn runs the composer is busy and Thinking… shows", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/projects/*/messages", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await send(page, SUPPORT_PROMPT);
   const log = conversation(page);
   await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
-  await expect(log.getByText("I can build that for you. Here's what I'm thinking:")).toBeVisible();
-  await expect(log.getByRole("list", { name: "Proposed plan" }).getByRole("listitem")).toHaveCount(3);
-  await expect(log.getByText("A few quick questions to get started.")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Thinking…" })).toBeVisible();
+  await expect(chatBox(page)).toHaveValue("");
+  await chatBox(page).fill("one more");
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  release();
+  await expect(toneQuestion(page)).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Thinking…" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});
 
-  const q1 = log.getByRole("radiogroup", { name: "Where should I retrieve order information from?" });
-  await expect(q1.getByRole("radio")).toHaveText(["Shopify", "Custom API", "I'll explain later"]);
-  await expect(log.getByRole("button", { name: "Skip" })).toBeVisible();
-  await q1.getByRole("radio", { name: "Shopify" }).click();
-  await expect(q1.getByRole("radio", { name: "Shopify" })).toBeChecked();
+test("a model error keeps the message and leaves the composer usable", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await send(page, "MOCK_500");
+  const log = conversation(page);
+  await expect(log.getByText("Something went wrong on my side — try again.")).toBeVisible();
+  await expect(log.locator('[data-testid="message"][data-role="user"]')).toHaveText([/^MOCK_500/]);
+  await expect(chatBox(page)).toBeEnabled();
+  await send(page, SUPPORT_PROMPT.replace("Build", "Please build"));
+  await expect(log.getByText("Mock reply.").or(toneQuestion(page))).toBeVisible();
+  await page.reload();
+  await expect(conversation(page).getByText("MOCK_500")).toBeVisible();
+});
 
-  const q2 = log.getByRole("radiogroup", { name: "How should the agent sound?" });
-  await expect(q2.getByRole("radio")).toHaveText(["Friendly", "Professional", "Concise"]);
-  await q2.getByRole("radio", { name: "Friendly" }).click();
-
-  await expect(log.getByText(/^Here's the plan/)).toBeVisible();
-  const prd = panel(page);
-  await expect(prd).toBeVisible();
-  await expect(prd.getByRole("heading", { name: "Customer Support Agent" })).toBeVisible();
-  await expect(prd.getByText("v1", { exact: true })).toBeVisible();
-  for (const field of ["Job", "Template", "Input", "Output", "Rules", "Not doing", "Tone", "Examples", "Model"]) {
-    await expect(prd.getByRole("term").filter({ hasText: new RegExp(`^${field}$`) })).toBeVisible();
+test("an API error shows its detail as a toast; the text comes back and the composer re-enables", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  for (const [status, detail] of [
+    [500, "Zerolag hit a problem. Try again."],
+    [409, "The builder is still working on your last message."],
+  ] as const) {
+    await page.route("**/api/projects/*/messages", (route) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ detail }) }),
+    );
+    await send(page, "Build a support agent");
+    await expect(page.getByText(detail)).toBeVisible();
+    await expect(chatBox(page)).toHaveValue("Build a support agent");
+    await expect(chatBox(page)).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await expect(page.getByTestId("message")).toHaveCount(0);
+    await page.unroute("**/api/projects/*/messages");
   }
-  await expect(prd.getByText("Chat agent")).toBeVisible();
-
-  await prd.getByRole("button", { name: "Approve" }).click();
-  await expect(prd).toBeHidden();
-
-  const stages = page.getByRole("list", { name: "Build stages" }).getByRole("listitem");
-  await expect(stages).toHaveCount(5);
-  await expect(stages).toHaveText([
-    /Understanding requirements/,
-    /Writing the agent's instructions/,
-    /Creating test cases/,
-    /Running checks/,
-    /Packaging the agent/,
-  ]);
-  for (let i = 0; i < 5; i++) await expect(stages.nth(i)).toContainText("Completed");
-  await expect(page.getByText("Your agent is ready to test")).toBeVisible();
-  await expect(page.getByText(/\d+\s*%/)).toHaveCount(0);
-
-  const open = page.getByRole("link", { name: "Open agent" });
-  const href = await open.getAttribute("href");
-  expect(href).toMatch(/^\/agents\/customer-support-agent-[\w-]+$/);
-  await expect(page.getByRole("link", { name: "Test it" })).toHaveAttribute("href", `${href}/test`);
-  await open.click();
-  await page.waitForURL(new RegExp(`${href}$`));
-  await expect(page.getByRole("heading", { level: 2, name: "Agent capabilities" })).toBeVisible();
-
-  await page.goto("/agents");
-  const first = page.getByRole("list", { name: "Agents" }).getByRole("link").first();
-  await expect(first).toHaveAttribute("href", href!);
-  await expect(first).toContainText("Customer Support Agent");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(toneQuestion(page)).toBeVisible();
 });
 
-test("request changes makes v2", async ({ page }) => {
+test("the daily cap during a turn is a plain message", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await send(page, "MOCK_CAP");
+  // under the cap, a provider 429 reads as the generic error; either way, no crash
+  await expect(conversation(page).getByText(/spend limit|Something went wrong on my side/)).toBeVisible();
+  await expect(chatBox(page)).toBeEnabled();
+});
+
+test("double approve approves once", async ({ page }) => {
   await toPrd(page);
-  await panel(page).getByRole("button", { name: "Request changes" }).click();
-  const box = page.getByPlaceholder("What should change?");
-  await expect(box).toBeFocused();
-  await box.fill("Make it more formal");
-  await box.press("Enter");
-  await expect(conversation(page).getByText("Make it more formal")).toBeVisible();
-  const prd = panel(page);
-  await expect(prd).toBeVisible();
-  await expect(prd.getByText("v2", { exact: true })).toBeVisible();
-  await expect(prd.getByText("v1", { exact: true })).toHaveCount(0);
-  await expect(prd.getByTestId("prd-field-rules")).toHaveAttribute("data-changed", "true");
-  await expect(prd.getByTestId("prd-field-rules")).toContainText("Updated");
-  await expect(prd.getByTestId("prd-field-job")).toHaveAttribute("data-changed", "false");
+  const approvals: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/api\/projects\/[^/]+\/approve$/.test(r.url())) approvals.push(r.url());
+  });
+  await panel(page).getByRole("button", { name: "Approve" }).dblclick();
+  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
+  await expect(conversation(page).getByText(APPROVED_TEXT)).toHaveCount(1);
+  expect(approvals).toHaveLength(1);
+  await expect(page.getByText("This plan is already approved.")).toHaveCount(0);
+  const listed = await (await page.request.get("/api/projects")).json();
+  expect(listed.map((p: { status: string }) => p.status)).toEqual(["approved"]);
 });
 
-test("refresh keeps the draft", async ({ page }) => {
-  await startSupport(page);
-  await page.getByRole("radio", { name: "Shopify" }).click();
-  await expect(page.getByRole("radiogroup", { name: "How should the agent sound?" })).toBeVisible();
-  const url = page.url();
+test("the model size can be switched before approving", async ({ page }) => {
+  await toPrd(page);
+  const model = panel(page).getByTestId("prd-field-modelTier");
+  const sizes = model.getByRole("radiogroup", { name: "Model size" });
+  await expect(sizes.getByRole("radio", { name: "Small" })).toBeChecked();
+  await sizes.getByRole("radio", { name: "Standard" }).click();
+  await expect(sizes.getByRole("radio", { name: "Standard" })).toBeChecked();
+  const approve = page.waitForRequest((r) => /\/approve$/.test(r.url()));
+  await panel(page).getByRole("button", { name: "Approve" }).click();
+  expect((await approve).postDataJSON()).toEqual({ modelTier: "standard" });
+  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
+  await conversation(page).getByRole("button", { name: "View plan" }).click();
+  await expect(panel(page).getByText("v2", { exact: true })).toBeVisible();
+  await expect(panel(page).getByTestId("prd-field-modelTier")).toContainText("Standard model");
+  await expect(panel(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
+});
 
+test("refresh keeps the conversation and the plan", async ({ page }) => {
+  await startSupport(page);
+  const url = page.url();
   await page.reload();
   expect(page.url()).toBe(url);
   const log = conversation(page);
   await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
   await expect(log.getByRole("list", { name: "Proposed plan" }).getByRole("listitem")).toHaveCount(3);
-  await expect(log.getByRole("radio", { name: "Shopify" })).toBeChecked();
-  await expect(log.getByRole("radiogroup", { name: "How should the agent sound?" })).toBeVisible();
+  await expect(toneQuestion(page)).toBeVisible();
 
-  await log.getByRole("radio", { name: "Friendly" }).click();
+  await toneQuestion(page).getByRole("radio", { name: "Friendly" }).click();
   await expect(panel(page)).toBeVisible();
   await page.reload();
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByText("v1", { exact: true })).toBeVisible();
+  await expect(toneQuestion(page).getByRole("radio", { name: "Friendly" })).toBeChecked();
+  await expect(conversation(page).locator('[data-testid="message"][data-role="user"]')).toHaveText([
+    new RegExp(`^${SUPPORT_PROMPT}`),
+    /^Friendly/,
+  ]);
 });
 
-test("double approve creates one agent", async ({ page }) => {
-  await toPrd(page);
-  const approve = panel(page).getByRole("button", { name: "Approve" });
-  await approve.dblclick();
-  await expect(page.getByText("Your agent is ready to test")).toBeVisible();
-  await page.goto("/agents");
-  const links = page.getByRole("list", { name: "Agents" }).getByRole("link");
-  await expect(links).toHaveCount(6);
-  await expect(links.filter({ hasText: "Customer Support Agent" })).toHaveCount(2);
+test("skipping the question sends Skip", async ({ page }) => {
+  await startSupport(page);
+  await conversation(page).getByRole("button", { name: "Skip" }).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(conversation(page).getByText("Skipped")).toBeVisible();
+});
+
+test("another person's project is a 404", async ({ page, browser }) => {
+  const other = await browser.newContext({ baseURL: "http://localhost:3100" });
+  const signup = await other.request.post("/api/auth/signup", { data: { email: uniqueEmail("other"), password: PASSWORD } });
+  expect(signup.status()).toBe(201);
+  const created = await other.request.post("/api/projects", { data: {} });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  await other.close();
+
+  await page.goto(`/agents/new/${id}`);
+  await expect(page.getByRole("heading", { name: "We couldn't find that page" })).toBeVisible();
+  await page.goto("/agents/new/prj_does_not_exist");
+  await expect(page.getByRole("heading", { name: "We couldn't find that page" })).toBeVisible();
 });
 
 test("composer keys", async ({ page }) => {
@@ -218,6 +341,14 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test(`a11y approved conversation`, async ({ page }) => {
+  await toPrd(page);
+  await panel(page).getByRole("button", { name: "Approve" }).click();
+  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
+  await settle(page);
+  await expectNoA11yViolations(page);
+});
+
 test("the plan panel stays open through a change request at real speed", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the side panel is desktop only");
   test.setTimeout(60_000);
@@ -235,9 +366,10 @@ test("the plan panel stays open through a change request at real speed", async (
   });
   await panel(page).getByRole("button", { name: "Request changes" }).click();
   const box = page.getByPlaceholder("What should change?");
+  await expect(box).toBeFocused();
   await box.fill("Make it more formal");
   await box.press("Enter");
-  await expect(conversation(page).getByText("Done. I've updated the plan.")).toBeVisible();
+  await expect(conversation(page).getByText("Done — I've made the tone more formal.")).toBeVisible();
   await expect(panel(page).getByText("v2", { exact: true })).toBeVisible();
   const flags = await page.evaluate(() => {
     const w = window as unknown as { __detached: boolean; __streamed: boolean };
@@ -252,49 +384,54 @@ test("a synthetic click answers; arrow keys only select", async ({ page }) => {
   const log = conversation(page);
   const userTurns = log.locator('[data-testid="message"][data-role="user"]');
   await expect(userTurns).toHaveCount(1);
-  const q1 = log.getByRole("radiogroup", { name: "Where should I retrieve order information from?" });
-  await q1.getByRole("radio", { name: "Shopify" }).focus();
+  const q = toneQuestion(page);
+  await q.getByRole("radio", { name: "Friendly" }).focus();
   await page.keyboard.press("ArrowDown");
-  await expect(q1.getByRole("radio", { name: "Custom API" })).toBeFocused();
-  await expect(q1.getByRole("radio", { name: "Custom API" })).toBeChecked();
+  await expect(q.getByRole("radio", { name: "Professional" })).toBeFocused();
+  await expect(q.getByRole("radio", { name: "Professional" })).toBeChecked();
   await expect(log.getByText("Press Enter to choose")).toBeVisible();
   await page.waitForTimeout(300);
   await expect(userTurns).toHaveCount(1);
   await page.keyboard.press("Enter");
   await expect(userTurns).toHaveCount(2);
-  await expect(userTurns.nth(1)).toContainText("Custom API");
+  await expect(userTurns.nth(1)).toContainText("Professional");
+  await expect(panel(page).getByTestId("prd-field-tone")).toContainText("Professional");
+});
 
-  const q2 = log.getByRole("radiogroup", { name: "How should the agent sound?" });
-  await q2.getByRole("radio", { name: "Professional" }).dispatchEvent("click");
-  await expect(userTurns).toHaveCount(3);
-  await expect(userTurns.nth(2)).toContainText("Professional");
+test("a synthetic click on an option answers it", async ({ page }) => {
+  await startSupport(page);
+  const userTurns = conversation(page).locator('[data-testid="message"][data-role="user"]');
+  await toneQuestion(page).getByRole("radio", { name: "Concise" }).dispatchEvent("click");
+  await expect(userTurns).toHaveCount(2);
+  await expect(userTurns.nth(1)).toContainText("Concise");
 });
 
 test("new question cards are announced once", async ({ page }) => {
   await startSupport(page);
-  await expect(page.getByTestId("announcer")).toHaveText("Where should I retrieve order information from?");
-  await page.getByRole("radio", { name: "Shopify" }).click();
   await expect(page.getByTestId("announcer")).toHaveText("How should the agent sound?");
   await page.reload();
-  await expect(conversation(page).getByRole("radiogroup", { name: "How should the agent sound?" })).toBeVisible();
+  await expect(toneQuestion(page)).toBeVisible();
   await page.waitForTimeout(300);
   await expect(page.getByTestId("announcer")).toHaveText("");
 });
 
 test("the draft page fits the viewport", async ({ page }) => {
   await startSupport(page);
-  await expect(page.getByRole("radiogroup", { name: "Where should I retrieve order information from?" })).toBeVisible();
   const fits = await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight + 1);
   expect(fits, "no page-level scroll").toBe(true);
   await expect(chatBox(page)).toBeInViewport();
 });
 
-test("leaving /agents/new before the draft exists stays put", async ({ page }, info) => {
+test("leaving /agents/new before the project exists stays put", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "uses the sidebar link");
-  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "2000"));
+  await page.route("**/api/projects", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
   await page.goto("/agents/new");
   await page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true }).click();
   await expect(page).toHaveURL(/\/agents$/);
-  await page.waitForTimeout(2600);
+  await page.waitForTimeout(2000);
   await expect(page).toHaveURL(/\/agents$/);
 });

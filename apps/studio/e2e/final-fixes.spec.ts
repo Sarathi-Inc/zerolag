@@ -58,8 +58,9 @@ test("a double Enter on home creates one draft", async ({ page }) => {
   await box.press("Enter");
   await box.press("Enter").catch(() => {});
   await page.waitForURL(/\/agents\/new\/[^/]+$/);
-  const drafts = await page.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem("zl-studio") ?? "{}").state?.drafts ?? {}).length);
-  expect(drafts).toBe(1);
+  await expect(page.getByRole("log", { name: "Conversation" }).getByText("A research helper")).toBeVisible();
+  const projects = await (await page.request.get("/api/projects")).json();
+  expect(projects).toHaveLength(1);
 });
 
 test("roll back is disabled with a reason on the first version", async ({ page }) => {

@@ -70,7 +70,8 @@ test("last tab remembered", async ({ page }) => {
   await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("link", { name: "Back to agents" }).click();
   await page.waitForURL(/\/agents$/);
-  await page.getByRole("list", { name: "Agents" }).getByRole("link", { name: /Customer Support Agent/ }).click();
+  // sample agents are no longer listed (Plan 2); they are reached by URL until Plans 3-5
+  await page.goto(SUPPORT);
   await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
   await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   // choosing Overview explicitly is not redirected back
@@ -127,12 +128,6 @@ test("long name truncates", async ({ page }) => {
   await h1.hover();
   await expect(page.getByRole("tooltip")).toHaveText(full);
   await expect(tablist(page).getByRole("link")).toHaveCount(11);
-});
-
-test("long name stays out of Home's recent agents", async ({ page }) => {
-  await page.goto("/home");
-  await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toBeVisible();
-  await expect(page.getByRole("link", { name: /Long Name Fixture/ })).toHaveCount(0);
 });
 
 for (const theme of ["light", "dark"] as const) {

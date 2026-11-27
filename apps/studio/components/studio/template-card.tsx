@@ -1,12 +1,12 @@
 import Link from "next/link";
-import { BarChart3, CalendarClock, Headset, Zap, type LucideIcon } from "lucide-react";
+import { Headset, NotebookText, PenLine, Tags, type LucideIcon } from "lucide-react";
 import type { Template } from "@/lib/data";
 
 const ICONS: Record<Template["icon"], LucideIcon> = {
   headset: Headset,
-  chart: BarChart3,
-  zap: Zap,
-  calendar: CalendarClock,
+  pen: PenLine,
+  tag: Tags,
+  notes: NotebookText,
 };
 
 const CARD =

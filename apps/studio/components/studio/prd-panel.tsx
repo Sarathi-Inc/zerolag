@@ -2,7 +2,8 @@
 
 import { useId, useRef, useState, type ReactNode } from "react";
 import { FileText, X } from "lucide-react";
-import type { Prd, PrdField } from "@/lib/data";
+import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import type { ModelTierName, Prd, PrdField } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { StatusChip } from "./status-chip";
@@ -10,15 +11,23 @@ import { DESKTOP, MOBILE, useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 
 const TEMPLATE_LABEL: Record<Prd["template"], string> = { chat: "Chat agent", io: "One-shot tool" };
-const TIER_LABEL: Record<Prd["modelTier"]["tier"], string> = { small: "Small model", standard: "Standard model" };
+const TIER_LABEL: Record<ModelTierName, string> = { small: "Small model", standard: "Standard model" };
+const TIER_SHORT: Record<ModelTierName, string> = { small: "Small", standard: "Standard" };
+const TIER_HINT: Record<ModelTierName, string> = {
+  small: "Fast and low-cost.",
+  standard: "Smarter, costs more.",
+};
 
 export interface PrdPanelProps {
   prd: Prd;
   open: boolean;
   onClose: () => void;
-  /** null once the plan is approved: the panel is then read only */
-  /** resolve false (or reject) to unlock Approve again */
-  onApprove: (() => Promise<boolean | void>) | null;
+  /**
+   * null once the plan is approved: the panel is then read only. Gets the model
+   * size the person switched to, if they changed it. Resolve false (or reject)
+   * to unlock Approve again.
+   */
+  onApprove: ((tierOverride?: ModelTierName) => Promise<boolean | void>) | null;
   onRequestChanges: () => void;
   /** Where focus goes when a sheet closes; call preventDefault to take it. */
   onCloseAutoFocus?: (e: Event) => void;
@@ -74,9 +83,44 @@ function Bullets({ items }: { items: string[] }) {
   );
 }
 
-function PrdFields({ prd }: { prd: Prd }) {
+/** Small ↔ standard switch on the plan's model line. */
+function TierSwitch({ value, onChange }: { value: ModelTierName; onChange: (t: ModelTierName) => void }) {
+  return (
+    <RadioGroupPrimitive.Root
+      aria-label="Model size"
+      value={value}
+      onValueChange={(v) => onChange(v as ModelTierName)}
+      orientation="horizontal"
+      className="inline-flex w-fit rounded-button border border-border bg-surface-muted p-0.5"
+    >
+      {(["small", "standard"] as const).map((t) => (
+        <RadioGroupPrimitive.Item
+          key={t}
+          value={t}
+          className="h-8 rounded-[calc(var(--radius-button)-2px)] px-3 text-[13px] font-medium text-muted transition-colors duration-150 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-primary data-[state=checked]:bg-surface data-[state=checked]:text-text data-[state=checked]:shadow-sm"
+        >
+          {TIER_SHORT[t]}
+        </RadioGroupPrimitive.Item>
+      ))}
+    </RadioGroupPrimitive.Root>
+  );
+}
+
+const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
+function PrdFields({
+  prd,
+  tier,
+  onTier,
+}: {
+  prd: Prd;
+  tier: ModelTierName;
+  /** null when read only */
+  onTier: ((t: ModelTierName) => void) | null;
+}) {
   const changed = (f: PrdField) => !!prd.changed?.includes(f);
-  const reason = prd.modelTier.reason.replace(/^\w+:\s*/, "");
+  const reason = capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
+  const suggested = prd.modelTier.tier;
   const f = (id: PrdField, label: string, body: ReactNode) => (
     <Field id={id} label={label} changed={changed(id)} version={prd.version}>
       {body}
@@ -112,23 +156,38 @@ function PrdFields({ prd }: { prd: Prd }) {
       {f(
         "modelTier",
         "Model",
-        <>
-          <span className="font-medium">{TIER_LABEL[prd.modelTier.tier]}</span>
-          <span className="block text-[13px] text-muted">{reason.charAt(0).toUpperCase() + reason.slice(1)}</span>
-        </>,
+        onTier ? (
+          <div className="flex flex-col gap-2">
+            <TierSwitch value={tier} onChange={onTier} />
+            <span className="block text-[13px] text-muted">
+              {tier === suggested
+                ? reason
+                : `${TIER_HINT[tier]} Zerolag suggested ${TIER_SHORT[suggested].toLowerCase()}: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`}
+            </span>
+          </div>
+        ) : (
+          <>
+            <span className="font-medium">{TIER_LABEL[prd.modelTier.tier]}</span>
+            <span className="block text-[13px] text-muted">{reason}</span>
+          </>
+        ),
       )}
     </dl>
   );
 }
 
-function Actions({ onApprove, onRequestChanges }: Pick<PrdPanelProps, "onApprove" | "onRequestChanges">) {
+function Actions({
+  onApprove,
+  onRequestChanges,
+  tierOverride,
+}: Pick<PrdPanelProps, "onApprove" | "onRequestChanges"> & { tierOverride?: ModelTierName }) {
   const [clicked, setClicked] = useState(false);
   const once = useRef(false);
   if (!onApprove) {
     return (
       <div className="flex items-center gap-2 text-[13px] text-muted">
         <StatusChip status="completed" label="Approved" />
-        The build uses this plan.
+        This is the plan Zerolag will build.
       </div>
     );
   }
@@ -146,7 +205,7 @@ function Actions({ onApprove, onRequestChanges }: Pick<PrdPanelProps, "onApprove
           void (async () => {
             let ok = false;
             try {
-              ok = (await onApprove()) !== false;
+              ok = (await onApprove(tierOverride)) !== false;
             } catch {
               ok = false;
             }
@@ -171,7 +230,11 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCl
   const desktop = useMediaQuery(DESKTOP);
   const mobile = useMediaQuery(MOBILE);
   const titleId = useId();
-  const subtitle = onApprove ? "Review the plan, then approve it to start the build." : "The approved plan for this agent.";
+  const subtitle = onApprove ? "Review the plan, then approve it or ask for changes." : "The approved plan for this agent.";
+  /** the model size picked for this version; a new version starts from the server's choice */
+  const [picked, setPicked] = useState<{ version: number; tier: ModelTierName } | null>(null);
+  const tier = picked && picked.version === prd.version ? picked.tier : prd.modelTier.tier;
+  const tierOverride = tier !== prd.modelTier.tier ? tier : undefined;
 
   const header = (title: ReactNode, description: ReactNode, close: ReactNode) => (
     <div className="flex items-start gap-3 border-b border-border px-5 py-4">
@@ -198,12 +261,12 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCl
       tabIndex={0}
       className="min-h-0 flex-1 overflow-y-auto px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
     >
-      <PrdFields prd={prd} />
+      <PrdFields prd={prd} tier={tier} onTier={onApprove ? (t) => setPicked({ version: prd.version, tier: t }) : null} />
     </div>
   );
   const footer = (
     <div className="border-t border-border px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-      <Actions key={prd.version} onApprove={onApprove} onRequestChanges={onRequestChanges} />
+      <Actions key={prd.version} onApprove={onApprove} onRequestChanges={onRequestChanges} tierOverride={tierOverride} />
     </div>
   );
 

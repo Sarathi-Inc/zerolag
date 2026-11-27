@@ -1,10 +1,42 @@
 import type { Integration, Template } from "../data/types";
 
-export const SAMPLE_TEMPLATES: Template[] = [
-  { id: "tpl-support", name: "Customer support", description: "Answer questions and resolve issues", icon: "headset", group: "Support", prompt: "Build a customer support agent that can answer questions using our documentation, check order status and escalate complex issues to our support team." },
-  { id: "tpl-research", name: "Research assistant", description: "Find, analyze, and summarize information", icon: "chart", group: "Research", prompt: "Build a research assistant that finds, analyzes and summarizes information from the web and our documents." },
-  { id: "tpl-sales", name: "Sales automation", description: "Qualify leads and book meetings", icon: "zap", group: "Sales", prompt: "Build a sales automation agent that qualifies leads and books meetings." },
-  { id: "tpl-reports", name: "Report scheduler", description: "Run analysis and send daily reports", icon: "calendar", group: "Operations", prompt: "Build a report scheduler that runs our daily numbers and sends a summary to the team." },
+/** The Level 1 starter prompts: each is a chat or a one-shot input → output agent. */
+export const LEVEL1_TEMPLATES: Template[] = [
+  {
+    id: "tpl-faq",
+    name: "Customer FAQ assistant",
+    description: "Answers common customer questions",
+    icon: "headset",
+    group: "Chat agents",
+    prompt:
+      "Build a customer FAQ assistant that answers common questions about our product, shipping and returns, and points people to our support email when it doesn't know.",
+  },
+  {
+    id: "tpl-writing",
+    name: "Writing assistant",
+    description: "Drafts and polishes emails and short docs",
+    icon: "pen",
+    group: "Chat agents",
+    prompt: "Build a writing assistant that helps me draft, rewrite and polish emails and short documents in a clear, professional voice.",
+  },
+  {
+    id: "tpl-tickets",
+    name: "Ticket classifier",
+    description: "Sorts a ticket by category and urgency",
+    icon: "tag",
+    group: "Input → output",
+    prompt:
+      "Build a ticket classifier: I paste a customer ticket and it returns the category, the urgency (low, medium or high) and a one-line summary as JSON.",
+  },
+  {
+    id: "tpl-meetings",
+    name: "Meeting-notes summarizer",
+    description: "Turns raw notes into decisions and actions",
+    icon: "notes",
+    group: "Input → output",
+    prompt:
+      "Build a meeting-notes summarizer: I paste raw meeting notes and it returns a short summary, the key decisions and the action items with owners.",
+  },
 ];
 
 const i = (id: string, name: string, description: string, category: string, grants: string, connected = false): Integration => ({ id, name, description, category, grants, connected });

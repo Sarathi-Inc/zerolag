@@ -49,6 +49,7 @@ export function QuestionCard({
   const hintId = useId();
   const answered = question.answer !== undefined;
   const matched = question.options.some((o) => o.id === question.answer);
+  const skipped = question.answer === "" || question.answer?.trim().toLowerCase() === "skip";
   const [selected, setSelected] = useState("");
   const [sending, setSending] = useState(false);
   const arrowAt = useRef(-Infinity);
@@ -138,7 +139,11 @@ export function QuestionCard({
       {!answered ? (
         <div className="mt-3 flex items-center justify-between gap-3">
           <p id={hintId} className="text-[13px] text-muted">
-            {pending ? "Press Enter to choose" : "Pick one, or type your own answer below."}
+            {pending
+              ? "Press Enter to choose"
+              : question.allowOther === false
+                ? "Pick one."
+                : "Pick one, or type your own answer below."}
           </p>
           <button
             type="button"
@@ -150,7 +155,7 @@ export function QuestionCard({
           </button>
         </div>
       ) : !matched ? (
-        <p className="mt-3 text-[13px] text-muted">{question.answer === "" ? "Skipped" : "Answered in the chat"}</p>
+        <p className="mt-3 text-[13px] text-muted">{skipped ? "Skipped" : "Answered in the chat"}</p>
       ) : null}
     </div>
   );

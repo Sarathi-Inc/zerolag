@@ -27,7 +27,7 @@ const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
 export interface ComposerProps {
   placeholder: string;
   chips?: boolean;
-  /** Resolve to keep going; reject (or return false) to keep the text and show an error toast. */
+  /** Resolve to keep going; return false to get the text back, or reject to get it back with a generic error toast. */
   onSubmit: (text: string) => void | boolean | Promise<void | boolean>;
   autoFocus?: boolean;
   disabled?: boolean;
@@ -76,13 +76,17 @@ export function Composer({
     }
   }, [autoFocus]);
 
+  /** Clears at once (the message shows in the thread); puts the text back if sending fails. */
   async function send() {
     if (!canSend) return;
+    const text = value;
+    setValue("");
+    const restore = () => setValue((now) => (now === "" ? text : now));
     try {
-      const ok = await onSubmit(value.trim());
-      if (ok === false) throw new Error("rejected");
-      setValue("");
+      // false: the caller has already explained the failure (e.g. a toast with the API detail)
+      if ((await onSubmit(text.trim())) === false) restore();
     } catch {
+      restore();
       toast("Couldn't start that — try again");
     }
   }

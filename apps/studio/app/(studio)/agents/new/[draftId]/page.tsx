@@ -1,26 +1,44 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ArrowLeft, MessageSquareDashed } from "lucide-react";
-import { advanceDraft, approvePrd, getDraft, skipQuestion, type Draft } from "@/lib/data";
-import { useStoreHydrated } from "@/lib/store";
+import { notFound, useParams } from "next/navigation";
+import { ArrowLeft, CircleCheck, CloudOff } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError } from "@/lib/api";
+import {
+  SKIP_REPLY,
+  advanceDraft,
+  approvePrd,
+  getDraft,
+  takeQueuedMessage,
+  type Draft,
+  type DraftMessage,
+  type ModelTierName,
+} from "@/lib/data";
 import { DESKTOP, useMediaQuery } from "@/lib/use-media-query";
 import { Composer } from "@/components/studio/composer";
 import { Conversation, useReveal } from "@/components/studio/conversation";
-import { BuildProgress } from "@/components/studio/build-progress";
 import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { LogoMark } from "@/components/studio/logo";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
-import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 
-const FAILED = "Something went wrong — try again";
+const FAILED = "Something went wrong — try again.";
+const APPROVED_TEXT = "Plan approved. Building and testing agents arrives in the next update of Zerolag.";
 
 const CHAT_PLACEHOLDER = "Message Zerolag Agent Studio…";
 const CHANGES_PLACEHOLDER = "What should change?";
+const APPROVED_PLACEHOLDER = "This plan is approved.";
+
+/** A turn whose reply hasn't landed (e.g. after a refresh mid-turn) is polled for this long. */
+const POLL_MS = 1500;
+const POLL_LIMIT_MS = 120_000;
+
+const detailOf = (e: unknown) => (e instanceof ApiError && e.detail ? e.detail : FAILED);
 
 function Header({ title }: { title: string }) {
   return (
@@ -51,19 +69,44 @@ function EmptyConversation() {
   );
 }
 
-function DraftView({ initial }: { initial: Draft }) {
+/** Shown once the plan is approved. No build exists yet in Level 1, so no progress is faked. */
+function ApprovedCard() {
+  return (
+    <section
+      aria-label="Plan approved"
+      className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200 sm:flex-row sm:items-center sm:p-5"
+    >
+      <CircleCheck className="size-5 shrink-0 text-success" aria-hidden="true" />
+      <p className="flex-1 text-[15px] text-text">{APPROVED_TEXT}</p>
+      <Link href="/agents" className={cn(buttonVariants({ variant: "secondary", size: "sm" }), "w-fit")}>
+        Back to Agents
+      </Link>
+    </section>
+  );
+}
+
+/** The person's last message has no reply yet: a turn is (or was) running on the server. */
+const awaitingReply = (d: Draft) => d.status !== "approved" && d.messages.at(-1)?.role === "user";
+
+function DraftView({ initial, firstMessage }: { initial: Draft; firstMessage: string | null }) {
   const [draft, setDraft] = useState(initial);
-  const [pending, setPending] = useState(false);
+  /** the message being sent, shown at once while the builder works */
+  const [sending, setSending] = useState<DraftMessage | null>(null);
+  const [polling, setPolling] = useState(() => awaitingReply(initial));
   /** plan version the reader closed; the panel opens again for a newer one */
   const [closedFor, setClosedFor] = useState<number | null>(null);
   const [viewing, setViewing] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusComposerOnClose = useRef(false);
+  const inFlight = useRef(false);
   const desktop = useMediaQuery(DESKTOP);
-  const { firstUnseen, streaming, markSeen } = useReveal(draft.messages);
+  const messages = sending ? [...draft.messages, sending] : draft.messages;
+  const { firstUnseen, streaming, markSeen } = useReveal(messages);
 
   const prd = draft.prd;
   const reviewing = draft.status === "prd";
+  const approved = draft.status === "approved";
+  const thinking = !!sending || polling;
   const panelOpen =
     !!prd &&
     prdPanelOpen({
@@ -75,26 +118,70 @@ function DraftView({ initial }: { initial: Draft }) {
       // a newer version only comes from a change request on a plan already shown
       shownVersion: prd.version > 1 ? prd.version - 1 : null,
     });
-  const building = draft.status === "building" || draft.status === "ready";
 
-  /** Runs a step; on failure shows a toast and resolves false so the control unlocks. */
-  async function run(step: () => Promise<Draft>): Promise<boolean> {
-    setPending(true);
-    try {
-      setDraft(await step());
-      return true;
-    } catch {
-      toast(FAILED);
-      return false;
-    } finally {
-      setPending(false);
-    }
-  }
+  /** Sends one message. On an API error: the detail as a toast, false so the text comes back. */
+  const send = useCallback(
+    async (text: string): Promise<boolean> => {
+      if (inFlight.current) return false;
+      inFlight.current = true;
+      setSending({ id: `local-${Date.now()}`, role: "user", text });
+      try {
+        const next = await advanceDraft(initial.id, text);
+        setDraft(next);
+        setViewing(false);
+        return true;
+      } catch (e) {
+        toast(detailOf(e));
+        return false;
+      } finally {
+        inFlight.current = false;
+        setSending(null);
+      }
+    },
+    [initial.id],
+  );
 
-  async function send(text: string) {
-    const ok = await run(() => advanceDraft(draft.id, text));
-    if (ok) setViewing(false);
-    return ok;
+  // A description typed on Home arrives here, so it's sent with the conversation in view.
+  const sentFirst = useRef(false);
+  useEffect(() => {
+    if (!firstMessage || sentFirst.current) return;
+    sentFirst.current = true;
+    void send(firstMessage);
+  }, [firstMessage, send]);
+
+  // After a refresh mid-turn, wait for the server's reply instead of offering a send that would be refused.
+  useEffect(() => {
+    if (!polling) return;
+    let live = true;
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const next = await getDraft(initial.id);
+        if (!live) return;
+        if (!awaitingReply(next)) {
+          setDraft(next);
+          setPolling(false);
+          return;
+        }
+      } catch {
+        /* keep waiting; give up at the limit */
+      }
+      if (!live) return;
+      if (Date.now() - started > POLL_LIMIT_MS) setPolling(false);
+      else timer = setTimeout(tick, POLL_MS);
+    };
+    timer = setTimeout(tick, POLL_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [polling, initial.id]);
+
+  function answer(optionId: string) {
+    const q = draft.messages.findLast((m) => m.question && m.question.answer === undefined)?.question;
+    const label = q?.options.find((o) => o.id === optionId)?.label ?? optionId;
+    return send(label);
   }
 
   function closePanel() {
@@ -111,32 +198,22 @@ function DraftView({ initial }: { initial: Draft }) {
     }
   }
 
-  async function approve(): Promise<boolean> {
+  async function approve(tierOverride?: ModelTierName): Promise<boolean> {
     try {
-      await approvePrd(draft.id);
-      const next = await getDraft(draft.id);
-      closePanel();
-      if (next) setDraft(next);
+      const next = await approvePrd(draft.id, tierOverride);
+      setClosedFor(next.prd?.version ?? null);
+      setViewing(false);
+      setDraft(next);
       return true;
-    } catch {
-      toast(FAILED);
+    } catch (e) {
+      toast(detailOf(e));
+      // the plan may have moved on (e.g. approved in another tab): show what the server has
+      getDraft(draft.id).then(setDraft, () => {});
       return false;
     }
   }
 
-  async function refresh() {
-    const next = await getDraft(draft.id);
-    if (next) setDraft(next);
-  }
-
-  const placeholder =
-    draft.status === "building"
-      ? "Building your agent…"
-      : draft.status === "ready"
-        ? "Your agent is ready. Open it to keep going."
-        : reviewing
-          ? CHANGES_PLACEHOLDER
-          : CHAT_PLACEHOLDER;
+  const placeholder = approved ? APPROVED_PLACEHOLDER : reviewing ? CHANGES_PLACEHOLDER : CHAT_PLACEHOLDER;
 
   return (
     <div className="-mb-8 flex h-[calc(100dvh-3.5rem)] flex-col">
@@ -144,21 +221,26 @@ function DraftView({ initial }: { initial: Draft }) {
       <div className="flex min-h-0 flex-1 gap-6">
         <div className="flex min-w-0 flex-1 flex-col">
           <Conversation
-            messages={draft.messages}
+            messages={messages}
             firstUnseen={firstUnseen}
             markSeen={markSeen}
-            busy={pending || streaming}
-            onAnswer={(id) => run(() => advanceDraft(draft.id, id))}
-            onSkip={() => run(() => skipQuestion(draft.id))}
+            busy={thinking || streaming}
+            thinking={thinking}
+            onAnswer={answer}
+            onSkip={() => send(SKIP_REPLY)}
             empty={<EmptyConversation />}
             footer={
-              prd ? (
+              prd && !thinking ? (
                 <div className="flex flex-col gap-4 pl-11">
-                  <PlanCard prd={prd} approved={!reviewing} onOpen={() => {
+                  <PlanCard
+                    prd={prd}
+                    approved={approved}
+                    onOpen={() => {
                       setClosedFor(null);
                       setViewing(true);
-                    }} />
-                  {building ? <BuildProgress draftId={draft.id} onReady={refresh} /> : null}
+                    }}
+                  />
+                  {approved ? <ApprovedCard /> : null}
                 </div>
               ) : null
             }
@@ -170,8 +252,8 @@ function DraftView({ initial }: { initial: Draft }) {
               className="mx-auto w-full max-w-[820px]"
               placeholder={placeholder}
               autoFocus
-              busy={pending || streaming}
-              disabled={building}
+              busy={thinking || streaming}
+              disabled={approved}
               onSubmit={send}
             />
           </div>
@@ -196,19 +278,31 @@ function DraftView({ initial }: { initial: Draft }) {
   );
 }
 
+type Loaded = { id: string } & ({ draft: Draft; first: string | null } | { missing: true } | { failed: true });
+
 export default function Page() {
   const { draftId } = useParams<{ draftId: string }>();
-  const hydrated = useStoreHydrated();
-  const [state, setState] = useState<{ id: string; draft: Draft | null } | null>(null);
+  const [state, setState] = useState<Loaded | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!hydrated) return;
     let live = true;
-    getDraft(draftId).then((draft) => live && setState({ id: draftId, draft }));
+    getDraft(draftId).then(
+      (draft) => {
+        // taken only once the project is known to be the reader's
+        if (live) setState({ id: draftId, draft, first: takeQueuedMessage(draftId) });
+      },
+      (e) => {
+        if (!live) return;
+        if (e instanceof ApiError && e.status === 404) setState({ id: draftId, missing: true });
+        else if (!(e instanceof ApiError && e.status === 401)) setState({ id: draftId, failed: true });
+      },
+    );
     return () => {
       live = false;
     };
-  }, [hydrated, draftId]);
+  }, [draftId, attempt]);
+
 
   if (!state || state.id !== draftId) {
     return (
@@ -219,27 +313,30 @@ export default function Page() {
       </div>
     );
   }
-  if (!state.draft) {
+  if ("failed" in state) {
     return (
       <div>
         <Header title="New agent" />
         <div className="mx-auto mt-8 max-w-[820px]">
           <EmptyState
-            icon={MessageSquareDashed}
-            title="We couldn't find that conversation"
-            body="Drafts last for this browser session. Start a new one and describe what you need."
+            icon={CloudOff}
+            title="Can't reach Zerolag right now"
+            body="Your conversation is saved. Check your connection and try again."
             action={
-              <Link
-                href="/agents/new"
-                className="inline-flex h-10 items-center rounded-button bg-primary-solid px-4 text-[15px] font-medium text-primary-foreground hover:bg-primary-solid-hover focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none"
+              <Button
+                onClick={() => {
+                  setState(null);
+                  setAttempt((n) => n + 1);
+                }}
               >
-                Start a new agent
-              </Link>
+                Retry
+              </Button>
             }
           />
         </div>
       </div>
     );
   }
-  return <DraftView key={state.draft.id} initial={state.draft} />;
+  if ("missing" in state) notFound();
+  return <DraftView key={state.draft.id} initial={state.draft} firstMessage={state.first} />;
 }

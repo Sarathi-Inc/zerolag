@@ -177,7 +177,7 @@ export interface Template {
   id: string;
   name: string;
   description: string;
-  icon: "headset" | "chart" | "zap" | "calendar";
+  icon: "headset" | "pen" | "tag" | "notes";
   prompt: string;
   group: string;
 }
@@ -248,6 +248,8 @@ export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
   | "rules" | "outOfScope" | "tone" | "examples" | "modelTier";
 
+export type ModelTierName = "small" | "standard";
+
 export interface Prd {
   version: number;
   name: string;
@@ -259,7 +261,8 @@ export interface Prd {
   outOfScope: string[];
   tone: string;
   examples: { input: string; checks: string[] }[];
-  modelTier: { tier: "small" | "standard"; reason: string };
+  /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
+  modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */
   changed?: PrdField[];
 }
@@ -272,7 +275,8 @@ export interface DraftQuestion {
   id: string;
   text: string;
   options: QuestionOption[];
-  /** option id or free text, once answered; "" when skipped */
+  allowOther?: boolean;
+  /** option id or free text, once answered ("Skip" when skipped) */
   answer?: string;
 }
 export interface DraftMessage {
@@ -283,23 +287,24 @@ export interface DraftMessage {
   question?: DraftQuestion;
 }
 
-export type StageStatus = "waiting" | "in_progress" | "completed" | "needs_attention" | "failed";
-export interface BuildStage {
-  id: string;
-  label: string;
-  status: StageStatus;
-}
 
-export type DraftStatus = "conversing" | "prd" | "building" | "ready";
+/** Server-owned project states (Plan 3 adds building and ready). */
+export type DraftStatus = "conversing" | "prd" | "approved";
+/** A project in the creation flow, as GET /api/projects/{id} returns it. */
 export interface Draft {
   id: string;
   prompt: string;
   title: string;
-  scriptId: string;
-  step: number;
   status: DraftStatus;
   messages: DraftMessage[];
   prd: Prd | null;
-  buildStartedAt: number | null;
-  agentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+/** A row of GET /api/projects. */
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  status: DraftStatus;
+  updatedAt: string;
 }

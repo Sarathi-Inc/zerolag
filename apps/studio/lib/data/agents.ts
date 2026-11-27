@@ -1,3 +1,4 @@
+import { api } from "../api";
 import { SAMPLE_AGENTS } from "../sample/agents";
 import { useStudio } from "../store";
 import { clone, delay } from "./delay";
@@ -7,7 +8,14 @@ import { listSkills } from "./skills";
 import { listSchedules } from "./schedules";
 import { listMemory } from "./memory";
 import { getBrowserSettings } from "./browser";
-import type { Agent, AgentStatus, Status } from "./types";
+import type { Agent, AgentStatus, ProjectSummary, Status } from "./types";
+
+/** The person's agents (their projects), newest first. Agents list and Home show these. */
+export async function listProjects(): Promise<ProjectSummary[]> {
+  return api<ProjectSummary[]>("/api/projects");
+}
+
+// Sample agents below back the agent detail pages until Plans 3-5; no list links to them.
 
 export function allAgents(): Agent[] {
   const { agents, agentStatus } = useStudio.getState();

@@ -2,41 +2,40 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Bot, Plus, Search } from "lucide-react";
-import { listAgents, type Agent } from "@/lib/data";
-import { useStudio } from "@/lib/store";
+import { Bot, CloudOff, Plus, Search } from "lucide-react";
+import { listProjects, type ProjectSummary } from "@/lib/data";
 import { PageHeader } from "@/components/studio/page-header";
-import { AgentRow } from "@/components/studio/agent-row";
+import { PROJECT_STATUS_LABEL, ProjectRow } from "@/components/studio/agent-row";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
-const FILTERS: { label: string; status: Agent["status"] | null }[] = [
-  { label: "All", status: null },
-  { label: "Active", status: "active" },
-  { label: "Draft", status: "draft" },
-  { label: "Needs attention", status: "needs_attention" },
-  { label: "Paused", status: "paused" },
-];
+const FILTERS = ["All", "Draft", "Approved"] as const;
 
 export default function Page() {
-  const [agents, setAgents] = useState<Agent[] | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("All");
-  const storeAgents = useStudio((s) => s.agents);
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
 
   useEffect(() => {
     let live = true;
-    listAgents().then((a) => live && setAgents(a));
+    listProjects().then(
+      (p) => live && setProjects(p),
+      () => live && setFailed(true),
+    );
     return () => {
       live = false;
     };
-  }, [storeAgents]);
+  }, [attempt]);
 
-  const status = FILTERS.find((f) => f.label === filter)?.status ?? null;
-  const shown = agents?.filter(
-    (a) => (!status || a.status === status) && a.name.toLowerCase().includes(query.trim().toLowerCase()),
+  const shown = projects?.filter(
+    (p) =>
+      (filter === "All" || PROJECT_STATUS_LABEL[p.status] === filter) &&
+      p.title.toLowerCase().includes(query.trim().toLowerCase()),
   );
 
   return (
@@ -68,10 +67,10 @@ export default function Page() {
         <div role="radiogroup" aria-label="Status" className="flex flex-wrap gap-1.5">
           {FILTERS.map((f) => (
             <label
-              key={f.label}
+              key={f}
               className={cn(
                 "relative inline-flex h-8 cursor-pointer items-center rounded-button border px-3 text-[13px] transition-colors duration-150 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary",
-                filter === f.label
+                filter === f
                   ? "border-primary bg-primary-soft font-medium text-text"
                   : "border-border bg-surface text-text hover:bg-surface-muted",
               )}
@@ -80,23 +79,50 @@ export default function Page() {
                 type="radio"
                 name="status"
                 className="absolute inset-0 size-full cursor-pointer opacity-0"
-                checked={filter === f.label}
-                onChange={() => setFilter(f.label)}
+                checked={filter === f}
+                onChange={() => setFilter(f)}
               />
-              {f.label}
+              {f}
             </label>
           ))}
         </div>
       </div>
       <div className="mt-6">
-        {!shown ? (
+        {failed ? (
+          <EmptyState
+            icon={CloudOff}
+            title="Can't load your agents"
+            body="Check your connection and try again."
+            action={
+              <Button
+                onClick={() => {
+                  setFailed(false);
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          />
+        ) : !shown ? (
           <Skeleton className="h-40 rounded-card" />
+        ) : projects!.length === 0 ? (
+          <EmptyState
+            icon={Bot}
+            title="No agents yet — describe one on Home"
+            body="Tell Zerolag what you need in plain English. It asks a few questions, then shows you the plan."
+            action={
+              <Link href="/home" className={buttonVariants()}>
+                Go to Home
+              </Link>
+            }
+          />
         ) : shown.length === 0 ? (
           <EmptyState icon={Bot} title="No agents match" body="Try a different search or filter." />
         ) : (
           <ul aria-label="Agents" className="flex flex-col gap-2">
-            {shown.map((a) => (
-              <AgentRow key={a.id} agent={a} />
+            {shown.map((p) => (
+              <ProjectRow key={p.id} project={p} />
             ))}
           </ul>
         )}

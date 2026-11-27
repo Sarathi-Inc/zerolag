@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Bot, BarChart3, CalendarClock, Headset, Zap, ArrowRight } from "lucide-react";
+import { Bot, Headset, NotebookText, PenLine, Tags, ArrowRight } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Logo } from "@/components/studio/logo";
 import { Stepper } from "@/components/studio/stepper";
@@ -18,9 +18,9 @@ import { cn } from "@/lib/utils";
 
 const ICONS: Record<Template["icon"], LucideIcon> = {
   headset: Headset,
-  chart: BarChart3,
-  zap: Zap,
-  calendar: CalendarClock,
+  pen: PenLine,
+  tag: Tags,
+  notes: NotebookText,
 };
 
 function slugify(name: string) {

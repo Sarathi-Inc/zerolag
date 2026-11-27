@@ -3,7 +3,6 @@ import {
   addSource,
   createDraft,
   createToken,
-  finishDraft,
   getDeployment,
   getDraft,
   getUsage,
@@ -13,8 +12,8 @@ import {
   listTemplates,
   advanceDraft,
   approvePrd,
-  getBuild,
-  skipQuestion,
+  startDraft,
+  takeQueuedMessage,
 } from "@/lib/data";
 import { initialStudioState, useStudio } from "@/lib/store";
 
@@ -23,14 +22,6 @@ afterEach(() => {
   if (ORIGINAL_DELAY === undefined) delete process.env.NEXT_PUBLIC_SAMPLE_DELAY;
   else process.env.NEXT_PUBLIC_SAMPLE_DELAY = ORIGINAL_DELAY;
 });
-
-async function toBuilding(prompt: string): Promise<string> {
-  const id = await createDraft(prompt);
-  await advanceDraft(id, "Shopify");
-  await advanceDraft(id, "later");
-  await approvePrd(id);
-  return id;
-}
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SAMPLE_DELAY = "0";
@@ -70,12 +61,14 @@ describe("sample data", () => {
       ["help.acme.com", "323 pages · Auto-sync (daily)", "indexed"],
       ["Returns & Refund Policy.pdf", "1.1 MB · 16 pages", "indexed"],
     ]);
-    expect((await listTemplates()).map((t) => t.name)).toEqual([
-      "Customer support",
-      "Research assistant",
-      "Sales automation",
-      "Report scheduler",
+    const templates = await listTemplates();
+    expect(templates.map((t) => t.name)).toEqual([
+      "Customer FAQ assistant",
+      "Writing assistant",
+      "Ticket classifier",
+      "Meeting-notes summarizer",
     ]);
+    expect(templates.every((t) => t.prompt.startsWith("Build a"))).toBe(true);
   });
 
   it("addSource then listSources includes the new source as processing", async () => {
@@ -107,95 +100,46 @@ describe("tokens", () => {
 });
 
 describe("creation", () => {
-  it("picks the support script for a support prompt and generic otherwise", async () => {
-    const a = await createDraft("Build a customer support agent");
-    expect((await getDraft(a))?.scriptId).toBe("support");
-    const b = await createDraft("something odd");
-    expect((await getDraft(b))?.scriptId).toBe("generic");
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    calls.length = 0;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return new Response(JSON.stringify({ id: "prj_1" }), { status: 201, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
   });
 
-  it("template prompts map to their own scripts", async () => {
-    const ids = [];
-    for (const t of await listTemplates()) {
-      const d = await createDraft(t.prompt);
-      ids.push((await getDraft(d))?.scriptId);
-    }
-    expect(ids).toEqual(["support", "research", "sales", "reports"]);
+  it("maps each step to the projects API", async () => {
+    await createDraft("  Build a FAQ bot ");
+    await createDraft("");
+    await getDraft("prj_1");
+    await advanceDraft("prj_1", "Friendly");
+    await approvePrd("prj_1");
+    await approvePrd("prj_1", "standard");
+    expect(calls).toEqual([
+      { url: "/api/projects", method: "POST", body: { prompt: "Build a FAQ bot" } },
+      { url: "/api/projects", method: "POST", body: {} },
+      { url: "/api/projects/prj_1", method: "GET", body: undefined },
+      { url: "/api/projects/prj_1/messages", method: "POST", body: { text: "Friendly" } },
+      { url: "/api/projects/prj_1/approve", method: "POST", body: {} },
+      { url: "/api/projects/prj_1/approve", method: "POST", body: { modelTier: "standard" } },
+    ]);
   });
 
-  it("runs the support script to a PRD, builds, and finishes once", async () => {
-    const id = await createDraft("Build a customer support agent");
-    let d = (await getDraft(id))!;
-    expect(d.messages[0]).toMatchObject({ role: "user", text: "Build a customer support agent" });
-    expect(d.status).toBe("conversing");
-    d = await advanceDraft(id, "Shopify");
-    d = await advanceDraft(id, "Please also handle Hindi");
-    expect(d.status).toBe("prd");
-    expect(d.prd?.version).toBe(1);
-    d = await advanceDraft(id, "Make it shorter");
-    expect(d.prd?.version).toBe(2);
-    await approvePrd(id);
-    const deadline = Date.now() + 5000;
-    let build = await getBuild(id);
-    while (!build.every((s) => s.status === "completed") && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 20));
-      build = await getBuild(id);
-    }
-    expect(build.every((s) => s.status === "completed")).toBe(true);
-    const before = (await listAgents()).length;
-    const a1 = await finishDraft(id);
-    const a2 = await finishDraft(id);
-    expect(a2).toBe(a1);
-    expect((await listAgents()).length).toBe(before + 1);
-    expect((await listAgents())[0].id).toBe(a1);
+  it("startDraft makes an empty project and queues the description once", async () => {
+    const id = await startDraft("Build a FAQ bot");
+    expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: {} }]);
+    expect(takeQueuedMessage(id)).toBe("Build a FAQ bot");
+    expect(takeQueuedMessage(id)).toBeNull();
   });
 
-  it("two same-named drafts finished back to back get distinct agents", async () => {
-    const a = await toBuilding("Build a customer support agent");
-    const b = await toBuilding("Build a customer support agent");
-    const [x, y] = await Promise.all([finishDraft(a), finishDraft(b)]);
-    expect(x).toBeTruthy();
-    expect(y).toBeTruthy();
-    expect(x).not.toBe(y);
-    expect((await listAgents()).length).toBe(7);
-  });
-
-  it("an empty draft starts the script with the first message", async () => {
-    const id = await createDraft("");
-    let d = (await getDraft(id))!;
-    expect(d.messages).toEqual([]);
-    expect(d.status).toBe("conversing");
-    d = await advanceDraft(id, "Build a customer support agent");
-    expect(d.scriptId).toBe("support");
-    expect(d.prompt).toBe("Build a customer support agent");
-    expect(d.messages[0]).toMatchObject({ role: "user", text: "Build a customer support agent" });
-    const texts = d.messages.map((m) => m.text);
-    expect(texts).toContain("A few quick questions to get started.");
-    expect(d.messages.at(-1)?.question?.text).toBe("Where should I retrieve order information from?");
-    d = await advanceDraft(id, "Shopify");
-    expect(d.messages.at(-1)?.question).toMatchObject({
-      text: "How should the agent sound?",
-      options: [{ label: "Friendly" }, { label: "Professional" }, { label: "Concise" }],
-    });
-  });
-
-  it("skipping a question moves on without a user message", async () => {
-    const id = await createDraft("Build a customer support agent");
-    const before = (await getDraft(id))!.messages.length;
-    const d = await skipQuestion(id);
-    const q = d.messages.find((m) => m.question?.id === "orders")!.question!;
-    expect(q.answer).toBe("");
-    expect(d.messages.slice(before).some((m) => m.role === "user")).toBe(false);
-    expect(d.messages.at(-1)?.question?.id).toBe("tone");
-  });
-
-  it("finishDraft returns null for a draft with no PRD or not building", async () => {
-    const early = await createDraft("Build a customer support agent");
-    expect(await finishDraft(early)).toBeNull();
-    const planned = await createDraft("Build a customer support agent");
-    await advanceDraft(planned, "Shopify");
-    await advanceDraft(planned, "later");
-    expect(await finishDraft(planned)).toBeNull();
-    expect((await listAgents()).length).toBe(5);
+  it("an API error surfaces its detail", async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail: "This plan is already approved." }), { status: 409 })) as unknown as typeof fetch;
+    await expect(approvePrd("prj_1")).rejects.toMatchObject({ status: 409, detail: "This plan is already approved." });
   });
 });
