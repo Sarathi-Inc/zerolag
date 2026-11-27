@@ -322,12 +322,17 @@ async def test_live_deploy_refund_agent():
                     break
             assert build["status"] == "ready", build
 
-            # Deploy: the image build and container start can take a while.
-            r = await api.post(f"/api/projects/{project_id}/deploy", json={}, timeout=300)
+            # Deploy answers at once; the image build and container start can take a while.
+            r = await api.post(f"/api/projects/{project_id}/deploy", json={})
             assert r.status_code == 200, r.text
-            dep = r.json()
+            assert r.json()["status"] == "deploying", r.json()
+            key = r.json()["apiKey"]
+            for _ in range(240):
+                await asyncio.sleep(2)
+                dep = (await api.get(f"/api/projects/{project_id}/deployment")).json()
+                if dep["status"] != "deploying":
+                    break
             assert dep["status"] == "running", dep
-            key = dep["apiKey"]
             ep = dep["endpoints"]
             auth = {"Authorization": f"Bearer {key}"}
 
