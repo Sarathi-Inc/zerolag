@@ -20,7 +20,6 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ZEROLAG_ANTHROPIC_API_KEY"),
     )
-    anthropic_base_url: str = "https://api.anthropic.com"
     models_config: Path = REPO_ROOT / "config" / "models.yaml"
     default_daily_cap_usd: Decimal = Decimal("5.00")
     agent_rpm_limit: int = 60

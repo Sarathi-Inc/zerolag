@@ -4,6 +4,7 @@ import re
 from zerolag.proxy.metering import Usage
 
 _SEPARATOR = re.compile(rb"\r\n\r\n|\n\n|\r\r")
+_LINE = re.compile(rb"\r\n|\r|\n")
 
 
 class UsageAccumulator:
@@ -37,7 +38,9 @@ class UsageAccumulator:
     def _handle(self, block: bytes) -> None:
         name = None
         data_lines: list[str] = []
-        for raw in block.decode("utf-8", errors="replace").splitlines():
+        # SSE lines end only at CR/LF; str.splitlines would also split on U+2028 etc.
+        for line in _LINE.split(block):
+            raw = line.decode("utf-8", errors="replace")
             if raw.startswith("event:"):
                 name = raw[6:].strip()
             elif raw.startswith("data:"):
