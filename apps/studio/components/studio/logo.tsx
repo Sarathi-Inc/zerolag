@@ -19,11 +19,14 @@ export function LogoMark({ className }: { className?: string }) {
 export function Logo({
   collapsed = false,
   stacked = false,
+  tag = true,
   className,
 }: {
   collapsed?: boolean;
   /** Put the Prototype tag under the name (for narrow spaces like the sidebar). */
   stacked?: boolean;
+  /** Show the Prototype tag. The public landing page turns it off. */
+  tag?: boolean;
   className?: string;
 }) {
   return (
@@ -34,9 +37,11 @@ export function Logo({
       ) : (
         <span className={cn("flex gap-2", stacked ? "flex-col items-start gap-0.5 leading-none" : "items-center")}>
           <span className="text-[15px] font-semibold tracking-tight whitespace-nowrap text-text">zerolag Agent Studio</span>
+          {tag ? (
           <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-xs leading-none font-medium text-primary-ink">
             Prototype
           </span>
+          ) : null}
         </span>
       )}
     </span>
