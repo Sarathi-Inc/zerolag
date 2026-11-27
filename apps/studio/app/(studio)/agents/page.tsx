@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
-const FILTERS = ["All", "Draft", "Approved"] as const;
+const FILTERS = ["All", "Draft", "Building", "Ready", "Needs attention"] as const;
 
 export default function Page() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);

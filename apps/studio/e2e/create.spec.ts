@@ -5,22 +5,54 @@ import type { Page } from "@playwright/test";
 
 const SUPPORT_PROMPT = "Build a customer support agent that answers questions about orders and returns.";
 const PLAN_NAME = "Customer FAQ Assistant";
-const APPROVED_TEXT = "Plan approved. Building and testing agents arrives in the next update of Zerolag.";
+const READY_TEXT = "Your agent is ready — every test case passed.";
+const STAGES = [
+  "Writing the agent's instructions",
+  "Writing test cases",
+  "Checking the package",
+  "Starting the agent",
+  "Running test cases",
+  "Ready",
+];
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
 const panel = (page: Page) => page.getByTestId("prd-panel");
 const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
 const toneQuestion = (page: Page) => conversation(page).getByRole("radiogroup", { name: "How should the agent sound?" });
+const buildCard = (page: Page) => conversation(page).getByRole("region", { name: "Build" });
+const stages = (page: Page) => page.getByRole("list", { name: "Build stages" });
+const cases = (page: Page) => page.getByRole("list", { name: "Test cases" });
+
+/** A unique build marker the mock reads (e2e/mock-anthropic.mjs): `[zl:<token>:<flags>]`. */
+const mark = (flags = "") => `[zl:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}:${flags}]`;
+
+/** A project with an approved support plan, made through the API: its build starts at once. */
+async function approvedProject(page: Page, flags = "") {
+  const created = await page.request.post("/api/projects", { data: { prompt: `${SUPPORT_PROMPT} ${mark(flags)}` } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const planned = await page.request.post(`/api/projects/${id}/messages`, { data: { text: "Friendly" } });
+  expect((await planned.json()).status).toBe("prd");
+  const approved = await page.request.post(`/api/projects/${id}/approve`, { data: {} });
+  expect((await approved.json()).status).toBe("building");
+  return id as string;
+}
+
+async function waitForStatus(page: Page, id: string, status: string) {
+  await expect
+    .poll(async () => (await (await page.request.get(`/api/projects/${id}`)).json()).status, { timeout: 30_000 })
+    .toBe(status);
+}
 
 /** /agents/new → empty project → send the support prompt. */
-async function startSupport(page: Page) {
+async function startSupport(page: Page, prompt = SUPPORT_PROMPT) {
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
   const box = page.getByPlaceholder("Message Zerolag Agent Studio…");
   await expect(box).toBeFocused();
-  await box.fill(SUPPORT_PROMPT);
+  await box.fill(prompt);
   await box.press("Enter");
-  await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expect(conversation(page).getByText(prompt)).toBeVisible();
   await expect(toneQuestion(page)).toBeVisible();
 }
 
@@ -29,8 +61,8 @@ async function settle(page: Page) {
   await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
 }
 
-async function toPrd(page: Page) {
-  await startSupport(page);
+async function toPrd(page: Page, prompt = SUPPORT_PROMPT) {
+  await startSupport(page, prompt);
   await toneQuestion(page).getByRole("radio", { name: "Friendly" }).click();
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByText("v1", { exact: true })).toBeVisible();
@@ -46,7 +78,7 @@ async function send(page: Page, text: string) {
 test.describe("signed out", () => {
   test.use({ signedIn: false });
 
-  test("full flow: sign up, describe, answer, change, approve, listed as Approved", async ({ page, account }) => {
+  test("full flow: sign up, describe, answer, change, approve, build, listed as Ready", async ({ page, account }) => {
     await page.goto("/sign-up");
     await formReady(page);
     await page.getByLabel("Full name").fill("Test Person");
@@ -94,16 +126,16 @@ test.describe("signed out", () => {
 
     await prd.getByRole("button", { name: "Approve" }).click();
     await expect(prd).toBeHidden();
-    await expect(log.getByText(APPROVED_TEXT)).toBeVisible();
+    await expect(buildCard(page)).toBeVisible();
+    await expect(log.getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText(/\d+\s*%/)).toHaveCount(0);
-    await expect(page.getByRole("list", { name: "Build stages" })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "This plan is approved." })).toBeDisabled();
 
     await log.getByRole("link", { name: "Back to Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
     const row = page.getByRole("list", { name: "Agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
     await expect(row).toBeVisible();
-    await expect(row).toContainText("Approved");
+    await expect(row).toContainText("Ready");
     await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(1);
   });
 });
@@ -199,12 +231,13 @@ test("double approve approves once", async ({ page }) => {
     if (r.method() === "POST" && /\/api\/projects\/[^/]+\/approve$/.test(r.url())) approvals.push(r.url());
   });
   await panel(page).getByRole("button", { name: "Approve" }).dblclick();
-  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
-  await expect(conversation(page).getByText(APPROVED_TEXT)).toHaveCount(1);
+  await expect(buildCard(page)).toBeVisible();
+  await expect(conversation(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+  await expect(buildCard(page)).toHaveCount(1);
   expect(approvals).toHaveLength(1);
   await expect(page.getByText("This plan is already approved.")).toHaveCount(0);
   const listed = await (await page.request.get("/api/projects")).json();
-  expect(listed.map((p: { status: string }) => p.status)).toEqual(["approved"]);
+  expect(listed.map((p: { status: string }) => p.status)).toEqual(["ready"]);
 });
 
 test("the model size can be switched before approving", async ({ page }) => {
@@ -217,7 +250,7 @@ test("the model size can be switched before approving", async ({ page }) => {
   const approve = page.waitForRequest((r) => /\/approve$/.test(r.url()));
   await panel(page).getByRole("button", { name: "Approve" }).click();
   expect((await approve).postDataJSON()).toEqual({ modelTier: "standard" });
-  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
+  await expect(buildCard(page)).toBeVisible();
   await conversation(page).getByRole("button", { name: "View plan" }).click();
   await expect(panel(page).getByText("v2", { exact: true })).toBeVisible();
   await expect(panel(page).getByTestId("prd-field-modelTier")).toContainText("Standard model");
@@ -341,13 +374,26 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test(`a11y approved conversation`, async ({ page }) => {
-  await toPrd(page);
-  await panel(page).getByRole("button", { name: "Approve" }).click();
-  await expect(conversation(page).getByText(APPROVED_TEXT)).toBeVisible();
-  await settle(page);
-  await expectNoA11yViolations(page);
-});
+for (const scheme of ["light", "dark"] as const) {
+  test(`a11y building, ready and needs-attention conversations (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    const slow = await approvedProject(page, "slow");
+    await page.goto(`/agents/new/${slow}`);
+    await expect(cases(page).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
+    await settle(page);
+    await expectNoA11yViolations(page);
+    await expect(conversation(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+    await settle(page);
+    await expectNoA11yViolations(page);
+
+    const failing = await approvedProject(page, "fail-once");
+    await waitForStatus(page, failing, "build_failed");
+    await page.goto(`/agents/new/${failing}`);
+    await expect(buildCard(page).getByRole("button", { name: "Try again" })).toBeVisible();
+    await settle(page);
+    await expectNoA11yViolations(page);
+  });
+}
 
 test("the plan panel stays open through a change request at real speed", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the side panel is desktop only");
@@ -434,4 +480,124 @@ test("leaving /agents/new before the project exists stays put", async ({ page },
   await expect(page).toHaveURL(/\/agents$/);
   await page.waitForTimeout(2000);
   await expect(page).toHaveURL(/\/agents$/);
+});
+
+test.describe("the build", () => {
+  test.setTimeout(90_000);
+
+  test("approve → live stages → cases pass → Ready → Open agent shows the overview", async ({ page }) => {
+    await toPrd(page, `${SUPPORT_PROMPT} ${mark("slow,flaky")}`);
+    await panel(page).getByRole("button", { name: "Approve" }).click();
+    const card = buildCard(page);
+    await expect(card).toBeVisible();
+    await expect(card.getByRole("heading", { name: "Building your agent" })).toBeVisible();
+    await expect(stages(page).getByRole("listitem")).toHaveText(STAGES.map((s) => new RegExp(`^${s}`)));
+    // live progress: the instructions finish while later stages still wait
+    await expect(stages(page).getByRole("listitem").filter({ hasText: "Writing the agent's instructions" })).toContainText(
+      "Completed",
+      { timeout: 30_000 },
+    );
+    await expect(stages(page).getByRole("listitem").filter({ hasText: "Running test cases" })).toContainText("In progress", {
+      timeout: 30_000,
+    });
+    // each case shows its input and its mark as it lands
+    await expect(cases(page).getByRole("listitem").first()).toContainText("How long does shipping take?");
+    await expect(cases(page).getByRole("listitem").first()).toContainText("Passed");
+
+    await expect(card.getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+    await expect(cases(page).getByRole("listitem")).toHaveCount(3);
+    await expect(cases(page).getByRole("listitem").nth(1)).toContainText("Flaky");
+    await expect(page.getByRole("textbox", { name: "This plan is approved." })).toBeDisabled();
+    await expect(card.getByRole("link", { name: "Back to Agents" })).toHaveAttribute("href", "/agents");
+
+    const id = page.url().split("/").at(-1)!;
+    await card.getByRole("link", { name: "Open agent" }).click();
+    await expect(page).toHaveURL(new RegExp(`/agents/${id}$`));
+    await expect(page.getByRole("heading", { level: 1, name: PLAN_NAME })).toBeVisible();
+    const about = page.getByRole("region", { name: "About this agent" });
+    await expect(about).toContainText("Answers customers' common questions");
+    await expect(about).toContainText("A chat agent");
+    await expect(about).toContainText("Small model");
+    await expect(about).toContainText("Fast and low-cost — a short, single-purpose job.");
+    await expect(about).toContainText("Never promise refunds.");
+    const results = page.getByRole("region", { name: "Test cases" });
+    await expect(results).toContainText("3 of 3 passed");
+    await expect(results.getByRole("listitem")).toHaveCount(3);
+    await expect(results.getByRole("listitem").nth(0)).toContainText("Passed");
+    await expect(results.getByRole("listitem").nth(1)).toContainText("Flaky");
+    await expect(results.getByRole("listitem").nth(2)).toContainText("Give me a refund now");
+    await expect(page.getByText("Customer Support Agent")).toHaveCount(0);
+
+    for (const tab of ["Test", "Activity", "Deploy"]) {
+      await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: tab, exact: true }).click();
+      await expect(page.getByText("Arrives in the next update")).toBeVisible();
+    }
+    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Knowledge" }).click();
+    await expect(page.getByRole("region", { name: "Documents and knowledge are coming in Level 4" })).toBeVisible();
+  });
+
+  test("a failing build shows Needs attention; Try again builds it", async ({ page }) => {
+    await toPrd(page, `${SUPPORT_PROMPT} ${mark("fail-once")}`);
+    await panel(page).getByRole("button", { name: "Approve" }).click();
+    const card = buildCard(page);
+    await expect(card.getByRole("heading", { name: "Your agent needs attention" })).toBeVisible({ timeout: 30_000 });
+    await expect(card).toContainText("Some test cases still fail.");
+    const failing = card.getByRole("list", { name: "Test cases" }).getByRole("listitem");
+    await expect(failing.filter({ hasText: "Failed" })).toHaveCount(2);
+    await expect(failing.first()).toContainText("How long does shipping take?");
+    await expect(failing.first()).toContainText("The reply doesn't mention 'days'");
+    await expect(page.getByText(READY_TEXT)).toHaveCount(0);
+
+    const rebuild = page.waitForRequest((r) => /\/rebuild$/.test(r.url()));
+    await card.getByRole("button", { name: "Try again" }).click();
+    expect((await rebuild).headers()["content-type"]).toContain("application/json");
+    await expect(card.getByRole("heading", { name: "Building your agent" })).toBeVisible();
+    await expect(card.getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+    await expect(card.getByText("Some test cases still fail.")).toHaveCount(0);
+  });
+
+  test("a reload mid-build shows the current progress, then Ready", async ({ page }) => {
+    const id = await approvedProject(page, "slow");
+    await page.goto(`/agents/new/${id}`);
+    await expect(cases(page).getByRole("listitem").first()).toContainText("Passed", { timeout: 30_000 });
+    expect((await (await page.request.get(`/api/projects/${id}/build`)).json()).status).toBe("building");
+    await page.reload();
+    // the progress is there at once, from the server: no restart, no empty state
+    await expect(buildCard(page).getByRole("heading", { name: "Building your agent" })).toBeVisible();
+    await expect(stages(page).getByRole("listitem").filter({ hasText: "Checking the package" })).toContainText("Completed");
+    await expect(cases(page).getByRole("listitem").first()).toContainText("How long does shipping take?");
+    await expect(buildCard(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+  });
+
+  test("Agents and Home chips: Building, Ready, Needs attention", async ({ page }) => {
+    const ready = await approvedProject(page);
+    const failed = await approvedProject(page, "fail-once");
+    await waitForStatus(page, ready, "ready");
+    await waitForStatus(page, failed, "build_failed");
+    const building = await approvedProject(page, "slow");
+
+    await page.goto("/agents");
+    const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText("Building");
+    await expect(rows.nth(1)).toContainText("Needs attention");
+    await expect(rows.nth(2)).toContainText("Ready");
+    await expect(rows.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
+    await expect(rows.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
+    await expect(rows.nth(2)).toHaveAttribute("href", `/agents/${ready}`);
+    for (const [filter, label] of [
+      ["Building", "Building"],
+      ["Ready", "Ready"],
+      ["Needs attention", "Needs attention"],
+    ] as const) {
+      await page.getByRole("radiogroup", { name: "Status" }).getByRole("radio", { name: filter }).click();
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toContainText(label);
+    }
+
+    await page.goto("/home");
+    const home = page.getByRole("list", { name: "Recent agents" }).getByRole("link");
+    await expect(home.filter({ hasText: "Needs attention" })).toHaveCount(1);
+    await expect(home.filter({ hasText: "Ready" })).toHaveCount(1);
+  });
 });

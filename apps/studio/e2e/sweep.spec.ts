@@ -5,6 +5,9 @@ type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
 /** Stands in for the real project's id in route names; filled in once beforeAll has made it. */
 const PROJECT = "/agents/new/<project>";
+/** A real agent built by the mock (its overview and a next-update tab). */
+const BUILT = "/agents/<built>";
+const BUILT_TEST = "/agents/<built>/test";
 
 const TABS = [
   "",
@@ -34,6 +37,8 @@ const ROUTES: string[] = [
   "/settings",
   "/kit",
   PROJECT,
+  BUILT,
+  BUILT_TEST,
   // Sample agent pages stay until Plans 3-5 (nothing lists them); one agent covers every tab.
   ...TABS.map((t) => `/agents/customer-support-agent${t}`),
 ];
@@ -42,6 +47,7 @@ const ROUTES: string[] = [
 // (made through the scripted Anthropic mock). Every sweep test reuses its session.
 let session: StorageState;
 let projectPath: string;
+let builtId: string;
 
 test.use({ signedIn: false, storageState: async ({}, provide) => provide(session) });
 
@@ -59,18 +65,33 @@ test.beforeAll(async ({ browser }) => {
   const planned = await ctx.request.post(`/api/projects/${id}/messages`, { data: { text: "Friendly" } });
   expect((await planned.json()).status).toBe("prd");
   projectPath = `/agents/new/${id}`;
+  const second = await ctx.request.post("/api/projects", {
+    data: { prompt: "Build a customer support agent that answers questions about orders and returns." },
+  });
+  builtId = (await second.json()).id;
+  await ctx.request.post(`/api/projects/${builtId}/messages`, { data: { text: "Friendly" } });
+  expect((await ctx.request.post(`/api/projects/${builtId}/approve`, { data: {} })).status()).toBe(200);
+  await expect
+    .poll(async () => (await (await ctx.request.get(`/api/projects/${builtId}`)).json()).status, { timeout: 30_000 })
+    .toBe("ready");
   session = await ctx.storageState();
   await ctx.close();
 });
 
 const slug = (route: string) =>
-  route === "/" ? "landing" : route === PROJECT ? "agents-new-project" : route.slice(1).replace(/\//g, "-");
+  route === "/"
+    ? "landing"
+    : route === PROJECT
+      ? "agents-new-project"
+      : route.slice(1).replace(/[<>]/g, "").replace(/\//g, "-");
+const target = (route: string) =>
+  route === PROJECT ? projectPath : route.startsWith("/agents/<built>") ? route.replace("<built>", builtId) : route;
 
 for (const theme of ["light", "dark"] as const) {
   for (const route of ROUTES) {
     test(`sweep ${route} (${theme})`, async ({ page }, info) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
-      await page.goto(route === PROJECT ? projectPath : route);
+      await page.goto(target(route));
       if (route === "/agents/new") await page.waitForURL(/\/agents\/new\/[^/]+$/);
       if (route === PROJECT) {
         await expect(page.getByTestId("prd-panel")).toBeVisible();

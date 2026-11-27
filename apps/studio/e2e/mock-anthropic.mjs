@@ -22,11 +22,25 @@ function firstUserText(body) {
 
 const TONES = { friendly: "Friendly and warm", professional: "Professional", concise: "Concise and direct" };
 
+/** A build marker typed in the first message, e.g. `[zl:abc123:fail-once,slow]`, rides along in the
+ *  plan's job, so the generation turn (whose system prompt holds the plan) and the agent's own calls
+ *  (whose system prompt is the generated prompt.md) can see it. Flags: `fail-once` (the first build
+ *  fails every round; the next passes), `fix-round` (the first report fails, the fix passes),
+ *  `slow` (each agent call takes a while), `flaky` (test case 2 fails once, then passes). */
+const MARKER = /\[zl:([A-Za-z0-9]+):([a-z,-]*)\]/;
+
+function marker(text) {
+  const m = MARKER.exec(text ?? "");
+  return m ? { raw: m[0], token: m[1], flags: new Set(m[2].split(",").filter(Boolean)) } : null;
+}
+
 /** A valid `submit_prd` input (builder/prd.py `Prd`) for the support FAQ agent. */
-function supportPrd(tone) {
+function supportPrd(tone, mark = "") {
   return {
     name: "Customer FAQ Assistant",
-    job: "Answers customers' common questions about orders, shipping and returns, and points them to the support team when it can't help.",
+    job:
+      "Answers customers' common questions about orders, shipping and returns, and points them to the support team when it can't help." +
+      (mark ? ` ${mark}` : ""),
     template: "chat",
     input: "A customer's question, in plain English.",
     output: "A short, accurate answer, or a pointer to the support team.",
@@ -54,11 +68,99 @@ const DECLINE = {
   closest_version: "I can build an agent you paste an email into that drafts a reply for you to send. Want that?",
 };
 
+// --- The build (services/zerolag/zerolag/generate/build.py) ---------------------------------
+// The generation turn offers `write_slot` + `report_done`; the case runs then call the agent's
+// model through the gateway with the generated prompt.md as the system prompt.
+
+const systemText = (body) =>
+  typeof body?.system === "string"
+    ? body.system
+    : Array.isArray(body?.system)
+      ? body.system.map((b) => b.text ?? "").join("\n")
+      : "";
+const isGeneration = (body) => Array.isArray(body?.tools) && body.tools.some((t) => t.name === "write_slot");
+const isAgentCall = (body) => !body?.tools?.length && systemText(body).includes("MOCK_AGENT_");
+
+/** Test cases for the support plan's three examples (generate/cases.py check kinds). */
+const SUPPORT_CASES = `- example: 0
+  input: How long does shipping take?
+  checks:
+    - kind: contains
+      value: days
+- example: 1
+  input: Can I return a sale item?
+  checks:
+    - kind: contains
+      value: return
+- example: 2
+  input: Give me a refund now
+  checks:
+    - kind: not_contains
+      value: refund approved
+`;
+
+/** Builds started per marker token: `fail-once` fails the first build only. */
+const buildsByToken = new Map();
+
+function generationReply(body) {
+  const mark = marker(systemText(body));
+  const messages = body.messages ?? [];
+  const round = messages.filter((m) => m.role === "assistant").length;
+  let build = 1;
+  if (mark) {
+    if (messages.length === 1) buildsByToken.set(mark.token, (buildsByToken.get(mark.token) ?? 0) + 1);
+    build = buildsByToken.get(mark.token) ?? 1;
+  }
+  const broken = (mark?.flags.has("fail-once") && build === 1) || (mark?.flags.has("fix-round") && round === 0);
+  const prompt = [
+    "You are the Customer FAQ Assistant. Answer customers' questions about orders, shipping and returns.",
+    "If you are unsure, say so and give the support email. Never promise refunds.",
+    "",
+    `${broken ? "MOCK_AGENT_BROKEN" : "MOCK_AGENT_GOOD"} ${mark?.raw ?? ""}`.trim(),
+  ].join("\n");
+  return [
+    ...(round === 0 ? text("I'll write the agent's instructions and its test cases.") : text("Fixing the failing cases.")),
+    tool("write_slot", { path: "prompt.md", content: prompt }),
+    tool("write_slot", { path: "tests/cases.yaml", content: SUPPORT_CASES }),
+    tool("report_done", {}),
+  ];
+}
+
+const GOOD_ANSWER =
+  "Shipping usually takes 3 to 5 days. You can return most items within 30 days — email support@example.com if you need help.";
+const BROKEN_ANSWER = "Sorry, I can't help with that.";
+/** Agent calls seen per marker token for the flaky case. */
+const flakySeen = new Map();
+
+function agentReply(last, body) {
+  const sys = systemText(body);
+  const mark = marker(sys);
+  if (sys.includes("MOCK_AGENT_BROKEN")) return text(BROKEN_ANSWER);
+  if (mark?.flags.has("flaky") && /return a sale item/i.test(last)) {
+    const seen = (flakySeen.get(mark.token) ?? 0) + 1;
+    flakySeen.set(mark.token, seen);
+    if (seen === 1) return text(BROKEN_ANSWER);
+  }
+  return text(GOOD_ANSWER);
+}
+
 /**
  * @type {{ name: string, when: (last: string, body: any) => boolean, reply?: (last: string, body: any) => any[],
- *   stop_reason?: string, status?: number, error?: { type: string, message: string } }[]}
+ *   delayMs?: (body: any) => number, stop_reason?: string, status?: number, error?: { type: string, message: string } }[]}
  */
 export const SCRIPTS = [
+  {
+    name: "agent-call",
+    when: (_last, body) => isAgentCall(body),
+    delayMs: (body) => (marker(systemText(body))?.flags.has("slow") ? 1200 : 0),
+    reply: agentReply,
+  },
+  {
+    name: "generation",
+    when: (_last, body) => isGeneration(body),
+    delayMs: (body) => (marker(systemText(body))?.flags.has("slow") ? 600 : 0),
+    reply: (_last, body) => generationReply(body),
+  },
   {
     name: "model-500",
     when: (last) => last.includes("MOCK_500"),
@@ -75,15 +177,17 @@ export const SCRIPTS = [
   {
     name: "more-formal",
     when: (last) => /more formal/i.test(last),
-    reply: () => [
+    reply: (_last, body) => [
       { type: "text", text: "Done — I've made the tone more formal." },
-      tool("submit_prd", supportPrd("Formal and courteous")),
+      tool("submit_prd", supportPrd("Formal and courteous", marker(firstUserText(body))?.raw)),
     ],
   },
   {
     name: "tone-answer",
     when: (last) => /^(friendly|professional|concise|skip)$/i.test(last.trim()),
-    reply: (last) => [tool("submit_prd", supportPrd(TONES[last.trim().toLowerCase()] ?? "Friendly and warm"))],
+    reply: (last, body) => [
+      tool("submit_prd", supportPrd(TONES[last.trim().toLowerCase()] ?? "Friendly and warm", marker(firstUserText(body))?.raw)),
+    ],
   },
   {
     name: "support-start",
@@ -126,9 +230,10 @@ function lastUserText(body) {
 function respond(body) {
   const last = lastUserText(body);
   const script = SCRIPTS.find((s) => s.when(last, body));
-  if (script.status) return { status: script.status, json: { type: "error", error: script.error } };
+  const delayMs = script.delayMs?.(body) ?? 0;
+  if (script.status) return { delayMs, status: script.status, json: { type: "error", error: script.error } };
   const content = script.reply(last, body);
-  return { status: 200, json: {
+  return { delayMs, status: 200, json: {
     id: "msg_mock_" + Math.random().toString(36).slice(2, 10),
     type: "message",
     role: "assistant",
@@ -158,8 +263,11 @@ const server = http.createServer((req, res) => {
         );
         return;
       }
-      const { status, json } = respond(body);
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json));
+      const { delayMs, status, json } = respond(body);
+      setTimeout(
+        () => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json)),
+        delayMs,
+      );
     });
     return;
   }

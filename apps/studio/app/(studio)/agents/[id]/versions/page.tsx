@@ -4,12 +4,13 @@ import { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { toast } from "sonner";
 import { listVersions, restoreVersion, type Version } from "@/lib/data";
-import { useAgent } from "@/components/studio/agent-context";
+import { useAgent, useProject } from "@/components/studio/agent-context";
+import { NextUpdate } from "@/components/studio/project-overview";
 import { EmptyState } from "@/components/studio/empty-state";
 import { VersionRow } from "@/components/studio/version-row";
 import { Skeleton } from "@/components/ui/skeleton";
 
-export default function Page() {
+function SamplePage() {
   const { id } = useAgent();
   const [versions, setVersions] = useState<Version[] | null>(null);
 
@@ -43,4 +44,9 @@ export default function Page() {
       )}
     </section>
   );
+}
+
+export default function Page() {
+  // a real agent's versions arrives in the next update; sample agents keep the prototype
+  return useProject() ? <NextUpdate area="versions" /> : <SamplePage />;
 }

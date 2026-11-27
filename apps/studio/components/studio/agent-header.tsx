@@ -1,10 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, Copy, FlaskConical, MoreHorizontal, Pause, Play, Rocket, Share2, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Copy,
+  FlaskConical,
+  MessageSquare,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Rocket,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
-import { setAgentStatus, type Agent } from "@/lib/data";
+import { setAgentStatus, type Agent, type ProjectAgent } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,6 +35,64 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRefreshAgent } from "./agent-context";
 import { StatusChip } from "./status-chip";
+import { ProjectStatusChip } from "./agent-row";
+
+function BackToAgents() {
+  return (
+    <Link
+      href="/agents"
+      aria-label="Back to agents"
+      className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-button text-text transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
+    >
+      <ArrowLeft className="size-5" aria-hidden="true" />
+    </Link>
+  );
+}
+
+function AgentTitle({ name, chip, description }: { name: string; chip: ReactNode; description: string }) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 items-center gap-3">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <h1 className="min-w-0 truncate text-2xl leading-9 font-semibold text-text md:text-[28px]">{name}</h1>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="start">
+            {name}
+          </TooltipContent>
+        </Tooltip>
+        {chip}
+      </div>
+      <p className="mt-1 text-[15px] text-muted">{description}</p>
+    </div>
+  );
+}
+
+/**
+ * The header of an agent Zerolag built from a real project. No prototype actions: testing
+ * and deploying arrive in the next update, so the one action is back to its conversation.
+ */
+export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: ProjectAgent }) {
+  return (
+    <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="flex min-w-0 items-start gap-3">
+        <BackToAgents />
+        <AgentTitle
+          name={agent.name}
+          chip={<ProjectStatusChip status={project.draft.status} className="shrink-0" />}
+          description={agent.description}
+        />
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 lg:pl-0">
+        <Button variant="secondary" asChild>
+          <Link href={`/agents/new/${agent.id}`}>
+            <MessageSquare aria-hidden="true" /> Open conversation
+          </Link>
+        </Button>
+      </div>
+    </header>
+  );
+}
 
 export function AgentHeader({ agent }: { agent: Agent }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -47,29 +116,12 @@ export function AgentHeader({ agent }: { agent: Agent }) {
     <>
       <header className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <Link
-            href="/agents"
-            aria-label="Back to agents"
-            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-button text-text transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-          >
-            <ArrowLeft className="size-5" aria-hidden="true" />
-          </Link>
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-3">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <h1 className="min-w-0 truncate text-2xl leading-9 font-semibold text-text md:text-[28px]">
-                    {agent.name}
-                  </h1>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" align="start">
-                  {agent.name}
-                </TooltipContent>
-              </Tooltip>
-              <StatusChip status={agent.status} className="shrink-0" />
-            </div>
-            <p className="mt-1 text-[15px] text-muted">{agent.description}</p>
-          </div>
+          <BackToAgents />
+          <AgentTitle
+            name={agent.name}
+            chip={<StatusChip status={agent.status} className="shrink-0" />}
+            description={agent.description}
+          />
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 pl-12 lg:pl-0">
           <Button variant="secondary" onClick={share}>

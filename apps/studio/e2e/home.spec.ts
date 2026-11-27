@@ -140,11 +140,11 @@ test("agents filter and search", async ({ page }) => {
   const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
   await expect(rows).toHaveCount(2);
   const filters = page.getByRole("radiogroup", { name: "Status" }).getByRole("radio");
-  await expect(filters).toHaveCount(3);
-  for (const [i, name] of ["All", "Draft", "Approved"].entries()) {
+  await expect(filters).toHaveCount(5);
+  for (const [i, name] of ["All", "Draft", "Building", "Ready", "Needs attention"].entries()) {
     await expect(filters.nth(i)).toHaveAccessibleName(name);
   }
-  await page.getByRole("radio", { name: "Approved" }).click();
+  await page.getByRole("radio", { name: "Ready" }).click();
   await expect(page.getByText("No agents match")).toBeVisible();
   await page.getByRole("radio", { name: "Draft" }).click();
   await expect(rows).toHaveCount(2);

@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { Draft, ModelTierName } from "./types";
+import type { Build, Draft, ModelTierName } from "./types";
 
 // The creation conversation is server-owned: every call is a Zerolag API call
 // (/api/projects…). A builder turn runs inside the request, so `advanceDraft`
@@ -36,6 +36,16 @@ export async function approvePrd(id: string, tierOverride?: ModelTierName): Prom
     method: "POST",
     body: tierOverride ? { modelTier: tierOverride } : {},
   });
+}
+
+/** The latest build's live progress. ApiError 404 before there is one. */
+export async function getBuild(id: string): Promise<Build> {
+  return api<Build>(`${path(id)}/build`);
+}
+
+/** Try again: builds the approved plan again. 409 while a build runs or before approval. */
+export async function rebuild(id: string): Promise<Draft> {
+  return api<Draft>(`${path(id)}/rebuild`, { method: "POST", body: {} });
 }
 
 // A description typed on Home is sent from the conversation page, so the

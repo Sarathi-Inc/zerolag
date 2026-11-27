@@ -172,8 +172,35 @@ export interface DraftMessage {
 }
 
 
-/** Server-owned project states (Plan 3 adds building and ready). */
-export type DraftStatus = "conversing" | "prd" | "approved";
+/** Server-owned project states. `approved` without a build is a plan approved before builds existed. */
+export type DraftStatus = "conversing" | "prd" | "approved" | "building" | "ready" | "build_failed";
+
+export type BuildStatus = "building" | "ready" | "build_failed";
+export type BuildStageStatus = "waiting" | "in_progress" | "completed" | "failed";
+/** One build stage, in order (services/zerolag/zerolag/generate/build.py STAGE_NAMES). */
+export interface BuildStage {
+  name: string;
+  status: BuildStageStatus;
+}
+/** One test case's result. A case that failed once and passed on its rerun is `flaky`. */
+export interface BuildCase {
+  index: number;
+  input: string | { role: "user" | "assistant"; content: string }[];
+  passed: boolean;
+  flaky: boolean;
+  /** plain sentences, empty when it passed */
+  failures: string[];
+}
+/** The latest build, as GET /api/projects/{id}/build returns it (`round` there only). */
+export interface Build {
+  status: BuildStatus;
+  stages: BuildStage[];
+  cases: BuildCase[];
+  /** a plain sentence once the build failed */
+  error: string | null;
+  /** the fix round in progress (0 for the first try) */
+  round?: number;
+}
 /** A project in the creation flow, as GET /api/projects/{id} returns it. */
 export interface Draft {
   id: string;
@@ -182,6 +209,8 @@ export interface Draft {
   status: DraftStatus;
   messages: DraftMessage[];
   prd: Prd | null;
+  /** the latest build, or null before the plan is approved */
+  build: Build | null;
   createdAt: string;
   updatedAt: string;
 }

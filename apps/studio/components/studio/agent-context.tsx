@@ -1,10 +1,12 @@
 "use client";
 
 import { createContext, useContext } from "react";
-import type { Agent } from "@/lib/data";
+import type { Agent, ProjectAgent } from "@/lib/data";
 
 interface AgentContextValue {
   agent: Agent;
+  /** set for a real project (built by Zerolag); null for a sample agent */
+  project: ProjectAgent | null;
   /** Re-reads the agent, e.g. after a change that affects the header status. */
   refresh: () => Promise<void>;
 }
@@ -24,3 +26,6 @@ export const useAgent = (): Agent => useValue().agent;
 
 /** Re-reads the agent so the header and tabs show its latest status. */
 export const useRefreshAgent = (): (() => Promise<void>) => useValue().refresh;
+
+/** The real project behind this agent page, or null for a sample agent. */
+export const useProject = (): ProjectAgent | null => useValue().project;

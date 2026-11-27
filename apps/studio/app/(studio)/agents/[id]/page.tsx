@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
 import { getAgent, listActivity, listVersions, type Agent, type Run, type Version } from "@/lib/data";
-import { useAgent } from "@/components/studio/agent-context";
+import { useAgent, useProject } from "@/components/studio/agent-context";
+import { ProjectOverview } from "@/components/studio/project-overview";
 import { CapabilityCard } from "@/components/studio/capability-card";
 import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -90,7 +91,7 @@ function VersionCard({ agent, versions }: { agent: Agent; versions: Version[] | 
   );
 }
 
-export default function Page() {
+function SampleOverview() {
   const base = useAgent();
   const [agent, setAgent] = useState<Agent>(base);
   const [runs, setRuns] = useState<Run[] | null>(null);
@@ -109,21 +110,7 @@ export default function Page() {
 
   return (
     <div className="flex flex-col gap-10">
-      <Section id="cap-h" title="Agent capabilities">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {CARDS.map((c) => {
-            return (
-              <CapabilityCard
-                key={c.key}
-                href={`/agents/${agent.id}/${c.key}`}
-                icon={c.icon}
-                name={c.name}
-                summary={`Arrives in ${LATER_LEVELS[c.key].level}`}
-              />
-            );
-          })}
-        </div>
-      </Section>
+      <Capabilities agentId={agent.id} />
       <div className="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Section
           id="act-h"
@@ -140,6 +127,35 @@ export default function Page() {
           <VersionCard agent={agent} versions={versions} />
         </Section>
       </div>
+    </div>
+  );
+}
+
+function Capabilities({ agentId }: { agentId: string }) {
+  return (
+    <Section id="cap-h" title="Agent capabilities">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {CARDS.map((c) => (
+          <CapabilityCard
+            key={c.key}
+            href={`/agents/${agentId}/${c.key}`}
+            icon={c.icon}
+            name={c.name}
+            summary={`Arrives in ${LATER_LEVELS[c.key].level}`}
+          />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+export default function Page() {
+  const project = useProject();
+  if (!project) return <SampleOverview />;
+  return (
+    <div className="flex flex-col gap-10">
+      <ProjectOverview project={project} />
+      <Capabilities agentId={project.draft.id} />
     </div>
   );
 }
