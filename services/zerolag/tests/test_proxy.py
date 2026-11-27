@@ -240,3 +240,14 @@ async def test_proxy_upstream_unreachable(app, client, upstream_mock):
     events = await _events(app)
     assert len(events) == 1
     assert events[0].status_code == 502
+
+
+async def test_proxy_rejects_non_boolean_stream(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for value in (1, "true", None, "yes"):
+        r = await client.post(URL, json={**_body(), "stream": value}, headers={"x-api-key": token})
+        assert r.status_code == 400, value
+        assert r.json()["error"]["type"] == "invalid_request_error"
+        assert r.json()["error"]["message"] == "'stream' must be a boolean"
+    assert seen == []

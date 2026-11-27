@@ -64,6 +64,8 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return anthropic_error(
             400, "invalid_request_error", "Body must be a JSON object with a string 'model'"
         )
+    if "stream" in parsed and not isinstance(parsed["stream"], bool):
+        return anthropic_error(400, "invalid_request_error", "'stream' must be a boolean")
     name = parsed["model"]
 
     model = request.app.state.catalog.by_api_model("anthropic", name)
@@ -133,22 +135,52 @@ async def _stream_response(request: Request, checked: Checked, started: float) -
     headers["content-type"] = "text/event-stream"
     acc = UsageAccumulator()
 
+    done = False
+
+    async def finish() -> None:
+        """Close upstream and record, exactly once, on every exit path. Never raises."""
+        nonlocal done
+        if done:
+            return
+        done = True
+        with anyio.CancelScope(shield=True), anyio.move_on_after(10) as scope:
+            try:
+                await upstream_response.aclose()
+            except Exception:  # noqa: BLE001
+                log.warning("closing upstream stream failed")
+            acc.close()
+            await _record_fresh(request, checked, acc.usage, status, started, streamed=True)
+        if scope.cancelled_caught:
+            log.error("stream cleanup timed out")
+
     async def body():
         try:
             async for chunk in upstream_response.aiter_raw():
                 acc.feed(chunk)
                 yield chunk
         finally:
-            # runs on normal end, upstream error, client disconnect and cancellation
+            await finish()
+
+    return _MeteredStream(body(), finish, status_code=status, headers=headers)
+
+
+class _MeteredStream(StreamingResponse):
+    """Owns the body iterator's lifetime: Starlette never closes it when send() is cancelled."""
+
+    def __init__(self, content, finish, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._finish = finish
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
             with anyio.CancelScope(shield=True):
                 try:
-                    await upstream_response.aclose()
+                    await self.body_iterator.aclose()
                 except Exception:  # noqa: BLE001
-                    log.warning("closing upstream stream failed", exc_info=False)
-                acc.close()
-                await _record_fresh(request, checked, acc.usage, status, started, streamed=True)
-
-    return StreamingResponse(body(), status_code=status, headers=headers)
+                    log.warning("closing stream body failed")
+                await self._finish()  # covers a generator that never started
 
 
 async def _record_fresh(

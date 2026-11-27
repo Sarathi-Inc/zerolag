@@ -1,10 +1,12 @@
 import asyncio
+import contextlib
 import json
 from decimal import Decimal
 
 import anthropic
 import httpx
 import httpx2
+import pytest
 from test_proxy import HAIKU, SONNET, URL, _body, _counting, _events, _setup
 
 
@@ -241,3 +243,78 @@ async def test_stream_client_disconnect_still_metered(app, upstream_mock):
     assert events[0].streamed is True
     await asyncio.sleep(0.2)
     assert len(await _events(app)) == 1  # exactly once
+
+
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+async def test_stream_disconnect_while_send_blocked(app, upstream_mock, spec):
+    token, _, _ = await _setup(app)
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _start()
+            yield _delta("a")
+            yield _delta("b")
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.append(True)
+
+    _counting(
+        upstream_mock,
+        httpx.Response(200, stream=Stream(), headers={"content-type": "text/event-stream"}),
+    )
+    payload = json.dumps(_stream_body()).encode()
+    calls = 0
+    gone = asyncio.Event()
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"type": "http.request", "body": payload, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    nbody = 0
+
+    async def send(m):
+        nonlocal nbody
+        if m["type"] == "http.response.body":
+            nbody += 1
+            if nbody == 2:
+                gone.set()
+                if spec == "2.4":
+                    raise OSError("client gone")
+                await asyncio.Event().wait()  # write buffer full
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": URL,
+        "raw_path": URL.encode(),
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"x-api-key", token.encode()),
+            (b"content-length", str(len(payload)).encode()),
+        ],
+        "server": ("test", 80),
+        "client": ("1.2.3.4", 1),
+    }
+    with contextlib.suppress(Exception):  # 2.4 surfaces the disconnect as an error
+        await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    events = []
+    for _ in range(40):
+        events = await _events(app)
+        if events:
+            break
+        await asyncio.sleep(0.05)
+    assert len(events) == 1
+    assert events[0].input_tokens == 25
+    assert closed == [True]
+    await asyncio.sleep(0.2)
+    assert len(await _events(app)) == 1
