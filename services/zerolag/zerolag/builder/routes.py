@@ -7,11 +7,13 @@ Every route is owner-scoped through `OwnerScope`. A project is returned in the S
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.deps import current_user
+from zerolag.accounts.models import User
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
@@ -24,14 +26,18 @@ from zerolag.generate.build import (
     start_build,
     summary,
 )
+from zerolag.generate.models import Build
 from zerolag.http import require_json
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.usage.summary import usage_summary
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
+CurrentUser = Annotated[User, Depends(current_user)]
+Days = Annotated[int, Query(ge=1, le=90)]
 # CSRF guard, declared after `Scope` on each write route so login is checked first.
 Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
@@ -156,6 +162,55 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
 @router.get("/{project_id}")
 async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
     return await _draft(scope.db, await scope.get(Project, project_id))
+
+
+@router.get("/{project_id}/usage")
+async def project_usage(
+    project_id: str, request: Request, scope: Scope, user: CurrentUser, days: Days = 30
+) -> dict[str, Any]:
+    await scope.get(Project, project_id)
+    return await usage_summary(
+        scope.db, user, request.app.state.catalog, request.app.state.settings, days, project_id
+    )
+
+
+@router.get("/{project_id}/versions")
+async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
+    await scope.get(Project, project_id)
+    db = scope.db
+    versions = (
+        await db.scalars(
+            select(PrdVersion)
+            .where(PrdVersion.project_id == project_id)
+            .order_by(PrdVersion.version.desc())
+        )
+    ).all()
+    # The newest build of each plan version.
+    builds: dict[int, Build] = {}
+    for b in await db.scalars(
+        select(Build).where(Build.project_id == project_id).order_by(Build.created_at.asc())
+    ):
+        builds[b.prd_version] = b
+    out: list[dict[str, Any]] = []
+    for v in versions:
+        b = builds.get(v.version)
+        out.append(
+            {
+                "version": v.version,
+                "createdAt": _iso(v.created_at),
+                "approvedAt": _iso(v.approved_at) if v.approved_at else None,
+                "changed": v.data.get("changed", []),
+                "build": None
+                if b is None
+                else {
+                    "status": b.status,
+                    "finishedAt": _iso(b.finished_at) if b.finished_at else None,
+                    "casesPassed": sum(1 for c in b.cases if c.get("passed")),
+                    "casesTotal": len(b.cases),
+                },
+            }
+        )
+    return out
 
 
 @router.post("/{project_id}/messages")

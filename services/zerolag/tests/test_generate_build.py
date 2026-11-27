@@ -685,7 +685,9 @@ async def test_start_failure_is_kept_on_the_build(app, upstream_mock, monkeypatc
 async def test_starting_stage_completes_when_health_passes(app, upstream_mock, monkeypatch):
     """The "Starting the agent" stage is done once /health answers, not at the first case."""
 
-    async def started_then_capped(app, owner_id, files, cases, on_case, on_started=None):
+    async def started_then_capped(
+        app, owner_id, files, cases, on_case, on_started=None, project_id=None
+    ):
         await on_started()
         raise CapReached("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
 

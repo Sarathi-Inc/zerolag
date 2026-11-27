@@ -27,13 +27,16 @@ from typing import Any
 import httpx2
 import yaml
 from fastapi import FastAPI
+from sqlalchemy import select
 
 from zerolag.accounts.models import User
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.loop import CAP_MESSAGE
+from zerolag.builder.models import Project
 from zerolag.generate.cases import Case, evaluate
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
+from zerolag.runtime.models import AgentRuntime
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +72,16 @@ class CaseResult:
         return asdict(self)
 
 
+async def _runtime_id(s: Any, project: Project) -> str:
+    """The project's AgentRuntime id (the row is created if the project has none yet)."""
+    row = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+    if row is None:
+        row = AgentRuntime(project_id=project.id, owner_id=project.owner_id)
+        s.add(row)
+        await s.flush()
+    return row.id
+
+
 OnCase = Callable[[CaseResult], Awaitable[None] | None]
 OnStarted = Callable[[], Awaitable[None] | None]
 
@@ -80,6 +93,7 @@ async def run_cases(
     cases: list[Case],
     on_case: OnCase,
     on_started: OnStarted | None = None,
+    project_id: str | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
     (a failure is rerun once; passing then marks it flaky) and call `on_case` after each. Raises `StartFailed` when
@@ -91,7 +105,14 @@ async def run_cases(
         package = _write(tmp / "package", files)
         template = _template(files)
         async with app.state.sessionmaker() as s:
-            plaintext, row = await issue_token(s, owner_id, "preview", TOKEN_NAME)
+            agent_id = None
+            if project_id is not None:  # so the build's test spend counts toward its project
+                project = await s.get(Project, project_id)
+                if project is not None and project.owner_id == owner_id:
+                    agent_id = await _runtime_id(s, project)
+            plaintext, row = await issue_token(
+                s, owner_id, "preview", TOKEN_NAME, agent_id=agent_id
+            )
             token_id = row.id
             await s.commit()
         async with httpx2.AsyncClient(
@@ -182,7 +203,8 @@ def _forget(module_name: str) -> None:
 class InProcessAgent:
     """A rendered package served in this process as an ASGI app, configured from the same
     environment a container gets (AGENT_API_KEY, MODEL_API_KEY, MODEL, MODEL_BASE_URL,
-    PUBLIC_URL). Run history goes to SQLite in a temp dir. `http_client` carries its model
+    PUBLIC_URL). Run history goes to SQLite in a temp dir, or in `data_dir` when given (it
+    outlives the agent: the stand-in for a data volume). `http_client` carries its model
     calls (tests route them into Zerolag's gateway in-process).
 
     The package is imported and its lifespan entered on the first request (an ASGI
@@ -194,8 +216,10 @@ class InProcessAgent:
         env: dict[str, str],
         *,
         http_client: httpx2.AsyncClient | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self.files = dict(files)
+        self.data_dir = data_dir
         self.env = dict(env)
         self.http_client = http_client
         self._app: Any = None
@@ -211,12 +235,14 @@ class InProcessAgent:
                 self._tmp = Path(tempfile.mkdtemp(prefix="zerolag-agent-"))
                 package = _write(self._tmp / "package", self.files)
                 main = _import_main(self._module, package)
+                data = self.data_dir or self._tmp
+                data.mkdir(parents=True, exist_ok=True)
                 settings = main.Settings(
                     agent_api_key=self.env.get("AGENT_API_KEY", ""),
                     model_api_key=self.env.get("MODEL_API_KEY", ""),
                     model=self.env.get("MODEL", ""),
                     model_base_url=self.env.get("MODEL_BASE_URL") or None,
-                    database_url=f"sqlite+aiosqlite:///{self._tmp / 'runs.db'}",
+                    database_url=f"sqlite+aiosqlite:///{data / 'runs.db'}",
                     public_url=self.env.get("PUBLIC_URL") or None,
                     root=package,
                 )
