@@ -15,6 +15,14 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.tools import latest_version
+from zerolag.generate.build import (
+    BUILDING_MESSAGE,
+    BuildConflict,
+    build_running,
+    latest_build,
+    start_build,
+    summary,
+)
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.scoped import OwnerScope, owner_scope
 
@@ -69,7 +77,11 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
         "prd": latest.data if latest else None,
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
+        "build": summary(await latest_build(db, project.id)),
     }
+
+
+draft = _draft  # for the build routes
 
 
 async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
@@ -131,7 +143,9 @@ async def approve_project(
     await db.refresh(project, with_for_update=True)
     if turn_running(project.id):  # a running turn could still submit a new version
         raise HTTPException(status_code=409, detail=BusyError.message)
-    if project.status == "approved":
+    if build_running(project.id) or project.status == "building":
+        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+    if project.status in ("approved", "ready", "build_failed"):
         raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
     latest = await latest_version(db, project.id)
     if project.status != "prd" or latest is None:
@@ -141,9 +155,11 @@ async def approve_project(
     if override is not None and override != latest.data["modelTier"]["tier"]:
         latest = await _override_tier(request, db, project, latest, override)
     latest.approved_at = datetime.now(UTC)
-    project.status = "approved"
-    await db.flush()
     await _retitle(db, project)
+    try:  # sets `building`, commits, then runs the build in the background
+        await start_build(request.app, db, project, latest.version)
+    except BuildConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await _draft(db, project)
 
 

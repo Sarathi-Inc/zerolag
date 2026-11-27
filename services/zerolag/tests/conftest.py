@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from zerolag.app import create_app
 from zerolag.config import Settings
 from zerolag.db import Base, import_all_models, make_sessionmaker
+from zerolag.generate.build import stop_builds
 
 TEST_DB_URL = os.environ.get(
     "ZEROLAG_TEST_DATABASE_URL",
@@ -72,6 +73,7 @@ async def app(settings: Settings, upstream_mock: UpstreamMock):
         settings, upstream=upstream_mock.client, provider_keys={"openai": "test-openai-key"}
     )
     yield application
+    await stop_builds()  # background builds started by the test
     await application.state.engine.dispose()
 
 

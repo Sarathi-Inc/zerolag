@@ -17,6 +17,18 @@ from test_builder_loop import (
 
 from zerolag.builder.models import Project
 from zerolag.builder.prd import PrdView
+from zerolag.generate import build as build_mod
+
+
+@pytest.fixture(autouse=True)
+def _no_build_run(monkeypatch):
+    """Approve starts a background build; these tests cover the plan flow only (the build
+    itself is tested in test_generate_build.py), so the build task does nothing."""
+
+    async def idle(app, project_id, build_id):
+        build_mod._running.discard(project_id)
+
+    monkeypatch.setattr(build_mod, "run_build", idle)
 
 
 @pytest.fixture
@@ -101,9 +113,10 @@ async def test_approve_latest(c, upstream_mock):
     d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
     r = await c.post(f"/api/projects/{d['id']}/approve", json={})
     assert r.status_code == 200
-    assert r.json()["status"] == "approved"
+    assert r.json()["status"] == "building"
     assert r.json()["prd"]["version"] == 1
-    assert (await c.get("/api/projects")).json()[0]["status"] == "approved"
+    assert r.json()["build"]["status"] == "building"
+    assert (await c.get("/api/projects")).json()[0]["status"] == "building"
 
 
 async def test_approve_without_body(c, upstream_mock):
@@ -119,7 +132,7 @@ async def test_approve_with_tier_override_makes_new_version(c, app, upstream_moc
     r = await c.post(f"/api/projects/{d['id']}/approve", json={"modelTier": "standard"})
     assert r.status_code == 200
     out = r.json()
-    assert out["status"] == "approved"
+    assert out["status"] == "building"
     assert out["prd"]["version"] == 2
     assert out["prd"]["changed"] == ["modelTier"]
     assert out["prd"]["modelTier"]["tier"] == "standard"
@@ -149,7 +162,7 @@ async def test_approve_twice_second_is_409(c, app, upstream_mock):
     second = await c.post(f"/api/projects/{d['id']}/approve", json={})
     assert first.status_code == 200
     assert second.status_code == 409
-    assert second.json() == {"detail": "This plan is already approved."}
+    assert second.json() == {"detail": "Zerolag is already building this agent."}
     vs = await _versions(app, d["id"])
     assert len([v for v in vs if v.approved_at]) == 1
 

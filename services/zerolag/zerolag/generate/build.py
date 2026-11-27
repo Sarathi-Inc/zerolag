@@ -1,0 +1,554 @@
+"""The build: after approval, the builder model writes the agent's two slots, then checks
+1-6 run; failures go back to the model for up to 3 fix rounds.
+
+A build runs as a background task (`asyncio.create_task`), not tied to the request that
+started it, in short DB sessions of its own. Its stages and per-case results are persisted
+after every change, so a reload sees live progress. One build per project at a time in
+this process; on startup, builds left `building` by a restart are marked failed.
+
+The model writes data only: `prompt.md` and `tests/cases.yaml`. Everything else is
+rendered from the template and the PRD, and every check's status is computed here.
+"""
+
+import asyncio
+import copy
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+import anthropic
+from fastapi import FastAPI
+from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.models import User
+from zerolag.builder.client import builder_client
+from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, _request_extras, _tool_result
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import PrdView
+from zerolag.builder.prompt import generation_prompt
+from zerolag.generate import checks, templates
+from zerolag.generate.cases import parse_cases
+from zerolag.generate.models import Build, BuildFile
+from zerolag.generate.runner import CapReached, CaseResult, StartFailed, run_cases
+from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.tokens import ModelToken
+
+log = logging.getLogger(__name__)
+
+STAGE_NAMES = (
+    "Writing the agent's instructions",
+    "Writing test cases",
+    "Checking the package",
+    "Starting the agent",
+    "Running test cases",
+    "Ready",
+)
+WRITE_PROMPT, WRITE_CASES, CHECK, START, RUN, READY = range(6)
+
+BUILDING_MESSAGE = "Zerolag is already building this agent."
+NOT_REBUILDABLE_MESSAGE = "This agent can't be rebuilt until its plan is approved."
+INTERRUPTED_MESSAGE = "The build was interrupted — try again."
+TIMEOUT_MESSAGE = "The build took too long — try again."
+CASES_FAIL_MESSAGE = "Some test cases still fail."
+CHECKS_FAIL_MESSAGE = "The agent didn't pass its checks."
+GAVE_UP_MESSAGE = "Zerolag couldn't finish building this agent — try again."
+SLOT_PATH_MESSAGE = "You can only write prompt.md and tests/cases.yaml."
+REBUILD_STATES = ("build_failed", "ready", "approved")  # approved: a plan approved pre-builds
+
+MAX_FIX_ROUNDS = 3
+MAX_CALLS = 12
+MAX_TOKENS = 8000
+BUILD_TIMEOUT = 15 * 60.0
+START_TEXT = "Build the agent from the approved plan."
+NUDGE_TEXT = "Write both files with write_slot, then call report_done."
+_SKIPPED = "Not run: report_done already ran in this turn."
+
+GENERATION_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "write_slot",
+        "description": (
+            "Write one of the agent's two files, replacing what was there: prompt.md (the "
+            "agent's instructions) or tests/cases.yaml (its test cases)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "enum": list(templates.SLOT_PATHS)},
+                "content": {"type": "string"},
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "report_done",
+        "description": (
+            "Call when both files are written. Zerolag checks the package, starts the agent "
+            "and runs every test case; failures come back for you to fix."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+]
+
+# Strong refs to running build tasks (the event loop holds only weak ones), and the
+# projects with a build running in this process.
+_tasks: set[asyncio.Task[None]] = set()
+_running: set[str] = set()
+
+
+class BuildConflict(Exception):
+    """A build can't start. `str(exc)` is a plain sentence for the person."""
+
+
+class _Stop(Exception):
+    """Ends the build as failed with a plain message."""
+
+
+def build_running(project_id: str) -> bool:
+    return project_id in _running
+
+
+def initial_stages() -> list[dict[str, str]]:
+    return [
+        {"name": n, "status": "in_progress" if i == 0 else "waiting"}
+        for i, n in enumerate(STAGE_NAMES)
+    ]
+
+
+def summary(build: Build | None) -> dict[str, Any] | None:
+    """The Draft's `build`: the latest build's status, stages, cases and error."""
+    if build is None:
+        return None
+    return {
+        "status": build.status,
+        "stages": build.stages,
+        "cases": build.cases,
+        "error": build.error,
+    }
+
+
+async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
+    return await db.scalar(
+        select(Build)
+        .where(Build.project_id == project_id)
+        .order_by(Build.created_at.desc(), Build.id.desc())
+        .limit(1)
+    )
+
+
+async def start_build(app: FastAPI, db: AsyncSession, project: Project, prd_version: int) -> Build:
+    """Set the project `building`, add its Build row, commit, and start the build in the
+    background. The caller holds the project row lock and has checked the state."""
+    if build_running(project.id):
+        raise BuildConflict(BUILDING_MESSAGE)
+    _running.add(project.id)
+    try:
+        build = Build(
+            project_id=project.id,
+            owner_id=project.owner_id,
+            prd_version=prd_version,
+            stages=initial_stages(),
+            cases=[],
+        )
+        db.add(build)
+        project.status = "building"
+        await db.commit()  # the build's own sessions must see the rows
+    except BaseException:
+        _running.discard(project.id)
+        raise
+    task = asyncio.create_task(run_build(app, project.id, build.id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return build
+
+
+async def stop_builds() -> None:
+    """Cancel running builds and wait for them (app shutdown, tests). Each one records
+    itself as interrupted."""
+    tasks = list(_tasks)
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def recover_interrupted(app: FastAPI) -> None:
+    """On startup: builds and projects left `building` by a restart become `build_failed`,
+    and `preview` tokens left live by it are revoked (they are always ephemeral: the case
+    runner issues and revokes them)."""
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as s:
+        builds = await s.scalars(select(Build).where(Build.status == "building"))
+        for b in builds:
+            if b.project_id in _running:
+                continue
+            b.status = "build_failed"
+            b.error = INTERRUPTED_MESSAGE
+            b.stages = _failed_stages(b.stages)
+            b.finished_at = now
+        projects = await s.scalars(select(Project).where(Project.status == "building"))
+        for p in projects:
+            if p.id not in _running:
+                p.status = "build_failed"
+        if not _running:  # no case run can hold a live preview token
+            await s.execute(
+                update(ModelToken)
+                .where(ModelToken.purpose == "preview", ModelToken.revoked_at.is_(None))
+                .values(revoked_at=now)
+            )
+        await s.commit()
+
+
+def _failed_stages(stages: list[dict[str, str]]) -> list[dict[str, str]]:
+    out = copy.deepcopy(stages)
+    for s in out:
+        if s["status"] == "in_progress":
+            s["status"] = "failed"
+            return out
+    if any(s["status"] == "failed" for s in out):
+        return out
+    for s in out:  # nothing in progress or failed: fail the first unfinished stage
+        if s["status"] == "waiting":
+            s["status"] = "failed"
+            break
+    return out
+
+
+@dataclass
+class _State:
+    build_id: str
+    project_id: str
+    owner_id: str
+    prd: PrdView
+    stages: list[dict[str, str]] = field(default_factory=initial_stages)
+    cases: list[dict[str, Any]] = field(default_factory=list)
+    round: int = 0
+    slots: dict[str, str] = field(default_factory=dict)
+    files: dict[str, str] | None = None
+    reports: int = 0
+    last_failure: str | None = None  # the message if the build ends on the last report
+
+    def set(self, index: int, status: str) -> None:
+        self.stages = copy.deepcopy(self.stages)
+        self.stages[index]["status"] = status
+
+
+async def _save(app: FastAPI, state: _State) -> None:
+    """Persist live progress in a short session of its own."""
+    async with app.state.sessionmaker() as s:
+        build = await s.get(Build, state.build_id)
+        if build is None:
+            return
+        build.stages = state.stages
+        build.cases = state.cases
+        build.round = state.round
+        await s.commit()
+
+
+async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
+    """The background build. Never raises (except cancellation, after recording it)."""
+    state: _State | None = None
+    status, error = "build_failed", ERROR_MESSAGE
+    try:
+        state = await _load(app, project_id, build_id)
+        async with asyncio.timeout(BUILD_TIMEOUT):
+            await _generate(app, state)
+        status, error = "ready", None
+    except _Stop as stop:
+        error = str(stop)
+    except CapReached as exc:
+        error = str(exc)
+    except TimeoutError:
+        error = TIMEOUT_MESSAGE
+    except asyncio.CancelledError:
+        await asyncio.shield(
+            _finish(app, project_id, build_id, state, "build_failed", INTERRUPTED_MESSAGE)
+        )
+        _running.discard(project_id)
+        raise
+    except Exception:
+        log.exception("build %s failed for project %s", build_id, project_id)
+    try:
+        await _finish(app, project_id, build_id, state, status, error)
+    finally:
+        _running.discard(project_id)
+
+
+async def _load(app: FastAPI, project_id: str, build_id: str) -> _State:
+    async with app.state.sessionmaker() as s:
+        build = await s.get(Build, build_id)
+        project = await s.get(Project, project_id)
+        if build is None or project is None:
+            raise _Stop(ERROR_MESSAGE)
+        version = await s.scalar(
+            select(PrdVersion).where(
+                PrdVersion.project_id == project_id, PrdVersion.version == build.prd_version
+            )
+        )
+        if version is None:
+            raise _Stop(ERROR_MESSAGE)
+        return _State(
+            build_id=build_id,
+            project_id=project_id,
+            owner_id=project.owner_id,
+            prd=PrdView.model_validate(version.data),
+            stages=copy.deepcopy(build.stages) or initial_stages(),
+        )
+
+
+async def _finish(
+    app: FastAPI,
+    project_id: str,
+    build_id: str,
+    state: _State | None,
+    status: str,
+    error: str | None,
+) -> None:
+    """Record the outcome on the build and the project. Never raises."""
+    try:
+        async with app.state.sessionmaker() as s:
+            build = await s.get(Build, build_id)
+            if build is not None:
+                stages = state.stages if state else build.stages
+                if status == "ready":
+                    stages = [{**st, "status": "completed"} for st in stages]
+                else:
+                    stages = _failed_stages(stages)
+                build.stages = stages
+                if state is not None:
+                    build.cases = state.cases
+                    build.round = state.round
+                build.status = status
+                build.error = error
+                build.finished_at = datetime.now(UTC)
+                if state is not None and state.files:
+                    await s.execute(delete(BuildFile).where(BuildFile.build_id == build_id))
+                    s.add_all(
+                        BuildFile(build_id=build_id, path=p, content=c)
+                        for p, c in sorted(state.files.items())
+                    )
+            project = await s.get(Project, project_id)
+            if project is not None and project.status == "building":
+                project.status = status
+            await s.commit()
+    except Exception:
+        log.exception("could not record the outcome of build %s", build_id)
+
+
+async def _generate(app: FastAPI, state: _State) -> None:
+    """The generation turn and its fix rounds. Returns when every check passes; raises
+    `_Stop` with the plain reason otherwise."""
+    prd_data = state.prd.model_dump(by_alias=True, mode="json", exclude={"changed"})
+    fits = templates.manifest(state.prd.template)["fits"]
+    system = generation_prompt(prd_data, fits)
+    model = app.state.settings.builder_model
+    extras = _request_extras(app, model)
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "text", "text": START_TEXT}]}
+    ]
+    await _save(app, state)
+    try:
+        async with (
+            app.state.sessionmaker() as db,
+            builder_client(app, db, state.owner_id) as client,
+        ):
+            for _ in range(MAX_CALLS):
+                response = await client.messages.create(
+                    model=model,
+                    max_tokens=MAX_TOKENS,
+                    system=system,
+                    tools=GENERATION_TOOLS,
+                    messages=messages,
+                    **extras,
+                )
+                blocks: list[dict[str, Any]] = []
+                results: list[dict[str, Any]] = []
+                reported = False
+                for b in response.content:
+                    if b.type == "text":
+                        if b.text.strip():
+                            blocks.append({"type": "text", "text": b.text})
+                    elif b.type == "tool_use":
+                        blocks.append(
+                            {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
+                        )
+                        if reported:
+                            results.append(_tool_result(b.id, _SKIPPED, is_error=True))
+                            continue
+                        if b.name == "report_done":
+                            reported = True
+                            passed, text = await _report_done(app, state)
+                            if passed:
+                                return
+                            if state.reports > MAX_FIX_ROUNDS:
+                                raise _Stop(state.last_failure or CASES_FAIL_MESSAGE)
+                            results.append(_tool_result(b.id, text, is_error=True))
+                        else:
+                            text, is_error = await _dispatch(app, state, b.name, b.input)
+                            results.append(_tool_result(b.id, text, is_error))
+                if blocks:
+                    messages.append({"role": "assistant", "content": blocks})
+                if results:
+                    messages.append({"role": "user", "content": results})
+                elif blocks:
+                    messages.append(
+                        {"role": "user", "content": [{"type": "text", "text": NUDGE_TEXT}]}
+                    )
+                else:  # an empty reply: ask again without an empty assistant turn
+                    messages[-1] = _with_nudge(messages[-1])
+    except anthropic.RateLimitError:
+        raise _Stop(await _cap_or_error(app, state.owner_id)) from None
+    except anthropic.APIError:
+        log.warning("build model call failed for build %s", state.build_id, exc_info=True)
+        raise _Stop(ERROR_MESSAGE) from None
+    raise _Stop(state.last_failure or GAVE_UP_MESSAGE)
+
+
+def _with_nudge(message: dict[str, Any]) -> dict[str, Any]:
+    content = list(message["content"])
+    if not any(b.get("type") == "text" and b.get("text") == NUDGE_TEXT for b in content):
+        content.append({"type": "text", "text": NUDGE_TEXT})
+    return {"role": message["role"], "content": content}
+
+
+class _WriteSlot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str
+    content: str
+
+
+async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[str, bool]:
+    if name != "write_slot":
+        return f"There is no tool named '{name}'.", True
+    try:
+        slot = _WriteSlot.model_validate(data)
+    except ValidationError:
+        return "write_slot needs a 'path' and a 'content' string.", True
+    if slot.path not in templates.SLOT_PATHS:
+        return SLOT_PATH_MESSAGE, True
+    if slot.path == "prompt.md":
+        if not slot.content.strip():
+            return "prompt.md can't be empty.", True
+        if len(slot.content) > checks.PROMPT_MAX:
+            return (
+                f"prompt.md is {len(slot.content)} characters; the limit is "
+                f"{checks.PROMPT_MAX}. Shorten it and write it again."
+            ), True
+        state.slots["prompt.md"] = slot.content
+        state.set(WRITE_PROMPT, "completed")
+        if state.stages[WRITE_CASES]["status"] != "completed":
+            state.set(WRITE_CASES, "in_progress")
+        await _save(app, state)
+        return "Saved prompt.md.", False
+    try:
+        parse_cases(slot.content)
+    except ValueError as e:
+        return f"{e}. Fix it and write tests/cases.yaml again.", True
+    state.slots["tests/cases.yaml"] = slot.content
+    state.set(WRITE_CASES, "completed")
+    await _save(app, state)
+    return "Saved tests/cases.yaml.", False
+
+
+def _shown(value: Any) -> str:
+    if isinstance(value, str):
+        text = value
+    else:
+        text = " / ".join(f"{m['role']}: {m['content']}" for m in value)
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
+    """Checks 1-6. Returns (passed, the failures as the model's tool_result)."""
+    state.reports += 1
+    state.cases = []
+    for i in (WRITE_PROMPT, WRITE_CASES):
+        if state.stages[i]["status"] != "completed":
+            path = templates.SLOT_PATHS[i]
+            state.set(i, "completed" if path in state.slots else "failed")
+    for i in (CHECK, START, RUN, READY):
+        state.set(i, "waiting")
+    state.set(CHECK, "in_progress")
+    await _save(app, state)
+
+    files = templates.render(state.prd, state.slots)
+    state.files = files
+    failed = [c for c in checks.static(state.prd, files) if not c.passed]
+    if failed:
+        state.set(CHECK, "failed")
+        lines = [f"- {c.name}: {c.detail}" for c in failed]
+        return await _failed(app, state, CHECKS_FAIL_MESSAGE, "Some checks failed:", lines)
+
+    state.set(CHECK, "completed")
+    state.set(START, "in_progress")
+    await _save(app, state)
+    cases = parse_cases(state.slots["tests/cases.yaml"])
+
+    async def on_case(result: CaseResult) -> None:
+        if state.stages[START]["status"] != "completed":
+            state.set(START, "completed")
+            state.set(RUN, "in_progress")
+        state.cases = [*state.cases, result.to_dict()]
+        await _save(app, state)
+
+    try:
+        results = await run_cases(app, state.owner_id, files, cases, on_case)
+    except StartFailed as e:
+        state.set(START, "failed")
+        return await _failed(app, state, CHECKS_FAIL_MESSAGE, "The agent didn't start:", [f"- {e}"])
+    state.set(START, "completed")
+    failing = [r for r in results if not r.passed]
+    if failing:
+        state.set(RUN, "failed")
+        lines = [
+            f'- Test case {r.index + 1} (input: "{_shown(r.input)}"): ' + "; ".join(r.failures)
+            for r in failing
+        ]
+        return await _failed(app, state, CASES_FAIL_MESSAGE, "Some test cases failed:", lines)
+    state.set(RUN, "completed")
+    state.set(READY, "completed")
+    await _save(app, state)
+    return True, "All checks passed. The agent is ready."
+
+
+async def _failed(
+    app: FastAPI, state: _State, message: str, heading: str, lines: list[str]
+) -> tuple[bool, str]:
+    state.last_failure = message
+    if state.reports <= MAX_FIX_ROUNDS:  # a fix round follows: the model rewrites first
+        state.round = state.reports
+        state.set(WRITE_PROMPT, "in_progress")
+        for i in (CHECK, START, RUN, READY):
+            state.set(i, "waiting")
+    await _save(app, state)
+    left = MAX_FIX_ROUNDS - state.round + 1
+    text = "\n".join(
+        [
+            heading,
+            *lines,
+            "",
+            (
+                "Fix these with write_slot, then call report_done again "
+                f"(fix round {state.round} of {MAX_FIX_ROUNDS}; {left} left including this one)."
+            ),
+        ]
+    )
+    return False, text
+
+
+async def _cap_or_error(app: FastAPI, owner_id: str) -> str:
+    """The cap message when the daily cap refused the call; otherwise (a provider rate
+    limit passed through) the generic error. Never raises."""
+    try:
+        async with app.state.sessionmaker() as s:
+            user = await s.get(User, owner_id)
+            if user is not None:
+                cap = effective_cap(user, app.state.settings)
+                if await spent_today(s, owner_id, datetime.now(UTC)) >= cap:
+                    return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+    except Exception:
+        log.exception("could not check the daily cap for %s", owner_id)
+    return ERROR_MESSAGE
