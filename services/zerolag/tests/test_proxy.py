@@ -306,3 +306,33 @@ async def test_proxy_without_provider_key_returns_503(app, client, upstream_mock
     assert r.status_code == 400
     assert seen == []
     assert await _events(app) == []
+
+
+async def test_proxy_uses_configured_base_url(settings, upstream_mock):
+    from zerolag.app import create_app
+
+    application = create_app(
+        settings, upstream=upstream_mock.client, base_urls={"anthropic": "http://mock.local/"}
+    )
+    try:
+        token, _, _ = await _setup(application)
+        seen = []
+
+        async def sse():
+            yield b"event: message_stop\ndata: {}\n\n"
+
+        def handler(request):
+            seen.append(request)
+            if json.loads(request.content).get("stream"):
+                return httpx.Response(200, content=sse())
+            return httpx.Response(200, json=_message())
+
+        upstream_mock.handler = handler
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application), base_url="http://test"
+        ) as c:
+            for body in (_body(), {**_body(), "stream": True}):
+                await c.post(URL, json=body, headers={"x-api-key": token})
+        assert [str(r.url) for r in seen] == ["http://mock.local/v1/messages"] * 2
+    finally:
+        await application.state.engine.dispose()

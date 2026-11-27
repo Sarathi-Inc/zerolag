@@ -1,4 +1,3 @@
-import os
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -37,12 +36,6 @@ class ProviderInfo:
     openrouter_fallback: bool
     base_url_env: str | None = None
     fee_multiplier: Decimal = Decimal(1)
-
-    @property
-    def effective_base_url(self) -> str:
-        if self.base_url_env and (override := os.environ.get(self.base_url_env)):
-            return override
-        return self.base_url
 
 
 @dataclass(frozen=True)

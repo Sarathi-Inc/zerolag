@@ -7,6 +7,7 @@ from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routing import (
     configured_providers,
     effective_route,
+    load_provider_base_urls,
     load_provider_keys,
     resolve_model_name,
 )
@@ -73,3 +74,35 @@ def test_load_provider_keys_missing_file(catalog, tmp_path: Path):
     assert load_provider_keys(catalog, env_file=None, environ={"GROQ_API_KEY": "g"}) == {
         "groq": "g"
     }
+
+
+def test_load_provider_base_urls_from_env_file(catalog, tmp_path: Path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ZEROLAG_ANTHROPIC_BASE_URL=http://mock.local\n")
+    urls = load_provider_base_urls(catalog, env_file=env_file, environ={})
+    assert urls == {"anthropic": "http://mock.local"}
+    route = effective_route(
+        catalog, catalog.get("anthropic/claude-haiku-5-5"), {"anthropic": "k"}, urls
+    )
+    assert route.base_url == "http://mock.local"
+
+
+def test_load_provider_base_urls_environ_wins(catalog, tmp_path: Path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("ZEROLAG_ANTHROPIC_BASE_URL=http://file.local\nQWEN_BASE_URL=\n")
+    environ = {"ZEROLAG_ANTHROPIC_BASE_URL": "http://env.local", "QWEN_BASE_URL": "http://q"}
+    urls = load_provider_base_urls(catalog, env_file=env_file, environ=environ)
+    assert urls == {"anthropic": "http://env.local", "qwen": "http://q"}
+    assert load_provider_base_urls(catalog, env_file=None, environ={}) == {}
+
+
+def test_route_base_url_defaults_to_catalog(catalog):
+    route = effective_route(catalog, catalog.get("openai/gpt-6-luna"), {"openai": "k"})
+    assert route.base_url == "https://api.openai.com/v1"
+    gateway = effective_route(
+        catalog,
+        catalog.get("moonshot/kimi-k2.7-code"),
+        {"openrouter": "r"},
+        {"moonshot": "http://ignored-for-openrouter"},
+    )
+    assert gateway.base_url == "https://openrouter.ai/api/v1"

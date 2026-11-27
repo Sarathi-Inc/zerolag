@@ -18,6 +18,8 @@ from zerolag.proxy.tokens import ModelToken
 
 log = logging.getLogger(__name__)
 
+UNREACHABLE = "Could not reach the model provider"
+
 # Non-stream upstream bound: longer than the 600s request timeout, so it only catches a hang.
 UPSTREAM_BOUND_S = 630
 

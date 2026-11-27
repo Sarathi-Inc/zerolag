@@ -15,6 +15,7 @@ from zerolag.models_catalog.routing import effective_route, resolve_model_name
 from zerolag.proxy import upstream
 from zerolag.proxy.limits import effective_cap, requests_last_minute, spent_today
 from zerolag.proxy.metered import (
+    UNREACHABLE,
     UPSTREAM_BOUND_S,
     Checked,
     MeteredStream,
@@ -32,7 +33,6 @@ router = APIRouter(prefix="/proxy/anthropic")
 
 Db = Annotated[AsyncSession, Depends(get_session)]
 _PASS_HEADERS = ("content-type", "request-id")
-_UNREACHABLE = "Could not reach the model provider"
 
 
 def _plaintext_token(request: Request) -> str | None:
@@ -74,7 +74,9 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return _bad_request(f"Model '{name}' is not available on zerolag")
     if not model.enabled:
         return _bad_request(f"Model '{name}' is restricted on zerolag")
-    route = effective_route(catalog, model, request.app.state.provider_keys)
+    route = effective_route(
+        catalog, model, request.app.state.provider_keys, request.app.state.base_urls
+    )
     if route is None:
         return anthropic_error(
             503,
@@ -147,7 +149,7 @@ async def _stream_response(request: Request, checked: Checked, started: float) -
         )
     except httpx.HTTPError:
         await record_fresh(request, checked, Usage(), 502, started, streamed=True)
-        return anthropic_error(502, "api_error", _UNREACHABLE)
+        return anthropic_error(502, "api_error", UNREACHABLE)
 
     status = upstream_response.status_code
     headers = _pass_headers(upstream_response)
@@ -156,7 +158,7 @@ async def _stream_response(request: Request, checked: Checked, started: float) -
             await upstream_response.aread()
         except httpx.HTTPError:
             await record_fresh(request, checked, Usage(), 502, started, streamed=True)
-            return anthropic_error(502, "api_error", _UNREACHABLE)
+            return anthropic_error(502, "api_error", UNREACHABLE)
         finally:
             await upstream_response.aclose()
         await record_fresh(
@@ -198,7 +200,7 @@ async def _forward_and_record(request: Request, checked: Checked, started: float
             upstream_response = None
     if upstream_response is None:
         await record_fresh(request, checked, Usage(), 502, started, streamed=False)
-        return anthropic_error(502, "api_error", _UNREACHABLE)
+        return anthropic_error(502, "api_error", UNREACHABLE)
 
     # Committed before the response is returned, so a failed send cannot roll it back.
     await record_fresh(

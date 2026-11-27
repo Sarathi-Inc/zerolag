@@ -648,3 +648,48 @@ async def test_stream_error_body_decoding_error_recorded(app, client, upstream_m
     assert len(events) == 1
     assert events[0].status_code == 502
     assert events[0].streamed is True
+
+
+async def test_openai_timeout_bound_records_estimate(app, client, upstream_mock, monkeypatch):
+    from zerolag.proxy.openai_compat import gateway
+
+    monkeypatch.setattr(gateway, "UPSTREAM_BOUND_S", 0.1)
+    token, _, _ = await _setup(app)
+
+    async def hang(request):
+        await asyncio.sleep(5)
+
+    upstream_mock.handler = hang
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    assert r.json()["error"]["message"] == "Could not reach the model provider"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 502
+    assert events[0].estimated is True
+    assert events[0].input_tokens == 4
+    assert events[0].cost_usd == Decimal("0.000001")
+
+
+async def test_openai_failures_logged_without_secrets(app, client, upstream_mock, caplog):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.Response(200, content=b"<html>secret-body</html>"))
+    with caplog.at_level("WARNING"):
+        await client.post(URL, json=_body(), headers={"x-api-key": token})
+
+    async def broken():
+        yield _chunk({"content": "partial"})
+        raise httpx.ReadError("connection reset secret-body")
+
+    _counting(
+        upstream_mock,
+        httpx.Response(200, content=broken(), headers={"content-type": "text/event-stream"}),
+    )
+    with caplog.at_level("WARNING"):
+        await client.post(URL, json=_body(stream=True), headers={"x-api-key": token})
+    messages = [r.getMessage() for r in caplog.records if r.name.endswith("gateway")]
+    assert any("unreadable" in m and "JSONDecodeError" in m for m in messages), messages
+    assert any("stream" in m and "ReadError" in m for m in messages), messages
+    logged = "\n".join(messages)
+    for secret in ("secret-body", token, "test-openai-key"):
+        assert secret not in logged

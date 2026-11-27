@@ -10,7 +10,7 @@ _TIMEOUT = 600.0
 
 
 def _url(route: Route, path: str) -> str:
-    return f"{route.provider.effective_base_url.rstrip('/')}{path}"
+    return f"{route.base_url.rstrip('/')}{path}"
 
 
 def _anthropic_headers(route: Route, incoming: Mapping[str, str]) -> dict[str, str]:

@@ -158,3 +158,25 @@ async def test_record_estimated_flag(app):
         assert est.estimated is True
         rows = {r.id: r.estimated for r in await s.scalars(select(UsageEvent))}
         assert rows == {default.id: False, est.id: True}
+
+
+async def test_record_floors_nonzero_usage_cost(app):
+    luna = CATALOG.get("openai/gpt-6-luna")
+    async with app.state.sessionmaker() as s:
+        user = User(email="f@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        _, token = await tokens.issue_token(s, user.id, "dev", "t")
+        kw = {"token": token, "model": luna, "status_code": 200, "latency_ms": 1}
+        assert cost_usd(luna, Usage(input_tokens=4)) == Decimal(0)  # arithmetic unchanged
+        tiny = await record(s, usage=Usage(input_tokens=4), streamed=False, **kw)
+        est = await record(s, usage=Usage(input_tokens=1), streamed=True, estimated=True, **kw)
+        cached = await record(s, usage=Usage(cache_read_tokens=3), streamed=False, **kw)
+        zero = await record(s, usage=Usage(), streamed=False, **{**kw, "status_code": 502})
+        big = await record(s, usage=Usage(input_tokens=100_000), streamed=False, **kw)
+        await s.commit()
+        assert tiny.cost_usd == Decimal("0.000001")
+        assert est.cost_usd == Decimal("0.000001")
+        assert cached.cost_usd == Decimal("0.000001")
+        assert zero.cost_usd == Decimal(0)
+        assert big.cost_usd == Decimal("0.010000")

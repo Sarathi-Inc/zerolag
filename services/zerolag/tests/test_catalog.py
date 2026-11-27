@@ -181,12 +181,9 @@ def test_api_model_may_contain_slash():
     assert c.get("anthropic/claude-haiku-5-5").openrouter_model is None
 
 
-def test_effective_base_url_env_override(monkeypatch):
-    qwen = _repo_catalog().provider("qwen")
-    monkeypatch.delenv("QWEN_BASE_URL", raising=False)
-    assert qwen.effective_base_url == qwen.base_url
-    monkeypatch.setenv("QWEN_BASE_URL", "https://x")
-    assert qwen.effective_base_url == "https://x"
+def test_provider_has_no_environ_only_base_url():
+    # base-URL overrides come from routing.load_provider_base_urls (environ, then .env)
+    assert not hasattr(_repo_catalog().provider("qwen"), "effective_base_url")
 
 
 def test_catalog_rejects_unknown_key_dup_tier_price(tmp_path):

@@ -10,7 +10,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=None)
     assert s.default_daily_cap_usd == Decimal("5.00")
     assert s.agent_rpm_limit == 60
-    assert s.anthropic_base_url == "https://api.anthropic.com"
+    assert not hasattr(s, "anthropic_base_url")  # the catalog provider owns the base URL
 
 
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:

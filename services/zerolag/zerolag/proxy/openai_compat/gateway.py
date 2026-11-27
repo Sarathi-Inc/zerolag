@@ -1,6 +1,7 @@
 """The gateway's OpenAI-wire path: convert, call, convert back, record exactly once."""
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 
 import anyio
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from zerolag.http import anthropic_error
 from zerolag.proxy import upstream
 from zerolag.proxy.metered import (
+    UNREACHABLE,
     UPSTREAM_BOUND_S,
     Checked,
     MeteredStream,
@@ -24,12 +26,13 @@ from zerolag.proxy.openai_compat.request import to_openai_request
 from zerolag.proxy.openai_compat.response import error_from_openai, from_openai_response
 from zerolag.proxy.openai_compat.stream import StreamTranslator
 
-_UNREACHABLE = "Could not reach the model provider"
 _UNREADABLE_REPLY = "The model provider returned an unreadable reply"
 _STREAM_ENDED = (
     b'event: error\ndata: {"type":"error","error":{"type":"api_error",'
     b'"message":"The model provider stream ended unexpectedly"}}\n\n'
 )
+
+log = logging.getLogger(__name__)
 
 Send = Callable[[dict], Awaitable[httpx.Response]]
 
@@ -91,18 +94,24 @@ def _output_chars(message: dict) -> int:
 async def _nonstream(request: Request, checked: Checked, started: float) -> Response:
     client, route = request.app.state.upstream, checked.route
     response = None
-    with anyio.move_on_after(UPSTREAM_BOUND_S):
+    with anyio.move_on_after(UPSTREAM_BOUND_S) as bound:
         try:
             response = await _send_with_retries(
                 lambda payload: upstream.forward_openai(client, route, payload),
                 checked,
                 stream=False,
             )
-        except httpx.HTTPError:
-            response = None
+        except httpx.HTTPError as exc:
+            log.warning("model provider request failed: %s", type(exc).__name__)
+    if bound.cancelled_caught:
+        # Cut off while the provider may still be generating (and billing): estimate.
+        log.warning("model provider request exceeded %ss", UPSTREAM_BOUND_S)
+        usage = estimate(checked.parsed, 0)
+        await record_fresh(request, checked, usage, 502, started, streamed=False, estimated=True)
+        return anthropic_error(502, "api_error", UNREACHABLE)
     if response is None:
         await record_fresh(request, checked, Usage(), 502, started, streamed=False)
-        return anthropic_error(502, "api_error", _UNREACHABLE)
+        return anthropic_error(502, "api_error", UNREACHABLE)
 
     headers = _headers(response)
     if response.status_code != 200:
@@ -113,7 +122,8 @@ async def _nonstream(request: Request, checked: Checked, started: float) -> Resp
     try:
         message, usage = from_openai_response(response.json(), checked.model.id)
         output_chars = _output_chars(message)
-    except Exception:  # noqa: BLE001 - a malformed reply must be recorded, never a 500
+    except Exception as exc:  # noqa: BLE001 - a malformed reply must be recorded, never a 500
+        log.warning("model provider returned an unreadable reply: %s", type(exc).__name__)
         # The provider answered 200, so it may have billed: record an estimate.
         usage = estimate(checked.parsed, len(response.text))
         await record_fresh(request, checked, usage, 502, started, streamed=False, estimated=True)
@@ -136,7 +146,7 @@ async def _stream(request: Request, checked: Checked, started: float) -> Respons
         )
     except httpx.HTTPError:
         await record_fresh(request, checked, Usage(), 502, started, streamed=True)
-        return anthropic_error(502, "api_error", _UNREACHABLE)
+        return anthropic_error(502, "api_error", UNREACHABLE)
 
     headers = _headers(response)
     if response.status_code != 200:
@@ -144,7 +154,7 @@ async def _stream(request: Request, checked: Checked, started: float) -> Respons
             await response.aread()
         except httpx.HTTPError:
             await record_fresh(request, checked, Usage(), 502, started, streamed=True)
-            return anthropic_error(502, "api_error", _UNREACHABLE)
+            return anthropic_error(502, "api_error", UNREACHABLE)
         finally:
             await response.aclose()
         status, type_, message = error_from_openai(response.status_code, response.content)
@@ -173,7 +183,8 @@ async def _stream(request: Request, checked: Checked, started: float) -> Respons
                 async for chunk in response.aiter_bytes():
                     if out := translator.feed(chunk):
                         yield out
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
+                log.warning("model provider stream failed: %s", type(exc).__name__)
                 failed = True
             if translator.errored:
                 pass  # the translator already sent the provider's error event

@@ -124,6 +124,18 @@ def estimate_usage(request_body: dict, output_chars: int) -> Usage:
     )
 
 
+def _has_tokens(u: Usage) -> bool:
+    return any(
+        (
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.cache_write_5m_tokens,
+            u.cache_write_1h_tokens,
+        )
+    )
+
+
 class UsageEvent(Base):
     __tablename__ = "usage_events"
     __table_args__ = (Index("ix_usage_events_owner_id_created_at", "owner_id", "created_at"),)
@@ -158,6 +170,9 @@ async def record(
     estimated: bool = False,
     fee_multiplier: Decimal = Decimal(1),
 ) -> UsageEvent:
+    cost = cost_usd(model, usage, fee_multiplier)
+    if _has_tokens(usage):
+        cost = max(cost, _QUANTUM)  # a call that used tokens is never recorded at $0
     event = UsageEvent(
         owner_id=token.owner_id,
         agent_id=token.agent_id,
@@ -168,7 +183,7 @@ async def record(
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_5m_tokens=usage.cache_write_5m_tokens,
         cache_write_1h_tokens=usage.cache_write_1h_tokens,
-        cost_usd=cost_usd(model, usage, fee_multiplier),
+        cost_usd=cost,
         status_code=status_code,
         latency_ms=latency_ms,
         streamed=streamed,

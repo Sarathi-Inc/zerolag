@@ -9,7 +9,7 @@ from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
-from zerolag.models_catalog.routing import load_provider_keys
+from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
 from zerolag.usage.routes import router as usage_router
@@ -20,6 +20,7 @@ def create_app(
     *,
     upstream: httpx.AsyncClient | None = None,
     provider_keys: Mapping[str, str] | None = None,
+    base_urls: Mapping[str, str] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="zerolag")
@@ -28,12 +29,18 @@ def create_app(
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)
     app.state.catalog = Catalog.load(settings.models_config)
+    env_file = settings.model_config["env_file"]
     if provider_keys is None:
-        keys = load_provider_keys(
-            app.state.catalog, env_file=settings.model_config["env_file"], environ=os.environ
-        )
+        keys = load_provider_keys(app.state.catalog, env_file=env_file, environ=os.environ)
     else:
         keys = dict(provider_keys)
+    # Explicit keys (tests) never read .env for base-URL overrides either.
+    if base_urls is None and provider_keys is None:
+        app.state.base_urls = load_provider_base_urls(
+            app.state.catalog, env_file=env_file, environ=os.environ
+        )
+    else:
+        app.state.base_urls = dict(base_urls or {})
     if anthropic_key := settings.anthropic_api_key.get_secret_value():
         keys["anthropic"] = anthropic_key
     app.state.provider_keys = keys
