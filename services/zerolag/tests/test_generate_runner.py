@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import sys
@@ -296,3 +297,182 @@ async def test_health_failure_is_start_failed(app, upstream_mock):
     with pytest.raises(StartFailed) as exc:
         await _run(app, owner, files, cases)
     assert "/health" in str(exc.value)
+
+
+TEMPLATES = Path(__file__).resolve().parents[3] / "templates"
+
+
+class Blocking(Upstream):
+    """Holds every call for `blocked` inputs until `release` is set."""
+
+    def __init__(self, upstream_mock, blocked: set[str]) -> None:
+        super().__init__(upstream_mock)
+        self.blocked = blocked
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        upstream_mock.handler = self.handle
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        last = json.loads(request.content)["messages"][-1]["content"]
+        if isinstance(last, list):
+            last = "".join(b.get("text", "") for b in last)
+        if last in self.blocked:
+            self.entered.set()
+            await self.release.wait()
+        return self(request)
+
+
+async def _eventually(check, seconds: float = 5.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if await check():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+async def _events(app) -> list[UsageEvent]:
+    async with app.state.sessionmaker() as s:
+        return list((await s.scalars(select(UsageEvent))).all())
+
+
+async def _token(app, owner) -> ModelToken:
+    async with app.state.sessionmaker() as s:
+        [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
+        return token
+
+
+def _spy_tmp(monkeypatch) -> list[str]:
+    made: list[str] = []
+    real = runner_mod.tempfile.mkdtemp
+
+    def spy(*a, **kw):
+        d = real(*a, **kw)
+        made.append(d)
+        return d
+
+    monkeypatch.setattr(runner_mod.tempfile, "mkdtemp", spy)
+    return made
+
+
+async def test_cancel_mid_case_cleans_up_and_revokes(app, upstream_mock, monkeypatch):
+    made = _spy_tmp(monkeypatch)
+    owner = await _owner(app)
+    up = Blocking(upstream_mock, {"Order 123 never arrived"})
+    files, cases = package()
+    task = asyncio.create_task(run_cases(app, owner, files, cases, lambda r: None))
+    await asyncio.wait_for(up.entered.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not [m for m in sys.modules if m.startswith("zl_agent_")]
+    assert made and not any(Path(d).exists() for d in made)
+
+    async def revoked() -> bool:
+        return (await _token(app, owner)).revoked_at is not None
+
+    await _eventually(revoked)
+    # the gateway finishes the in-flight call in its own task and still meters it
+    up.release.set()
+
+    async def metered() -> bool:
+        return len(await _events(app)) == 2
+
+    await _eventually(metered)
+
+
+async def test_slow_attempt_times_out_as_a_plain_failure(app, upstream_mock, monkeypatch):
+    monkeypatch.setattr(runner_mod, "ATTEMPT_TIMEOUT_S", 0.3)
+    owner = await _owner(app)
+    up = Blocking(upstream_mock, {"I want my money back"})
+    files, cases = package()
+    results, _ = await _run(app, owner, files, cases)
+    assert not results[0].passed and not results[0].flaky
+    assert results[0].failures == ["The agent didn't answer in time."]
+    assert results[1].passed and results[2].passed
+    up.release.set()
+
+    async def all_metered() -> bool:  # 2 timed-out attempts + 2 good cases
+        return len(await _events(app)) == 4
+
+    await _eventually(all_metered)
+
+
+async def test_revoke_failure_does_not_mask_the_error_or_skip_cleanup(
+    app, upstream_mock, monkeypatch
+):
+    made = _spy_tmp(monkeypatch)
+
+    async def broken_revoke(app, token_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(runner_mod, "_revoke", broken_revoke)
+    owner = await _owner(app)
+    Upstream(upstream_mock)
+    files, cases = package()
+
+    def boom(result: CaseResult) -> None:
+        raise ValueError("on_case failed")
+
+    with pytest.raises(ValueError, match="on_case failed"):
+        await run_cases(app, owner, files, cases, boom)
+    assert not [m for m in sys.modules if m.startswith("zl_agent_")]
+    assert not any(Path(d).exists() for d in made)
+
+
+async def test_shutdown_error_does_not_replace_cap_reached(app, upstream_mock):
+    owner = await _owner(app, cap=Decimal(0))
+    Upstream(upstream_mock)
+    files, cases = package()
+    main = files["app/main.py"]
+    assert "            await model.close()\n" in main
+    files["app/main.py"] = main.replace(
+        "            await model.close()\n",
+        "            await model.close()\n            raise RuntimeError('shutdown')\n",
+    )
+    with pytest.raises(CapReached):
+        await _run(app, owner, files, cases)
+    assert (await _token(app, owner)).revoked_at is not None
+
+
+@pytest.mark.parametrize("template", ["chat", "io"])
+def test_template_error_wording_is_what_cap_detection_reads(template):
+    # CapReached detection reads the run error the template writes for a gateway refusal.
+    source = (TEMPLATES / template / "skeleton" / "app" / "model.py").read_text()
+    assert 'f"The model call failed ({e.status_code}): {_message(e)}"' in source
+    assert runner_mod.CAP_STATUS_MARKER == "(429)"
+
+
+async def test_provider_429_below_cap_is_a_plain_failure(app, upstream_mock):
+    owner = await _owner(app)
+
+    def limited(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"x-should-retry": "false"},
+            json={"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}},
+        )
+
+    upstream_mock.handler = limited
+    files, cases = package()
+    results, _ = await _run(app, owner, files, cases)
+    assert not any(r.passed for r in results)
+    assert results[0].failures[0].startswith("The model call failed (429)")
+
+
+async def test_two_builds_at_once_do_not_share_modules(app, upstream_mock):
+    owner = await _owner(app)
+    up = Upstream(upstream_mock)
+    prd_a = PrdView.model_validate({**copy.deepcopy(PRD), "name": "Agent A"})
+    prd_b = PrdView.model_validate({**copy.deepcopy(PRD), "name": "Agent B", "template": "io"})
+    files_a = render(prd_a, {"prompt.md": "Prompt A\n", "tests/cases.yaml": CASES})
+    files_b = render(prd_b, {"prompt.md": "Prompt B\n", "tests/cases.yaml": CASES})
+    cases = parse_cases(CASES)
+    (ra, _), (rb, _) = await asyncio.gather(
+        _run(app, owner, files_a, cases), _run(app, owner, files_b, cases)
+    )
+    assert all(r.passed for r in ra + rb)
+    systems = [b["system"] for b in up.bodies]
+    assert sum("Prompt A" in s for s in systems) == 3
+    assert sum("Prompt B" in s for s in systems) == 3
+    assert not any("Prompt A" in s and "Prompt B" in s for s in systems)
+    assert not [m for m in sys.modules if m.startswith("zl_agent_")]

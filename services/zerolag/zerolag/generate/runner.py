@@ -7,9 +7,11 @@ token, so case runs are recorded and capped under the owner like any other call.
 """
 
 import asyncio
+import contextlib
 import importlib
 import importlib.util
 import inspect
+import logging
 import secrets
 import shutil
 import sys
@@ -33,8 +35,18 @@ from zerolag.generate.cases import Case, evaluate
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
 
+log = logging.getLogger(__name__)
+
 TOKEN_NAME = "Preview run"
 AGENT_BASE_URL = "http://agent.preview"
+# One attempt of a case (all its turns). A timed-out attempt is a plain failure.
+ATTEMPT_TIMEOUT_S = 90
+TIMEOUT_MESSAGE = "The agent didn't answer in time."
+# The templates' model adapter words a gateway refusal as
+# "The model call failed (<status>): <message>" (templates/*/skeleton/app/model.py).
+# A 429 in that text plus the owner being at the cap is how a cap refusal is recognised;
+# tests/test_generate_runner.py pins the wording.
+CAP_STATUS_MARKER = "(429)"
 
 
 class CapReached(Exception):
@@ -87,29 +99,68 @@ async def run_cases(
             except Exception as e:
                 raise StartFailed(f"The agent didn't start: {e}") from e
             try:
-                async with httpx2.AsyncClient(
-                    transport=httpx2.ASGITransport(app=agent),
-                    base_url=AGENT_BASE_URL,
-                    headers={"Authorization": f"Bearer {agent_key}"},
-                ) as client:
-                    await _health(client)
-                    results: list[CaseResult] = []
-                    for index, case in enumerate(cases):
-                        result = await _run_case(app, owner_id, client, template, index, case)
-                        results.append(result)
-                        done = on_case(result)
-                        if inspect.isawaitable(done):
-                            await done
-                    return results
+                return await _serve(app, owner_id, agent, agent_key, template, cases, on_case)
             finally:
-                await lifespan.__aexit__(None, None, None)
+                try:
+                    await lifespan.__aexit__(None, None, None)
+                except Exception:
+                    # Never let shutdown replace the real outcome (CapReached, StartFailed).
+                    log.warning("the preview agent didn't shut down cleanly", exc_info=True)
     finally:
-        # Shielded: a cancelled build must still revoke its token.
-        if token_id is not None:
-            await asyncio.shield(_revoke(app, token_id))
-        for name in [m for m in sys.modules if m == module_name or m.startswith(module_name + ".")]:
-            del sys.modules[name]
-        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            for name in [
+                m for m in sys.modules if m == module_name or m.startswith(module_name + ".")
+            ]:
+                del sys.modules[name]
+            shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            if token_id is not None:
+                await _revoke_shielded(app, token_id)
+
+
+async def _serve(
+    app: FastAPI,
+    owner_id: str,
+    agent: Any,
+    agent_key: str,
+    template: str,
+    cases: list[Case],
+    on_case: OnCase,
+) -> list[CaseResult]:
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=agent),
+        base_url=AGENT_BASE_URL,
+        headers={"Authorization": f"Bearer {agent_key}"},
+    ) as client:
+        await _health(client)
+        results: list[CaseResult] = []
+        for index, case in enumerate(cases):
+            result = await _run_case(app, owner_id, client, template, index, case)
+            results.append(result)
+            done = on_case(result)
+            if inspect.isawaitable(done):
+                await done
+        return results
+
+
+_REVOKING: set["asyncio.Future[None]"] = set()
+
+
+async def _revoke_shielded(app: FastAPI, token_id: str) -> None:
+    """Shielded so a cancelled build still revokes its token; a failure is logged, never
+    raised, so it can't replace the original outcome. On cancellation the revoke keeps
+    running in its own task while the CancelledError propagates."""
+    task = asyncio.ensure_future(_revoke(app, token_id))
+    _REVOKING.add(task)  # a strong reference while it runs on after a cancellation
+    task.add_done_callback(_REVOKING.discard)
+    task.add_done_callback(_log_revoke_failure)
+    with contextlib.suppress(Exception):  # logged by the callback
+        await asyncio.shield(task)
+
+
+def _log_revoke_failure(task: "asyncio.Future[None]") -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.error("could not revoke preview token", exc_info=task.exception())
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -186,12 +237,24 @@ async def _run_case(
     case: Case,
 ) -> CaseResult:
     shown = case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
-    failures = await _attempt(app, owner_id, client, template, case)
+    failures = await _timed_attempt(app, owner_id, client, template, case)
     if not failures:
         return CaseResult(index, shown, passed=True)
-    if not await _attempt(app, owner_id, client, template, case):
+    if not await _timed_attempt(app, owner_id, client, template, case):
         return CaseResult(index, shown, passed=True, flaky=True)
     return CaseResult(index, shown, passed=False, failures=failures)
+
+
+async def _timed_attempt(
+    app: FastAPI, owner_id: str, client: httpx2.AsyncClient, template: str, case: Case
+) -> list[str]:
+    """A timed-out attempt is a failure like any other. The gateway runs an in-flight model
+    call to completion in its own task, so its usage is still recorded."""
+    try:
+        async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
+            return await _attempt(app, owner_id, client, template, case)
+    except TimeoutError:
+        return [TIMEOUT_MESSAGE]
 
 
 async def _attempt(
@@ -225,7 +288,7 @@ async def _attempt(
             return [failure]
     if result["status"] != "succeeded":
         error = result.get("error") or "The agent's run failed."
-        if "(429)" in error and (message := await _cap_message(app, owner_id)):
+        if CAP_STATUS_MARKER in error and (message := await _cap_message(app, owner_id)):
             raise CapReached(message)
         return [error]
     return evaluate(case, result.get("output") or "")
