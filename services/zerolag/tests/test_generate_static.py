@@ -1,4 +1,5 @@
 import copy
+import json
 from typing import Any
 
 import pytest
@@ -464,21 +465,43 @@ print(json.dumps([out, time.monotonic() - start]))
 
 
 def _run(kind: str, payload: Any, output: str = "") -> tuple[Any, float]:
-    import json
-    import subprocess
     import sys
 
-    done = subprocess.run(
-        [sys.executable, "-c", _RUN],
-        input=json.dumps([kind, payload, output]),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    out, secs = json.loads(done.stdout)
+    stdout = _watched([sys.executable, "-c", _RUN], json.dumps([kind, payload, output]))
+    out, secs = json.loads(stdout)
     return out, secs
+
+
+def _watched(cmd: list[str], stdin: str, secs: float = 5, max_mb: int = 400) -> str:
+    """Run `cmd` in a child, killing it once it runs longer than `secs` or its resident
+    memory passes `max_mb` (macOS can't cap address space, so this polls RSS instead)."""
+    import subprocess
+    import tempfile
+    import time
+
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True)
+        assert child.stdin is not None
+        child.stdin.write(stdin)
+        child.stdin.close()
+        start, peak = time.monotonic(), 0
+        while child.poll() is None:
+            rss = subprocess.run(
+                ["ps", "-o", "rss=", "-p", str(child.pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout.strip()
+            peak = max(peak, int(rss) // 1024 if rss else 0)
+            if peak > max_mb or time.monotonic() - start > secs:
+                child.kill()
+                child.wait()
+                pytest.fail(f"child killed: {peak} MB after {time.monotonic() - start:.1f}s")
+            time.sleep(0.02)
+        out.seek(0)
+        err.seek(0)
+        assert child.returncode == 0, err.read()
+        return out.read()
 
 
 REPEATS = "The pattern repeats too much; keep repeat counts at 100 or less."
@@ -491,7 +514,7 @@ REPEATS = "The pattern repeats too much; keep repeat counts at 100 or less."
         "(?:(?:(?:a{1,1000}){1,1000}){1,1000})$",
         "(?:a{100000}){100000}",
         "a{101}",
-        "a{,101}",
+        "a{0,101}",
         "a{5,}b{5}c{5}",
     ],
 )
@@ -506,11 +529,172 @@ def test_counted_repeats_are_bounded_before_compiling(pattern: str, where: str) 
     assert REPEATS in out
 
 
-def test_small_repeats_and_braced_escapes_are_allowed() -> None:
+UNSUPPORTED = (
+    "The pattern uses something Zerolag doesn't support. "
+    "Use plain text, character classes, groups and simple repeats."
+)
+
+# Each of these once got past a blacklist and then ate gigabytes compiling or searching.
+_ESCAPED_BOMBS = [
+    r"\d{4294967294}",
+    r"\w{2000000}",
+    r"(?:\d{2000000}){2}",
+    r"(?<n>a|(?&n)b)+",
+    r"a{4294967294}",
+    r"(?:a{100000}){100000}",
+    r"\p{L}{4294967294}",
+    r"(?R)",
+    r"(a)(?1){100000}",
+]
+
+
+@pytest.mark.parametrize("pattern", _ESCAPED_BOMBS)
+@pytest.mark.parametrize("where", ["schema", "regex"])
+def test_memory_bombs_are_rejected_fast(pattern: str, where: str) -> None:
+    check = (
+        {"kind": "regex", "pattern": pattern}
+        if where == "regex"
+        else {"kind": "json_schema_valid", "schema": {"type": "string", "pattern": pattern}}
+    )
+    out, secs = _run("check", check, json.dumps("ab" * 3000))
+    assert UNSUPPORTED in out or REPEATS in out
+    assert secs < 0.5
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?=a)",
+        r"(?!a)",
+        r"(?<=a)b",
+        r"(?<!a)b",
+        r"(a)\1",
+        r"(?P<x>a)",
+        r"(?P=x)",
+        r"a(?i)b",
+        r"(?s).",
+        r"(?i)(?m)a",
+        r"a+?",
+        r"a*?",
+        r"a{2}?",
+        r"a++",
+        r"a{2}+",
+        r"\p{L}",
+        r"\x41",
+        r"\N{SPACE}",
+        r"\u0041",
+        r"\A",
+        r"\Z",
+        r"[[:alpha:]]",
+        r"[a-z&&[^aeiou]]",
+        r"[a--b]",
+        r"[a||b]",
+        r"[[a]]",
+        r"[]",
+        r"[\p{L}]",
+        r"a{,5}",
+        r"a{ 2}",
+        r"a{١}",
+        r"{2}",
+        r"*a",
+        r"a|*",
+        r"^*",
+        r"a]",
+        r"a}",
+        r"((((((a))))))",
+        r"(?>a)",
+        r"(?|a)",
+        r"\g<1>",
+        r"\k<x>",
+    ],
+)
+def test_only_whitelisted_syntax_is_accepted(pattern: str) -> None:
     from zerolag.generate.schema import vet_pattern
 
-    for ok in (r"^\d{3}-\d{4}$", r"a{100}", r"\p{L}\N{SPACE}{2}\p{Lu}{100}", r"\{5000\}", r"[{]"):
-        vet_pattern(ok)
+    with pytest.raises(ValueError, match="doesn't support"):
+        vet_pattern(pattern)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (r"^\d{3}-\d{4}$", "555-1234", "5551234"),
+        (r"(?i)refund", "REFUND please", "money back"),
+        (r"[A-Z][a-z]+", "Hello", "hello"),
+        (r"(cat|dog)s?", "dogs", "bird"),
+        (r"\$\d+(\.\d{2})?", "$12.50", "12.50"),
+        (r"^[^,]+,[\w\s-]*$", "a,b c-d", "a,b,c"),
+        (r"\bOK\b", "is OK.", "OKAY"),
+        (r"[-+]?\d+", "-5", "x"),
+        (r"\(\d\)\.\*\/", "(1).*/", "1.*/"),
+        (r"(?:(?:(?:(?:(a)))))", "a", "b"),
+        (r"a{100}", "a" * 100, "a" * 99),
+        (r"\{5000\}", "{5000}", "5000"),
+        (r"[{}]", "{", "x"),
+    ],
+)
+def test_realistic_patterns_work(pattern: str, good: str, bad: str) -> None:
+    assert fails(chk(kind="regex", pattern=pattern), good) == []
+    assert fails(chk(kind="regex", pattern=pattern), bad) == [
+        f"The reply doesn't match the pattern '{pattern}'"
+    ]
+    schema = {"type": "string", "pattern": pattern}
+    assert fails(chk(kind="json_schema_valid", schema=schema), json.dumps(good)) == []
+    assert len(fails(chk(kind="json_schema_valid", schema=schema), json.dumps(bad))) == 1
+
+
+def test_pattern_syntax_is_in_the_generation_prompt() -> None:
+    from zerolag.builder.prompt import generation_prompt
+    from zerolag.generate.schema import PATTERN_SYNTAX
+
+    assert PATTERN_SYNTAX in generation_prompt(dict(PRD, template="io"), "fits")
+
+
+@pytest.mark.parametrize("error", [MemoryError, RecursionError])
+def test_engine_blowups_read_as_too_slow(monkeypatch: pytest.MonkeyPatch, error: type) -> None:
+    from zerolag.generate import schema as safe_schema
+
+    regex_check = chk(kind="regex", pattern="^a")
+    schema_check = chk(kind="json_schema_valid", schema={"type": "string", "pattern": "^a"})
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(safe_schema.regex, "search", boom)
+    assert fails(regex_check, "a") == ["The check's pattern took too long to evaluate."]
+    assert fails(schema_check, '"a"') == ["The check's pattern took too long to evaluate."]
+    monkeypatch.setattr(safe_schema.regex, "compile", boom)
+    assert fails(regex_check, "a") == ["The check's pattern took too long to evaluate."]
+    assert fails(schema_check, '"a"') == ["The check's pattern took too long to evaluate."]
+    with pytest.raises(ValueError, match="took too long"):
+        safe_schema.vet_pattern("^b")
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"kind": "json_schema_valid", "schema": {"type": "array"}},
+        {"kind": "json_path_equals", "path": "a", "value": 1},
+    ],
+)
+def test_deeply_nested_reply_is_not_valid_json(check: dict[str, Any]) -> None:
+    for reply in ("[" * 50000, "[" * 50000 + "]" * 50000):
+        assert fails(chk(**check), reply) == ["The reply isn't valid JSON"]
+
+
+def test_the_template_carries_the_same_pattern_whitelist() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).parents[3]
+    marker = "# ---- pattern whitelist"
+
+    def block(path: Path) -> str:
+        text = path.read_text()
+        start = text.index(marker)
+        return text[start : text.index(marker, start + 1)]
+
+    mine = block(root / "services/zerolag/zerolag/generate/schema.py")
+    assert mine == block(root / "templates/io/skeleton/app/schema.py")
 
 
 class _SlowRegex:

@@ -158,7 +158,10 @@ def _same(a: Any, b: Any) -> bool:
 def _json(output: str) -> Any:
     text = output.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
-    return json.loads(fenced.group(1) if fenced else text)
+    try:
+        return json.loads(fenced.group(1) if fenced else text)
+    except RecursionError:  # nested too deeply to parse
+        raise ValueError("The reply isn't valid JSON") from None
 
 
 def _check(check: Check, output: str) -> str | None:
@@ -193,6 +196,8 @@ def _check(check: Check, output: str) -> str | None:
                 return "The reply isn't valid JSON"
             try:
                 errors = safe_schema.validate(check.schema_, data)
+            except safe_schema.PatternTooSlow:  # out of memory or stack compiling a pattern
+                return TIMEOUT_SENTENCE
             except ValueError as e:  # an unsupported schema (vetted again here, defensively)
                 return str(e)
             except jsonschema.ValidationError as e:  # a pattern that couldn't be evaluated

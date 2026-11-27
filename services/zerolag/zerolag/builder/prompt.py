@@ -3,7 +3,12 @@ import re
 from typing import Any
 
 from zerolag.builder.tools import OUT_OF_SCOPE_OPENER
-from zerolag.generate.schema import ALLOWED_KEYWORDS, MAX_PATTERN, MAX_SCHEMA_DEPTH
+from zerolag.generate.schema import (
+    ALLOWED_KEYWORDS,
+    MAX_PATTERN,
+    MAX_SCHEMA_DEPTH,
+    PATTERN_SYNTAX,
+)
 
 _PROMPT = """\
 You are the Zerolag builder. You help people who are not technical turn an idea into a \
@@ -126,6 +131,7 @@ example in the plan, in the same order. Each case has:
 JSON matching the schema. <schema_rules>
   - {kind: json_path_equals, path: "category", value: "billing"}: a dotted path into the \
 reply's JSON has exactly this value (use numbers for list positions, like items.0.name).
+<pattern_syntax>
 Pick checks that a good reply passes every time and a bad one fails. Check the meaning \
 with words the reply must or must not use, not exact sentences.
 
@@ -149,7 +155,7 @@ _CHAT_INPUT = (
 )
 
 
-_PLACEHOLDER = re.compile(r"<(output|chat_input|schema_rules|fits|prd)>")
+_PLACEHOLDER = re.compile(r"<(output|chat_input|schema_rules|pattern_syntax|fits|prd)>")
 _SCHEMA_RULES = (
     "A schema may use only these keywords: {keywords}. additionalProperties must be true "
     "or false, a pattern is at most {pattern} characters, and schemas nest at most "
@@ -168,6 +174,7 @@ def generation_prompt(prd: dict[str, Any], fits: str) -> str:
         "output": _JSON_OUTPUT if prd.get("outputFormat") == "json" else "",
         "chat_input": _CHAT_INPUT if prd.get("template") == "chat" else "",
         "schema_rules": schema_rules,
+        "pattern_syntax": PATTERN_SYNTAX,
         "fits": fits.strip() + "\n",
         "prd": json.dumps(prd, indent=2, ensure_ascii=False),
     }
