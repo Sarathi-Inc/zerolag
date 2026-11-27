@@ -323,6 +323,42 @@ not reported by the model.
   output and run details. Both show the test cases with pass/fail, and a
   button that reruns them.
 
+**Premium UI** (user, 2026-11-27): the experience should match the
+polish of Claude.ai and ChatGPT. We follow their *principles*, and copy
+none of their branding, names, logos or exact visuals:
+
+- **The conversation is the centre.** One calm, centred column
+  (~720px), a composer fixed at the bottom that grows as you type, and
+  nothing on screen that the current step doesn't need.
+- **Work appears beside the chat, not instead of it.** The PRD, the test
+  screen and the agent's files open in a side panel next to the
+  conversation, as Claude's Artifacts and ChatGPT's Canvas do. The chat
+  stays visible.
+- **Always show progress, never a bare spinner.** Builder replies stream
+  token by token. Tool steps show as short, plain status lines ("Writing
+  the plan…", "Running 4 test cases…") that collapse when done.
+- **Quiet visual language.** Neutral greys with one accent colour, one
+  type family (Inter, OFL), 15–16px body text with generous line height
+  and whitespace, and soft radii. Light and dark themes follow the
+  system setting.
+- **Choices are clickable.** Clarifying questions appear as option cards,
+  with "something else" always available as free text.
+- **Fast and calm.** Optimistic updates, skeletons in the shape of the
+  content, motion of 150–200ms, and `prefers-reduced-motion` respected.
+- **Keyboard first.** Enter sends, Shift+Enter adds a new line, Cmd/Ctrl+K
+  opens the project switcher, Esc closes panels.
+- **Accessible.** WCAG AA contrast, visible focus rings, labelled
+  controls, and screen-reader announcements for streamed replies.
+- **Empty states guide you.** A new project opens with one inviting
+  prompt and 3–4 example agents to start from.
+- **Plain words.** No framework or code vocabulary in the interface
+  unless the user asks for code.
+
+Stack for the UI: Next.js + React, Tailwind CSS, shadcn/ui on Radix
+primitives, and lucide icons (all MIT/ISC licensed). Plan 2 sets the
+design tokens and core components (chat thread, composer, option cards,
+side panel, status lines) before any page is built.
+
 ### 5.8 Deploy
 
 - Deploy is a **UI action by the user**, never a model tool. It runs only
