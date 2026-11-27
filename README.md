@@ -8,7 +8,7 @@ The previous system (a declarative-spec agent platform: gateway, engine, workers
 
 ```bash
 cp .env.example .env          # then set ANTHROPIC_API_KEY
-docker compose up -d --build  # Postgres + the zerolag API on http://localhost:8000
+docker compose up -d --build  # Postgres + the Zerolag API on http://localhost:8000
 curl localhost:8000/health    # {"status":"ok"}
 ```
 
@@ -18,7 +18,7 @@ Stop with `docker compose down` (add `-v` to also delete the database).
 
 ## Zerolag Agent Studio (UI prototype)
 
-A clickable prototype of the Agent Studio web app in `apps/studio` (Next.js). It runs entirely on sample data and is **not wired to the zerolag API yet**: nothing it shows or saves leaves the browser session.
+A clickable prototype of the Agent Studio web app in `apps/studio` (Next.js). It runs entirely on sample data and is **not wired to the Zerolag API yet**: nothing it shows or saves leaves the browser session.
 
 ```bash
 cd apps/studio && npm install && npm run dev   # http://localhost:3000
@@ -41,7 +41,7 @@ Sweep screenshots (every route, 3 viewports, light and dark) are written to `app
 
 ## Develop
 
-**zerolag** has accounts, a model catalog, and a metering model gateway: agents call it in Anthropic Messages format and it routes each call to Claude or another provider by the `model` name (Level 1, foundation).
+**Zerolag** has accounts, a model catalog, and a metering model gateway: agents call it in Anthropic Messages format and it routes each call to Claude or another provider by the `model` name (Level 1, foundation).
 
 Prerequisites: Docker and [uv](https://docs.astral.sh/uv/).
 
@@ -106,7 +106,7 @@ client.messages.create(model="openai/gpt-6-luna", max_tokens=16,
                        messages=[{"role": "user", "content": "Say ok"}])
 ```
 
-Moonshot, Qwen and Groq models ship disabled until their prices are verified. Claude-only features that another model cannot honour are refused with a 400 `invalid_request_error`. When a provider reports no token counts, zerolag records an estimated usage and flags it as estimated.
+Moonshot, Qwen and Groq models ship disabled until their prices are verified. Claude-only features that another model cannot honour are refused with a 400 `invalid_request_error`. When a provider reports no token counts, Zerolag records an estimated usage and flags it as estimated.
 
 ### Known limits
 
