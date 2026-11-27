@@ -28,11 +28,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { relativeTime } from "./agent-row";
 import { CodeSnippet } from "./code-snippet";
 import { ConfirmDialog } from "./confirm-dialog";
-import { deploySnippets, KEY_VAR } from "./deploy-snippets";
+import { deploySnippets, KEY_VAR, MASKED_KEY } from "./deploy-snippets";
 import { StatusChip } from "./status-chip";
 
-/** While a deploy started elsewhere (another tab) is in flight, re-read this often. */
+/** While a deploy is in flight (this page's or another tab's), re-read this often… */
 const POLL_MS = 2000;
+/** …for this long; then say so calmly instead of polling forever. */
+const POLL_CAP_MS = 5 * 60_000;
 
 async function copyText(text: string, what: string) {
   try {
@@ -76,7 +78,7 @@ function NotReady({ project }: { project: ProjectAgent }) {
   );
 }
 
-type Busy = "deploy" | "redeploy" | "rotate" | "stop" | null;
+type Busy = "deploy" | "redeploy" | "rotate" | null;
 
 function Deployment({ projectId }: { projectId: string }) {
   const [d, setD] = useState<ProjectDeployment | null>(null);
@@ -86,6 +88,10 @@ function Deployment({ projectId }: { projectId: string }) {
   // the key made by the last deploy: held only until its dialog closes
   const [newKey, setNewKey] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"redeploy" | "rotate" | "stop" | null>(null);
+  // the deploy this page started, until it settles (the POST answers before the agent is up)
+  const [pending, setPending] = useState<Exclude<Busy, null> | null>(null);
+  const pendingRef = useRef<Exclude<Busy, null> | null>(null);
+  const [stalled, setStalled] = useState(false);
   const live = useRef(true);
 
   const load = useCallback(async () => {
@@ -94,6 +100,15 @@ function Deployment({ projectId }: { projectId: string }) {
       if (live.current) {
         setD(next);
         setLoadFailed(false);
+        // The deploy this page started has settled: say how, once.
+        const started = pendingRef.current;
+        if (started && next.status !== "deploying") {
+          if (next.status === "running" && !next.error && started === "redeploy") {
+            toast("Redeployed — the key is unchanged");
+          }
+          pendingRef.current = null;
+          setPending(null);
+        }
       }
     } catch {
       if (live.current) setLoadFailed(true);
@@ -111,13 +126,21 @@ function Deployment({ projectId }: { projectId: string }) {
     };
   }, [projectId]);
 
-  // A deploy in flight that this page didn't start: follow it until it settles.
-  const elsewhere = d?.status === "deploying" && busy === null;
+  // A deploy in flight (started here or elsewhere): follow it until it settles, for a while.
+  const inFlight = d?.status === "deploying" && busy === null;
   useEffect(() => {
-    if (!elsewhere) return;
+    if (!inFlight) return;
     const t = setInterval(() => void load(), POLL_MS);
-    return () => clearInterval(t);
-  }, [elsewhere, load]);
+    const cap = setTimeout(() => {
+      clearInterval(t);
+      setStalled(true);
+    }, POLL_CAP_MS);
+    return () => {
+      clearInterval(t);
+      clearTimeout(cap);
+      setStalled(false);
+    };
+  }, [inFlight, load]);
 
   async function deploy(kind: "deploy" | "redeploy" | "rotate") {
     setBusy(kind);
@@ -125,9 +148,11 @@ function Deployment({ projectId }: { projectId: string }) {
     try {
       const next = await deployProject(projectId, { rotateKey: kind === "rotate" });
       const { apiKey, ...rest } = next;
+      setConfirm(null); // never two dialogs: the confirm goes before the key shows
+      pendingRef.current = kind;
+      setPending(kind);
       setD(rest);
       if (apiKey) setNewKey(apiKey);
-      else if (kind === "redeploy") toast("Redeployed — the key is unchanged");
     } catch (e) {
       setError(errorMessage(e, "Zerolag couldn't deploy your agent — try again."));
       await load(); // a failed deploy may have changed what is running
@@ -167,7 +192,9 @@ function Deployment({ projectId }: { projectId: string }) {
     );
   }
 
-  const deploying = busy === "deploy" || (d.status === "deploying" && busy === null);
+  // A redeploy or rotation keeps the live page up (the old agent serves until the new one does).
+  const restarting = d.status === "deploying" && (pending === "redeploy" || pending === "rotate");
+  const deploying = busy === "deploy" || (d.status === "deploying" && !restarting);
   const errorLine = error ? (
     <p role="alert" className="mt-3 max-w-md text-[13px] text-danger">
       {error}
@@ -176,15 +203,16 @@ function Deployment({ projectId }: { projectId: string }) {
 
   let body: ReactNode;
   if (deploying) {
-    body = <Deploying />;
-  } else if (d.status === "running" && d.endpoints && d.slug) {
+    body = <Deploying stalled={stalled} />;
+  } else if ((d.status === "running" || restarting) && d.endpoints && d.slug) {
     body = (
       <Running
         d={d}
         endpoints={d.endpoints}
         slug={d.slug}
         projectId={projectId}
-        busy={busy}
+        busy={busy ?? (restarting ? pending : null)}
+        stalled={restarting && stalled}
         error={errorLine}
         onConfirm={setConfirm}
       />
@@ -293,14 +321,18 @@ function NotDeployed({ onDeploy, error }: { onDeploy: () => void; error: ReactNo
   );
 }
 
-function Deploying() {
+const STILL_DEPLOYING = "Still deploying — refresh in a moment.";
+
+function Deploying({ stalled }: { stalled: boolean }) {
   return (
     <Panel>
       <div role="status" className="flex flex-col items-center gap-3">
         <LoaderCircle className="size-6 text-primary motion-safe:animate-spin" aria-hidden="true" />
         <p className="text-[15px] font-medium text-text">Deploying your agent…</p>
         <p className="max-w-xs text-[13px] text-muted">
-          Zerolag packages it, starts it and checks it answers. This can take a minute.
+          {stalled
+            ? STILL_DEPLOYING
+            : "Zerolag packages it, starts it and checks it answers. The first deploy can take a few minutes."}
         </p>
       </div>
     </Panel>
@@ -330,6 +362,7 @@ function Running({
   slug,
   projectId,
   busy,
+  stalled,
   error,
   onConfirm,
 }: {
@@ -338,6 +371,7 @@ function Running({
   slug: string;
   projectId: string;
   busy: Busy;
+  stalled: boolean;
   error: ReactNode;
   onConfirm: (c: "redeploy" | "rotate" | "stop") => void;
 }) {
@@ -375,7 +409,16 @@ function Running({
         </div>
         {busy === "redeploy" || busy === "rotate" ? (
           <p role="status" className="mt-3 text-[13px] text-muted">
-            {busy === "rotate" ? "Making a new key and restarting your agent…" : "Redeploying your agent…"}
+            {stalled
+              ? STILL_DEPLOYING
+              : busy === "rotate"
+                ? "Making a new key and restarting your agent…"
+                : "Redeploying your agent…"}
+          </p>
+        ) : null}
+        {d.status === "running" && d.error ? (
+          <p role="alert" className="mt-3 max-w-md text-[13px] text-danger">
+            The last deploy didn&apos;t finish: {d.error} Your agent still runs its previous version, with its key.
           </p>
         ) : null}
         {error}
@@ -413,8 +456,8 @@ function Running({
           <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium text-text">API key</p>
             <p className="mt-0.5 text-[13px] text-muted">
-              <span aria-hidden="true" className="mr-2 font-mono tracking-widest">
-                ••••••••••••
+              <span aria-hidden="true" className="mr-2 font-mono">
+                {MASKED_KEY}
               </span>
               Hidden — shown once, when it was made
             </p>
@@ -455,12 +498,17 @@ function Running({
               to use the agent as a tool.
             </p>
             <CodeSnippet code={s.mcp} language="json" label="MCP config" />
+            <p className="text-[13px] text-muted">
+              Calling it with raw <code className="font-mono">curl</code>? MCP needs the header{" "}
+              <code className="font-mono">Accept: application/json, text/event-stream</code>.
+            </p>
           </TabsContent>
           <TabsContent value="a2a" className="flex flex-col gap-3">
             <p className="text-[13px] text-muted">
               Other agents read this public card to discover the agent, then call it at its A2A endpoint with the key.
             </p>
             <CodeSnippet code={s.a2aCard} language="bash" label="Agent card" />
+            <CodeSnippet code={s.a2a} language="bash" label="message/send" />
           </TabsContent>
         </Tabs>
       </section>

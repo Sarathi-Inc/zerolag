@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deploySnippets, KEY_VAR } from "@/components/studio/deploy-snippets";
+import { deploySnippets, KEY_PREFIX, KEY_VAR, MASKED_KEY } from "@/components/studio/deploy-snippets";
 import type { Endpoints } from "@/lib/data";
 
 const base = "http://localhost:8000/agents/faq-bot";
@@ -32,6 +32,27 @@ describe("deploySnippets", () => {
 
   it("fetches the public A2A card without a key", () => {
     expect(s.a2aCard).toBe(`curl ${base}/.well-known/agent-card.json`);
+  });
+
+  it("sends an A2A message/send with the key from the environment", () => {
+    const [first, ...rest] = s.a2a.split(" \\\n");
+    expect(first).toBe(`curl -X POST ${base}/a2a`);
+    expect(rest.slice(0, 2)).toEqual([
+      `  -H "Authorization: Bearer $${KEY_VAR}"`,
+      `  -H "Content-Type: application/json"`,
+    ]);
+    const body = JSON.parse(rest[2].replace(/^  -d '/, "").replace(/'$/, ""));
+    expect(body).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "message/send",
+      params: { message: { role: "user", messageId: "1", parts: [{ kind: "text", text: "Hello" }] } },
+    });
+  });
+
+  it("masks a key with its zla_ prefix", () => {
+    expect(KEY_PREFIX).toBe("zla_");
+    expect(MASKED_KEY).toBe("zla_••••••••");
   });
 
   it("never holds a real key", () => {

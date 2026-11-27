@@ -73,13 +73,28 @@ test.describe("the Deploy tab", () => {
       await new Promise((r) => setTimeout(r, 800));
       await route.fallback();
     });
+    // and hold the progress reads, so the key is seen while the agent is still deploying
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    let deployed = false;
+    await page.route("**/api/projects/*/deployment", async (route) => {
+      if (deployed) await held;
+      await route.fallback();
+    });
     await page.goto(`/agents/${id}/deploy`);
     await expect(page.getByRole("heading", { name: "Deploy your agent" })).toBeVisible();
     await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
 
+    deployed = true;
     await deployButton(page).click();
     await expect(page.getByRole("status").filter({ hasText: "Deploying your agent" })).toBeVisible();
+    // the deploy answers with the key at once: the dialog opens before the agent is live
+    await expect(page.getByRole("dialog", { name: "Your agent's API key" })).toBeVisible();
+    await expect(page.getByText("Deploying your agent…")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Your agent is live" })).toHaveCount(0);
     const key = await takeKey(page);
+    expect(key.startsWith("zla_")).toBe(true);
+    release();
 
     await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible();
     const list = endpoints(page);
@@ -97,6 +112,7 @@ test.describe("the Deploy tab", () => {
     // the key is gone from the page once the dialog closes; only its mask stays
     expect(await page.content()).not.toContain(key);
     await expect(page.getByText("Hidden — shown once")).toBeVisible();
+    await expect(endpoints(page).getByText("zla_••••••••")).toBeVisible();
     await expect(page.getByRole("button", { name: "Rotate key" })).toBeVisible();
 
     // the snippets name the key by its env var, never the key itself
@@ -104,8 +120,11 @@ test.describe("the Deploy tab", () => {
     await expect(snippets.locator("pre")).toContainText(`curl -X POST ${url}`);
     await snippets.getByRole("tab", { name: "MCP" }).click();
     await expect(snippets.locator("pre")).toContainText('"mcpServers"');
+    await expect(snippets).toContainText("Accept: application/json, text/event-stream");
     await snippets.getByRole("tab", { name: "A2A" }).click();
-    await expect(snippets.locator("pre")).toContainText(".well-known/agent-card.json");
+    await expect(snippets.locator("pre").first()).toContainText(".well-known/agent-card.json");
+    await expect(snippets.locator("pre").nth(1)).toContainText('"method":"message/send"');
+    await expect(snippets.locator("pre").nth(1)).toContainText("Authorization: Bearer $AGENT_API_KEY");
 
     // a caller outside Zerolag reaches the agent with its key
     const ok = await callRest(url, key);
@@ -157,7 +176,11 @@ test.describe("the Deploy tab", () => {
 
     await page.getByRole("button", { name: "Rotate key" }).click();
     await page.getByRole("alertdialog", { name: "Rotate the API key?" }).getByRole("button", { name: "Rotate key" }).click();
+    await expect(page.getByRole("dialog", { name: "Your agent's API key" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("alertdialog")).toHaveCount(0); // the confirm closed before the key showed
     const second = await takeKey(page);
+    await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "Making a new key" })).toHaveCount(0, { timeout: 30_000 });
     expect(second).not.toBe(first);
     expect((await callRest(url, first)).status()).toBe(401);
     expect((await callRest(url, second)).status()).toBe(200);

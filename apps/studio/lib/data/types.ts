@@ -216,7 +216,6 @@ export interface Draft {
   createdAt: string;
   updatedAt: string;
 }
-/** A row of GET /api/projects. */
 /** A real agent's deployment (services/zerolag/zerolag/runtime/models.py DEPLOY_STATUSES). */
 export type DeployState = "none" | "deploying" | "running" | "stopped" | "failed";
 
@@ -240,6 +239,7 @@ export interface ProjectDeployment {
   apiKey?: string;
 }
 
+/** A row of GET /api/projects. */
 export interface ProjectSummary {
   id: string;
   title: string;
