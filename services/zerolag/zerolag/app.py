@@ -10,6 +10,7 @@ from zerolag.db import make_engine, make_sessionmaker
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
+from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
 from zerolag.usage.routes import router as usage_router
@@ -52,7 +53,8 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(token_router)
-    app.include_router(proxy_router)
+    app.include_router(proxy_router, prefix=GATEWAY_PREFIX)
+    app.include_router(proxy_router, prefix=LEGACY_PREFIX, include_in_schema=False)
     app.include_router(usage_router)
     app.include_router(models_router)
 

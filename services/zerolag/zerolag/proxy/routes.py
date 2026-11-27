@@ -31,7 +31,12 @@ from zerolag.proxy.openai_compat.request import BadRequest, UnsupportedFeature, 
 from zerolag.proxy.sse import UsageAccumulator
 from zerolag.proxy.tokens import authenticate
 
-router = APIRouter(prefix="/proxy/anthropic")
+# Mounted by app.py at GATEWAY_PREFIX (documented) and at LEGACY_PREFIX (alias, hidden).
+# The path names the API *format* callers speak (Anthropic Messages); the provider is
+# chosen by the request's `model`, not by the path.
+GATEWAY_PREFIX = "/gateway"
+LEGACY_PREFIX = "/proxy/anthropic"
+router = APIRouter()
 
 Db = Annotated[AsyncSession, Depends(get_session)]
 _PASS_HEADERS = ("content-type", "request-id")

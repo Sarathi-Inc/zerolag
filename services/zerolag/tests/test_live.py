@@ -34,7 +34,7 @@ async def test_live_haiku_roundtrip(settings):
             transport=httpx2.ASGITransport(app=app), base_url="http://test"
         ) as http:
             sdk = anthropic.AsyncAnthropic(
-                base_url="http://test/proxy/anthropic",
+                base_url="http://test/gateway",
                 api_key=token,
                 http_client=http,
                 max_retries=0,
@@ -73,7 +73,7 @@ async def test_live_openai_roundtrip(settings):
             transport=httpx2.ASGITransport(app=app), base_url="http://test"
         ) as http:
             sdk = anthropic.AsyncAnthropic(
-                base_url="http://test/proxy/anthropic",
+                base_url="http://test/gateway",
                 api_key=token,
                 http_client=http,
                 max_retries=0,

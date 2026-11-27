@@ -18,7 +18,7 @@ Stop with `docker compose down` (add `-v` to also delete the database).
 
 ## Develop
 
-**zerolag** is a metering Claude proxy with accounts and a model catalog (Level 1, foundation).
+**zerolag** has accounts, a model catalog, and a metering model gateway: agents call it in Anthropic Messages format and it routes each call to Claude or another provider by the `model` name (Level 1, foundation).
 
 Prerequisites: Docker and [uv](https://docs.astral.sh/uv/).
 
@@ -45,7 +45,7 @@ Live smoke test (one real Haiku call through the proxy, costs well under $0.01):
 ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v
 ```
 
-### Using the proxy with the Anthropic SDK
+### Using the gateway with the Anthropic SDK
 
 Sign up (the session cookie is saved to `cookies.txt`), then create a model token with that cookie. The `zlm_` token in the reply is shown once:
 
@@ -63,14 +63,16 @@ Use `/api/auth/login` with the same body (and `-c cookies.txt`) if the account a
 import anthropic
 
 client = anthropic.Anthropic(
-    base_url="http://localhost:8000/proxy/anthropic",
+    base_url="http://localhost:8000/gateway",
     api_key="zlm_...",
 )
 client.messages.create(model="claude-haiku-5-5", max_tokens=16,
                        messages=[{"role": "user", "content": "Say ok"}])
 ```
 
-Haiku and Sonnet only; Opus is restricted and refused. Today's spend: `GET /api/usage/today`.
+The gateway lives at `/gateway/v1/messages` (SDK `base_url`: `http://localhost:8000/gateway`). The path names the API format, not a provider — the `model` field picks the provider. The older `/proxy/anthropic` path still works as an alias.
+
+Haiku and Sonnet only for Claude; Opus is restricted and refused. Today's spend: `GET /api/usage/today`.
 
 ### Using other models
 
