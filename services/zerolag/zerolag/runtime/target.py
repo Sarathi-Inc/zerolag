@@ -10,7 +10,6 @@ import asyncio
 import io
 import itertools
 import os
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -312,10 +311,6 @@ def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
 
 
 def default_target(network: str) -> "DeployTarget":
-    # Under pytest the real daemon is opt-in (ZEROLAG_DOCKER=1): the startup sweep would
-    # otherwise remove a developer's real preview containers.
-    if "pytest" in sys.modules and os.environ.get("ZEROLAG_DOCKER") != "1":
-        return Unavailable()
     return LocalDocker(network) if docker_available() else Unavailable()
 
 

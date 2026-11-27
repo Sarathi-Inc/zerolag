@@ -16,7 +16,7 @@ import contextlib
 import logging
 import secrets
 from collections.abc import Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -50,6 +50,7 @@ HEALTH_TIMEOUT_S = 60.0
 SHUTDOWN_TIMEOUT_S = 20.0
 TOKEN_NAME = "Test session"
 INPUT_MAX = 100_000
+MAX_SESSIONS = 2  # live or starting test sessions per person
 
 NOT_READY_MESSAGE = "Build and test the agent before trying it."
 NOT_STARTED_MESSAGE = "Start a test session first."
@@ -58,26 +59,51 @@ DID_NOT_START_MESSAGE = "Your agent didn't start — try again."
 IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again."
 TIMEOUT_MESSAGE = "Your agent didn't answer in time."
 UNREADABLE_MESSAGE = "Your agent sent a reply Zerolag couldn't read."
+REJECTED_MESSAGE = "The agent rejected Zerolag's test session — start it again."
+HIDDEN_MESSAGE = "The agent's reply couldn't be shown."
+TOO_MANY_MESSAGE = "You already have two test sessions running — end one first."
 
 
-@dataclass
+@dataclass(eq=False)
 class PreviewSession:
+    """One test session. Compared by identity: a stale request holding an older session
+    can never stop a newer one of the same project (they share a container name)."""
+
     container: str
     token_id: str
     build_id: str
+    owner_id: str
     started_at: datetime
     expires_at: datetime
+    model_token: str = field(repr=False, default="")  # memory only, for the reply check
 
 
 class _NotReady(Exception):
     pass
 
 
+class _TooMany(Exception):
+    pass
+
+
+# `expected` for stop_preview: ANY stops whatever runs; None only a record with no session.
+ANY: Any = object()
+
+
 def init_state(app: FastAPI) -> None:
     app.state.preview_keys = {}  # project id -> the session's AGENT_API_KEY (memory only)
     app.state.previews = {}  # project id -> PreviewSession
     app.state.preview_starts = {}  # project id -> the start in flight
+    app.state.preview_start_owners = {}  # project id -> owner, while its start is in flight
+    app.state.preview_locks = {}  # project id -> lock serialising its start and stop
     app.state.preview_reaper = None
+
+
+def _lock(app: FastAPI, project_id: str) -> asyncio.Lock:
+    locks: dict[str, asyncio.Lock] = app.state.preview_locks
+    if project_id not in locks:
+        locks[project_id] = asyncio.Lock()
+    return locks[project_id]
 
 
 def _now() -> datetime:
@@ -99,41 +125,51 @@ def _live(app: FastAPI, project_id: str, now: datetime) -> PreviewSession | None
 
 
 async def _start(app: FastAPI, project_id: str) -> PreviewSession:
+    async with _lock(app, project_id):
+        return await _start_locked(app, project_id)
+
+
+async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
         build = await agents.latest_ready_build(s, project_id)
         if project is None or project.status != "ready" or build is None:
             raise _NotReady
-        current = _live(app, project_id, _now())
-        if (
-            current is not None
-            and current.build_id == build.id
-            and await target.status(current.container) == "running"
-        ):
-            return current
-        if project_id in app.state.previews:  # expired, stopped or an older build
-            await stop_preview(app, project_id)
         runtime = await agents.runtime_for(s, project)
         ref = runtime.slug or project.id
-        name = container_name("preview", ref)
         owner_id, build_id = project.owner_id, build.id
         model = await agents.model_of(s, build)
-        await s.commit()
+        await s.commit()  # no connection held from here while the agent starts
 
-        tag = await agents.ensure_image(app, ref, build_id)
-        # The token is issued after the image build, so the session gets its full lifetime.
+    current = _live(app, project_id, _now())
+    if (
+        current is not None
+        and current.build_id == build_id
+        and await target.status(current.container) == "running"
+    ):
+        return current
+    if (old := app.state.previews.get(project_id)) is not None:  # expired, gone or older
+        await _stop_locked(app, project_id, old)
+
+    name = container_name("preview", ref)
+    tag = await agents.ensure_image(app, ref, build_id)
+    async with app.state.sessionmaker() as s:
+        # Issued after the image build, so the session gets the token's full lifetime.
         plaintext, token = await issue_token(s, owner_id, "preview", TOKEN_NAME)
         await s.commit()
-        started = token.created_at
-        session = PreviewSession(name, token.id, build_id, started, started + SESSION_LIMIT)
-        key = secrets.token_urlsafe(32)
-        app.state.previews[project_id] = session
-        app.state.preview_keys[project_id] = key
-        try:
-            env = agents.agent_env(app, model, plaintext, key)
-            await target.run(name, tag, env, agents.labels(owner_id, project_id), "preview")
-            await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
+    started = token.created_at
+    session = PreviewSession(
+        name, token.id, build_id, owner_id, started, started + SESSION_LIMIT, plaintext
+    )
+    key = secrets.token_urlsafe(32)
+    app.state.previews[project_id] = session
+    app.state.preview_keys[project_id] = key
+    try:
+        env = agents.agent_env(app, model, plaintext, key)
+        await target.run(name, tag, env, agents.labels(owner_id, project_id), "preview")
+        await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
+        async with app.state.sessionmaker() as s:
             await s.execute(
                 update(AgentRuntime)
                 .where(AgentRuntime.project_id == project_id)
@@ -142,10 +178,10 @@ async def _start(app: FastAPI, project_id: str) -> PreviewSession:
                 )
             )
             await s.commit()
-        except BaseException:
-            await _shielded(stop_preview(app, project_id))
-            raise
-        return session
+    except BaseException:
+        await _shielded(_stop_locked(app, project_id, session))
+        raise
+    return session
 
 
 async def _shielded(coro: Coroutine[Any, Any, None]) -> None:
@@ -160,27 +196,60 @@ def _retrieve(task: "asyncio.Task[Any]") -> None:
         task.exception()  # a start nobody awaited any more: don't warn
 
 
-async def ensure_preview(app: FastAPI, project_id: str) -> PreviewSession:
+def _sessions_of(app: FastAPI, owner_id: str, besides: str) -> int:
+    """The owner's other live or starting sessions."""
+    now = _now()
+    live = {
+        pid
+        for pid, sess in app.state.previews.items()
+        if sess.owner_id == owner_id and _live(app, pid, now) is not None
+    }
+    starting = {p for p, o in app.state.preview_start_owners.items() if o == owner_id}
+    return len((live | starting) - {besides})
+
+
+async def ensure_preview(app: FastAPI, project_id: str, owner_id: str) -> PreviewSession:
     """Start the project's preview, or join the start in flight, or return the running one.
-    The start runs in its own task, so a dropped request doesn't abandon it half-way."""
+    The start runs in its own task, so a dropped request doesn't abandon it half-way.
+    Raises `_TooMany` when the owner already has MAX_SESSIONS other sessions."""
     starts: dict[str, asyncio.Task[PreviewSession]] = app.state.preview_starts
     task = starts.get(project_id)
     if task is None:
+        # No await between the count and registering the start: the cap can't be raced.
+        if _sessions_of(app, owner_id, project_id) >= MAX_SESSIONS:
+            raise _TooMany
         task = asyncio.create_task(_start(app, project_id))
         starts[project_id] = task
-        task.add_done_callback(lambda _t: starts.pop(project_id, None))
+        app.state.preview_start_owners[project_id] = owner_id
+
+        def done(_t: "asyncio.Task[Any]") -> None:
+            starts.pop(project_id, None)
+            app.state.preview_start_owners.pop(project_id, None)
+
+        task.add_done_callback(done)
         task.add_done_callback(_retrieve)
     return await asyncio.shield(task)
 
 
-async def stop_preview(app: FastAPI, project_id: str) -> None:
-    """Remove the container, revoke its model token and forget its key. Never raises for a
-    container or token that is already gone."""
+async def stop_preview(app: FastAPI, project_id: str, expected: Any = ANY) -> None:
+    """Remove the container, revoke its model token and forget its key.
+
+    `expected` is the session the caller saw: when the project's current session is not
+    that one (a newer session started since), nothing is stopped. ANY stops whatever runs;
+    None stops only a stale record with no session in memory."""
+    async with _lock(app, project_id):
+        await _stop_locked(app, project_id, expected)
+
+
+async def _stop_locked(app: FastAPI, project_id: str, expected: Any = ANY) -> None:
+    if expected is not ANY and app.state.previews.get(project_id) is not expected:
+        return
     session: PreviewSession | None = app.state.previews.pop(project_id, None)
     app.state.preview_keys.pop(project_id, None)
     async with app.state.sessionmaker() as s:
         runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
         name = session.container if session else (runtime.preview_container if runtime else None)
+        await s.commit()  # no connection held while the container is removed
         if name:
             try:
                 await app.state.target.remove(name)
@@ -201,9 +270,12 @@ async def stop_preview(app: FastAPI, project_id: str) -> None:
 
 async def reap(app: FastAPI, now: datetime | None = None) -> None:
     """Stop sessions past their 15-minute cap or idle for 30 minutes, and preview records
-    this process has no session for."""
+    this process has no session for. Each stop names the session it saw, so a session
+    started meanwhile is left alone."""
     now = now or _now()
-    due = {pid for pid, sess in app.state.previews.items() if now >= sess.expires_at}
+    due: dict[str, PreviewSession | None] = {
+        pid: sess for pid, sess in app.state.previews.items() if now >= sess.expires_at
+    }
     async with app.state.sessionmaker() as s:
         rows = await s.execute(
             select(
@@ -219,12 +291,12 @@ async def reap(app: FastAPI, now: datetime | None = None) -> None:
                 or (last is not None and now - last >= IDLE_LIMIT)
                 or (started is not None and now - started >= SESSION_LIMIT)
             ):
-                due.add(pid)
-    for pid in due:
+                due.setdefault(pid, app.state.previews.get(pid))
+    for pid, seen in due.items():
         if pid in app.state.preview_starts:  # a start owns it; it checks expiry itself
             continue
         try:
-            await stop_preview(app, pid)
+            await stop_preview(app, pid, seen)
         except Exception:
             log.exception("could not stop the preview of %s", pid)
 
@@ -261,6 +333,8 @@ async def startup(app: FastAPI) -> None:
 
 
 async def shutdown(app: FastAPI) -> None:
+    """Stop the reaper, cancel starts in flight (each cleans up after itself), then stop
+    every session."""
     reaper: asyncio.Task[None] | None = app.state.preview_reaper
     if reaper is not None:
         reaper.cancel()
@@ -268,6 +342,11 @@ async def shutdown(app: FastAPI) -> None:
             await reaper
     try:
         async with asyncio.timeout(SHUTDOWN_TIMEOUT_S):
+            starts = list(app.state.preview_starts.values())
+            for t in starts:
+                t.cancel()
+            if starts:
+                await asyncio.gather(*starts, return_exceptions=True)
             for pid in list(app.state.previews):
                 await stop_preview(app, pid)
     except Exception:
@@ -312,7 +391,9 @@ async def start_preview(request: Request, _json: Json, project: Owned) -> dict[s
     if project.status != "ready":
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE)
     try:
-        session = await ensure_preview(request.app, project.id)
+        session = await ensure_preview(request.app, project.id, project.owner_id)
+    except _TooMany:
+        raise HTTPException(status_code=409, detail=TOO_MANY_MESSAGE) from None
     except _NotReady:
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE) from None
     except RuntimeUnavailable as e:
@@ -358,7 +439,7 @@ async def _proxy(
         raise HTTPException(status_code=409, detail=NOT_STARTED_MESSAGE)
     now = _now()
     if now >= session.expires_at:
-        await stop_preview(app, project.id)
+        await stop_preview(app, project.id, session)
         raise HTTPException(status_code=409, detail=ENDED_MESSAGE)
     async with app.state.sessionmaker() as s:  # a short session: none held during the call
         await s.execute(
@@ -372,8 +453,15 @@ async def _proxy(
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
     except (httpx.TransportError, RuntimeUnavailable):
-        await stop_preview(app, project.id)  # the container is gone
+        await stop_preview(app, project.id, session)  # its container is gone
         raise HTTPException(status_code=409, detail=ENDED_MESSAGE) from None
+    if r.status_code in (401, 403):  # never passed on: the studio would read it as a logout
+        log.warning("preview agent of %s refused its key (%s)", project.id, r.status_code)
+        raise HTTPException(status_code=502, detail=REJECTED_MESSAGE)
+    text = r.text
+    if key in text or (session.model_token and session.model_token in text):
+        log.warning("preview agent of %s echoed a session secret; reply withheld", project.id)
+        raise HTTPException(status_code=502, detail=HIDDEN_MESSAGE)
     try:
         content = r.json()
     except ValueError:

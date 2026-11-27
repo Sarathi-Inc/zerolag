@@ -485,7 +485,7 @@ def test_create_app_takes_an_injected_target(settings: Settings) -> None:
 
 
 def test_create_app_without_docker_is_unavailable(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, real_default_target: Any
 ) -> None:
     monkeypatch.setattr(target, "docker_available", lambda: False)
     app = create_app(settings, provider_keys={})
@@ -493,10 +493,9 @@ def test_create_app_without_docker_is_unavailable(
 
 
 def test_create_app_with_docker_is_local_and_lazy(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, real_default_target: Any
 ) -> None:
     monkeypatch.setattr(target, "docker_available", lambda: True)
-    monkeypatch.setenv("ZEROLAG_DOCKER", "1")  # the real daemon is opt-in under pytest
 
     def boom() -> None:
         raise AssertionError("connected at startup")

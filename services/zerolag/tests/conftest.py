@@ -7,16 +7,43 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from zerolag import app as app_module
 from zerolag.app import create_app
 from zerolag.config import Settings
 from zerolag.db import Base, import_all_models, make_sessionmaker
 from zerolag.generate.build import stop_builds
-from zerolag.runtime.target import FakeTarget
+from zerolag.runtime import target as target_module
+from zerolag.runtime.target import FakeTarget, Unavailable
 
 TEST_DB_URL = os.environ.get(
     "ZEROLAG_TEST_DATABASE_URL",
     "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_test",
 )
+
+
+_REAL_DEFAULT_TARGET = target_module.default_target
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_docker():
+    """No test reaches the real Docker daemon through `create_app` (its startup sweep would
+    remove a developer's real preview containers). Opt-in `-m docker` tests drive
+    LocalDocker directly; a test that needs the real default undoes this with monkeypatch."""
+    with pytest.MonkeyPatch.context() as mp:
+        unavailable = lambda network: Unavailable()
+        mp.setattr(target_module, "default_target", unavailable)
+        if hasattr(app_module, "default_target"):
+            mp.setattr(app_module, "default_target", unavailable)
+        yield
+
+
+@pytest.fixture
+def real_default_target(monkeypatch: pytest.MonkeyPatch):
+    """Undo `_no_real_docker` for one test (it must stub the daemon itself)."""
+    monkeypatch.setattr(target_module, "default_target", _REAL_DEFAULT_TARGET)
+    if hasattr(app_module, "default_target"):
+        monkeypatch.setattr(app_module, "default_target", _REAL_DEFAULT_TARGET)
+    return _REAL_DEFAULT_TARGET
 
 
 @pytest.fixture(scope="session")
