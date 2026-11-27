@@ -4,7 +4,11 @@ from collections.abc import Callable
 import httpx
 
 PW = "correct-horse-battery"
-PUBLIC = {("POST", "/api/auth/signup"), ("POST", "/api/auth/login")}
+PUBLIC = {
+    ("POST", "/api/auth/signup"),
+    ("POST", "/api/auth/login"),
+    ("GET", "/api/capabilities"),
+}
 _PARAM = re.compile(r"\{[^}]+\}")
 
 

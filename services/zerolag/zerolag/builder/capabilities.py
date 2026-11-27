@@ -1,0 +1,74 @@
+from collections.abc import Mapping
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel
+
+from zerolag.models_catalog.catalog import Catalog
+from zerolag.models_catalog.routing import effective_route
+
+CAN_BUILD = (
+    "Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules."
+)
+CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
+USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key."
+HISTORY = "Every run is recorded with its cost."
+
+NOT_YET = [
+    ("Tools and web search", "Level 2"),
+    ("Long-running tasks", "Level 3"),
+    ("Documents and knowledge", "Level 4"),
+    ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
+    ("Memory across conversations", "Level 6"),
+    ("Learning from feedback", "Level 7"),
+    ("Teams of agents", "Level 8"),
+    ("Finding new skills on its own", "Level 9"),
+    ("Voice agents", "a later release"),
+]
+
+
+class NotYet(BaseModel):
+    feature: str
+    level: str
+
+
+class Capabilities(BaseModel):
+    can_build: str
+    checked: str
+    use: str
+    history: str
+    models: list[str]
+    not_yet: list[NotYet]
+
+
+def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
+    return Capabilities(
+        can_build=CAN_BUILD,
+        checked=CHECKED,
+        use=USE,
+        history=HISTORY,
+        models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
+        not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
+    )
+
+
+def capability_text(c: Capabilities) -> str:
+    lines = [
+        "I can build:",
+        f"- {c.can_build}",
+        f"- {c.checked}",
+        f"- {c.use}",
+        f"- {c.history}",
+        f"- Models available: {', '.join(c.models)}",
+        "",
+        "Not yet:",
+        *(f"- {n.feature} ({n.level})" for n in c.not_yet),
+    ]
+    return "\n".join(lines)
+
+
+router = APIRouter(prefix="/api/capabilities")
+
+
+@router.get("")
+async def get_capabilities(request: Request) -> Capabilities:
+    return capabilities(request.app.state.catalog, request.app.state.provider_keys)
