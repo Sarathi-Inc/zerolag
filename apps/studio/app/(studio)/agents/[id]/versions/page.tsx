@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { History } from "lucide-react";
 import { toast } from "sonner";
-import { listVersions, type Version } from "@/lib/data";
+import { listVersions, restoreVersion, type Version } from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { EmptyState } from "@/components/studio/empty-state";
 import { VersionRow } from "@/components/studio/version-row";
@@ -21,20 +21,9 @@ export default function Page() {
     };
   }, [id]);
 
-  function restore(from: Version) {
-    setVersions((xs) => {
-      if (!xs) return xs;
-      const n = Math.max(0, ...xs.map((x) => Number(x.id.replace(/^v/, "")) || 0)) + 1;
-      const next: Version = {
-        id: `v${n}`,
-        summary: `Restored from ${from.id}: ${from.summary}`,
-        author: "Aankit Roy",
-        source: "restore",
-        createdAt: new Date().toISOString(),
-        current: true,
-      };
-      return [next, ...xs.map((x) => ({ ...x, current: false }))];
-    });
+  async function restore(from: Version) {
+    await restoreVersion(id, from.id);
+    setVersions(await listVersions(id));
     toast(`Restored ${from.id} as a new version`);
   }
 

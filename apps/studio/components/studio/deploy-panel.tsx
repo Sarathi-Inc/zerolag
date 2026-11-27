@@ -91,7 +91,7 @@ export function DeployPanel({
       <ul aria-label="Deployment metrics" className="grid gap-4 sm:grid-cols-3">
         {deployment.metrics.map((m) => (
           <li key={m.label}>
-            <MetricCard label={m.label} value={m.value} delta={{ ...delta(m.delta), tone: m.tone }} />
+            <MetricCard label={m.label} value={m.value} delta={m.delta ? { ...delta(m.delta), tone: m.tone } : undefined} />
           </li>
         ))}
       </ul>

@@ -1,15 +1,13 @@
 import { SAMPLE_DEPLOYMENTS } from "../sample/deploy";
+import { useStudio } from "../store";
 import { clone, delay } from "./delay";
 import { setAgentStatus } from "./agents";
 import type { Deployment } from "./types";
 
 const BASE = "http://localhost:8000/agents";
 
-/** Deployments created or changed this session; sample records sit underneath. */
-const session = new Map<string, Deployment>();
-
 function current(agentId: string): Deployment | null {
-  return session.get(agentId) ?? SAMPLE_DEPLOYMENTS[agentId] ?? null;
+  return useStudio.getState().deploymentsBy[agentId] ?? SAMPLE_DEPLOYMENTS[agentId] ?? null;
 }
 
 /** null when the agent has not been deployed. */
@@ -33,12 +31,12 @@ export async function deployAgent(agentId: string): Promise<Deployment> {
       a2a: `${BASE}/${agentId}/.well-known/agent-card.json`,
     },
     metrics: [
-      { label: "Conversations", value: "0", delta: "+0%", tone: "neutral" },
-      { label: "Avg response time", value: "—", delta: "−0%", tone: "neutral" },
-      { label: "Error rate", value: "0%", delta: "−0 pt", tone: "neutral" },
+      { label: "Conversations", value: "—", delta: "", tone: "neutral" },
+      { label: "Avg response time", value: "—", delta: "", tone: "neutral" },
+      { label: "Error rate", value: "—", delta: "", tone: "neutral" },
     ],
   };
-  session.set(agentId, d);
+  useStudio.getState().setDeploymentOf(agentId, d);
   await setAgentStatus(agentId, "active");
   return clone(d);
 }
@@ -49,7 +47,7 @@ export async function updateDeployment(agentId: string): Promise<Deployment | nu
   const d = current(agentId);
   if (!d) return null;
   const next = { ...clone(d), status: "live" as const, updatedAt: new Date().toISOString() };
-  session.set(agentId, next);
+  useStudio.getState().setDeploymentOf(agentId, next);
   return clone(next);
 }
 
@@ -60,6 +58,6 @@ export async function rollbackDeployment(agentId: string): Promise<Deployment | 
   if (!d) return null;
   const n = Number(d.version.replace(/^v/, ""));
   const next = { ...clone(d), version: `v${Math.max(1, n - 1)}`, updatedAt: new Date().toISOString() };
-  session.set(agentId, next);
+  useStudio.getState().setDeploymentOf(agentId, next);
   return clone(next);
 }

@@ -3,10 +3,12 @@
 import { useEffect, useState } from "react";
 import { CalendarClock, ChevronDown, Pause, Pencil, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { listActivity, listSchedules, type Run, type Schedule } from "@/lib/data";
+import {
+  listActivity, listSchedules, saveSchedule, toggleSchedule, type Run, type Schedule, type ScheduleInput,
+} from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { EmptyState } from "@/components/studio/empty-state";
-import { ScheduleForm, type ScheduleValues } from "@/components/studio/schedule-form";
+import { ScheduleForm } from "@/components/studio/schedule-form";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -28,7 +30,7 @@ function ScheduleRow({
 }: {
   s: Schedule;
   runs: Run[];
-  onToggle: () => void;
+  onToggle: () => void | Promise<void>;
   onEdit: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -121,21 +123,10 @@ export default function Page() {
     setFormOpen(true);
   }
 
-  function save(v: ScheduleValues) {
-    if (editing) {
-      setItems((xs) => xs && xs.map((x) => (x.id === editing.id ? { ...x, ...v } : x)));
-      toast("Schedule updated");
-    } else {
-      const next: Schedule = {
-        id: `sch-new-${Date.now()}`,
-        status: "active",
-        nextRunAt: new Date(Date.now() + 60 * 60_000).toISOString(),
-        lastRunAt: null,
-        ...v,
-      };
-      setItems((xs) => [...(xs ?? []), next]);
-      toast("Schedule created");
-    }
+  async function save(v: ScheduleInput) {
+    await saveSchedule(id, v, editing?.id);
+    setItems(await listSchedules(id));
+    toast(editing ? "Schedule updated" : "Schedule created");
   }
 
   const newButton = (
@@ -169,15 +160,10 @@ export default function Page() {
               s={s}
               runs={runs}
               onEdit={() => openForm(s)}
-              onToggle={() =>
-                setItems((xs) =>
-                  xs && xs.map((x) =>
-                    x.id === s.id
-                      ? { ...x, status: x.status === "paused" ? "active" : "paused", nextRunAt: x.status === "paused" ? new Date(Date.now() + 3600_000).toISOString() : x.nextRunAt }
-                      : x,
-                  ),
-                )
-              }
+              onToggle={async () => {
+                await toggleSchedule(id, s.id);
+                setItems(await listSchedules(id));
+              }}
             />
           ))}
         </ul>

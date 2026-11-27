@@ -173,6 +173,78 @@ test("empty states", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add tool" })).toBeVisible();
 });
 
+const goTab = async (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name, exact: true }).click();
+
+test("restored version survives a tab switch", async ({ page }) => {
+  await page.goto(`${SUPPORT}/versions`);
+  const list = page.getByRole("list", { name: "Versions" });
+  await list.getByRole("listitem").filter({ hasText: "v2" }).getByRole("button", { name: "Restore" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restore version" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(4);
+  await goTab(page, "Deploy");
+  await expect(page.getByRole("region", { name: "Deployment" })).toBeVisible();
+  await goTab(page, "Versions");
+  await expect(list.getByRole("listitem")).toHaveCount(4);
+  await expect(list.getByRole("listitem").first()).toContainText("v4");
+});
+
+test("deleted memory and new schedule survive a tab switch", async ({ page }) => {
+  await page.goto(`${SUPPORT}/memory`);
+  const mem = page.getByRole("list", { name: "Memory entries" });
+  await mem.getByRole("listitem").first().getByRole("button", { name: /Delete/ }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete memory" }).click();
+  await expect(mem.getByRole("listitem")).toHaveCount(2);
+  await page.getByRole("combobox", { name: "Retention" }).click();
+  await page.getByRole("option", { name: "7 days" }).click();
+  await goTab(page, "Schedule");
+  await page.getByRole("button", { name: "New schedule" }).click();
+  const dialog = page.getByRole("dialog", { name: "New schedule" });
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Evening digest");
+  await dialog.getByRole("button", { name: "Save schedule" }).click();
+  const sch = page.getByRole("list", { name: "Schedules" });
+  await expect(sch.getByRole("listitem")).toHaveCount(4);
+  await goTab(page, "Memory");
+  await expect(page.getByRole("list", { name: "Memory entries" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("combobox", { name: "Retention" })).toContainText("7 days");
+  await goTab(page, "Schedule");
+  await expect(sch.getByRole("listitem")).toHaveCount(4);
+});
+
+test("one-time schedule reopens as one-time and recomputes next run", async ({ page }) => {
+  await page.goto(`${SUPPORT}/schedule`);
+  await page.getByRole("button", { name: "New schedule" }).click();
+  const dialog = page.getByRole("dialog", { name: "New schedule" });
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Launch day");
+  await dialog.getByRole("combobox", { name: "Repeat" }).click();
+  await page.getByRole("option", { name: "One time" }).click();
+  await dialog.getByLabel("Date", { exact: true }).fill("2099-03-04");
+  await dialog.getByLabel("Time", { exact: true }).fill("10:15");
+  await dialog.getByRole("button", { name: "Save schedule" }).click();
+  const row = page.getByRole("listitem").filter({ hasText: "Launch day" });
+  await expect(row).toContainText("Once on 2099-03-04 at 10:15");
+  await expect(row).toContainText("Wed 4 Mar");
+  await row.getByRole("button", { name: "Edit Launch day" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit schedule" });
+  await expect(edit.getByRole("combobox", { name: "Repeat" })).toContainText("One time");
+  await expect(edit.getByLabel("Date", { exact: true })).toHaveValue("2099-03-04");
+  await expect(edit.getByLabel("Time", { exact: true })).toHaveValue("10:15");
+  await edit.getByLabel("Time", { exact: true }).fill("11:30");
+  await edit.getByRole("button", { name: "Save schedule" }).click();
+  await expect(row).toContainText("11:30");
+});
+
+test("deployment survives reload", async ({ page }) => {
+  await page.goto(`${RESEARCH}/deploy`);
+  await page.getByRole("button", { name: "Deploy" }).first().click();
+  await expect(page.getByText("Published and live")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Deployment metrics" })).toContainText("—");
+  await expect(page.getByRole("list", { name: "Deployment metrics" }).locator("svg")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("Published and live")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your agent isn't deployed yet" })).toHaveCount(0);
+});
+
 for (const tab of TABS) {
   test(`no horizontal scroll at mobile: ${tab}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

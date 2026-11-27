@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { Schedule } from "@/lib/data";
+import { scheduleParts, type Schedule, type ScheduleInput } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -20,13 +20,6 @@ export function browserTimezone(): string {
   }
 }
 
-export type ScheduleValues = Pick<Schedule, "name" | "summary" | "timezone" | "failureHandling">;
-
-function parse(s: Schedule | null) {
-  const m = s?.summary.match(/^(.*?) at (\d\d:\d\d)/);
-  return { frequency: m?.[1] ?? "Every weekday", time: m?.[2] ?? "09:00" };
-}
-
 export function ScheduleForm({
   open,
   onOpenChange,
@@ -36,7 +29,7 @@ export function ScheduleForm({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   schedule: Schedule | null;
-  onSave: (values: ScheduleValues) => void;
+  onSave: (values: ScheduleInput) => void | Promise<void>;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -53,14 +46,14 @@ function FormBody({
   onClose,
 }: {
   schedule: Schedule | null;
-  onSave: (values: ScheduleValues) => void;
+  onSave: (values: ScheduleInput) => void | Promise<void>;
   onClose: () => void;
 }) {
-  const initial = parse(schedule);
+  const initial = scheduleParts(schedule);
   const [name, setName] = useState(schedule?.name ?? "");
-  const [kind, setKind] = useState("recurring");
+  const [kind, setKind] = useState<string>(initial.repeat);
   const [frequency, setFrequency] = useState(initial.frequency);
-  const [date, setDate] = useState("");
+  const [date, setDate] = useState(initial.date);
   const [time, setTime] = useState(initial.time);
   const [timezone, setTimezone] = useState(schedule?.timezone ?? browserTimezone());
   const [failure, setFailure] = useState(schedule?.failureHandling ?? FAILURES[1]);
@@ -73,8 +66,10 @@ function FormBody({
   function submit() {
     if (!name.trim()) return setError("Enter a name");
     if (kind === "once" && !date) return setError("Pick a date");
-    const when = kind === "once" ? `Once on ${date}` : frequency;
-    onSave({ name: name.trim(), summary: `${when} at ${time} · ${timezone}`, timezone, failureHandling: failure });
+    onSave({
+      name: name.trim(), timezone, failureHandling: failure, time, frequency, date,
+      repeat: kind === "once" ? "once" : "recurring",
+    });
     onClose();
   }
 

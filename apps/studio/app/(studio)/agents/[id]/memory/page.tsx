@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { Brain, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
-import { getMemoryPolicy, listMemory, type MemoryEntry } from "@/lib/data";
+import {
+  deleteMemory, getMemoryPolicy, listMemory, setMemoryPolicy, updateMemory, type MemoryEntry,
+} from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { EmptyState } from "@/components/studio/empty-state";
 import { MemoryEntryRow } from "@/components/studio/memory-entry";
@@ -19,6 +21,8 @@ const RETENTION = [
 ];
 
 function scopeFromPolicy(text: string): (typeof SCOPES)[number] {
+  const exact = SCOPES.find((x) => x === text);
+  if (exact) return exact;
   const t = text.toLowerCase();
   if (t.includes("user") && t.includes("agent")) return "Both";
   if (t.includes("user")) return "Per user";
@@ -34,7 +38,7 @@ export default function Page() {
 
   useEffect(() => {
     let live = true;
-    Promise.all([listMemory(id), getMemoryPolicy()]).then(([e, p]) => {
+    Promise.all([listMemory(id), getMemoryPolicy(id)]).then(([e, p]) => {
       if (!live) return;
       setEntries(e);
       setScope(scopeFromPolicy(p.scope));
@@ -57,6 +61,7 @@ export default function Page() {
               value={scope}
               onValueChange={(v) => {
                 setScope(v);
+                void setMemoryPolicy(id, { scope: v });
                 toast("Memory scope updated");
               }}
             >
@@ -74,6 +79,7 @@ export default function Page() {
               value={retention}
               onValueChange={(v) => {
                 setRetention(v);
+                void setMemoryPolicy(id, { retentionDays: Number(v) });
                 toast("Retention updated");
               }}
             >
@@ -111,9 +117,13 @@ export default function Page() {
               <MemoryEntryRow
                 key={e.id}
                 entry={e}
-                onSave={(eid, text) => setEntries((xs) => xs && xs.map((x) => (x.id === eid ? { ...x, text } : x)))}
-                onDelete={(eid) => {
-                  setEntries((xs) => xs && xs.filter((x) => x.id !== eid));
+                onSave={async (eid, text) => {
+                  await updateMemory(id, eid, text);
+                  setEntries(await listMemory(id));
+                }}
+                onDelete={async (eid) => {
+                  await deleteMemory(id, eid);
+                  setEntries(await listMemory(id));
                   toast("Memory deleted");
                 }}
               />

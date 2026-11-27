@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import type {
-  Agent, AgentStatus, BrowserSettings, Draft, KnowledgeSource, ModelToken, RetrievalSettings, Skill, Tool,
+  Agent, AgentStatus, BrowserSettings, Deployment, Draft, KnowledgeSource, MemoryEntry, MemoryPolicy, ModelToken,
+  RetrievalSettings, Schedule, Skill, Tool, Version,
 } from "./data/types";
 
 export const SESSION_KEY = "zl-studio";
@@ -34,6 +35,12 @@ export interface StudioState {
   connectedIntegrations: string[];
   /** status overrides applied on top of agents (e.g. Pause), by agent id */
   agentStatus: Record<string, AgentStatus>;
+  /** full lists per agent once edited this session; sample data sits underneath */
+  versionsBy: Record<string, Version[]>;
+  memoryBy: Record<string, MemoryEntry[]>;
+  memoryPolicyBy: Record<string, MemoryPolicy>;
+  schedulesBy: Record<string, Schedule[]>;
+  deploymentsBy: Record<string, Deployment>;
 }
 
 export interface StudioActions {
@@ -55,6 +62,11 @@ export interface StudioActions {
   revokeTokenAt: (id: string, at: string) => void;
   connectIntegration: (id: string) => void;
   setAgentStatusOf: (id: string, status: AgentStatus) => void;
+  setVersionsOf: (agentId: string, v: Version[]) => void;
+  setMemoryOf: (agentId: string, m: MemoryEntry[]) => void;
+  setMemoryPolicyOf: (agentId: string, p: MemoryPolicy) => void;
+  setSchedulesOf: (agentId: string, s: Schedule[]) => void;
+  setDeploymentOf: (agentId: string, d: Deployment) => void;
 }
 
 export const initialStudioState = (): StudioState => ({
@@ -76,6 +88,11 @@ export const initialStudioState = (): StudioState => ({
   revokedTokens: {},
   connectedIntegrations: [],
   agentStatus: {},
+  versionsBy: {},
+  memoryBy: {},
+  memoryPolicyBy: {},
+  schedulesBy: {},
+  deploymentsBy: {},
 });
 
 // sessionStorage holds everything except sidebarCollapsed, which lives in
@@ -148,6 +165,11 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
         connectIntegration: (id) =>
           set((s) => ({ connectedIntegrations: [...new Set([...s.connectedIntegrations, id])] })),
         setAgentStatusOf: (id, status) => set((s) => ({ agentStatus: { ...s.agentStatus, [id]: status } })),
+        setVersionsOf: (agentId, v) => set((s) => ({ versionsBy: { ...s.versionsBy, [agentId]: v } })),
+        setMemoryOf: (agentId, m) => set((s) => ({ memoryBy: { ...s.memoryBy, [agentId]: m } })),
+        setMemoryPolicyOf: (agentId, p) => set((s) => ({ memoryPolicyBy: { ...s.memoryPolicyBy, [agentId]: p } })),
+        setSchedulesOf: (agentId, v) => set((s) => ({ schedulesBy: { ...s.schedulesBy, [agentId]: v } })),
+        setDeploymentOf: (agentId, d) => set((s) => ({ deploymentsBy: { ...s.deploymentsBy, [agentId]: d } })),
         revokeTokenAt: (id, at) =>
           set((s) => ({
             tokens: s.tokens.map((t) => (t.id === id ? { ...t, revoked_at: at } : t)),
@@ -177,6 +199,11 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
           revokedTokens: s.revokedTokens,
           connectedIntegrations: s.connectedIntegrations,
           agentStatus: s.agentStatus,
+          versionsBy: s.versionsBy,
+          memoryBy: s.memoryBy,
+          memoryPolicyBy: s.memoryPolicyBy,
+          schedulesBy: s.schedulesBy,
+          deploymentsBy: s.deploymentsBy,
         }),
       },
     ),

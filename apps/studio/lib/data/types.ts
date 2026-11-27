@@ -129,6 +129,11 @@ export interface Schedule {
   nextRunAt: string | null;
   lastRunAt: string | null;
   failureHandling: string;
+  /** structured form of the summary; absent on sample records, parsed from the summary then */
+  repeat?: "once" | "recurring";
+  frequency?: string;
+  date?: string;
+  time?: string;
 }
 
 export type RunKind = "run" | "tool" | "browser" | "schedule" | "error";

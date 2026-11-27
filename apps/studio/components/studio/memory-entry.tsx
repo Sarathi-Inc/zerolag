@@ -14,8 +14,8 @@ export function MemoryEntryRow({
   onDelete,
 }: {
   entry: Entry;
-  onSave: (id: string, text: string) => void;
-  onDelete: (id: string) => void;
+  onSave: (id: string, text: string) => void | Promise<void>;
+  onDelete: (id: string) => void | Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(entry.text);
