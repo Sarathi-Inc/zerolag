@@ -233,6 +233,23 @@ async def test_a2a_through_the_public_proxy(app, upstream_mock, agents):
     await c.aclose()
 
 
+async def test_a2a_1_0_through_the_public_proxy(app, upstream_mock, agents):
+    """A 1.0 client says so with `A2A-Version`; without it the SDK assumes 0.3 and refuses
+    `SendMessage`, so the proxy must pass the header on."""
+    c, _, _, out = await deployed(app, upstream_mock)
+    message = {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hi"}]}
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": message}}
+    headers = {**bearer(out["apiKey"]), "A2A-Version": "1.0"}
+    async with public_client(app) as pub:
+        r = await pub.post("/agents/refund-helper/a2a", json=rpc, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "error" not in body, body
+    reply = body["result"]["message"]
+    assert reply["role"] == "ROLE_AGENT" and reply["parts"][0]["text"]
+    await c.aclose()
+
+
 async def test_redeploy_replaces_the_container_and_keeps_the_key(
     app, upstream_mock, fake_target, agents
 ):
@@ -600,3 +617,22 @@ async def test_a_key_without_the_prefix_is_kept_on_redeploy(
     new = fake_target.containers["zl-deployed-refund-helper"]
     assert new.env["AGENT_API_KEY"] == "legacy-key-without-prefix"
     await c.aclose()
+
+
+async def test_builds_stop_on_shutdown_even_if_deploy_shutdown_fails(app, monkeypatch):
+    import zerolag.app as app_module
+
+    stopped: list[bool] = []
+
+    async def broken(app):
+        raise RuntimeError("deploy shutdown failed")
+
+    async def stop_builds() -> None:
+        stopped.append(True)
+
+    monkeypatch.setattr(deploy, "shutdown", broken)
+    monkeypatch.setattr(app_module, "stop_builds", stop_builds)
+    with pytest.raises(RuntimeError):
+        async with app.router.lifespan_context(app):
+            pass
+    assert stopped == [True]

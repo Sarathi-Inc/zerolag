@@ -40,10 +40,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         try:
-            await preview.shutdown(app)
+            try:
+                await preview.shutdown(app)
+            finally:
+                await deploy.shutdown(app)
         finally:
-            await deploy.shutdown(app)
-        await stop_builds()
+            await stop_builds()
 
 
 def create_app(
