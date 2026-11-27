@@ -15,7 +15,6 @@ export const SAMPLE_TOOLS: Record<string, Tool[]> = {
     t("tool-5", "Slack", "Posts escalations to #support.", ["chat:write"], 300),
     t("tool-6", "Webhook", "Notifies your helpdesk of new tickets.", ["post"], null),
   ],
-  "research-assistant": [t("tool-7", "Web search", "Searches the public web.", ["read"], null, { secretSet: false })],
   "lead-qualifier": [
     t("tool-8", "HubSpot", "Reads and updates contacts.", ["contacts:read", "contacts:write"], 400),
     t("tool-9", "Slack", "Posts qualified leads to #sales.", ["chat:write"], 410),

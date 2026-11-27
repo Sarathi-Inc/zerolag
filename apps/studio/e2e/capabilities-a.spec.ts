@@ -126,7 +126,7 @@ test("tools list, permissions and reconnect", async ({ page }) => {
 });
 
 test("tools empty state", async ({ page }) => {
-  await page.goto("/agents/long-name-fixture/tools");
+  await page.goto("/agents/research-assistant/tools");
   await expect(page.getByRole("heading", { name: "Connect a tool" })).toBeVisible();
 });
 
@@ -230,3 +230,23 @@ for (const tab of TABS) {
     await expectNoA11yViolations(page);
   });
 }
+
+test("source stuck processing resumes after reload", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "400"));
+  await page.goto(`${SUPPORT}/knowledge`);
+  const dialog = await openAddSource(page);
+  await dialog.getByRole("tab", { name: "Website" }).click();
+  await dialog.getByRole("textbox", { name: "Website URL" }).fill("https://reload.example.com");
+  await dialog.getByRole("button", { name: "Add website" }).click();
+  const row = page.getByRole("listitem").filter({ hasText: "reload.example.com" });
+  await expect(row).toContainText("Processing");
+  await page.reload();
+  await expect(row).toContainText("Indexed");
+});
+
+test("unsupported file type is rejected", async ({ page }) => {
+  await page.goto(`${SUPPORT}/knowledge`);
+  const dialog = await openAddSource(page);
+  await dialog.getByLabel("Choose a file").setInputFiles({ name: "run.exe", mimeType: "application/octet-stream", buffer: Buffer.from("x") });
+  await expect(dialog.getByText("That file type isn't supported")).toBeVisible();
+});

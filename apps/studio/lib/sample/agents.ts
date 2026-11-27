@@ -29,7 +29,7 @@ export const SAMPLE_AGENTS: Agent[] = [
     updatedAt: ago(60 * 26),
     capabilities: {
       knowledge: { count: 0, state: "draft" },
-      tools: { count: 1, state: "connected" },
+      tools: { count: 0, state: "draft" },
       browser: { count: 0, state: "draft" },
       skills: { count: 0, state: "draft" },
       memory: { count: 0, state: "draft" },
