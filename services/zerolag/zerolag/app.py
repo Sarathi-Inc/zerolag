@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from zerolag.accounts.routes import router as auth_router
 from zerolag.builder.capabilities import router as capabilities_router
+from zerolag.builder.routes import router as projects_router
 from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.models_catalog.catalog import Catalog
@@ -59,5 +60,6 @@ def create_app(
     app.include_router(usage_router)
     app.include_router(models_router)
     app.include_router(capabilities_router)
+    app.include_router(projects_router)
 
     return app

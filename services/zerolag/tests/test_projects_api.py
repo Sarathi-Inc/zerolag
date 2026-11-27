@@ -1,0 +1,232 @@
+import asyncio
+
+import httpx
+import pytest
+from sqlalchemy import select
+from test_builder_loop import (
+    PW,
+    QUESTION,
+    SUMMARY,
+    Script,
+    _msg,
+    _versions,
+    prd_input,
+    text,
+    tool,
+)
+
+from zerolag.builder.models import Project
+from zerolag.builder.prd import PrdView
+
+
+@pytest.fixture
+async def c(app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r = await client.post("/api/auth/signup", json={"email": "a@example.com", "password": PW})
+        assert r.status_code == 201
+        yield client
+
+
+def _plan(**over):
+    return _msg([tool("submit_prd", prd_input(**over))])
+
+
+async def test_create_with_prompt_runs_first_turn(c, upstream_mock):
+    Script(upstream_mock, _msg([text("Thanks!"), tool("ask_question", QUESTION)]))
+    r = await c.post("/api/projects", json={"prompt": "An FAQ bot for my cafe"})
+    assert r.status_code == 201
+    d = r.json()
+    assert d["id"].startswith("prj_")
+    assert d["prompt"] == "An FAQ bot for my cafe"
+    assert d["title"] == "An FAQ bot for my cafe"
+    assert d["status"] == "conversing"
+    assert d["prd"] is None
+    assert "transcript" not in d
+    assert [m["role"] for m in d["messages"]] == ["user", "assistant", "assistant"]
+    assert d["messages"][2]["question"]["options"][0] == {"id": "a", "label": "Customers"}
+    assert d["createdAt"].endswith(("Z", "+00:00"))
+    assert d["updatedAt"]
+
+
+async def test_create_without_prompt_is_empty(c, upstream_mock):
+    s = Script(upstream_mock)
+    r = await c.post("/api/projects", json={})
+    assert r.status_code == 201
+    d = r.json()
+    assert d["messages"] == [] and d["prd"] is None and d["status"] == "conversing"
+    assert s.bodies == []
+
+
+async def test_long_prompt_title(c, upstream_mock):
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    prompt = "x" * 80
+    d = (await c.post("/api/projects", json={"prompt": prompt})).json()
+    assert d["title"] == "x" * 57 + "..."
+    assert d["prompt"] == prompt
+
+
+async def test_plan_flow_list_get_message_title(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    assert d["status"] == "prd"
+    assert d["title"] == "FAQ bot"
+    prd = d["prd"]
+    assert prd["version"] == 1 and prd["changed"] == []
+    assert prd["outOfScope"] == ["Refunds"]
+    assert prd["modelTier"]["tier"] == "small"
+    PrdView.model_validate(prd)
+
+    Script(upstream_mock, _plan(name="Cafe FAQ bot", tone="Formal"))
+    r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "Make it formal"})
+    assert r.status_code == 200
+    d2 = r.json()
+    assert d2["prd"]["version"] == 2
+    assert set(d2["prd"]["changed"]) == {"name", "tone"}
+    assert d2["title"] == "Cafe FAQ bot"
+
+    assert (await c.get(f"/api/projects/{d['id']}")).json() == d2
+
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    other = (await c.post("/api/projects", json={"prompt": "Second"})).json()
+    listed = (await c.get("/api/projects")).json()
+    assert [p["id"] for p in listed] == [other["id"], d["id"]]
+    assert set(listed[0]) == {"id", "title", "status", "updatedAt"}
+    assert listed[1]["title"] == "Cafe FAQ bot"
+
+
+async def test_approve_latest(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    assert r.status_code == 200
+    assert r.json()["status"] == "approved"
+    assert r.json()["prd"]["version"] == 1
+    assert (await c.get("/api/projects")).json()[0]["status"] == "approved"
+
+
+async def test_approve_without_body(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    assert (await c.post(f"/api/projects/{d['id']}/approve")).status_code == 200
+
+
+async def test_approve_with_tier_override_makes_new_version(c, app, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    assert d["prd"]["modelTier"]["tier"] == "small"
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={"modelTier": "standard"})
+    assert r.status_code == 200
+    out = r.json()
+    assert out["status"] == "approved"
+    assert out["prd"]["version"] == 2
+    assert out["prd"]["changed"] == ["modelTier"]
+    assert out["prd"]["modelTier"]["tier"] == "standard"
+    v1, v2 = await _versions(app, d["id"])
+    assert v1.approved_at is None and v2.approved_at is not None
+
+
+async def test_approve_same_tier_override_keeps_version(c, app, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={"modelTier": "small"})
+    assert r.json()["prd"]["version"] == 1
+    assert len(await _versions(app, d["id"])) == 1
+
+
+async def test_approve_rejects_large_tier(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={"modelTier": "large"})
+    assert r.status_code == 422
+
+
+async def test_approve_twice_second_is_409(c, app, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    first = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    second = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert second.json() == {"detail": "This plan is already approved."}
+    vs = await _versions(app, d["id"])
+    assert len([v for v in vs if v.approved_at]) == 1
+
+
+async def test_concurrent_approve_exactly_one_wins(c, app, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    url = f"/api/projects/{d['id']}/approve"
+    rs = await asyncio.gather(
+        c.post(url, json={"modelTier": "standard"}),
+        c.post(url, json={"modelTier": "standard"}),
+        c.post(url, json={}),
+    )
+    assert sorted(r.status_code for r in rs) == [200, 409, 409]
+    vs = await _versions(app, d["id"])
+    assert len([v for v in vs if v.approved_at]) == 1
+    assert len(vs) <= 2
+
+
+async def test_approve_before_plan_is_409(c, upstream_mock):
+    Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    assert r.status_code == 409
+    assert r.json() == {"detail": "There's no plan to approve yet."}
+
+
+async def test_message_after_approve_is_409(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    await c.post(f"/api/projects/{d['id']}/approve", json={})
+    s = Script(upstream_mock)
+    r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "change it"})
+    assert r.status_code == 409
+    assert r.json() == {"detail": "This plan is approved. Start a new agent to make changes."}
+    assert s.bodies == []
+
+
+async def test_message_while_busy_is_409(c, upstream_mock):
+    gate = asyncio.Event()
+    calls = []
+
+    async def slow(request):
+        calls.append(request)
+        await gate.wait()
+        return httpx.Response(200, json=_msg([tool("show_summary", SUMMARY)]))
+
+    Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    upstream_mock.client._transport = httpx.MockTransport(slow)
+    url = f"/api/projects/{d['id']}/messages"
+    first = asyncio.create_task(c.post(url, json={"text": "one"}))
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    r = await c.post(url, json={"text": "two"})
+    assert r.status_code == 409
+    assert r.json() == {"detail": "The builder is still working on your last message."}
+    gate.set()
+    await first
+
+
+async def test_empty_message_rejected(c, upstream_mock):
+    Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "  "})
+    assert r.status_code == 422
+
+
+async def test_list_only_own_projects(app, c, upstream_mock):
+    Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    await c.post("/api/projects", json={"prompt": "mine"})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as b:
+        await b.post("/api/auth/signup", json={"email": "b@example.com", "password": PW})
+        assert (await b.get("/api/projects")).json() == []
+    async with app.state.sessionmaker() as s:
+        assert len((await s.scalars(select(Project))).all()) == 1

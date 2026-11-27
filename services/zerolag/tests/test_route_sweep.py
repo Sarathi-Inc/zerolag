@@ -53,10 +53,25 @@ async def _create_token(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_project(client: httpx.AsyncClient):
+    r = await client.post("/api/projects", json={})
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/projects/{rid}")).json()
+        assert d["status"] == "conversing" and d["messages"] == []
+
+    return rid, verify
+
+
 # (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
 # verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/model-tokens/{id}"): _create_token,
+    ("GET", "/api/projects/{project_id}"): _create_project,
+    ("POST", "/api/projects/{project_id}/messages"): _create_project,
+    ("POST", "/api/projects/{project_id}/approve"): _create_project,
 }
 
 
@@ -66,6 +81,7 @@ async def test_route_sweep_requires_login(app):
     # guard: route flattening relies on FastAPI internals and must not silently shrink
     assert ("DELETE", "/api/model-tokens/{id}") in routes
     assert ("GET", "/api/auth/me") in routes
+    assert ("POST", "/api/projects/{project_id}/approve") in routes
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -86,7 +102,7 @@ async def test_route_sweep_isolation(app):
         for (method, path), setup in ISOLATION_CASES.items():
             rid, verify = await setup(a)
             url = _PARAM.sub(rid, path)
-            r = await b.request(method, url, json={} if method != "DELETE" else None)
+            r = await b.request(method, url, json={"text": "hi"} if method == "POST" else None)
             assert r.status_code == 404, f"{method} {path} as B -> {r.status_code}"
             await verify(a)
     finally:
