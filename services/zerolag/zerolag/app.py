@@ -1,6 +1,7 @@
 import httpx
 from fastapi import FastAPI
 
+from zerolag.accounts.routes import router as auth_router
 from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 
@@ -19,5 +20,7 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    app.include_router(auth_router)
 
     return app

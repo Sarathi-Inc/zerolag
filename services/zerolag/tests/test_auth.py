@@ -1,0 +1,105 @@
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select, update
+
+from zerolag.accounts.models import LoginSession, User
+
+PW = "correct-horse-battery"
+
+
+async def _signup(client, email="alice@example.com", password=PW):
+    return await client.post("/api/auth/signup", json={"email": email, "password": password})
+
+
+async def test_signup_sets_session_and_me_works(client):
+    r = await _signup(client)
+    assert r.status_code == 201
+    assert r.json()["email"] == "alice@example.com"
+    assert "zl_session" in r.cookies
+    me = await client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "alice@example.com"
+    assert me.json()["daily_cap_usd"] == "5.00"
+
+
+async def test_email_is_normalized(client, app):
+    r = await _signup(client, " Alice@Example.com ")
+    assert r.status_code == 201
+    async with app.state.sessionmaker() as s:
+        assert (await s.scalar(select(User.email))) == "alice@example.com"
+    client.cookies.clear()
+    r = await client.post("/api/auth/login", json={"email": "ALICE@example.COM", "password": PW})
+    assert r.status_code == 200
+    r = await _signup(client, "alice@EXAMPLE.com")
+    assert r.status_code == 409
+    assert r.json() == {"detail": "An account with this email already exists"}
+
+
+async def test_login_wrong_password_is_generic(client):
+    await _signup(client)
+    client.cookies.clear()
+    bad = await client.post(
+        "/api/auth/login", json={"email": "alice@example.com", "password": "x" * 12}
+    )
+    unknown = await client.post(
+        "/api/auth/login", json={"email": "nobody@example.com", "password": "x" * 12}
+    )
+    assert bad.status_code == unknown.status_code == 401
+    assert bad.json() == unknown.json() == {"detail": "Email or password is incorrect"}
+
+
+async def test_login_throttled_after_10_failures(client):
+    await _signup(client)
+    client.cookies.clear()
+    for _ in range(10):
+        r = await client.post(
+            "/api/auth/login", json={"email": "alice@example.com", "password": "x" * 12}
+        )
+        assert r.status_code == 401
+    r = await client.post("/api/auth/login", json={"email": "alice@example.com", "password": PW})
+    assert r.status_code == 429
+    assert r.json() == {"detail": "Too many attempts. Try again in a few minutes."}
+
+
+async def test_logout_invalidates_session(client):
+    await _signup(client)
+    assert (await client.post("/api/auth/logout", json={})).status_code == 204
+    client.cookies.clear()
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_logout_requires_login(client):
+    assert (await client.post("/api/auth/logout", json={})).status_code == 401
+
+
+async def test_unauthenticated_empty_body_is_401_not_422(client):
+    assert (await client.post("/api/auth/logout", json={})).status_code == 401
+
+
+async def test_expired_session_rejected(client, app):
+    await _signup(client)
+    async with app.state.sessionmaker() as s:
+        await s.execute(
+            update(LoginSession).values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        await s.commit()
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_short_password_rejected(client):
+    assert (await _signup(client, password="123456789")).status_code == 422
+
+
+async def test_bad_email_rejected(client):
+    assert (await _signup(client, email="nodomain@x")).status_code == 422
+
+
+async def test_post_without_json_content_type_is_415(client):
+    r = await client.post("/api/auth/signup", data={"email": "a@example.com", "password": PW})
+    assert r.status_code == 415
+
+
+async def test_cookie_attributes(client):
+    r = await _signup(client)
+    c = r.headers["set-cookie"].lower()
+    assert "httponly" in c and "samesite=lax" in c and "max-age=2592000" in c

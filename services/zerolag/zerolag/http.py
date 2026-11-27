@@ -1,0 +1,12 @@
+from fastapi import HTTPException, Request
+
+_BODY_METHODS = {"POST", "PUT", "PATCH"}
+
+
+async def require_json(request: Request) -> None:
+    """CSRF guard (with SameSite=Lax): body-carrying requests must be application/json."""
+    if request.method not in _BODY_METHODS:
+        return
+    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type != "application/json":
+        raise HTTPException(status_code=415, detail="Content-Type must be application/json")
