@@ -291,10 +291,10 @@ test("the draft page fits the viewport", async ({ page }) => {
 
 test("leaving /agents/new before the draft exists stays put", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "uses the sidebar link");
-  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "600"));
+  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "2000"));
   await page.goto("/agents/new");
   await page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true }).click();
   await expect(page).toHaveURL(/\/agents$/);
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(2600);
   await expect(page).toHaveURL(/\/agents$/);
 });

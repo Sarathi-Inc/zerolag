@@ -16,6 +16,29 @@ The API container applies database migrations on start. `.env` is read at run ti
 and never copied into the image. Interactive API docs: http://localhost:8000/docs.
 Stop with `docker compose down` (add `-v` to also delete the database).
 
+## zerolag Agent Studio (UI prototype)
+
+A clickable prototype of the Agent Studio web app in `apps/studio` (Next.js). It runs entirely on sample data and is **not wired to the zerolag API yet**: nothing it shows or saves leaves the browser session.
+
+```bash
+cd apps/studio && npm install && npm run dev   # http://localhost:3000
+```
+
+Tests (from `apps/studio`):
+
+```bash
+npm test        # vitest: data layer
+npm run e2e     # Playwright: desktop, tablet and mobile; includes the full-route sweep (axe, console, overflow)
+```
+
+Or serve the production build beside the API:
+
+```bash
+docker compose up -d --build studio   # http://localhost:3000
+```
+
+Sweep screenshots (every route, 3 viewports, light and dark) are written to `apps/studio/test-results/screens/` when `npm run e2e` runs.
+
 ## Develop
 
 **zerolag** has accounts, a model catalog, and a metering model gateway: agents call it in Anthropic Messages format and it routes each call to Claude or another provider by the `model` name (Level 1, foundation).
