@@ -19,7 +19,6 @@ export type Status =
 
 export type AgentStatus = "active" | "draft" | "needs_attention" | "paused";
 export type AgentTemplate = "chat" | "io";
-export type CapabilityKey = "knowledge" | "tools" | "browser" | "skills" | "memory" | "schedule";
 
 export interface Agent {
   id: string;
@@ -29,111 +28,6 @@ export interface Agent {
   template: AgentTemplate;
   model: string;
   updatedAt: string;
-  capabilities: Record<CapabilityKey, { count: number; state: Status }>;
-}
-
-export type SourceKind = "file" | "website" | "connected";
-export interface KnowledgeSource {
-  id: string;
-  agentId: string;
-  kind: SourceKind;
-  name: string;
-  /** e.g. "4.2 MB · 124 pages" or "323 pages · Auto-sync (daily)" */
-  detail: string;
-  status: Status;
-}
-export interface AddSourceInput {
-  kind: SourceKind;
-  name: string;
-  detail?: string;
-}
-
-export interface Tool {
-  id: string;
-  name: string;
-  description: string;
-  status: Status;
-  health: "healthy" | "degraded";
-  lastUsedAt: string | null;
-  scopes: string[];
-  secretSet: boolean;
-}
-
-export interface Skill {
-  id: string;
-  name: string;
-  description: string;
-  version: string;
-  status: Status;
-  enabled: boolean;
-  instructions?: string;
-  inputs?: string;
-  outputs?: string;
-  toolNames?: string[];
-}
-export interface SkillInput {
-  name: string;
-  description: string;
-  instructions: string;
-  inputs: string;
-  outputs: string;
-  toolNames: string[];
-}
-
-export interface ToolCatalogItem {
-  id: string;
-  name: string;
-  description: string;
-  scopes: string[];
-  /** label of the credential the tool needs, or null when none */
-  secretLabel: string | null;
-}
-
-export interface RetrievalSettings {
-  citations: boolean;
-  topK: number;
-}
-
-export type ApprovalGate = "purchases" | "payments" | "forms" | "messages";
-export interface BrowserSettings {
-  enabled: boolean;
-  domains: string[];
-  /** names only, never the secret */
-  credentialRefs: string[];
-  allowDownloads: boolean;
-  allowUploads: boolean;
-  screenshots: boolean;
-  traces: boolean;
-  approvals: Record<ApprovalGate, boolean>;
-}
-
-export interface MemoryEntry {
-  id: string;
-  scope: "user" | "agent";
-  kind: "conversation" | "persistent";
-  text: string;
-  createdAt: string;
-}
-export interface MemoryPolicy {
-  scope: string;
-  retentionDays: number;
-}
-
-export interface Schedule {
-  id: string;
-  name: string;
-  /** human-readable, timezone always included */
-  summary: string;
-  timezone: string;
-  status: Status;
-  nextRunAt: string | null;
-  lastRunAt: string | null;
-  failureHandling: string;
-  /** structured form of the summary; absent on sample records, parsed from the summary then */
-  repeat?: "once" | "recurring";
-  frequency?: string;
-  date?: string;
-  time?: string;
 }
 
 export type RunKind = "run" | "tool" | "browser" | "schedule" | "error";
@@ -177,19 +71,9 @@ export interface Template {
   id: string;
   name: string;
   description: string;
-  icon: "headset" | "chart" | "zap" | "calendar";
+  icon: "headset" | "pen" | "tag" | "notes";
   prompt: string;
   group: string;
-}
-
-export interface Integration {
-  id: string;
-  name: string;
-  description: string;
-  category: string;
-  /** shown in the Connect dialog: what connecting lets agents do */
-  grants: string;
-  connected: boolean;
 }
 
 // --- API mirrors -----------------------------------------------------------
@@ -248,6 +132,8 @@ export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
   | "rules" | "outOfScope" | "tone" | "examples" | "modelTier";
 
+export type ModelTierName = "small" | "standard";
+
 export interface Prd {
   version: number;
   name: string;
@@ -259,7 +145,8 @@ export interface Prd {
   outOfScope: string[];
   tone: string;
   examples: { input: string; checks: string[] }[];
-  modelTier: { tier: "small" | "standard"; reason: string };
+  /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
+  modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */
   changed?: PrdField[];
 }
@@ -272,7 +159,8 @@ export interface DraftQuestion {
   id: string;
   text: string;
   options: QuestionOption[];
-  /** option id or free text, once answered; "" when skipped */
+  allowOther?: boolean;
+  /** option id or free text, once answered ("Skip" when skipped) */
   answer?: string;
 }
 export interface DraftMessage {
@@ -283,23 +171,26 @@ export interface DraftMessage {
   question?: DraftQuestion;
 }
 
-export type StageStatus = "waiting" | "in_progress" | "completed" | "needs_attention" | "failed";
-export interface BuildStage {
-  id: string;
-  label: string;
-  status: StageStatus;
-}
 
-export type DraftStatus = "conversing" | "prd" | "building" | "ready";
+/** Server-owned project states (Plan 3 adds building and ready). */
+export type DraftStatus = "conversing" | "prd" | "approved";
+/** A project in the creation flow, as GET /api/projects/{id} returns it. */
 export interface Draft {
   id: string;
   prompt: string;
   title: string;
-  scriptId: string;
-  step: number;
   status: DraftStatus;
   messages: DraftMessage[];
   prd: Prd | null;
-  buildStartedAt: number | null;
-  agentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+/** A row of GET /api/projects. */
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  status: DraftStatus;
+  updatedAt: string;
+  /** 0 for a project nobody has written in yet */
+  messageCount: number;
 }

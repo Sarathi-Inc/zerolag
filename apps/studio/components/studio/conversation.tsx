@@ -6,6 +6,8 @@ import { Message } from "./message";
 import { StreamingText } from "./streaming-text";
 import { ChecklistSummary } from "./checklist-summary";
 import { QuestionCard } from "./question-card";
+import { RichText, plainText } from "./rich-text";
+import { LogoMark } from "./logo";
 
 const SEEN_KEY = "zl-studio-seen";
 
@@ -47,6 +49,7 @@ export function Conversation({
   busy,
   empty,
   footer,
+  thinking = false,
 }: {
   messages: DraftMessage[];
   firstUnseen: number;
@@ -56,6 +59,8 @@ export function Conversation({
   busy: boolean;
   empty: ReactNode;
   footer?: ReactNode;
+  /** a builder turn is running */
+  thinking?: boolean;
 }) {
   const logRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -71,7 +76,7 @@ export function Conversation({
   // Stay pinned to the newest message unless the reader has scrolled up;
   // a new turn or card always brings the view back to the bottom.
   const pinned = useRef(true);
-  const shownKey = `${visible.length}:${firstUnseen}:${footer ? 1 : 0}`;
+  const shownKey = `${visible.length}:${firstUnseen}:${footer ? 1 : 0}:${thinking ? 1 : 0}`;
   useEffect(() => {
     const log = logRef.current;
     if (!log) return;
@@ -125,9 +130,15 @@ export function Conversation({
             return (
               <Message key={m.id} role="assistant" continued={continued}>
                 {m.text || revealing ? (
-                  <p className={m.text ? undefined : "sr-only"}>
-                    <StreamingText text={m.text} animate={revealing} onDone={() => (revealing ? revealed(m) : markSeen(m.id))} />
-                  </p>
+                  <div className={m.text ? undefined : "sr-only"}>
+                    <StreamingText
+                      text={m.text}
+                      animate={revealing}
+                      render={(t) => <RichText text={t} />}
+                      partial={plainText}
+                      onDone={() => (revealing ? revealed(m) : markSeen(m.id))}
+                    />
+                  </div>
                 ) : null}
                 {!revealing && m.checklist ? <ChecklistSummary items={m.checklist} /> : null}
                 {!revealing && m.question ? (
@@ -136,9 +147,22 @@ export function Conversation({
               </Message>
             );
           })}
+          {thinking && firstUnseen === -1 ? <Thinking /> : null}
           {firstUnseen === -1 ? footer : null}
         </div>
       </div>
     </>
+  );
+}
+
+/** The builder is working on a reply. */
+function Thinking() {
+  return (
+    <div role="status" className="flex items-center gap-3 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
+      <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft">
+        <LogoMark className="size-4 motion-safe:animate-pulse" />
+      </span>
+      <span className="text-[15px] text-muted">Thinking…</span>
+    </div>
   );
 }

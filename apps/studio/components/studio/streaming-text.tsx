@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { sampleDelayMs } from "@/lib/data";
 import { REDUCED_MOTION } from "@/lib/use-media-query";
 
@@ -16,12 +16,18 @@ export function StreamingText({
   animate,
   onDone,
   className,
+  render,
+  partial,
 }: {
   text: string;
   /** false shows the text at once (e.g. a restored message) */
   animate: boolean;
   onDone?: () => void;
   className?: string;
+  /** renders the finished text (e.g. RichText); defaults to the plain text */
+  render?: (text: string) => ReactNode;
+  /** maps the text shown while streaming (e.g. markdown markers removed) */
+  partial?: (text: string) => string;
 }) {
   const [shown, setShown] = useState(animate ? 0 : Infinity);
   const words = text.split(/(\s+)/);
@@ -51,9 +57,12 @@ export function StreamingText({
     if (done) doneRef.current?.();
   }, [done]);
 
+  const Wrap = render ? "div" : "span";
   return (
-    <span aria-live="polite" aria-busy={!done} className={className}>
-      {done ? text : <span aria-hidden="true">{words.slice(0, shown).join("")}</span>}
-    </span>
+    <Wrap aria-live="polite" aria-busy={!done} className={className}>
+      {done ? (render ? render(text) : text) : (
+        <span aria-hidden="true">{partial ? partial(words.slice(0, shown).join("")) : words.slice(0, shown).join("")}</span>
+      )}
+    </Wrap>
   );
 }

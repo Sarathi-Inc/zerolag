@@ -9,7 +9,10 @@ from zerolag.db import get_session
 
 COOKIE = "zl_session"
 
-Db = Annotated[AsyncSession, Depends(get_session)]
+# scope="function": the session commits (and closes) when the endpoint returns, before the
+# response is sent. FastAPI's default runs a yield dependency's teardown after the response,
+# so a client acting on a reply straight away could still see the old state.
+Db = Annotated[AsyncSession, Depends(get_session, scope="function")]
 
 
 async def current_user(request: Request, db: Db) -> User:

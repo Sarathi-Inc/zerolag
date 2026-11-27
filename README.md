@@ -7,37 +7,81 @@ The previous system (a declarative-spec agent platform: gateway, engine, workers
 ## Run locally with Docker
 
 ```bash
-cp .env.example .env          # then set ANTHROPIC_API_KEY
-docker compose up -d --build  # Postgres + the Zerolag API on http://localhost:8000
-curl localhost:8000/health    # {"status":"ok"}
+cp .env.example .env                        # then set ANTHROPIC_API_KEY (the builder uses Claude)
+docker compose -p zerolag up -d --build     # Postgres, the Zerolag API (:8000) and Zerolag Agent Studio (:3000)
+curl localhost:8000/health                  # {"status":"ok"}
 ```
 
-The API container applies database migrations on start. `.env` is read at run time
-and never copied into the image. Interactive API docs: http://localhost:8000/docs.
-Stop with `docker compose down` (add `-v` to also delete the database).
+Open http://localhost:3000. The API container applies database migrations on start.
+`.env` is read at run time and never copied into an image. Interactive API docs:
+http://localhost:8000/docs. Stop with `docker compose -p zerolag down` (add `-v` to also
+delete the database).
 
-## Zerolag Agent Studio (UI prototype)
+## Zerolag Agent Studio
 
-A clickable prototype of the Agent Studio web app in `apps/studio` (Next.js). It runs entirely on sample data and is **not wired to the Zerolag API yet**: nothing it shows or saves leaves the browser session.
+The web app in `apps/studio` (Next.js). It only calls relative `/api/*` URLs; Next rewrites
+them to the Zerolag API (`API_URL`, default `http://localhost:8000`; in Docker `http://api:8000`,
+baked in at build time), so the session cookie stays same-origin.
+
+### Try the real builder
+
+With `ANTHROPIC_API_KEY` in `.env` and the stack running:
+
+1. Sign up at http://localhost:3000/sign-up.
+2. On Home, describe an agent (or pick a template), e.g. "Build an agent that answers
+   questions about our refund policy: 30 days, unused items, receipt needed."
+3. The builder (Claude Sonnet, through Zerolag's metered gateway) asks a few questions,
+   then shows the plan. Ask for changes in the composer to get v2, v3…; approve when it's right.
+4. Agents lists it as Approved.
+
+Each builder turn is a few real model calls (a few cents) and counts toward the daily spend
+cap. Building, testing and deploying the approved agent arrive in the next update.
+
+### What Level 1 covers, and what's beyond it
+
+Level 1 builds chat agents and one-shot input → output agents, each driven by one prompt and a
+set of rules. Ask for more (Gmail, documents, schedules…) and the builder says "I can't build that
+yet", lists what it can build, and offers the closest Level 1 version. `GET /api/capabilities`
+is the source of truth. Not yet:
+
+| Feature | Arrives in |
+| --- | --- |
+| Tools and web search | Level 2 |
+| Long-running tasks | Level 3 |
+| Documents and knowledge | Level 4 |
+| App integrations (Gmail, Slack…), schedules and approvals | Level 5 |
+| Memory across conversations | Level 6 |
+| Learning from feedback | Level 7 |
+| Teams of agents | Level 8 |
+| Finding new skills on its own | Level 9 |
+| Voice agents | a later release |
+
+In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,
+and Integrations) show a "coming in a later level" panel. The other agent pages (test, activity,
+versions, deploy, usage) still show sample data until later plans wire them.
+
+### Develop and test the app
 
 ```bash
-cd apps/studio && npm install && npm run dev   # http://localhost:3000
+cd apps/studio && npm install
+npm run dev                          # http://localhost:3000, against an API on :8000
+npm run lint && npm run typecheck
+npm test                             # vitest
+npm run e2e                          # Playwright: desktop, tablet and mobile
 ```
 
-Tests (from `apps/studio`):
+`npm run e2e` starts three servers of its own and never reuses running ones:
 
-```bash
-npm test        # vitest: data layer
-npm run e2e     # Playwright on its own server (port 3100): desktop, tablet and mobile; includes the full-route sweep (axe, console, overflow)
-```
+| Port | Server |
+| --- | --- |
+| 4010 | `e2e/mock-anthropic.mjs`: a scripted stand-in for the Anthropic Messages API |
+| 8100 | the Zerolag API on its own database `zerolag_e2e` (created if missing), pointed at the mock |
+| 3100 | Next dev, rewriting `/api/*` to :8100 |
 
-Or serve the production build beside the API:
-
-```bash
-docker compose up -d --build studio   # http://localhost:3000
-```
-
-Sweep screenshots (every route, 3 viewports, light and dark) are written to `apps/studio/screens/` (git-ignored) when `npm run e2e` runs.
+So e2e runs make no real model calls and never touch the Docker stack. Postgres must be up
+(`docker compose -p zerolag up -d postgres`). The full-route sweep (axe, console errors, overflow)
+writes screenshots of every route, 3 viewports, light and dark, to `apps/studio/screens/`
+(git-ignored).
 
 ## Develop
 
@@ -47,7 +91,7 @@ Prerequisites: Docker and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 cp .env.example .env              # then fill in ANTHROPIC_API_KEY
-docker compose up -d postgres
+docker compose -p zerolag up -d postgres
 uv sync
 uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head
 uv run --package zerolag uvicorn zerolag.app:create_app --factory --reload
@@ -62,7 +106,8 @@ uv run ruff check .
 
 The test database is created by `deploy/postgres/init.sql` only on a fresh volume. If it is missing, run `docker compose down -v` (this wipes the local `zerolag` data) to recreate it, or `createdb zerolag_test`.
 
-Live smoke test (one real Haiku call through the proxy, costs well under $0.01):
+Live smoke tests (opt-in; real calls: one Haiku call through the proxy, well under $0.01,
+plus an in-scope and an out-of-scope builder turn, a few cents):
 
 ```bash
 ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v
@@ -99,7 +144,7 @@ Haiku and Sonnet only for Claude; Opus is restricted and refused. Today's spend:
 
 ### Using other models
 
-Model ids are `provider/name` (for example `openai/gpt-6-luna`); bare Claude names such as `claude-haiku-5-5` still work. `GET /api/models` shows which models are available. To add OpenAI, or another provider, put its key (`OPENAI_API_KEY`) in `.env`, then run `docker compose up -d --build`.
+Model ids are `provider/name` (for example `openai/gpt-6-luna`); bare Claude names such as `claude-haiku-5-5` still work. `GET /api/models` shows which models are available. To add OpenAI, or another provider, put its key (`OPENAI_API_KEY`) in `.env`, then run `docker compose -p zerolag up -d --build`.
 
 ```python
 client.messages.create(model="openai/gpt-6-luna", max_tokens=16,

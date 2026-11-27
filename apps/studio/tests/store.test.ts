@@ -17,15 +17,15 @@ beforeEach(() => {
 });
 
 describe("session store", () => {
-  it("drafts survive re-creating the store from sessionStorage", async () => {
+  it("session state survives re-creating the store from sessionStorage", async () => {
     const s1 = createStudioStore();
-    s1.getState().saveDraft({ id: "d1", prompt: "hi" } as never);
+    s1.getState().setFullName("u1", "Ada Lovelace");
     s1.getState().setLastTab("a1", "knowledge");
-    expect(session.getItem("zl-studio")).toContain("d1");
+    expect(session.getItem("zl-studio")).toContain("Ada Lovelace");
 
     const s2 = createStudioStore({ skipHydration: true });
     await s2.persist.rehydrate();
-    expect(s2.getState().drafts.d1).toMatchObject({ prompt: "hi" });
+    expect(s2.getState().fullNames.u1).toBe("Ada Lovelace");
     expect(s2.getState().lastTabByAgent.a1).toBe("knowledge");
     expect(s2.getState().workspaceName).toBe("Aankit's workspace");
   });

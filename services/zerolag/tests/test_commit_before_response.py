@@ -1,0 +1,184 @@
+"""A request's writes are committed before its response is sent.
+
+Each test runs a follow-up request at the moment the first response is about to go out,
+the earliest a client could act on it. The wrapper holds the response's messages until the
+body is complete, runs the probe, then sends them. If the request's commit ran after the
+response, the follow-up would still see the old state.
+"""
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+
+import httpx
+from sqlalchemy import func, select
+from test_builder_loop import PW, Script, _msg, prd_input, text, tool
+from test_proxy import _body, _message
+
+from zerolag.accounts.models import LoginSession
+
+Probe = Callable[[bytes], Awaitable[object]]
+
+
+class ProbeOnResponse:
+    """ASGI wrapper: before a response to `method path` is sent, run `probe(body)`."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self.armed: tuple[str, str, Probe] | None = None
+        self.result: object = None
+
+    def arm(self, method: str, path: str, probe: Probe) -> None:
+        self.armed, self.result = (method, path, probe), None
+
+    async def __call__(self, scope, receive, send):
+        armed = self.armed
+        if not armed or (scope.get("method"), scope.get("path")) != armed[:2]:
+            return await self.app(scope, receive, send)
+        self.armed = None
+        held: list[dict] = []
+
+        async def hold(message):
+            held.append(message)
+            if message["type"] != "http.response.body" or message.get("more_body"):
+                return
+            body = b"".join(m.get("body", b"") for m in held[1:])
+            try:
+                # A probe blocked by the request's still-open transaction times out.
+                self.result = await asyncio.wait_for(armed[2](body), 5)
+            except TimeoutError:
+                self.result = "timed out"
+            for m in held:
+                await send(m)
+
+        await self.app(scope, receive, hold)
+
+
+def _client(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _signed_up(probed: ProbeOnResponse) -> httpx.AsyncClient:
+    c = _client(probed)
+    r = await c.post("/api/auth/signup", json={"email": "a@example.com", "password": PW})
+    assert r.status_code == 201
+    return c
+
+
+async def _gateway_status(app, token: str) -> int:
+    async with _client(app) as raw:
+        r = await raw.post("/gateway/v1/messages", json=_body(), headers={"x-api-key": token})
+        return r.status_code
+
+
+def _as(app, c: httpx.AsyncClient) -> httpx.AsyncClient:
+    """A second client on the bare app with `c`'s cookies."""
+    raw = _client(app)
+    raw.cookies.update(dict(c.cookies))
+    return raw
+
+
+async def test_revoked_token_is_refused_immediately(app, upstream_mock):
+    upstream_mock.handler = lambda request: httpx.Response(200, json=_message())
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+    try:
+        made = (await c.post("/api/model-tokens", json={"name": "t"})).json()
+        url = f"/api/model-tokens/{made['id']}"
+        probed.arm("DELETE", url, lambda _: _gateway_status(app, made["token"]))
+        assert (await c.delete(url)).status_code == 204
+        assert probed.result == 401
+    finally:
+        await c.aclose()
+
+
+async def test_new_token_works_immediately(app, upstream_mock):
+    upstream_mock.handler = lambda request: httpx.Response(200, json=_message())
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+    try:
+        probed.arm(
+            "POST",
+            "/api/model-tokens",
+            lambda body: _gateway_status(app, json.loads(body)["token"]),
+        )
+        assert (await c.post("/api/model-tokens", json={"name": "t"})).status_code == 201
+        assert probed.result == 200
+    finally:
+        await c.aclose()
+
+
+async def test_logged_out_cookie_is_refused_immediately(app):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def me(_: bytes) -> int:
+        async with _as(app, c) as raw:
+            return (await raw.get("/api/auth/me")).status_code
+
+    try:
+        probed.arm("POST", "/api/auth/logout", me)
+        assert (await c.post("/api/auth/logout", json={})).status_code == 204
+        assert probed.result == 401
+    finally:
+        await c.aclose()
+
+
+async def test_first_message_title_is_listed_immediately(app, upstream_mock):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def titles(_: bytes) -> list[str]:
+        async with _as(app, c) as raw:
+            return [p["title"] for p in (await raw.get("/api/projects")).json()]
+
+    try:
+        d = (await c.post("/api/projects", json={})).json()
+        assert d["title"] == "New agent"
+        upstream_mock.handler = lambda request: httpx.Response(
+            200, json=_msg([text("Thanks!")], "end_turn")
+        )
+        url = f"/api/projects/{d['id']}/messages"
+        probed.arm("POST", url, titles)
+        r = await c.post(url, json={"text": "A cafe FAQ bot"})
+        assert r.status_code == 200
+        assert probed.result == ["A cafe FAQ bot"]
+    finally:
+        await c.aclose()
+
+
+async def test_signup_session_is_stored_before_reply(app):
+    probed = ProbeOnResponse(app)
+    c = _client(probed)
+
+    async def sessions(_: bytes) -> int:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(func.count()).select_from(LoginSession))
+
+    try:
+        probed.arm("POST", "/api/auth/signup", sessions)
+        r = await c.post("/api/auth/signup", json={"email": "b@example.com", "password": PW})
+        assert r.status_code == 201
+        assert probed.result == 1
+    finally:
+        await c.aclose()
+
+
+async def test_approval_is_visible_immediately(app, upstream_mock):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def status(_: bytes) -> str:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/projects/{d['id']}")).json()["status"]
+
+    try:
+        Script(upstream_mock, _msg([tool("submit_prd", prd_input())]))
+        d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+        assert d["status"] == "prd"
+        url = f"/api/projects/{d['id']}/approve"
+        probed.arm("POST", url, status)
+        assert (await c.post(url, json={})).status_code == 200
+        assert probed.result == "approved"
+    finally:
+        await c.aclose()

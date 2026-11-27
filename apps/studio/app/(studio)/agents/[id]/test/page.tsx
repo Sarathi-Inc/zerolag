@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clock, RotateCcw, Sparkles } from "lucide-react";
-import { createDraft, sendTestMessage, type TestReply } from "@/lib/data";
+import { startDraft, sendTestMessage, type TestReply } from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { Citation } from "@/components/studio/citation";
 import { Composer } from "@/components/studio/composer";
@@ -46,7 +46,7 @@ export default function Page() {
   const done = (id: string) => setTurns((t) => t.map((x) => (x.id === id && !x.done ? { ...x, done: true } : x)));
 
   async function askBuilder(text: string) {
-    const id = await createDraft(text);
+    const id = await startDraft(text);
     router.push(`/agents/new/${id}`);
   }
 

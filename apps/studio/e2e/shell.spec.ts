@@ -1,4 +1,4 @@
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+import { formReady, test, expect, expectNoA11yViolations } from "./fixtures";
 
 const nav = (page: import("@playwright/test").Page) => page.getByRole("navigation", { name: "Main" });
 
@@ -65,12 +65,12 @@ test("mobile drawer", async ({ page }, info) => {
   await expect(page.getByRole("dialog")).toBeHidden();
 });
 
-test("theme switch", async ({ page }) => {
+test("theme switch", async ({ page, account }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/home");
   const open = async () => {
     if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
-    await page.getByRole("button", { name: /Aankit Roy/ }).click();
+    await page.getByRole("button", { name: new RegExp(account.email.slice(0, 12)) }).click();
   };
   await open();
   await page.getByRole("menuitemradio", { name: "Dark" }).click();
@@ -79,67 +79,71 @@ test("theme switch", async ({ page }) => {
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
-test("user menu signs out", async ({ page }) => {
+test("user menu signs out", async ({ page, account }) => {
   await page.goto("/home");
   if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("button", { name: /Aankit Roy/ }).click();
+  await page.getByRole("button", { name: new RegExp(account.email.slice(0, 12)) }).click();
   await expect(page.getByRole("menuitem", { name: "Profile" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/sign-in$/);
 });
 
-test("sign-in validates then enters", async ({ page }) => {
-  await page.goto("/sign-in");
-  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Enter your email")).toBeVisible();
-  await expect(page.getByText("Enter your password")).toBeVisible();
-  await page.getByLabel("Email").fill("nope");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Enter a valid email")).toBeVisible();
-  await page.getByLabel("Email").fill("aankit@acme.com");
-  await page.getByLabel("Password", { exact: true }).fill("secret-pass");
-  await page.getByRole("button", { name: "Show password" }).click();
-  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "text");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page).toHaveURL(/\/home$/);
-});
+test.describe("signed out", () => {
+  test.use({ signedIn: false });
 
-test("sign-in with Google lands on home", async ({ page }) => {
-  await page.goto("/sign-in");
-  await page.getByRole("button", { name: "Continue with Google" }).click();
-  await expect(page).toHaveURL(/\/home$/);
-});
+  test("sign-in validates then enters", async ({ page, account }) => {
+    await page.request.post("/api/auth/signup", { data: account });
+    await page.context().clearCookies();
+    await page.goto("/sign-in");
+    await formReady(page);
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Enter your email")).toBeVisible();
+    await expect(page.getByText("Enter your password")).toBeVisible();
+    await page.getByLabel("Email").fill("nope");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Enter a valid email")).toBeVisible();
+    await page.getByLabel("Email").fill(account.email);
+    await page.getByLabel("Password", { exact: true }).fill(account.password);
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/home$/);
+  });
 
-test("sign-up → onboarding → home", async ({ page }) => {
-  await page.goto("/sign-up");
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByText("Enter your name")).toBeVisible();
-  await page.getByLabel("Full name").fill("Aankit Roy");
-  await page.getByLabel("Work email").fill("aankit@acme.com");
-  await page.getByLabel("Password", { exact: true }).fill("secret-pass");
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page).toHaveURL(/\/onboarding$/);
+  test("sign-up → onboarding → home", async ({ page, account }) => {
+    await page.goto("/sign-up");
+    await formReady(page);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page.getByText("Enter your name")).toBeVisible();
+    await page.getByLabel("Full name").fill("Aankit Roy");
+    await page.getByLabel("Work email").fill(account.email);
+    await page.getByLabel("Password", { exact: true }).fill(account.password);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page).toHaveURL(/\/onboarding$/);
 
-  await page.getByLabel("Workspace name").fill("Acme");
-  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
-  await expect(page.getByText(".zerolag.app")).toBeVisible();
-  await page.getByLabel("Workspace URL").fill("acme-hq");
-  await page.getByLabel("Workspace name").fill("Acme");
-  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
-  await page.getByLabel("Workspace URL").fill("acme");
-  await page.getByRole("button", { name: "Create workspace" }).click();
+    await page.getByLabel("Workspace name").fill("Acme");
+    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
+    await expect(page.getByText(".zerolag.app")).toBeVisible();
+    await page.getByLabel("Workspace URL").fill("acme-hq");
+    await page.getByLabel("Workspace name").fill("Acme");
+    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
+    await page.getByLabel("Workspace URL").fill("acme");
+    await page.getByRole("button", { name: "Create workspace" }).click();
 
-  await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
-  await page.getByRole("radio", { name: /Customer support/ }).click();
-  await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
+    await expect(page.getByRole("radio")).toHaveCount(4);
+    await page.getByRole("radio", { name: /Customer FAQ assistant/ }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
 
-  await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
-  await page.getByRole("link", { name: "Go to your workspace" }).click();
-  await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20support%20agent/);
-  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer support agent/);
-  if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
+    await page.getByRole("link", { name: "Go to your workspace" }).click();
+    await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20FAQ%20assistant/);
+    await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer FAQ assistant/);
+    if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
+    await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
+  });
+
 });
 
 test("onboarding skip leaves the composer empty", async ({ page }) => {
@@ -154,6 +158,7 @@ test("onboarding skip leaves the composer empty", async ({ page }) => {
 test("auth split hides left panel on mobile", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "mobile only");
   await page.goto("/sign-in");
+  await formReady(page);
   await expect(page.getByTestId("auth-panel")).toBeHidden();
   const box = await page.getByRole("form", { name: "Sign in" }).boundingBox();
   expect(box!.width).toBeGreaterThan(390 - 2 * 24 - 1);
@@ -162,6 +167,7 @@ test("auth split hides left panel on mobile", async ({ page }, info) => {
 test("auth split shows left panel from tablet up", async ({ page }, info) => {
   test.skip(info.project.name === "mobile", "not mobile");
   await page.goto("/sign-up");
+  await formReady(page);
   await expect(page.getByTestId("auth-panel")).toBeVisible();
   await expect(page.getByText("No credit card required")).toBeVisible();
 });

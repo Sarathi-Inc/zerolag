@@ -4,7 +4,11 @@ from collections.abc import Callable
 import httpx
 
 PW = "correct-horse-battery"
-PUBLIC = {("POST", "/api/auth/signup"), ("POST", "/api/auth/login")}
+PUBLIC = {
+    ("POST", "/api/auth/signup"),
+    ("POST", "/api/auth/login"),
+    ("GET", "/api/capabilities"),
+}
 _PARAM = re.compile(r"\{[^}]+\}")
 
 
@@ -49,10 +53,25 @@ async def _create_token(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_project(client: httpx.AsyncClient):
+    r = await client.post("/api/projects", json={})
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/projects/{rid}")).json()
+        assert d["status"] == "conversing" and d["messages"] == []
+
+    return rid, verify
+
+
 # (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
 # verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/model-tokens/{id}"): _create_token,
+    ("GET", "/api/projects/{project_id}"): _create_project,
+    ("POST", "/api/projects/{project_id}/messages"): _create_project,
+    ("POST", "/api/projects/{project_id}/approve"): _create_project,
 }
 
 
@@ -62,6 +81,7 @@ async def test_route_sweep_requires_login(app):
     # guard: route flattening relies on FastAPI internals and must not silently shrink
     assert ("DELETE", "/api/model-tokens/{id}") in routes
     assert ("GET", "/api/auth/me") in routes
+    assert ("POST", "/api/projects/{project_id}/approve") in routes
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -82,9 +102,25 @@ async def test_route_sweep_isolation(app):
         for (method, path), setup in ISOLATION_CASES.items():
             rid, verify = await setup(a)
             url = _PARAM.sub(rid, path)
-            r = await b.request(method, url, json={} if method != "DELETE" else None)
+            r = await b.request(method, url, json={"text": "hi"} if method == "POST" else None)
             assert r.status_code == 404, f"{method} {path} as B -> {r.status_code}"
             await verify(a)
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_route_sweep_body_routes_require_json(app):
+    """CSRF guard: every body-carrying /api route refuses a non-JSON content type."""
+    routes = [r for r in _api_routes(app) if r[0] in {"POST", "PUT", "PATCH"}]
+    assert ("POST", "/api/projects") in routes
+    assert ("POST", "/api/projects/{project_id}/approve") in routes
+    c = await _user_client(app, "a@example.com")
+    try:
+        for method, path in routes:
+            url = _PARAM.sub("x", path)
+            for headers in ({"Content-Type": "text/plain"}, {}):
+                r = await c.request(method, url, content=b"{}", headers=headers)
+                assert r.status_code == 415, f"{method} {path} {headers} -> {r.status_code}"
+    finally:
+        await c.aclose()

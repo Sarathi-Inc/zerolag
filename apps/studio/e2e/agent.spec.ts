@@ -24,12 +24,7 @@ test("overview content", async ({ page }) => {
   await expect(page.getByText("Answers questions, checks orders, and escalates issues.")).toBeVisible();
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(6);
-  await expect(caps.getByRole("link", { name: /Knowledge/ })).toContainText("3 sources");
-  await expect(caps.getByRole("link", { name: /Tools/ })).toContainText("6 integrations");
-  await expect(caps.getByRole("link", { name: /Browser use/ })).toContainText("Web automation");
-  await expect(caps.getByRole("link", { name: /Skills/ })).toContainText("4 skills");
-  await expect(caps.getByRole("link", { name: /Memory/ })).toContainText("Persistent, user & agent");
-  await expect(caps.getByRole("link", { name: /Scheduler/ })).toContainText("3 schedules");
+  for (const link of await caps.getByRole("link").all()) await expect(link).toContainText("Later level");
   await expect(page.getByRole("list", { name: "Recent activity" }).getByRole("listitem")).toHaveCount(5);
   const ver = page.getByRole("region", { name: "Version" });
   await expect(ver.getByText("v3", { exact: true })).toBeVisible();
@@ -75,7 +70,8 @@ test("last tab remembered", async ({ page }) => {
   await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("link", { name: "Back to agents" }).click();
   await page.waitForURL(/\/agents$/);
-  await page.getByRole("list", { name: "Agents" }).getByRole("link", { name: /Customer Support Agent/ }).click();
+  // sample agents are no longer listed (Plan 2); they are reached by URL until Plans 3-5
+  await page.goto(SUPPORT);
   await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
   await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   // choosing Overview explicitly is not redirected back
@@ -132,12 +128,6 @@ test("long name truncates", async ({ page }) => {
   await h1.hover();
   await expect(page.getByRole("tooltip")).toHaveText(full);
   await expect(tablist(page).getByRole("link")).toHaveCount(11);
-});
-
-test("long name stays out of Home's recent agents", async ({ page }) => {
-  await page.goto("/home");
-  await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toBeVisible();
-  await expect(page.getByRole("link", { name: /Long Name Fixture/ })).toHaveCount(0);
 });
 
 for (const theme of ["light", "dark"] as const) {

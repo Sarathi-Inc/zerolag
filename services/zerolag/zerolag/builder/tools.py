@@ -1,0 +1,302 @@
+"""The builder's tools: JSON schemas for the model, and the handlers that run them.
+
+Handlers never trust the model's input: each validates it and, on failure, returns an
+error the model sees as an `is_error` tool_result.
+"""
+
+from dataclasses import dataclass, field
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import Prd, PrdView, diff_fields, tier_for
+from zerolag.ids import new_id
+
+PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
+WAITING_FOR_ANSWER = "Waiting for the person's answer."
+WAITING_FOR_REPLY = "Shown to the person; waiting for their reply."
+OUT_OF_SCOPE_OPENER = "I can't build that yet."
+SUBMIT_STATES = ("conversing", "prd")
+
+Text = Annotated[str, Field(min_length=1)]
+
+
+class _Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Option(_Input):
+    id: Text
+    label: Text
+
+
+class AskQuestion(_Input):
+    question: Text
+    options: Annotated[list[Option], Field(min_length=2, max_length=4)]
+    allow_other: bool
+
+
+class ShowSummary(_Input):
+    intro: Text
+    items: Annotated[list[Text], Field(min_length=2, max_length=5)]
+
+
+class DeclineOutOfScope(_Input):
+    explanation: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "One short paragraph saying what you can't build yet. "
+                f'Starts with "{OUT_OF_SCOPE_OPENER}"'
+            ),
+        ),
+    ]
+    not_yet: Annotated[
+        list[Text],
+        Field(
+            min_length=1,
+            max_length=4,
+            description='The "Not yet" features the request needs, each named exactly as listed.',
+        ),
+    ]
+    closest_version: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "One sentence offering the closest agent you can build today, ending with a "
+                "question."
+            ),
+        ),
+    ]
+
+    @field_validator("explanation")
+    @classmethod
+    def _opener(cls, v: str) -> str:
+        v = v.strip()
+        if not v.startswith(OUT_OF_SCOPE_OPENER):
+            raise ValueError(f'must start with "{OUT_OF_SCOPE_OPENER}"')
+        return v
+
+    @field_validator("closest_version")
+    @classmethod
+    def _question(cls, v: str) -> str:
+        v = v.strip()
+        if not v.endswith("?"):
+            raise ValueError("must end with a question")
+        return v
+
+
+def _decline_schema() -> dict[str, Any]:
+    schema = _schema(DeclineOutOfScope)
+    schema["properties"]["not_yet"]["items"]["enum"] = [f for f, _ in NOT_YET]
+    return schema
+
+
+def _inline(schema: dict[str, Any]) -> dict[str, Any]:
+    """A pydantic schema with $refs inlined and titles dropped, for a tool input_schema."""
+    defs = schema.get("$defs", {})
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return walk(defs[node["$ref"].rsplit("/", 1)[-1]])
+            return {k: walk(v) for k, v in node.items() if k not in ("title", "$defs")}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    return walk(schema)
+
+
+def _schema(model: type[BaseModel]) -> dict[str, Any]:
+    return _inline(model.model_json_schema(by_alias=True))
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "ask_question",
+        "description": (
+            "Ask the person one question, with 2 to 4 clickable options. "
+            "Ends your turn until they answer."
+        ),
+        "input_schema": _schema(AskQuestion),
+    },
+    {
+        "name": "show_summary",
+        "description": (
+            "Show the person a short summary of what you understood: an intro line and "
+            "2 to 5 points. Call it once, before submit_prd."
+        ),
+        "input_schema": _schema(ShowSummary),
+    },
+    {
+        "name": "submit_prd",
+        "description": (
+            "Submit the complete plan for the agent. Zerolag checks it; errors come back "
+            "for you to fix. A valid plan is shown to the person for approval and ends "
+            "your turn."
+        ),
+        "input_schema": _schema(Prd),
+    },
+    {
+        "name": "decline_out_of_scope",
+        "description": (
+            "Tell the person a request needs something Zerolag can't build yet. Zerolag "
+            "shows your explanation, the full list of what it can build today, the "
+            '"Not yet" items you name, and your closest version. Ends your turn.'
+        ),
+        "input_schema": _decline_schema(),
+    },
+]
+
+
+@dataclass
+class Outcome:
+    result: str
+    is_error: bool = False
+    ends_turn: bool = False
+    invalid: bool = False  # counts toward the retry limit
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+
+def ui_message(role: str, text: str, **extra: Any) -> dict[str, Any]:
+    return {"id": new_id("msg"), "role": role, "text": text, **extra}
+
+
+def _errors(exc: ValidationError) -> str:
+    lines = [
+        f"- {'.'.join(str(p) for p in e['loc']) or '(input)'}: {e['msg']}" for e in exc.errors()
+    ]
+    return "The input was not valid. Fix these and call the tool again:\n" + "\n".join(lines)
+
+
+def ask_question(data: Any) -> Outcome:
+    try:
+        q = AskQuestion.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True)
+    question = {
+        "id": new_id("q"),
+        "text": q.question,
+        "options": [o.model_dump() for o in q.options],
+        "allowOther": q.allow_other,
+    }
+    return Outcome(
+        WAITING_FOR_ANSWER,
+        ends_turn=True,
+        messages=[ui_message("assistant", "", question=question)],
+    )
+
+
+def show_summary(data: Any) -> Outcome:
+    try:
+        s = ShowSummary.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True)
+    return Outcome("shown", messages=[ui_message("assistant", s.intro, checklist=s.items)])
+
+
+def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
+    named = set(d.not_yet)
+    return "\n".join(
+        [
+            d.explanation,
+            "",
+            "**What I can build today:**",
+            f"- {c.can_build}",
+            f"- {c.checked}",
+            f"- {c.use}",
+            f"- {c.history}",
+            f"- Models: {', '.join(c.models)}",
+            "",
+            "**Not yet:**",
+            *(f"- {n.feature} ({n.level})" for n in c.not_yet if n.feature in named),
+            "",
+            d.closest_version,
+        ]
+    )
+
+
+def decline_out_of_scope(data: Any, *, app: Any) -> Outcome:
+    try:
+        d = DeclineOutOfScope.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    valid = [n.feature for n in c.not_yet]
+    unknown = [f for f in d.not_yet if f not in valid]
+    if unknown:
+        listed = "\n".join(f"- {f}" for f in valid)
+        return Outcome(
+            f"Unknown not_yet items: {', '.join(unknown)}. Each item must be one of these, "
+            f"written exactly:\n{listed}",
+            is_error=True,
+            invalid=True,
+        )
+    return Outcome(
+        WAITING_FOR_REPLY,
+        ends_turn=True,
+        messages=[ui_message("assistant", render_decline(d, c))],
+    )
+
+
+async def latest_version(db: AsyncSession, project_id: str) -> PrdVersion | None:
+    return await db.scalar(
+        select(PrdVersion)
+        .where(PrdVersion.project_id == project_id)
+        .order_by(PrdVersion.version.desc())
+        .limit(1)
+    )
+
+
+async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any) -> Outcome:
+    if project.status not in SUBMIT_STATES:
+        return Outcome("A plan can't be submitted now: this plan is already approved.", True)
+    try:
+        prd = Prd.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+
+    previous = await latest_version(db, project.id)
+    version = (previous.version if previous else 0) + 1
+    changed = diff_fields(PrdView.model_validate(previous.data), prd) if previous else []
+    tier = tier_for(prd, app.state.catalog, app.state.provider_keys)
+    view = PrdView(
+        **prd.model_dump(by_alias=False), model_tier=tier, version=version, changed=changed
+    )
+    db.add(
+        PrdVersion(
+            project_id=project.id,
+            owner_id=project.owner_id,
+            version=version,
+            data=view.model_dump(by_alias=True, mode="json"),
+        )
+    )
+    project.status = "prd"
+    await db.flush()
+    return Outcome(
+        f"Plan saved as version {version} and shown to the person. "
+        "Waiting for them to approve it or ask for changes.",
+        ends_turn=True,
+        messages=[ui_message("assistant", PLAN_MESSAGE)],
+    )
+
+
+async def dispatch(
+    name: str, data: Any, *, db: AsyncSession, project: Project, app: Any
+) -> Outcome:
+    if name == "ask_question":
+        return ask_question(data)
+    if name == "show_summary":
+        return show_summary(data)
+    if name == "submit_prd":
+        return await submit_prd(data, db=db, project=project, app=app)
+    if name == "decline_out_of_scope":
+        return decline_out_of_scope(data, app=app)
+    return Outcome(f"There is no tool named '{name}'.", is_error=True)

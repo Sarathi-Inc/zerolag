@@ -61,3 +61,25 @@ async def test_token_routes_auth_before_content_type(app):
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
         assert (await c.post("/api/model-tokens")).status_code == 401
+
+
+async def test_builder_tokens_expire_after_their_lifetime(app):
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.accounts.models import User
+
+    async with app.state.sessionmaker() as s:
+        user = User(email="a@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        fresh, _ = await tokens.issue_token(s, user.id, "builder", "b")
+        old, old_row = await tokens.issue_token(s, user.id, "builder", "b")
+        dev, dev_row = await tokens.issue_token(s, user.id, "dev", "d")
+        long_ago = datetime.now(UTC) - tokens.BUILDER_TOKEN_TTL - timedelta(seconds=1)
+        old_row.created_at = long_ago
+        dev_row.created_at = long_ago
+        await s.commit()
+        assert tokens.BUILDER_TOKEN_TTL == timedelta(minutes=15)
+        assert (await tokens.authenticate(s, fresh)) is not None
+        assert (await tokens.authenticate(s, old)) is None
+        assert (await tokens.authenticate(s, dev)) is not None  # people's own tokens don't expire

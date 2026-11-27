@@ -14,27 +14,51 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { toast } from "sonner";
+import { ApiError } from "@/lib/api";
+import { signOut } from "@/lib/data/auth";
+import { useStudio } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { useSession } from "./session";
 
 export function UserMenu({ collapsed }: { collapsed: boolean }) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
+  const { id, email } = useSession();
+  const fullName = useStudio((s) => s.fullNames[id]);
+  const clearFullNames = useStudio((s) => s.clearFullNames);
+  const label = fullName || email;
+  const initial = (label[0] ?? "?").toUpperCase();
+
+  async function leave() {
+    try {
+      await signOut();
+    } catch (err) {
+      // 401 means the session was already gone; anything else keeps the user here.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        toast("Couldn't sign out. Try again.");
+        return;
+      }
+    }
+    clearFullNames();
+    router.push("/sign-in");
+  }
   const trigger = (
     <DropdownMenuTrigger asChild>
       <button
         type="button"
-        aria-label={collapsed ? "Aankit Roy" : undefined}
+        aria-label={collapsed ? label : undefined}
         className={cn(
           "flex h-12 w-full items-center gap-2.5 rounded-button px-2 text-[15px] font-medium text-text outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary aria-expanded:bg-surface-muted",
           collapsed && "justify-center px-0",
         )}
       >
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[13px] font-semibold text-primary-ink">
-          A
+          {initial}
         </span>
         {collapsed ? null : (
           <>
-            <span className="min-w-0 flex-1 truncate text-left">Aankit Roy</span>
+            <span className="min-w-0 flex-1 truncate text-left">{label}</span>
             <ChevronsUpDown className="size-4 shrink-0 text-muted" aria-hidden="true" />
           </>
         )}
@@ -46,12 +70,13 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
       {collapsed ? (
         <Tooltip>
           <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-          <TooltipContent side="right">Aankit Roy</TooltipContent>
+          <TooltipContent side="right">{label}</TooltipContent>
         </Tooltip>
       ) : (
         trigger
       )}
       <DropdownMenuContent align="start" side="top" className="w-56">
+        <DropdownMenuLabel className="truncate font-normal text-muted">{email}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => router.push("/settings")}>
           <User /> Profile
         </DropdownMenuItem>
@@ -63,7 +88,7 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
           <DropdownMenuRadioItem value="system">System</DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => router.push("/sign-in")}>
+        <DropdownMenuItem onSelect={leave}>
           <LogOut /> Sign out
         </DropdownMenuItem>
       </DropdownMenuContent>

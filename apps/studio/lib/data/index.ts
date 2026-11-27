@@ -1,13 +1,7 @@
 export * from "./types";
 export * from "./agents";
-export * from "./knowledge";
 export * from "./activity";
-export * from "./memory";
-export * from "./schedules";
 export * from "./versions";
-export * from "./tools";
-export * from "./skills";
-export * from "./browser";
 export * from "./deploy";
 export * from "./templates";
 export * from "./usage";
@@ -15,3 +9,4 @@ export * from "./tokens";
 export * from "./test-playground";
 export * from "./creation";
 export { sampleDelayMs } from "./delay";
+export * from "./capabilities";

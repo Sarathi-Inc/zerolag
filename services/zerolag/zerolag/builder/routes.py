@@ -1,0 +1,201 @@
+"""/api/projects: create a project, run builder turns, approve the plan.
+
+Every route is owner-scoped through `OwnerScope`. A project is returned in the Studio app's
+`Draft` shape (camelCase). The conversation transcript is server-side only.
+"""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.builder.prd import Prd, PrdView, tier_for
+from zerolag.builder.tools import latest_version
+from zerolag.http import require_json
+from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
+from zerolag.scoped import OwnerScope, owner_scope
+
+router = APIRouter(prefix="/api/projects", tags=["projects"])
+
+Scope = Annotated[OwnerScope, Depends(owner_scope)]
+# CSRF guard, declared after `Scope` on each write route so login is checked first.
+Json = Annotated[None, Depends(require_json)]
+UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+
+UNTITLED = "New agent"
+APPROVED_MESSAGE = "This plan is already approved."
+NO_TIER_MESSAGE = "That model size isn't available right now."
+NO_PLAN_MESSAGE = "There's no plan to approve yet."
+
+
+class CreateBody(BaseModel):
+    prompt: UserText | None = None
+
+
+class MessageBody(BaseModel):
+    text: UserText
+
+
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    model_tier: Literal["small", "standard"] | None = Field(default=None, alias="modelTier")
+
+
+def _title_of(prompt: str) -> str:
+    """Matches the app's `titleOf`."""
+    return f"{prompt[:57]}..." if len(prompt) > 60 else prompt
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+async def _retitle(db: AsyncSession, project: Project) -> None:
+    latest = await latest_version(db, project.id)
+    if latest is not None:
+        project.title = latest.data["name"]
+
+
+async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
+    latest = await latest_version(db, project.id)
+    await db.refresh(project)  # onupdate columns are expired by a flush
+    return {
+        "id": project.id,
+        "prompt": project.prompt,
+        "title": project.title,
+        "status": project.status,
+        "messages": project.messages,
+        "prd": latest.data if latest else None,
+        "createdAt": _iso(project.created_at),
+        "updatedAt": _iso(project.updated_at),
+    }
+
+
+def _start_from(text: str):
+    """An empty project starts from its first message: its prompt and title are set with
+    the person's message, so they are committed together."""
+
+    def start(project: Project) -> None:
+        if not project.prompt and project.status == "conversing":
+            project.prompt = text
+            if project.title == UNTITLED:
+                project.title = _title_of(text)
+
+    return start
+
+
+async def _turn(request: Request, scope: OwnerScope, project: Project, text: str) -> None:
+    try:
+        await run_turn(request.app, scope.db, project, text, _start_from(text))
+    except TurnError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await _retitle(scope.db, project)
+
+
+@router.post("", status_code=201)
+async def create_project(
+    request: Request, scope: Scope, _json: Json, body: CreateBody
+) -> dict[str, Any]:
+    prompt = body.prompt or ""
+    project = scope.add(
+        Project(title=_title_of(prompt) or UNTITLED, prompt=prompt, status="conversing")
+    )
+    await scope.db.commit()  # run_turn works on a committed project
+    if prompt:
+        await _turn(request, scope, project, prompt)
+    return await _draft(scope.db, project)
+
+
+@router.get("")
+async def list_projects(scope: Scope) -> list[dict[str, Any]]:
+    projects = await scope.list(Project, order_by=Project.updated_at.desc())
+    return [
+        {
+            "id": p.id,
+            "title": p.title,
+            "status": p.status,
+            "updatedAt": _iso(p.updated_at),
+            "messageCount": len(p.messages or []),
+        }
+        for p in projects
+    ]
+
+
+@router.get("/{project_id}")
+async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
+    return await _draft(scope.db, await scope.get(Project, project_id))
+
+
+@router.post("/{project_id}/messages")
+async def send_message(
+    project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
+) -> dict[str, Any]:
+    project = await scope.get(Project, project_id)
+    await _turn(request, scope, project, body.text)
+    return await _draft(scope.db, project)
+
+
+@router.post("/{project_id}/approve")
+async def approve_project(
+    project_id: str,
+    request: Request,
+    scope: Scope,
+    _json: Json,
+    body: ApproveBody | None = None,
+) -> dict[str, Any]:
+    db = scope.db
+    project = await scope.get(Project, project_id)
+    # Lock the project row: a second approve waits here, then sees the new status.
+    await db.refresh(project, with_for_update=True)
+    if turn_running(project.id):  # a running turn could still submit a new version
+        raise HTTPException(status_code=409, detail=BusyError.message)
+    if project.status == "approved":
+        raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
+    latest = await latest_version(db, project.id)
+    if project.status != "prd" or latest is None:
+        raise HTTPException(status_code=409, detail=NO_PLAN_MESSAGE)
+
+    override = body.model_tier if body else None
+    if override is not None and override != latest.data["modelTier"]["tier"]:
+        latest = await _override_tier(request, db, project, latest, override)
+    latest.approved_at = datetime.now(UTC)
+    project.status = "approved"
+    await db.flush()
+    await _retitle(db, project)
+    return await _draft(db, project)
+
+
+async def _override_tier(
+    request: Request,
+    db: AsyncSession,
+    project: Project,
+    latest: PrdVersion,
+    tier: Literal["small", "standard"],
+) -> PrdVersion:
+    view = PrdView.model_validate(latest.data)
+    prd = Prd.model_validate(view.model_dump(by_alias=True, include=set(Prd.model_fields)))
+    app = request.app
+    try:
+        model_tier = tier_for(prd, app.state.catalog, app.state.provider_keys, override=tier)
+    except (NoModelForTier, TierDisabled) as exc:
+        raise HTTPException(status_code=409, detail=NO_TIER_MESSAGE) from exc
+    new = view.model_copy(
+        update={
+            "model_tier": model_tier,
+            "version": view.version + 1,
+            "changed": ["modelTier"],
+        }
+    )
+    row = PrdVersion(
+        project_id=project.id,
+        owner_id=project.owner_id,
+        version=new.version,
+        data=new.model_dump(by_alias=True, mode="json"),
+    )
+    db.add(row)
+    await db.flush()
+    return row

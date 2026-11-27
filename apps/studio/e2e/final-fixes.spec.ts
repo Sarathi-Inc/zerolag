@@ -3,20 +3,6 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 const RESEARCH = "/agents/research-assistant";
 const SUPPORT = "/agents/customer-support-agent";
 
-test("overview capability cards follow what was added", async ({ page }) => {
-  await page.goto(`${RESEARCH}/knowledge`);
-  await page.getByRole("button", { name: "Add source" }).first().click();
-  const dialog = page.getByRole("dialog", { name: "Add source" });
-  await dialog.getByRole("tab", { name: "Website" }).click();
-  await dialog.getByRole("textbox", { name: "Website URL" }).fill("https://docs.example.com");
-  await dialog.getByRole("button", { name: "Add website" }).click();
-  await expect(dialog).toHaveCount(0);
-  await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Overview" }).click();
-  const caps = page.getByRole("region", { name: "Agent capabilities" });
-  await expect(caps.getByRole("link", { name: /Knowledge/ })).toContainText("1 source");
-  await expect(caps.getByRole("link", { name: /Knowledge/ })).not.toContainText("Draft");
-});
-
 test("a draft agent cannot be paused", async ({ page }) => {
   await page.goto(RESEARCH);
   await page.getByRole("button", { name: "More actions" }).click();
@@ -72,8 +58,9 @@ test("a double Enter on home creates one draft", async ({ page }) => {
   await box.press("Enter");
   await box.press("Enter").catch(() => {});
   await page.waitForURL(/\/agents\/new\/[^/]+$/);
-  const drafts = await page.evaluate(() => Object.keys(JSON.parse(sessionStorage.getItem("zl-studio") ?? "{}").state?.drafts ?? {}).length);
-  expect(drafts).toBe(1);
+  await expect(page.getByRole("log", { name: "Conversation" }).getByText("A research helper")).toBeVisible();
+  const projects = await (await page.request.get("/api/projects")).json();
+  expect(projects).toHaveLength(1);
 });
 
 test("roll back is disabled with a reason on the first version", async ({ page }) => {

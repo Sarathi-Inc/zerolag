@@ -3,27 +3,21 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
-import { getAgent, listActivity, listVersions, type Agent, type CapabilityKey, type Run, type Version } from "@/lib/data";
+import { getAgent, listActivity, listVersions, type Agent, type Run, type Version } from "@/lib/data";
 import { useAgent } from "@/components/studio/agent-context";
 import { CapabilityCard } from "@/components/studio/capability-card";
 import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-const noun = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-const CARDS: {
-  key: CapabilityKey;
-  name: string;
-  icon: LucideIcon;
-  summary: (n: number) => string;
-}[] = [
-  { key: "knowledge", name: "Knowledge", icon: BookOpen, summary: (n) => (n ? noun(n, "source") : "No sources yet") },
-  { key: "tools", name: "Tools", icon: Plug, summary: (n) => (n ? noun(n, "integration") : "No integrations yet") },
-  { key: "browser", name: "Browser use", icon: Globe, summary: () => "Web automation" },
-  { key: "skills", name: "Skills", icon: Layers, summary: (n) => (n ? noun(n, "skill") : "No skills yet") },
-  { key: "memory", name: "Memory", icon: Brain, summary: () => "Persistent, user & agent" },
-  { key: "schedule", name: "Scheduler", icon: CalendarClock, summary: (n) => (n ? noun(n, "schedule") : "No schedules yet") },
+const CARDS: { key: Exclude<LaterArea, "integrations">; name: string; icon: LucideIcon }[] = [
+  { key: "knowledge", name: "Knowledge", icon: BookOpen },
+  { key: "tools", name: "Tools", icon: Plug },
+  { key: "browser", name: "Browser use", icon: Globe },
+  { key: "skills", name: "Skills", icon: Layers },
+  { key: "memory", name: "Memory", icon: Brain },
+  { key: "schedule", name: "Scheduler", icon: CalendarClock },
 ];
 
 function Section({ id, title, action, children }: { id: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
@@ -118,15 +112,13 @@ export default function Page() {
       <Section id="cap-h" title="Agent capabilities">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {CARDS.map((c) => {
-            const cap = agent.capabilities[c.key];
             return (
               <CapabilityCard
                 key={c.key}
                 href={`/agents/${agent.id}/${c.key}`}
                 icon={c.icon}
                 name={c.name}
-                summary={c.summary(cap.count)}
-                status={cap.state}
+                summary={`Arrives in ${LATER_LEVELS[c.key].level}`}
               />
             );
           })}

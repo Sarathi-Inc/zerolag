@@ -42,8 +42,14 @@ services:
   studio:
     build:
       context: apps/studio
+      args:
+        # baked into the /api/* rewrite at build time (next.config.ts)
+        API_URL: http://api:8000
     ports:
       - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
       interval: 10s

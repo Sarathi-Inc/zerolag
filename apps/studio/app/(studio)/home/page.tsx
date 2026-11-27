@@ -4,11 +4,12 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight } from "lucide-react";
-import { createDraft, listAgents, listTemplates, type Agent, type Template } from "@/lib/data";
-import { useStudio } from "@/lib/store";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import { listProjects, listTemplates, startDraft, type ProjectSummary, type Template } from "@/lib/data";
 import { Composer } from "@/components/studio/composer";
 import { TemplateCard } from "@/components/studio/template-card";
-import { AgentRow } from "@/components/studio/agent-row";
+import { ProjectRow } from "@/components/studio/agent-row";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** Thin line motif, Home only. Colour from currentColor, never above 6% opacity. */
@@ -40,30 +41,34 @@ function HomeContent() {
   const live = picked && picked.base === urlPrompt ? picked : null;
   const seed = { text: live?.text ?? urlPrompt, key: `${urlPrompt}|${live?.n ?? 0}` };
   const [templates, setTemplates] = useState<Template[] | null>(null);
-  const [agents, setAgents] = useState<Agent[] | null>(null);
-  const storeAgents = useStudio((s) => s.agents);
+  const [agents, setAgents] = useState<ProjectSummary[] | null>(null);
+  const [agentsFailed, setAgentsFailed] = useState(false);
 
   useEffect(() => {
     listTemplates().then((t) => setTemplates(t.slice(0, 4)));
   }, []);
   useEffect(() => {
     let live = true;
-    listAgents().then((a) => live && setAgents(a.slice(0, 4)));
+    listProjects().then(
+      (a) => live && setAgents(a.slice(0, 4)),
+      () => live && setAgentsFailed(true),
+    );
     return () => {
       live = false;
     };
-  }, [storeAgents]);
+  }, []);
 
   const starting = useRef(false);
   async function start(text: string) {
     if (starting.current) return;
     starting.current = true;
     try {
-      const id = await createDraft(text);
+      const id = await startDraft(text);
       router.push(`/agents/new/${id}`);
     } catch (e) {
       starting.current = false;
-      throw e;
+      toast(errorMessage(e, "Couldn't start that — try again."));
+      return false;
     }
   }
 
@@ -118,15 +123,23 @@ function HomeContent() {
         <h2 id="recent-h" className="text-xl font-semibold text-text">
           Recent agents
         </h2>
-        <ul className="mt-4 flex flex-col gap-2">
-          {agents
-            ? agents.map((a) => <AgentRow key={a.id} agent={a} />)
-            : Array.from({ length: 3 }, (_, i) => (
-                <li key={i}>
-                  <Skeleton className="h-[62px] rounded-card" />
-                </li>
-              ))}
-        </ul>
+        {agentsFailed ? (
+          <p className="mt-4 text-[15px] text-muted">Your agents couldn&apos;t load. Refresh to try again.</p>
+        ) : agents && agents.length === 0 ? (
+          <p className="mt-4 rounded-card border border-dashed border-border bg-surface px-4 py-5 text-[15px] text-muted">
+            No agents yet — describe one above.
+          </p>
+        ) : (
+          <ul aria-labelledby="recent-h" className="mt-4 flex flex-col gap-2">
+            {agents
+              ? agents.map((p) => <ProjectRow key={p.id} project={p} />)
+              : Array.from({ length: 3 }, (_, i) => (
+                  <li key={i}>
+                    <Skeleton className="h-[62px] rounded-card" />
+                  </li>
+                ))}
+          </ul>
+        )}
       </section>
     </div>
   );

@@ -3,20 +3,26 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { PasswordField, validateEmail } from "@/components/studio/auth-fields";
+import { PasswordField, useHydrated, validateEmail } from "@/components/studio/auth-fields";
 import { AuthSplit, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
 import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { authMessage, signUp } from "@/lib/data/auth";
+import { useStudio } from "@/lib/store";
 
 export default function SignUpPage() {
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<{ name?: string; email?: string; password?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; email?: string; password?: string; form?: string }>({});
+  const [busy, setBusy] = useState(false);
+  // lets e2e tests wait until React owns the inputs (typing earlier gets wiped)
+  const hydrated = useHydrated();
+  const setFullName = useStudio((s) => s.setFullName);
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
     const next: typeof errors = {};
     if (!name.trim()) next.name = "Enter your name";
@@ -24,7 +30,16 @@ export default function SignUpPage() {
     if (!password) next.password = "Enter a password";
     else if (password.length < 8) next.password = "Use at least 8 characters";
     setErrors(next);
-    if (!next.name && !next.email && !next.password) router.push("/onboarding");
+    if (next.name || next.email || next.password) return;
+    setBusy(true);
+    try {
+      const created = await signUp(email.trim(), password);
+      setFullName(created.id, name.trim());
+      router.push("/onboarding");
+    } catch (err) {
+      setErrors({ form: authMessage(err) });
+      setBusy(false);
+    }
   }
 
   return (
@@ -34,11 +49,11 @@ export default function SignUpPage() {
     >
       <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your account</h1>
       <p className="mt-1 mb-6 text-[15px] text-muted">Start building AI agents today</p>
-      <ProviderButtons onSelect={() => router.push("/onboarding")} />
+      <ProviderButtons />
       <div className="my-5">
         <OrDivider />
       </div>
-      <form aria-label="Create account" noValidate onSubmit={submit} className="flex flex-col gap-4">
+      <form aria-label="Create account" data-hydrated={hydrated || undefined} noValidate onSubmit={submit} className="flex flex-col gap-4">
         <div>
           <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-text">Full name</label>
           <Input
@@ -66,7 +81,8 @@ export default function SignUpPage() {
           {errors.email ? <FieldError id="email-error">{errors.email}</FieldError> : null}
         </div>
         <PasswordField value={password} onChange={setPassword} error={errors.password} autoComplete="new-password" />
-        <Button type="submit" className="w-full">Create account</Button>
+        {errors.form ? <FieldError id="form-error">{errors.form}</FieldError> : null}
+        <Button type="submit" disabled={busy} className="w-full">Create account</Button>
       </form>
       <p className="mt-4 text-center text-[13px] text-muted">
         By creating an account, you agree to our{" "}

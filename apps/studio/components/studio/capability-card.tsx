@@ -1,21 +1,17 @@
 import Link from "next/link";
 import type { LucideIcon } from "lucide-react";
-import type { Status } from "@/lib/data";
-import { StatusChip } from "./status-chip";
 
-/** One capability summary on the agent Overview; the whole card opens its tab. */
+/** One capability on the agent Overview. Beyond Level 1 for now; the card opens its tab, which says so. */
 export function CapabilityCard({
   href,
   icon: Icon,
   name,
   summary,
-  status,
 }: {
   href: string;
   icon: LucideIcon;
   name: string;
   summary: string;
-  status: Status;
 }) {
   return (
     <Link
@@ -27,7 +23,9 @@ export function CapabilityCard({
         <span className="block text-[15px] font-semibold text-text">{name}</span>
         <span className="mt-0.5 block text-[13px] text-muted">{summary}</span>
       </span>
-      <StatusChip status={status} className="self-start" />
+      <span className="self-start rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium text-muted">
+        Later level
+      </span>
     </Link>
   );
 }

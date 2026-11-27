@@ -27,3 +27,4 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     login_max_failures: int = 10
     login_window_minutes: int = 15
+    builder_model: str = "anthropic/claude-sonnet-5-5"
