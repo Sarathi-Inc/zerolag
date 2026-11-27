@@ -173,6 +173,46 @@ def test_usage_cached_exceeding_prompt_clamps():
     assert u.input_tokens == 0
 
 
+def test_usage_cached_clamped_to_prompt():
+    u = usage_from_openai(
+        {"prompt_tokens": 5, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 9}}
+    )
+    assert u == Usage(input_tokens=0, output_tokens=1, cache_read_tokens=5)
+
+
+@pytest.mark.parametrize(
+    "u",
+    [
+        {"total_tokens": 10},
+        {"prompt_tokens": None, "completion_tokens": None},
+        {"prompt_tokens": "10", "completion_tokens": 2.0},
+        {"prompt_tokens": True, "completion_tokens": False},
+        {"prompt_tokens_details": {"cached_tokens": 4}},
+    ],
+)
+def test_usage_without_counts_is_unknown(u):
+    assert usage_from_openai(u) is None
+
+
+@pytest.mark.parametrize(
+    ("u", "expected"),
+    [
+        ({"prompt_tokens": 10}, Usage(input_tokens=10)),
+        ({"completion_tokens": 3}, Usage(output_tokens=3)),
+        ({"prompt_tokens": 0, "completion_tokens": 0}, Usage()),
+    ],
+)
+def test_usage_with_one_count_is_known(u, expected):
+    assert usage_from_openai(u) == expected
+
+
+def test_dict_arguments_used_as_is():
+    msg, _ = from_openai_response(
+        _reply({"content": None, "tool_calls": [_tool_call({"city": "Paris"})]}), "m"
+    )
+    assert msg["content"][0]["input"] == {"city": "Paris"}
+
+
 _UNREADABLE = "The model provider returned an error"
 _CREDS = "The model provider rejected zerolag's credentials"
 

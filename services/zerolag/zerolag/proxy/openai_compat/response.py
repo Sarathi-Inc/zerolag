@@ -18,25 +18,36 @@ _UNREADABLE = "The model provider returned an error"
 _REJECTED_CREDENTIALS = "The model provider rejected zerolag's credentials"
 
 
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _count(value: Any) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return value if _is_count(value) else 0
 
 
 def usage_from_openai(u: dict | None) -> Usage | None:
+    """Anthropic-keyed usage, or None when the provider gave no usable token counts."""
     if not u or not isinstance(u, dict):
         return None
+    if not (_is_count(u.get("prompt_tokens")) or _is_count(u.get("completion_tokens"))):
+        return None
+    prompt = max(_count(u.get("prompt_tokens")), 0)
     details = u.get("prompt_tokens_details")
     cached = _count(details.get("cached_tokens")) if isinstance(details, dict) else 0
     if not cached:
         cached = _count(u.get("prompt_cache_hit_tokens"))
+    cached = min(max(cached, 0), prompt)
     return Usage(
-        input_tokens=max(_count(u.get("prompt_tokens")) - cached, 0),
-        output_tokens=_count(u.get("completion_tokens")),
+        input_tokens=prompt - cached,
+        output_tokens=max(_count(u.get("completion_tokens")), 0),
         cache_read_tokens=cached,
     )
 
 
 def _tool_input(arguments: Any) -> dict:
+    if isinstance(arguments, dict):
+        return arguments
     try:
         parsed = json.loads(arguments)
     except (TypeError, ValueError):
