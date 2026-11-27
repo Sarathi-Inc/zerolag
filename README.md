@@ -46,8 +46,9 @@ When it behaves, open **Deploy**, press Deploy, and **copy the API key: it is sh
 
 Agents run as Docker containers on the machine that runs Zerolag, on their own network
 (`zerolag_agents`). They reach models only through Zerolag's gateway (`http://api:8000/gateway`),
-never Postgres, and publish no ports: every call goes through the API at
-`http://localhost:8000/agents/<slug>/...`.
+are not on Postgres's network (Postgres itself listens on `127.0.0.1` only), and publish no
+ports: every call goes through the API at `http://localhost:8000/agents/<slug>/...`.
+The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 
 > **Warning: local use only.** To start those containers, `docker-compose.yml` mounts the Docker
 > socket (`/var/run/docker.sock`) into the `api` service. Access to that socket is

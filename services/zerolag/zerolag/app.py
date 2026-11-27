@@ -2,6 +2,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
@@ -45,7 +46,30 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             finally:
                 await deploy.shutdown(app)
         finally:
-            await stop_builds()
+            try:
+                await stop_builds()
+            finally:
+                await _close_owned(app)
+
+
+async def _close_owned(app: FastAPI) -> None:
+    """Close what create_app made itself (never a client or target a caller passed in)."""
+    for close in app.state.owned:
+        try:
+            await close()
+        except Exception:
+            log.exception("could not close a client on shutdown")
+
+
+def _agent_client(target: DeployTarget | None) -> httpx.AsyncClient:
+    """Zerolag's own calls to agent containers: no cookies kept, no env proxy."""
+    kw: dict[str, Any] = {
+        "timeout": AGENT_TIMEOUT_S,
+        "cookies": agent_proxy.no_cookies(),
+        "trust_env": False,
+    }
+    client = getattr(target, "client", None)
+    return client(**kw) if client is not None else httpx.AsyncClient(**kw)
 
 
 def create_app(
@@ -80,13 +104,17 @@ def create_app(
         keys["anthropic"] = anthropic_key
     app.state.provider_keys = keys
     app.state.upstream = upstream or httpx.AsyncClient()
+    app.state.owned = []  # async closers for what this function made, run on shutdown
     # Where agent containers run; LocalDocker connects on first use, not here.
     # ZEROLAG_RUNTIME=inprocess (e2e/dev only) serves agents inside this process instead.
     if target is None and (target := inprocess.from_env(os.environ)) is not None:
-        agent_http = agent_http or target.client(timeout=AGENT_TIMEOUT_S)
+        app.state.owned.append(target.aclose)
     app.state.target = target if target is not None else default_target(settings.docker_network)
     # Zerolag's own calls to agent containers (tests pass FakeTarget's transport).
-    app.state.agent_http = agent_http or httpx.AsyncClient(timeout=AGENT_TIMEOUT_S)
+    if agent_http is None:
+        agent_http = _agent_client(app.state.target)
+        app.state.owned.insert(0, agent_http.aclose)
+    app.state.agent_http = agent_http
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
     deploy.init_state(app)

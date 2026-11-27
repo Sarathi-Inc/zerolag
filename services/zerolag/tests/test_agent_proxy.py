@@ -431,6 +431,7 @@ async def test_the_proxy_has_its_own_client(app, fake_target):
     await proxy.shutdown(app)
     assert app.state.proxy_http is None
     default = proxy.make_client()  # production: a pool of its own with its own limits
+    assert default._trust_env is False
     default.cookies.extract_cookies(
         httpx.Response(
             200,

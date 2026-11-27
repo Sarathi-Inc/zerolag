@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 ENV_VAR = "ZEROLAG_RUNTIME"
 MODE = "inprocess"
+DOCKER = "docker"  # the default: agents run as containers on the local Docker daemon
 
 
 @dataclass
@@ -74,8 +75,12 @@ async def _aclose(app: Any) -> None:
 
 
 def from_env(environ: Mapping[str, str]) -> InProcessTarget | None:
-    """The in-process target when `ZEROLAG_RUNTIME=inprocess`, else None (use Docker)."""
-    if environ.get(ENV_VAR) != MODE:
+    """The in-process target when `ZEROLAG_RUNTIME=inprocess`; None (the Docker target) when
+    it is `docker` or unset. Any other value is refused rather than guessed at."""
+    value = environ.get(ENV_VAR, "")
+    if value in ("", DOCKER):
         return None
+    if value != MODE:
+        raise ValueError(f"{ENV_VAR} must be {DOCKER!r} or {MODE!r} (e2e/dev only), not {value!r}")
     log.warning("ZEROLAG_RUNTIME=inprocess: agents run inside the API process (e2e/dev only)")
     return InProcessTarget()

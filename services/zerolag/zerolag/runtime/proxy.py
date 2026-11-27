@@ -129,12 +129,18 @@ class _NoCookies(http.cookiejar.CookiePolicy):
         return False
 
 
+def no_cookies() -> http.cookiejar.CookieJar:
+    """A cookie jar that keeps nothing: for every client that talks to agents."""
+    return http.cookiejar.CookieJar(policy=_NoCookies())
+
+
 def make_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
-    """The proxy's client: no cookie jar, its own pool (unless a transport is given)."""
-    jar = http.cookiejar.CookieJar(policy=_NoCookies())
+    """The proxy's client: no cookie jar, no HTTP(S)_PROXY from the environment, its own
+    pool (unless a transport is given)."""
+    kw: dict[str, Any] = {"cookies": no_cookies(), "timeout": TIMEOUT_S, "trust_env": False}
     if transport is not None:
-        return httpx.AsyncClient(transport=transport, cookies=jar, timeout=TIMEOUT_S)
-    return httpx.AsyncClient(limits=LIMITS, cookies=jar, timeout=TIMEOUT_S)
+        return httpx.AsyncClient(transport=transport, **kw)
+    return httpx.AsyncClient(limits=LIMITS, **kw)
 
 
 def init_state(app: FastAPI) -> None:

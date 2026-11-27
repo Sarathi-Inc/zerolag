@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: zerolag
       POSTGRES_DB: zerolag
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"  # this machine only, never the LAN
     volumes:
       - zerolag-pg:/var/lib/postgresql/data
       - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -28,6 +28,9 @@ services:
         required: false
     environment:
       ZEROLAG_DATABASE_URL: postgresql+asyncpg://zerolag:zerolag@postgres:5432/zerolag
+      # Set here, so a stray ZEROLAG_RUNTIME line in .env can't switch this stack to the
+      # e2e-only in-process runtime (which runs agents inside the API, unisolated).
+      ZEROLAG_RUNTIME: docker
       # Agent containers run on their own network (not the one Postgres is on) and
       # reach the model gateway through the API at this address.
       ZEROLAG_DOCKER_NETWORK: zerolag_agents

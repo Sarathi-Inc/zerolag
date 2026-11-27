@@ -20,6 +20,44 @@ def test_the_mode_is_opt_in_only():
     assert inprocess.from_env({}) is None
     assert inprocess.from_env({"ZEROLAG_RUNTIME": "docker"}) is None
     assert isinstance(inprocess.from_env({"ZEROLAG_RUNTIME": "inprocess"}), InProcessTarget)
+    assert inprocess.from_env({"ZEROLAG_RUNTIME": ""}) is None
+
+
+@pytest.mark.parametrize("value", ["in-process", "Inprocess", "dockr", "kubernetes"])
+def test_an_unknown_runtime_is_refused(value):
+    with pytest.raises(ValueError, match="ZEROLAG_RUNTIME"):
+        inprocess.from_env({"ZEROLAG_RUNTIME": value})
+
+
+async def test_the_app_closes_what_it_made_on_shutdown(settings, monkeypatch):
+    monkeypatch.setenv("ZEROLAG_RUNTIME", "inprocess")
+    app = create_app(settings, provider_keys={})
+    http = app.state.agent_http
+    assert http._trust_env is False  # no HTTP(S)_PROXY detour for calls to agents
+    http.cookies.extract_cookies(
+        httpx.Response(
+            200,
+            headers={"Set-Cookie": "a=b; Path=/"},
+            request=httpx.Request("GET", "http://zl-preview-x:8000/"),
+        )
+    )
+    assert not http.cookies  # one agent's cookie never rides along to the next call
+    files, _ = package()
+    await app.state.target.build("zerolag-agent/prj_1:bld_1", files)
+    async with app.router.lifespan_context(app):
+        await app.state.target.run(
+            "zl-deployed-x", "zerolag-agent/prj_1:bld_1", ENV, LABELS, "deployed"
+        )
+    assert http.is_closed
+    assert app.state.target.containers == {}  # the in-process agents were shut down
+    await app.state.engine.dispose()
+
+    monkeypatch.setenv("ZEROLAG_RUNTIME", "docker")
+    plain = create_app(settings, provider_keys={})
+    assert isinstance(plain.state.target, Unavailable)  # docker without a daemon here
+    assert plain.state.agent_http._trust_env is False
+    await plain.state.agent_http.aclose()
+    await plain.state.engine.dispose()
 
 
 async def test_create_app_selects_it_from_the_env(settings, monkeypatch):
