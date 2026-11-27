@@ -72,6 +72,17 @@ client.messages.create(model="claude-haiku-5-5", max_tokens=16,
 
 Haiku and Sonnet only; Opus is restricted and refused. Today's spend: `GET /api/usage/today`.
 
+### Using other models
+
+Model ids are `provider/name` (for example `openai/gpt-6-luna`); bare Claude names such as `claude-haiku-5-5` still work. `GET /api/models` shows which models are available. To add OpenAI, or another provider, put its key (`OPENAI_API_KEY`) in `.env`, then run `docker compose up -d --build`.
+
+```python
+client.messages.create(model="openai/gpt-6-luna", max_tokens=16,
+                       messages=[{"role": "user", "content": "Say ok"}])
+```
+
+Moonshot, Qwen and Groq models ship disabled until their prices are verified. Claude-only features that another model cannot honour are refused with a 400 `invalid_request_error`. When a provider reports no token counts, zerolag records an estimated usage and flags it as estimated.
+
 ### Known limits
 
 Every in-flight call passes the daily-cap and agent-RPM checks before any of them is recorded. N parallel calls can therefore overshoot the cap by up to N calls' cost, and the RPM limit is not enforced within a parallel burst. A per-owner reservation is planned for a later level.
