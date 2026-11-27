@@ -1,11 +1,14 @@
 import json
+import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
+import anyio
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -15,12 +18,14 @@ from zerolag.models_catalog.catalog import ModelInfo
 from zerolag.proxy import upstream
 from zerolag.proxy.limits import effective_cap, requests_last_minute, spent_today
 from zerolag.proxy.metering import Usage, record
+from zerolag.proxy.sse import UsageAccumulator
 from zerolag.proxy.tokens import ModelToken, authenticate
 
 router = APIRouter(prefix="/proxy/anthropic")
 
 Db = Annotated[AsyncSession, Depends(get_session)]
 _PASS_HEADERS = ("content-type", "request-id")
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -29,6 +34,7 @@ class Checked:
     user: User
     model: ModelInfo
     body: bytes
+    parsed: dict
 
 
 def _plaintext_token(request: Request) -> str | None:
@@ -78,6 +84,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
             429,
             "rate_limit_error",
             f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC.",
+            headers={"x-should-retry": "false"},
         )
 
     if (
@@ -87,7 +94,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return anthropic_error(
             429, "rate_limit_error", "Too many requests for this agent. Try again in a minute."
         )
-    return Checked(token=token, user=user, model=model, body=raw)
+    return Checked(token=token, user=user, model=model, body=raw, parsed=parsed)
 
 
 def _usage_of(response: httpx.Response) -> Usage:
@@ -99,6 +106,77 @@ def _usage_of(response: httpx.Response) -> Usage:
     return Usage.from_anthropic(usage) if isinstance(usage, dict) else Usage()
 
 
+async def _stream_response(request: Request, checked: Checked, started: float) -> Response:
+    try:
+        upstream_response = await upstream.open_stream(
+            request.app.state.upstream,
+            request.app.state.settings,
+            checked.body,
+            request.headers,
+        )
+    except httpx.TransportError:
+        await _record_fresh(request, checked, Usage(), 502, started, streamed=True)
+        return anthropic_error(502, "api_error", "Could not reach the model provider")
+
+    status = upstream_response.status_code
+    headers = {k: v for k in _PASS_HEADERS if (v := upstream_response.headers.get(k))}
+    if status != 200:
+        try:
+            await upstream_response.aread()
+        finally:
+            await upstream_response.aclose()
+        await _record_fresh(
+            request, checked, _usage_of(upstream_response), status, started, streamed=True
+        )
+        return Response(content=upstream_response.content, status_code=status, headers=headers)
+
+    headers["content-type"] = "text/event-stream"
+    acc = UsageAccumulator()
+
+    async def body():
+        try:
+            async for chunk in upstream_response.aiter_raw():
+                acc.feed(chunk)
+                yield chunk
+        finally:
+            # runs on normal end, upstream error, client disconnect and cancellation
+            with anyio.CancelScope(shield=True):
+                try:
+                    await upstream_response.aclose()
+                except Exception:  # noqa: BLE001
+                    log.warning("closing upstream stream failed", exc_info=False)
+                acc.close()
+                await _record_fresh(request, checked, acc.usage, status, started, streamed=True)
+
+    return StreamingResponse(body(), status_code=status, headers=headers)
+
+
+async def _record_fresh(
+    request: Request,
+    checked: Checked,
+    usage: Usage,
+    status_code: int,
+    started: float,
+    *,
+    streamed: bool,
+) -> None:
+    """Record in a new session (the request session may be closed). Never raises."""
+    try:
+        async with request.app.state.sessionmaker() as session:
+            await record(
+                session,
+                token=checked.token,
+                model=checked.model,
+                usage=usage,
+                status_code=status_code,
+                latency_ms=int((time.monotonic() - started) * 1000),
+                streamed=streamed,
+            )
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001 - never raise out of cleanup
+        log.error("failed to record usage event: %s", type(exc).__name__)
+
+
 @router.post("/v1/messages")
 async def messages(request: Request, db: Db) -> Response:
     checked = await run_checks(request, db)
@@ -106,6 +184,9 @@ async def messages(request: Request, db: Db) -> Response:
         return checked
 
     started = time.monotonic()
+    if checked.parsed.get("stream") is True:
+        return await _stream_response(request, checked, started)
+
     try:
         upstream_response = await upstream.forward(
             request.app.state.upstream,

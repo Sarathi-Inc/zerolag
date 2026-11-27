@@ -32,3 +32,20 @@ async def forward(
         headers=_headers(settings, incoming_headers),
         timeout=_TIMEOUT,
     )
+
+
+async def open_stream(
+    client: httpx.AsyncClient,
+    settings: Settings,
+    body: bytes,
+    incoming_headers: Mapping[str, str],
+) -> httpx.Response:
+    """Start a streaming POST; the caller must close the returned response."""
+    request = client.build_request(
+        "POST",
+        f"{settings.anthropic_base_url.rstrip('/')}/v1/messages",
+        content=body,
+        headers=_headers(settings, incoming_headers),
+        timeout=_TIMEOUT,
+    )
+    return await client.send(request, stream=True)

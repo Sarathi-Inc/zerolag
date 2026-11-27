@@ -21,6 +21,12 @@ class UsageAccumulator:
             block, self._buffer = self._buffer[: m.start()], self._buffer[m.end() :]
             self._handle(block)
 
+    def close(self) -> None:
+        """Process a final buffered event that lacks the trailing blank line."""
+        block, self._buffer = self._buffer, b""
+        if block.strip():
+            self._handle(block)
+
     @property
     def usage(self) -> Usage:
         return Usage.from_anthropic(self._fields)

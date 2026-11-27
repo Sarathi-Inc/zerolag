@@ -188,6 +188,7 @@ async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
     await _seed_event(app, owner_id, token_id, "0.000001")
     r = await client.post(URL, json=_body(), headers={"x-api-key": token})
     assert r.status_code == 429
+    assert r.headers["x-should-retry"] == "false"
     assert r.json()["error"]["type"] == "rate_limit_error"
     assert (
         r.json()["error"]["message"]

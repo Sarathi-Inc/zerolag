@@ -13,8 +13,11 @@ async def require_json(request: Request) -> None:
         raise HTTPException(status_code=415, detail="Content-Type must be application/json")
 
 
-def anthropic_error(status: int, type_: str, message: str) -> JSONResponse:
+def anthropic_error(
+    status: int, type_: str, message: str, headers: dict[str, str] | None = None
+) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         content={"type": "error", "error": {"type": type_, "message": message}},
+        headers=headers,
     )

@@ -89,3 +89,14 @@ def test_sse_null_fields_never_erase_counts():
         )
     )
     assert acc.usage == Usage(input_tokens=25, cache_read_tokens=7, output_tokens=42)
+
+
+def test_sse_close_processes_final_event_without_blank_line():
+    acc = UsageAccumulator()
+    tail = _ev("message_delta", {"type": "message_delta", "usage": {"output_tokens": 9}})
+    acc.feed(STREAM.split(b"event: message_delta")[0] + tail.rstrip(b"\n"))
+    assert acc.usage.output_tokens == 1
+    acc.close()
+    assert acc.usage.output_tokens == 9
+    acc.close()  # idempotent
+    assert acc.usage.output_tokens == 9
