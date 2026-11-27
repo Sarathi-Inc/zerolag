@@ -6,9 +6,11 @@ container. No Zerolag login applies here: the agent's own bearer key does.
   and must arrive within the timeout.
 - Responses are streamed as they come (SSE for MCP included). The agent answers on
   Zerolag's origin, so whatever it sends is defused: a sandboxing CSP and friends are set,
-  HTML/SVG content types become plain text, and headers that act on the origin (cookies,
-  service workers, clear-site-data, credentialed CORS, refresh, off-agent redirects) are
-  dropped, as are hop-by-hop headers.
+  HTML/SVG content types become plain text, binary answers download, auth challenges are
+  always plain `Bearer` (no browser credential prompt), nothing is cached by anyone else,
+  and headers that act on the origin (cookies, service workers, clear-site-data, CORS,
+  refresh, off-agent redirects) are dropped, as are hop-by-hop headers. Level 1 agents are
+  called server-to-server, so no CORS header of the agent's gets through.
 - Its own HTTP client: no cookie jar (one caller's agent cookies never reach another) and
   a connection pool apart from Zerolag's internal calls to agents, plus a per-agent cap on
   requests in flight.
@@ -53,6 +55,10 @@ FORWARD_REQUEST = (
     "mcp-session-id",
     "mcp-protocol-version",
     "last-event-id",
+    # A2A 1.0: a server without `A2A-Version` falls back to 0.3 and refuses 1.0 methods.
+    "a2a-version",
+    "a2a-extensions",
+    "x-a2a-extensions",
 )
 # Only these agent response headers reach the caller (after the rewrites below); every
 # other one is dropped, so origin-wide headers (HSTS, NEL, Report-To, Alt-Svc, Link,
@@ -62,7 +68,6 @@ ALLOW_RESPONSE = frozenset(
         "content-type",
         "content-length",
         "content-encoding",
-        "cache-control",
         "etag",
         "last-modified",
         "vary",
@@ -70,8 +75,8 @@ ALLOW_RESPONSE = frozenset(
         "mcp-session-id",
         "www-authenticate",
         "retry-after",
-        "access-control-allow-origin",
-        "access-control-expose-headers",
+        "a2a-version",
+        "a2a-extensions",
     }
 )
 # Set on every response from this route (the agent's or Zerolag's own errors).
@@ -87,10 +92,15 @@ ALLOW_TYPES = frozenset(
 )
 JSON_SUFFIX = re.compile(r"^application/[a-z0-9][a-z0-9.+-]*\+json$")
 ESSENCE = re.compile(r"^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$")
-CHARSET = re.compile(r";\s*charset=\"?([A-Za-z0-9._-]{1,40})\"?\s*(?:;|$)", re.IGNORECASE)
+# One `; name=value` parameter (the value a token or a quoted string).
+PARAM = re.compile(r';[ \t]*([A-Za-z0-9!#$%&\'*+.^_`|~-]+)=("(?:[^"\\]|\\.)*"|[^;"\s]*)[ \t]*')
+UTF8 = "utf-8"
 PLAIN = "text/plain; charset=utf-8"
 MISSING_TYPE = "application/octet-stream"
 PRIVATE = "private, no-store"
+# Only Bearer: Basic/Digest/Negotiate/NTLM would prompt for credentials on Zerolag's origin.
+CHALLENGE = "Bearer"
+DOWNLOAD = 'attachment; filename="response.bin"'
 # A Location may hold only these characters: no `%` (encoded dot segments), no `\`, no
 # whitespace or control characters (stripped by URL parsers), nothing non-ASCII.
 LOCATION_CHARS = re.compile(r"^[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]+$")
@@ -179,8 +189,27 @@ def _content_type(values: list[str]) -> str:
         essence in ALLOW_TYPES or JSON_SUFFIX.fullmatch(essence)
     ):
         return PLAIN
-    charset = CHARSET.search(items[-1])
-    return f"{essence}; charset={charset.group(1).lower()}" if charset else essence
+    return f"{essence}; charset={UTF8}" if _utf8(items[-1]) else essence
+
+
+def _utf8(item: str) -> bool:
+    """Whether the type's parameters say exactly one charset, and it is UTF-8. Any other
+    charset (UTF-7 and friends can smuggle markup past a reader), a duplicate one, or a
+    parameter list that doesn't parse leaves the charset out."""
+    params = item.split(";", 1)[1] if ";" in item else ""
+    if not params:
+        return False
+    params = ";" + params
+    charsets: list[str] = []
+    pos = 0
+    while pos < len(params):
+        m = PARAM.match(params, pos)
+        if m is None:
+            return False
+        if m.group(1).lower() == "charset":
+            charsets.append(m.group(2).strip('"').lower())
+        pos = m.end()
+    return charsets == [UTF8]
 
 
 def _value(raw: bytes) -> bytes | None:
@@ -191,11 +220,12 @@ def _value(raw: bytes) -> bytes | None:
     return raw
 
 
-def _response_headers(
-    response: httpx.Response, slug: str, *, authorized: bool = False
-) -> list[tuple[bytes, bytes]]:
+def _response_headers(response: httpx.Response, slug: str) -> list[tuple[bytes, bytes]]:
     out: list[tuple[bytes, bytes]] = []
     types: list[str] = []
+    challenged = False
+    # RFC 9112 6.3: with a transfer-encoding, any content-length is wrong; never relay it.
+    chunked = "transfer-encoding" in response.headers
     for raw_name, raw_value in response.headers.raw:
         name = raw_name.decode("latin-1").lower()
         if name not in ALLOW_RESPONSE:
@@ -203,17 +233,27 @@ def _response_headers(
         if name == "content-type":
             types.append(raw_value.decode("latin-1"))
             continue
-        if name == "cache-control" and authorized:
-            continue  # replaced below
+        if name == "www-authenticate":
+            challenged = True  # replaced below
+            continue
+        if name == "content-length" and chunked:
+            continue
         if name == "location" and not _location(raw_value.decode("latin-1"), slug):
             continue
         value = _value(raw_value)
         if value is not None:
             out.append((name.encode(), value))
     if types or response.status_code not in (204, 304):
-        out.append((b"content-type", _content_type(types).encode()))
-    if authorized:  # a keyed answer is never stored by a shared cache
-        out.append((b"cache-control", PRIVATE.encode()))
+        served = _content_type(types)
+        out.append((b"content-type", served.encode()))
+        if served == MISSING_TYPE:  # bytes of unknown kind are saved, never shown
+            out.append((b"content-disposition", DOWNLOAD.encode()))
+        elif served.startswith("text/event-stream"):  # a buffering proxy would stall it
+            out.append((b"x-accel-buffering", b"no"))
+    if challenged:
+        out.append((b"www-authenticate", CHALLENGE.encode()))
+    # Agent answers are per caller (and keyed): never stored by a shared cache.
+    out.append((b"cache-control", PRIVATE.encode()))
     out.extend((k.encode(), v.encode()) for k, v in SECURITY_HEADERS)
     # Raw bytes are relayed as is, so content-length and content-encoding stay true.
     return out
@@ -335,9 +375,7 @@ async def agent_proxy(slug: str, path: str, request: Request):
         await response.aclose()
 
     try:
-        raw_headers = _response_headers(
-            response, slug, authorized="authorization" in request.headers
-        )
+        raw_headers = _response_headers(response, slug)
         streaming = StreamingResponse(
             _relay(response, release),
             status_code=response.status_code,

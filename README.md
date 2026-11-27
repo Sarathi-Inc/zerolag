@@ -90,6 +90,15 @@ curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/
        {"role": "user", "messageId": "1", "parts": [{"kind": "text", "text": "Do I need a receipt?"}]}}}'
 ```
 
+A2A 1.0 clients send `A2A-Version: 1.0` (and may call `SendMessage`); Zerolag passes that
+header on. A raw MCP `curl` needs `Accept: application/json, text/event-stream`.
+
+Agents answer on Zerolag's own origin, so the proxy defuses what they send: only a short list of
+headers gets through, answers are never cached (`Cache-Control: private, no-store`), an auth
+challenge is always plain `Bearer`, and HTML or unknown types are never rendered. It passes no
+CORS headers either: in Level 1 agents are called **server-to-server** (keep the key on your
+server), so browser code on another site can't call them.
+
 The agent's run history is kept inside its container and is lost when it is replaced
 (the history page arrives in the next update).
 

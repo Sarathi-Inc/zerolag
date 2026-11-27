@@ -81,6 +81,9 @@ async def test_forwards_method_path_query_body_and_allowed_headers(app, agent):
                 "Mcp-Session-Id": "sess-1",
                 "Mcp-Protocol-Version": "2025-06-18",
                 "Last-Event-ID": "7",
+                "A2A-Version": "1.0",
+                "A2A-Extensions": "https://example.com/ext",
+                "X-A2A-Extensions": "https://example.com/old",
                 "X-Forwarded-For": "1.2.3.4",
                 "X-Custom": "nope",
             },
@@ -98,6 +101,9 @@ async def test_forwards_method_path_query_body_and_allowed_headers(app, agent):
         ("mcp-session-id", "sess-1"),
         ("mcp-protocol-version", "2025-06-18"),
         ("last-event-id", "7"),
+        ("a2a-version", "1.0"),
+        ("a2a-extensions", "https://example.com/ext"),
+        ("x-a2a-extensions", "https://example.com/old"),
     ]:
         assert req.headers[name] == value
     # Never Zerolag's cookies, nor anything outside the allowlist.
@@ -275,6 +281,7 @@ async def test_sse_is_streamed_not_buffered(app, agent):
     headers = dict(start["headers"])
     assert headers[b"content-type"].startswith(b"text/event-stream")
     assert headers[b"mcp-session-id"] == b"sess-3"
+    assert headers[b"x-accel-buffering"] == b"no"  # nginx in front must not buffer it
     first = await asyncio.wait_for(sent.get(), 5)
     assert b'"first"' in first["body"] and first.get("more_body")
     assert not gated.release.is_set()  # the agent's stream is still open
@@ -367,7 +374,8 @@ async def test_headers_that_act_on_the_origin_are_dropped(app, agent):
     ):
         assert name not in r.headers, name
     assert "2001" not in r.headers.get("date", "")
-    assert r.headers["access-control-allow-origin"] == "http://evil.example"  # harmless alone
+    # Level 1 agents are called server-to-server: no CORS header of the agent's gets out.
+    assert "access-control-allow-origin" not in r.headers
 
 
 @pytest.mark.parametrize(
@@ -472,15 +480,14 @@ async def test_a_body_that_trickles_in_is_408(app, agent, monkeypatch):
 async def test_only_allowlisted_headers_pass(app, agent):
     passed = {
         "Content-Length": "2",
-        "Cache-Control": "max-age=60",
         "ETag": '"v1"',
         "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
         "Vary": "Accept",
         "Mcp-Session-Id": "s",
         "WWW-Authenticate": "Bearer",
         "Retry-After": "5",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers": "Mcp-Session-Id",
+        "A2A-Version": "1.0",
+        "A2A-Extensions": "https://example.com/ext",
     }
     dropped = {
         "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -501,6 +508,9 @@ async def test_only_allowlisted_headers_pass(app, agent):
         "Origin-Agent-Cluster": "?0",
         "Timing-Allow-Origin": "*",
         "X-Agent": "1",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Mcp-Session-Id",
+        "Access-Control-Allow-Headers": "*",
     }
     agent.respond = lambda r: httpx.Response(
         200, content=b"ok", headers={"Content-Type": "text/plain", **passed, **dropped}
@@ -513,7 +523,7 @@ async def test_only_allowlisted_headers_pass(app, agent):
         assert name.lower() not in r.headers, name
 
 
-async def test_a_keyed_answer_is_never_shared_cached(app, agent):
+async def test_no_answer_is_ever_shared_cached(app, agent):
     agent.respond = lambda r: httpx.Response(
         200, content=b"{}", headers={"Content-Type": "application/json", "Cache-Control": "public"}
     )
@@ -521,7 +531,66 @@ async def test_a_keyed_answer_is_never_shared_cached(app, agent):
         keyed = await pub.get("/agents/echo/v1/runs", headers={"Authorization": "Bearer k"})
         anonymous = await pub.get("/agents/echo/.well-known/agent-card.json")
     assert keyed.headers.get_list("cache-control") == ["private, no-store"]
-    assert anonymous.headers["cache-control"] == "public"
+    assert anonymous.headers.get_list("cache-control") == ["private, no-store"]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        'Basic realm="Zerolag"',
+        'Digest realm="z", nonce="abc", qop="auth"',
+        "Negotiate",
+        "NTLM",
+        "Bearer, Basic",
+        'Bearer realm="agent", error="invalid_token"',
+        "Bearer",
+    ],
+)
+async def test_auth_challenges_are_always_plain_bearer(app, agent, sent):
+    """A Basic/Digest/Negotiate/NTLM challenge would make a browser prompt for credentials
+    on Zerolag's origin: whatever the agent sends, the caller sees `Bearer`."""
+    agent.respond = lambda r: httpx.Response(
+        401, content=b"{}", headers={"Content-Type": "application/json", "WWW-Authenticate": sent}
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/runs")
+    assert r.status_code == 401
+    assert r.headers.get_list("www-authenticate") == ["Bearer"]
+
+
+async def test_no_challenge_is_made_up(app, agent):
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/runs")
+    assert "www-authenticate" not in r.headers
+
+
+def test_content_length_goes_when_the_body_is_chunked():
+    """RFC 9112 6.3: transfer-encoding overrides content-length, so the stale length is
+    never relayed."""
+    chunked = httpx.Response(
+        200, headers=[("transfer-encoding", "chunked"), ("content-length", "5")]
+    )
+    sized = httpx.Response(200, headers=[("content-length", "5")])
+    assert b"content-length" not in dict(proxy._response_headers(chunked, "echo"))
+    assert dict(proxy._response_headers(sized, "echo"))[b"content-length"] == b"5"
+
+
+@pytest.mark.parametrize("sent", [["application/octet-stream"], []])
+async def test_binary_answers_download_instead_of_rendering(app, agent, sent):
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"\x00\x01", headers=[("content-type", v) for v in sent]
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/x")
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers.get_list("content-disposition") == ['attachment; filename="response.bin"']
+
+
+async def test_only_event_streams_turn_off_proxy_buffering(app, agent):
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/x")
+    assert "x-accel-buffering" not in r.headers
+    assert "content-disposition" not in r.headers
 
 
 @pytest.mark.parametrize(
@@ -531,7 +600,12 @@ async def test_a_keyed_answer_is_never_shared_cached(app, agent):
         (["application/json; charset=UTF-8"], "application/json; charset=utf-8"),
         (["application/problem+json"], "application/problem+json"),
         (["text/event-stream"], "text/event-stream"),
-        (["text/plain; charset=iso-8859-1"], "text/plain; charset=iso-8859-1"),
+        (["text/plain; charset=iso-8859-1"], "text/plain"),
+        (["text/plain; charset=utf-7"], "text/plain"),
+        (['text/plain; charset="UTF-8"'], "text/plain; charset=utf-8"),
+        (['application/json; x="; charset=utf-7"'], "application/json"),
+        (['application/json; x="a; charset=utf-8"'], "application/json"),
+        (["application/json; charset=utf-8; charset=utf-7"], "application/json"),
         (["application/octet-stream"], "application/octet-stream"),
         ([], "application/octet-stream"),
         (["text/plain, text/html"], "text/plain; charset=utf-8"),
@@ -544,7 +618,7 @@ async def test_a_keyed_answer_is_never_shared_cached(app, agent):
         (["application/pdf"], "text/plain; charset=utf-8"),
         (["text/html"], "text/plain; charset=utf-8"),
         (["application/javascript"], "text/plain; charset=utf-8"),
-        (['application/json; charset="x"; y'], "application/json; charset=x"),
+        (['application/json; charset="x"; y'], "application/json"),
     ],
 )
 async def test_content_types_are_allowlisted(app, agent, sent, served):
