@@ -82,3 +82,79 @@ test("google and github buttons show the coming-later toast", async ({ page }) =
   await page.getByRole("button", { name: "Continue with GitHub" }).click();
   await expect(page.getByText("GitHub sign-in is coming in a later release")).toBeVisible();
 });
+
+test("sign-in honours a non-default ?next=", async ({ page, account }) => {
+  await page.request.post("/api/auth/signup", { data: account });
+  await page.context().clearCookies();
+  await page.goto("/sign-in?next=%2Fagents");
+  await formReady(page);
+  await page.getByLabel("Email").fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+});
+
+test("an off-site ?next= falls back to /home", async ({ page, account }) => {
+  await page.request.post("/api/auth/signup", { data: account });
+  await page.context().clearCookies();
+  await page.goto("/sign-in?next=%2F%09%2Fevil.com");
+  await formReady(page);
+  await page.getByLabel("Email").fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/localhost:3100\/home$/);
+});
+
+test("a 429 on sign-in shows the API detail", async ({ page, account }) => {
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({ status: 429, json: { detail: "Too many attempts. Try again in 15 minutes." } }),
+  );
+  await page.goto("/sign-in");
+  await formReady(page);
+  await page.getByLabel("Email").fill(account.email);
+  await page.getByLabel("Password", { exact: true }).fill(account.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("Too many attempts. Try again in 15 minutes.")).toBeVisible();
+});
+
+test("a server error on /me shows a retry state, not a redirect", async ({ page, account }) => {
+  await page.request.post("/api/auth/signup", { data: account });
+  let fail = true;
+  await page.route("**/api/auth/me", (route) =>
+    fail ? route.fulfill({ status: 500, json: { detail: "boom" } }) : route.continue(),
+  );
+  await page.goto("/home");
+  await expect(page.getByRole("heading", { name: "Can't reach Zerolag right now" })).toBeVisible();
+  await expect(page).toHaveURL(/\/home$/);
+  fail = false;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+});
+
+test("another account never sees the previous account's name", async ({ page, account }) => {
+  await fillSignUp(page, account.email, account.password); // name "Test Person"
+  await expect(page).toHaveURL(/\/onboarding$/);
+  await page.goto("/home");
+  const open = async () => {
+    if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
+  };
+  await open();
+  await expect(page.getByRole("button", { name: /Test Person/ })).toBeVisible();
+  await page.getByRole("button", { name: /Test Person/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await formReady(page);
+
+  const other = { email: account.email.replace("@", "-b@"), password: account.password };
+  await page.request.post("/api/auth/signup", { data: other });
+  await page.context().clearCookies();
+  await page.goto("/sign-in");
+  await formReady(page);
+  await page.getByLabel("Email").fill(other.email);
+  await page.getByLabel("Password", { exact: true }).fill(other.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/home$/);
+  await open();
+  await expect(page.getByRole("button", { name: new RegExp(other.email.slice(0, 12)) })).toBeVisible();
+  await expect(page.getByText("Test Person")).toHaveCount(0);
+});

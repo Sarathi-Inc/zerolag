@@ -30,7 +30,7 @@ export const test = base.extend<{ signedIn: boolean; account: { email: string; p
       // when a test deliberately opens an unknown route.
       const isOwn404 = /status of 404/.test(msg.text()) && msg.location().url === page.url();
       // Chrome also logs every expected 401/409/429 API response as a console error.
-      const isAuthStatus = /status of (401|409|429)/.test(msg.text()) && msg.location().url.includes("/api/");
+      const isAuthStatus = /status of (401|409|429|500)/.test(msg.text()) && msg.location().url.includes("/api/");
       if (!isOwn404 && !isAuthStatus) errors.push(`console.error: ${msg.text()}`);
     });
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));

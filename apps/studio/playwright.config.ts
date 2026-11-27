@@ -48,7 +48,7 @@ export default defineConfig({
     {
       command: "npx next dev -p 3100",
       port: 3100,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       env: { NEXT_PUBLIC_SAMPLE_DELAY: "0", API_URL: "http://localhost:8100" },
     },
   ],

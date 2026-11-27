@@ -1,3 +1,5 @@
+import { useStudio } from "./store";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -25,6 +27,7 @@ function detailOf(data: unknown, fallback: string): string {
 
 /** Full-page navigation (drops in-memory state) to sign-in, remembering where the user was. */
 export function redirectToSignIn() {
+  useStudio.getState().clearFullNames();
   const here = window.location.pathname + window.location.search;
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination
   window.location.assign("/sign-in?next=" + encodeURIComponent(here));
@@ -56,8 +59,21 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   throw err;
 }
 
-/** Only same-site paths are valid redirect targets. */
+/**
+ * Only same-origin paths are valid redirect targets. Resolving through URL
+ * matches what the browser will do (it strips tabs and newlines, so
+ * "/\t/evil.com" would otherwise become "//evil.com").
+ */
 export function safeNext(next: string | null | undefined, fallback: string): string {
-  if (next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\")) return next;
-  return fallback;
+  if (!next) return fallback;
+  try {
+    // Also judge the percent-decoded form, in case something downstream decodes it.
+    if (/[\u0000-\u001f]|^\/[\\/]/.test(decodeURIComponent(next))) return fallback;
+    const origin = "http://zerolag.invalid";
+    const url = new URL(next, origin);
+    if (url.origin !== origin || !url.pathname.startsWith("/") || url.pathname.startsWith("//")) return fallback;
+    return url.pathname + url.search + url.hash;
+  } catch {
+    return fallback;
+  }
 }

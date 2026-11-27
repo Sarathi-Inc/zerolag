@@ -89,59 +89,59 @@ test("user menu signs out", async ({ page, account }) => {
 });
 
 test.describe("signed out", () => {
-test.use({ signedIn: false });
+  test.use({ signedIn: false });
 
-test("sign-in validates then enters", async ({ page, account }) => {
-  await page.request.post("/api/auth/signup", { data: account });
-  await page.context().clearCookies();
-  await page.goto("/sign-in");
-  await formReady(page);
-  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Enter your email")).toBeVisible();
-  await expect(page.getByText("Enter your password")).toBeVisible();
-  await page.getByLabel("Email").fill("nope");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Enter a valid email")).toBeVisible();
-  await page.getByLabel("Email").fill(account.email);
-  await page.getByLabel("Password", { exact: true }).fill(account.password);
-  await page.getByRole("button", { name: "Show password" }).click();
-  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "text");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page).toHaveURL(/\/home$/);
-});
+  test("sign-in validates then enters", async ({ page, account }) => {
+    await page.request.post("/api/auth/signup", { data: account });
+    await page.context().clearCookies();
+    await page.goto("/sign-in");
+    await formReady(page);
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Enter your email")).toBeVisible();
+    await expect(page.getByText("Enter your password")).toBeVisible();
+    await page.getByLabel("Email").fill("nope");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByText("Enter a valid email")).toBeVisible();
+    await page.getByLabel("Email").fill(account.email);
+    await page.getByLabel("Password", { exact: true }).fill(account.password);
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/home$/);
+  });
 
-test("sign-up → onboarding → home", async ({ page, account }) => {
-  await page.goto("/sign-up");
-  await formReady(page);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByText("Enter your name")).toBeVisible();
-  await page.getByLabel("Full name").fill("Aankit Roy");
-  await page.getByLabel("Work email").fill(account.email);
-  await page.getByLabel("Password", { exact: true }).fill(account.password);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page).toHaveURL(/\/onboarding$/);
+  test("sign-up → onboarding → home", async ({ page, account }) => {
+    await page.goto("/sign-up");
+    await formReady(page);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page.getByText("Enter your name")).toBeVisible();
+    await page.getByLabel("Full name").fill("Aankit Roy");
+    await page.getByLabel("Work email").fill(account.email);
+    await page.getByLabel("Password", { exact: true }).fill(account.password);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page).toHaveURL(/\/onboarding$/);
 
-  await page.getByLabel("Workspace name").fill("Acme");
-  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
-  await expect(page.getByText(".zerolag.app")).toBeVisible();
-  await page.getByLabel("Workspace URL").fill("acme-hq");
-  await page.getByLabel("Workspace name").fill("Acme");
-  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
-  await page.getByLabel("Workspace URL").fill("acme");
-  await page.getByRole("button", { name: "Create workspace" }).click();
+    await page.getByLabel("Workspace name").fill("Acme");
+    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
+    await expect(page.getByText(".zerolag.app")).toBeVisible();
+    await page.getByLabel("Workspace URL").fill("acme-hq");
+    await page.getByLabel("Workspace name").fill("Acme");
+    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
+    await page.getByLabel("Workspace URL").fill("acme");
+    await page.getByRole("button", { name: "Create workspace" }).click();
 
-  await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
-  await page.getByRole("radio", { name: /Customer support/ }).click();
-  await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
+    await page.getByRole("radio", { name: /Customer support/ }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
 
-  await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
-  await page.getByRole("link", { name: "Go to your workspace" }).click();
-  await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20support%20agent/);
-  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer support agent/);
-  if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
-  await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
-});
+    await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
+    await page.getByRole("link", { name: "Go to your workspace" }).click();
+    await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20support%20agent/);
+    await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer support agent/);
+    if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
+    await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
+  });
 
 });
 

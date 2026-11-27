@@ -11,8 +11,8 @@ export const UI_KEY = "zl-studio-ui";
 
 export interface StudioState {
   workspaceName: string;
-  /** from the sign-up form; the API has no name field, so it lives client-side */
-  fullName: string;
+  /** from the sign-up form, keyed by user id; the API has no name field, so it lives client-side */
+  fullNames: Record<string, string>;
   /** remembered across sessions (localStorage) */
   sidebarCollapsed: boolean;
   lastTabByAgent: Record<string, string>;
@@ -47,7 +47,8 @@ export interface StudioState {
 
 export interface StudioActions {
   setWorkspaceName: (name: string) => void;
-  setFullName: (name: string) => void;
+  setFullName: (userId: string, name: string) => void;
+  clearFullNames: () => void;
   setSidebarCollapsed: (v: boolean) => void;
   setLastTab: (agentId: string, tab: string) => void;
   addAgent: (agent: Agent) => void;
@@ -74,7 +75,7 @@ export interface StudioActions {
 
 export const initialStudioState = (): StudioState => ({
   workspaceName: "Aankit's workspace",
-  fullName: "",
+  fullNames: {},
   sidebarCollapsed: false,
   lastTabByAgent: {},
   agents: [],
@@ -143,7 +144,8 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
       (set) => ({
         ...initialStudioState(),
         setWorkspaceName: (workspaceName) => set({ workspaceName }),
-        setFullName: (fullName) => set({ fullName }),
+        setFullName: (userId, name) => set((s) => ({ fullNames: { ...s.fullNames, [userId]: name } })),
+        clearFullNames: () => set({ fullNames: {} }),
         setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
         setLastTab: (agentId, tab) =>
           set((s) => ({ lastTabByAgent: { ...s.lastTabByAgent, [agentId]: tab } })),
@@ -187,7 +189,7 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
         skipHydration: opts.skipHydration,
         partialize: (s) => ({
           workspaceName: s.workspaceName,
-          fullName: s.fullName,
+          fullNames: s.fullNames,
           sidebarCollapsed: s.sidebarCollapsed,
           lastTabByAgent: s.lastTabByAgent,
           agents: s.agents,

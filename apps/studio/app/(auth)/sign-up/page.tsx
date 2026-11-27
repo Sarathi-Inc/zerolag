@@ -33,8 +33,8 @@ export default function SignUpPage() {
     if (next.name || next.email || next.password) return;
     setBusy(true);
     try {
-      await signUp(email.trim(), password);
-      setFullName(name.trim());
+      const created = await signUp(email.trim(), password);
+      setFullName(created.id, name.trim());
       router.push("/onboarding");
     } catch (err) {
       setErrors({ form: authMessage(err) });
