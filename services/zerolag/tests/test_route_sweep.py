@@ -36,13 +36,21 @@ async def _user_client(app, email: str) -> httpx.AsyncClient:
     return c
 
 
-async def _create_token(client: httpx.AsyncClient) -> str:
+async def _create_token(client: httpx.AsyncClient):
     r = await client.post("/api/model-tokens", json={"name": "t"})
     assert r.status_code == 201
-    return r.json()["id"]
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/model-tokens")).json()
+        assert [t["id"] for t in listed] == [rid]
+        assert listed[0]["revoked_at"] is None
+
+    return rid, verify
 
 
-# (method, path) -> setup(client_of_user_A) -> resource id
+# (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
+# verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/model-tokens/{id}"): _create_token,
 }
@@ -51,6 +59,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
 async def test_route_sweep_requires_login(app):
     routes = [r for r in _api_routes(app) if r not in PUBLIC]
     assert routes
+    # guard: route flattening relies on FastAPI internals and must not silently shrink
+    assert ("DELETE", "/api/model-tokens/{id}") in routes
+    assert ("GET", "/api/auth/me") in routes
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -69,13 +80,11 @@ async def test_route_sweep_isolation(app):
     b = await _user_client(app, "b@example.com")
     try:
         for (method, path), setup in ISOLATION_CASES.items():
-            rid = await setup(a)
-            url = path.replace("{id}", rid)
+            rid, verify = await setup(a)
+            url = _PARAM.sub(rid, path)
             r = await b.request(method, url, json={} if method != "DELETE" else None)
             assert r.status_code == 404, f"{method} {path} as B -> {r.status_code}"
-            listed = (await a.get("/api/model-tokens")).json()
-            assert [t["id"] for t in listed] == [rid]
-            assert listed[0]["revoked_at"] is None
+            await verify(a)
     finally:
         await a.aclose()
         await b.aclose()
