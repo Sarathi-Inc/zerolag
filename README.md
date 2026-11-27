@@ -30,12 +30,22 @@ The test database is created by `deploy/postgres/init.sql` only on a fresh volum
 Live smoke test (one real Haiku call through the proxy, costs well under $0.01):
 
 ```bash
-ZEROLAG_LIVE=1 uv run --package zerolag pytest -m live -v
+ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v
 ```
 
 ### Using the proxy with the Anthropic SDK
 
-Sign up, create a model token (`POST /api/model-tokens`, the `zlm_` token is shown once), then:
+Sign up (the session cookie is saved to `cookies.txt`), then create a model token with that cookie. The `zlm_` token in the reply is shown once:
+
+```bash
+curl -s -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"a-long-password"}' \
+  http://localhost:8000/api/auth/signup
+curl -s -b cookies.txt -H 'Content-Type: application/json' -d '{"name":"dev"}' \
+  http://localhost:8000/api/model-tokens
+```
+
+Use `/api/auth/login` with the same body (and `-c cookies.txt`) if the account already exists. Then:
 
 ```python
 import anthropic
@@ -52,4 +62,4 @@ Haiku and Sonnet only; Opus is restricted and refused. Today's spend: `GET /api/
 
 ### Known limits
 
-Concurrent calls can each pass the daily-cap check before any of them is metered, so a user can overshoot the cap by about one call's cost.
+Every in-flight call passes the daily-cap and agent-RPM checks before any of them is recorded. N parallel calls can therefore overshoot the cap by up to N calls' cost, and the RPM limit is not enforced within a parallel burst. A per-owner reservation is planned for a later level.

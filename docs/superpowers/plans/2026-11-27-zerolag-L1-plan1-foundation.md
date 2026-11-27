@@ -45,7 +45,7 @@ Each later plan is written when the one before it is merged, against the code as
 4. **Spend limit edges:** spending exactly the limit refuses the next call, spending just under allows it, and the next UTC day starts at zero. Test: Task 6 (`spent_today`), Task 7 (refusal).
 5. **Revoked or malformed tokens and bodies:** a revoked token gets 401 on its next call. A non-JSON body, or a body without `model`, gets 400 Anthropic-shaped. Test: Task 7.
 
-Known and accepted: two concurrent calls can each pass the limit check and overshoot the limit by one call's cost. Documented in the README, not fixed in Level 1.
+Known and accepted: every in-flight call passes the cap and RPM checks before any is recorded, so N parallel calls can overshoot the limit by up to N calls' cost, and RPM is not enforced within a parallel burst. Documented in the README, not fixed in Level 1; a per-owner reservation is planned later.
 
 ---
 
@@ -324,7 +324,7 @@ README.md                              dev setup section (Task 9)
   - `test_live_haiku_roundtrip` (marked `@pytest.mark.live`, skipped unless `ZEROLAG_LIVE=1`): real upstream, signup → create a dev token → the official SDK through the proxy, `claude-haiku-5-5`, `max_tokens=16`, "Say ok". The response has text, and one `UsageEvent` with `output_tokens > 0` and `cost_usd > 0`.
 - [ ] **Step 2: Run them to see them fail.** Expected: FAIL (404). The live test is skipped.
 - [ ] **Step 3: Implement** the route and register the `live` marker. Add a README "Develop" section: `docker compose up -d postgres`, `uv sync`, `uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head`, `uv run --package zerolag uvicorn zerolag.app:create_app --factory --reload`, running the tests, running the live test, and how to point the Anthropic SDK at the proxy (`base_url=http://localhost:8000/proxy/anthropic`, `api_key=<zlm_ token>`). Note the known limit overshoot from concurrent calls.
-- [ ] **Step 4: Run the full suite and the live test once.** `uv run --package zerolag pytest services/zerolag/tests -q`: all pass. Then `ZEROLAG_LIVE=1 uv run --package zerolag pytest -m live -v`: 1 passed. It costs well under $0.01; ask the user before running it.
+- [ ] **Step 4: Run the full suite and the live test once.** `uv run --package zerolag pytest services/zerolag/tests -q`: all pass. Then `ZEROLAG_LIVE=1 uv run --package zerolag pytest services/zerolag/tests -m live -v`: 1 passed. It costs well under $0.01; ask the user before running it.
 - [ ] **Step 5: Commit** `feat(usage): today's spend endpoint; live smoke test; dev README`.
 
 ---
