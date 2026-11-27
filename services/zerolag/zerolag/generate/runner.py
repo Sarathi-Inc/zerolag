@@ -116,10 +116,7 @@ async def run_cases(
                     log.warning("the preview agent didn't shut down cleanly", exc_info=True)
     finally:
         try:
-            for name in [
-                m for m in sys.modules if m == module_name or m.startswith(module_name + ".")
-            ]:
-                del sys.modules[name]
+            _forget(module_name)
             shutil.rmtree(tmp, ignore_errors=True)
         finally:
             if token_id is not None:
@@ -174,6 +171,93 @@ async def _revoke_shielded(app: FastAPI, token_id: str) -> None:
 def _log_revoke_failure(task: "asyncio.Future[None]") -> None:
     if not task.cancelled() and task.exception() is not None:
         log.error("could not revoke preview token", exc_info=task.exception())
+
+
+def _forget(module_name: str) -> None:
+    """Drop an imported package's modules, so the next import of a build is fresh."""
+    for name in [m for m in sys.modules if m == module_name or m.startswith(module_name + ".")]:
+        del sys.modules[name]
+
+
+class InProcessAgent:
+    """A rendered package served in this process as an ASGI app, configured from the same
+    environment a container gets (AGENT_API_KEY, MODEL_API_KEY, MODEL, MODEL_BASE_URL,
+    PUBLIC_URL). Run history goes to SQLite in a temp dir. `http_client` carries its model
+    calls (tests route them into Zerolag's gateway in-process).
+
+    The package is imported and its lifespan entered on the first request (an ASGI
+    transport doesn't run lifespans); `aclose()` ends it and removes the temp dir."""
+
+    def __init__(
+        self,
+        files: dict[str, str],
+        env: dict[str, str],
+        *,
+        http_client: httpx2.AsyncClient | None = None,
+    ) -> None:
+        self.files = dict(files)
+        self.env = dict(env)
+        self.http_client = http_client
+        self._app: Any = None
+        self._task: asyncio.Task[None] | None = None
+        self._stop = asyncio.Event()
+        self._lock = asyncio.Lock()
+        self._tmp: Path | None = None
+        self._module = f"zl_agent_{uuid.uuid4().hex}"
+
+    async def _start(self) -> Any:
+        async with self._lock:
+            if self._app is None:
+                self._tmp = Path(tempfile.mkdtemp(prefix="zerolag-agent-"))
+                package = _write(self._tmp / "package", self.files)
+                main = _import_main(self._module, package)
+                settings = main.Settings(
+                    agent_api_key=self.env.get("AGENT_API_KEY", ""),
+                    model_api_key=self.env.get("MODEL_API_KEY", ""),
+                    model=self.env.get("MODEL", ""),
+                    model_base_url=self.env.get("MODEL_BASE_URL") or None,
+                    database_url=f"sqlite+aiosqlite:///{self._tmp / 'runs.db'}",
+                    public_url=self.env.get("PUBLIC_URL") or None,
+                    root=package,
+                )
+                app = main.create_app(settings, http_client=self.http_client)
+                started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+                self._stop = asyncio.Event()
+                # The lifespan holds task groups: enter and exit it in one task of its own.
+                self._task = asyncio.create_task(self._serve(app, started))
+                await started
+                self._app = app
+        return self._app
+
+    async def _serve(self, app: Any, started: "asyncio.Future[None]") -> None:
+        try:
+            async with app.router.lifespan_context(app):
+                started.set_result(None)
+                await self._stop.wait()
+        except BaseException as e:
+            if not started.done():
+                started.set_exception(e)
+                return
+            raise
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan":  # started lazily instead
+            return
+        app = await self._start()
+        await app(scope, receive, send)
+
+    async def aclose(self) -> None:
+        async with self._lock:
+            try:
+                if self._task is not None:
+                    self._stop.set()
+                    await self._task
+            finally:
+                self._app = self._task = None
+                _forget(self._module)
+                if self._tmp is not None:
+                    shutil.rmtree(self._tmp, ignore_errors=True)
+                    self._tmp = None
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:

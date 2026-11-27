@@ -11,6 +11,7 @@ from zerolag.app import create_app
 from zerolag.config import Settings
 from zerolag.db import Base, import_all_models, make_sessionmaker
 from zerolag.generate.build import stop_builds
+from zerolag.runtime.target import FakeTarget
 
 TEST_DB_URL = os.environ.get(
     "ZEROLAG_TEST_DATABASE_URL",
@@ -67,13 +68,25 @@ async def upstream_mock() -> AsyncIterator[UpstreamMock]:
     await mock.client.aclose()
 
 
+@pytest.fixture
+def fake_target() -> FakeTarget:
+    """The `app`'s agent runtime: tests never reach a real Docker daemon. A test sets
+    `app_factory` to serve an agent app from its containers."""
+    return FakeTarget()
+
+
 @pytest_asyncio.fixture
-async def app(settings: Settings, upstream_mock: UpstreamMock):
+async def app(settings: Settings, upstream_mock: UpstreamMock, fake_target: FakeTarget):
     application = create_app(
-        settings, upstream=upstream_mock.client, provider_keys={"openai": "test-openai-key"}
+        settings,
+        upstream=upstream_mock.client,
+        provider_keys={"openai": "test-openai-key"},
+        target=fake_target,
+        agent_http=fake_target.client(),
     )
     yield application
     await stop_builds()  # background builds started by the test
+    await application.state.agent_http.aclose()
     await application.state.engine.dispose()
 
 
@@ -88,7 +101,10 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
 @pytest_asyncio.fixture
 async def small_pool_app(settings: Settings, upstream_mock: UpstreamMock):
     """An app whose engine has exactly one pooled connection (no overflow)."""
-    application = create_app(settings, upstream=upstream_mock.client)
+    fake = FakeTarget()
+    application = create_app(
+        settings, upstream=upstream_mock.client, target=fake, agent_http=fake.client()
+    )
     await application.state.engine.dispose()
     application.state.engine = create_async_engine(
         TEST_DB_URL, pool_size=1, max_overflow=0, pool_timeout=2

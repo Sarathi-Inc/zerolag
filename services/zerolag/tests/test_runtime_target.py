@@ -496,6 +496,7 @@ def test_create_app_with_docker_is_local_and_lazy(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(target, "docker_available", lambda: True)
+    monkeypatch.setenv("ZEROLAG_DOCKER", "1")  # the real daemon is opt-in under pytest
 
     def boom() -> None:
         raise AssertionError("connected at startup")
