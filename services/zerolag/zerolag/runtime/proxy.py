@@ -54,45 +54,46 @@ FORWARD_REQUEST = (
     "mcp-protocol-version",
     "last-event-id",
 )
-DROP_RESPONSE = frozenset(
+# Only these agent response headers reach the caller (after the rewrites below); every
+# other one is dropped, so origin-wide headers (HSTS, NEL, Report-To, Alt-Svc, Link,
+# Set-Cookie, Clear-Site-Data, Service-Worker-Allowed, Refresh…) can never get through.
+ALLOW_RESPONSE = frozenset(
     {
-        # RFC 9110 §7.6.1 hop-by-hop
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "proxy-connection",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-        # act on Zerolag's origin
-        "set-cookie",
-        "set-cookie2",
-        "service-worker-allowed",
-        "clear-site-data",
-        "refresh",
-        "access-control-allow-credentials",
-        "content-security-policy",
-        "content-security-policy-report-only",
-        # set by Zerolag below, or by its own server
-        "x-content-type-options",
-        "referrer-policy",
-        "cross-origin-resource-policy",
-        "date",
-        "server",
+        "content-type",
+        "content-length",
+        "content-encoding",
+        "cache-control",
+        "etag",
+        "last-modified",
+        "vary",
+        "location",
+        "mcp-session-id",
+        "www-authenticate",
+        "retry-after",
+        "access-control-allow-origin",
+        "access-control-expose-headers",
     }
 )
-# Set on every proxied response, whatever the agent sent.
+# Set on every response from this route (the agent's or Zerolag's own errors).
 SECURITY_HEADERS = (
     ("content-security-policy", "sandbox; default-src 'none'; frame-ancestors 'none'"),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
     ("cross-origin-resource-policy", "same-origin"),
 )
-# Agents serve JSON and SSE; a document type would render on Zerolag's origin.
-RENDERED_TYPES = frozenset({"text/html", "application/xhtml+xml", "image/svg+xml"})
+# Agents serve JSON, SSE and plain text; any other type could render on Zerolag's origin.
+ALLOW_TYPES = frozenset(
+    {"application/json", "text/event-stream", "text/plain", "application/octet-stream"}
+)
+JSON_SUFFIX = re.compile(r"^application/[a-z0-9][a-z0-9.+-]*\+json$")
+ESSENCE = re.compile(r"^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$")
+CHARSET = re.compile(r";\s*charset=\"?([A-Za-z0-9._-]{1,40})\"?\s*(?:;|$)", re.IGNORECASE)
 PLAIN = "text/plain; charset=utf-8"
+MISSING_TYPE = "application/octet-stream"
+PRIVATE = "private, no-store"
+# A Location may hold only these characters: no `%` (encoded dot segments), no `\`, no
+# whitespace or control characters (stripped by URL parsers), nothing non-ASCII.
+LOCATION_CHARS = re.compile(r"^[A-Za-z0-9\-._~!$&'()*+,;=:@/?#]+$")
 SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 # No `%`: a decoded segment holding `%` was double-encoded (`%252e` -> `%2e`).
 SEGMENT = re.compile(r"^[A-Za-z0-9._~!$&'()*+,;=:@-]+$")
@@ -153,43 +154,73 @@ class _TooLarge(Exception):
 
 
 def _location(value: str, slug: str) -> bool:
-    """Only redirects that stay inside this agent's own address are passed on."""
-    prefix = f"/agents/{slug}/"
-    rest = value[len(prefix) :]
-    return (
-        value.startswith(prefix)
-        and "\\" not in value
-        and "//" not in value
-        and not any(seg in (".", "..") for seg in rest.split("?")[0].split("/"))
-    )
+    """Only redirects that stay inside this agent's own address are passed on: a
+    root-relative path, with no dot segments, empty segments or characters a URL parser
+    would decode or strip, under `/agents/<slug>/`."""
+    if not LOCATION_CHARS.fullmatch(value) or not value.startswith("/") or "//" in value:
+        return False
+    path = re.split(r"[?#]", value, maxsplit=1)[0]
+    if any(seg in (".", "..") for seg in path.split("/")):
+        return False
+    return path.startswith(f"/agents/{slug}/")
 
 
-def _response_headers(response: httpx.Response, slug: str) -> list[tuple[bytes, bytes]]:
-    # Headers the agent names in `Connection` are hop-by-hop too.
-    named = {t.strip().lower() for t in response.headers.get("connection", "").split(",")}
-    drop = DROP_RESPONSE | named
-    out: list[tuple[str, str]] = []
-    has_type = False
-    for k, v in response.headers.multi_items():
-        name = k.lower()
-        if name in drop:
-            continue
-        if name == "location" and not _location(v, slug):
+def _content_type(values: list[str]) -> str:
+    """The type a browser would use (Fetch takes the last of a comma-separated list), kept
+    only when it is one of the agent types and unambiguous; anything else is plain text."""
+    items = [i.strip() for v in values for i in v.split(",") if i.strip()]
+    if not items:
+        return MISSING_TYPE
+    essences = {i.split(";", 1)[0].strip().lower() for i in items}
+    if len(essences) != 1:
+        return PLAIN  # conflicting types: never let a browser pick one
+    essence = essences.pop()
+    if not ESSENCE.fullmatch(essence) or not (
+        essence in ALLOW_TYPES or JSON_SUFFIX.fullmatch(essence)
+    ):
+        return PLAIN
+    charset = CHARSET.search(items[-1])
+    return f"{essence}; charset={charset.group(1).lower()}" if charset else essence
+
+
+def _value(raw: bytes) -> bytes | None:
+    """A header value safe to send on: printable ASCII (and tabs) only; anything else
+    (CR, LF, NUL, non-ASCII such as UTF-8) drops the header."""
+    if any((c < 0x20 and c != 0x09) or c >= 0x7F for c in raw):
+        return None
+    return raw
+
+
+def _response_headers(
+    response: httpx.Response, slug: str, *, authorized: bool = False
+) -> list[tuple[bytes, bytes]]:
+    out: list[tuple[bytes, bytes]] = []
+    types: list[str] = []
+    for raw_name, raw_value in response.headers.raw:
+        name = raw_name.decode("latin-1").lower()
+        if name not in ALLOW_RESPONSE:
             continue
         if name == "content-type":
-            has_type = True
-            if v.split(";")[0].strip().lower() in RENDERED_TYPES:
-                v = PLAIN
-        out.append((name, v))
-    if not has_type and response.status_code not in (204, 304):
-        out.append(("content-type", "application/octet-stream"))
-    out.extend(SECURITY_HEADERS)
+            types.append(raw_value.decode("latin-1"))
+            continue
+        if name == "cache-control" and authorized:
+            continue  # replaced below
+        if name == "location" and not _location(raw_value.decode("latin-1"), slug):
+            continue
+        value = _value(raw_value)
+        if value is not None:
+            out.append((name.encode(), value))
+    if types or response.status_code not in (204, 304):
+        out.append((b"content-type", _content_type(types).encode()))
+    if authorized:  # a keyed answer is never stored by a shared cache
+        out.append((b"cache-control", PRIVATE.encode()))
+    out.extend((k.encode(), v.encode()) for k, v in SECURITY_HEADERS)
     # Raw bytes are relayed as is, so content-length and content-encoding stay true.
-    return [(k.encode("latin-1"), v.encode("latin-1")) for k, v in out]
+    return out
 
 
 def _error(status: int, detail: str) -> JSONResponse:
-    return JSONResponse({"detail": detail}, status_code=status)
+    return JSONResponse({"detail": detail}, status_code=status, headers=dict(SECURITY_HEADERS))
 
 
 def _safe_path(path: str) -> str | None:
@@ -303,10 +334,19 @@ async def agent_proxy(slug: str, path: str, request: Request):
         release()
         await response.aclose()
 
-    streaming = StreamingResponse(
-        _relay(response, release), status_code=response.status_code, background=BackgroundTask(done)
-    )
-    streaming.raw_headers = _response_headers(response, slug)
+    try:
+        raw_headers = _response_headers(
+            response, slug, authorized="authorization" in request.headers
+        )
+        streaming = StreamingResponse(
+            _relay(response, release),
+            status_code=response.status_code,
+            background=BackgroundTask(done),
+        )
+        streaming.raw_headers = raw_headers
+    except BaseException:
+        await done()  # never leak the slot or the upstream connection
+        raise
     return streaming
 
 

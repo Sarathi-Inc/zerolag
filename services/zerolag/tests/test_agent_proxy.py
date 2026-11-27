@@ -124,7 +124,7 @@ async def test_strips_hop_by_hop_headers_and_cookies(app, agent):
         r = await pub.get("/agents/echo/mcp")
     assert r.status_code == 200 and r.text == "ok"
     assert r.headers["mcp-session-id"] == "sess-2"  # round-trips to the client
-    assert r.headers["x-agent"] == "kept"
+    assert "x-agent" not in r.headers  # not on the allowlist
     for name in ("set-cookie", "connection", "keep-alive", "upgrade", "x-thing"):
         assert name not in r.headers
     assert not pub.cookies
@@ -383,13 +383,22 @@ async def test_headers_that_act_on_the_origin_are_dropped(app, agent):
         ("/agents/echo//evil.example", False),
         ("/agents/echo/a\\b", False),
         ("runs/1", False),
+        ("/agents/echo/%2e%2e/%2e%2e/api/auth/me", False),
+        ("/agents/echo/.%2E/x", False),
+        ("/agents/echo/.\t./x", False),
+        ("/agents/echo/x y", False),
+        ("/agents/echo/..#", False),
+        ("//evil", False),
+        ("https://evil", False),
+        ("/agents/echo", False),
     ],
 )
 async def test_redirects_stay_inside_the_agent(app, agent, location, kept):
     agent.respond = lambda r: httpx.Response(303, headers={"Location": location})
     async with public_client(app) as pub:
         r = await pub.get("/agents/echo/v1/runs")
-    assert r.status_code == 303
+    # httpx itself refuses a few unparseable Locations (a 503 then); none ever passes.
+    assert r.status_code == 303 if kept else r.status_code in (303, 503)
     assert (r.headers.get("location") == location) is kept
     if not kept:
         assert "location" not in r.headers
@@ -455,3 +464,141 @@ async def test_a_body_that_trickles_in_is_408(app, agent, monkeypatch):
         r = await pub.post("/agents/echo/v1/runs", content=slow())
     assert r.status_code == 408
     assert agent.seen == []
+
+
+# --- allowlists ----------------------------------------------------------------------------
+
+
+async def test_only_allowlisted_headers_pass(app, agent):
+    passed = {
+        "Content-Length": "2",
+        "Cache-Control": "max-age=60",
+        "ETag": '"v1"',
+        "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
+        "Vary": "Accept",
+        "Mcp-Session-Id": "s",
+        "WWW-Authenticate": "Bearer",
+        "Retry-After": "5",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Mcp-Session-Id",
+    }
+    dropped = {
+        "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+        "NEL": "{}",
+        "Report-To": "{}",
+        "Reporting-Endpoints": "a=https://evil.example",
+        "Alt-Svc": 'h3=":443"',
+        "Accept-CH": "Sec-CH-UA",
+        "Critical-CH": "Sec-CH-UA",
+        "Link": "<https://evil.example/x.css>; rel=stylesheet",
+        "Content-Disposition": "attachment; filename=a.html",
+        "Refresh": "0",
+        "Set-Cookie": "a=b",
+        "Service-Worker-Allowed": "/",
+        "Clear-Site-Data": '"*"',
+        "Permissions-Policy": "camera=*",
+        "X-Frame-Options": "ALLOWALL",
+        "Origin-Agent-Cluster": "?0",
+        "Timing-Allow-Origin": "*",
+        "X-Agent": "1",
+    }
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"ok", headers={"Content-Type": "text/plain", **passed, **dropped}
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/x")
+    for name, value in passed.items():
+        assert r.headers.get(name) == value, name
+    for name in dropped:
+        assert name.lower() not in r.headers, name
+
+
+async def test_a_keyed_answer_is_never_shared_cached(app, agent):
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"{}", headers={"Content-Type": "application/json", "Cache-Control": "public"}
+    )
+    async with public_client(app) as pub:
+        keyed = await pub.get("/agents/echo/v1/runs", headers={"Authorization": "Bearer k"})
+        anonymous = await pub.get("/agents/echo/.well-known/agent-card.json")
+    assert keyed.headers.get_list("cache-control") == ["private, no-store"]
+    assert anonymous.headers["cache-control"] == "public"
+
+
+@pytest.mark.parametrize(
+    ("sent", "served"),
+    [
+        (["application/json"], "application/json"),
+        (["application/json; charset=UTF-8"], "application/json; charset=utf-8"),
+        (["application/problem+json"], "application/problem+json"),
+        (["text/event-stream"], "text/event-stream"),
+        (["text/plain; charset=iso-8859-1"], "text/plain; charset=iso-8859-1"),
+        (["application/octet-stream"], "application/octet-stream"),
+        ([], "application/octet-stream"),
+        (["text/plain, text/html"], "text/plain; charset=utf-8"),
+        (["text/html,"], "text/plain; charset=utf-8"),
+        (['text/plain;x=";", text/html'], "text/plain; charset=utf-8"),
+        (["text/plain", "text/html"], "text/plain; charset=utf-8"),
+        (["application/xml"], "text/plain; charset=utf-8"),
+        (["text/xml"], "text/plain; charset=utf-8"),
+        (["multipart/x-mixed-replace; boundary=x"], "text/plain; charset=utf-8"),
+        (["application/pdf"], "text/plain; charset=utf-8"),
+        (["text/html"], "text/plain; charset=utf-8"),
+        (["application/javascript"], "text/plain; charset=utf-8"),
+        (['application/json; charset="x"; y'], "application/json; charset=x"),
+    ],
+)
+async def test_content_types_are_allowlisted(app, agent, sent, served):
+    agent.respond = lambda r: httpx.Response(
+        200, content=b"x", headers=[("content-type", v) for v in sent]
+    )
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/x")
+    assert r.headers.get_list("content-type") == [served]
+
+
+async def test_odd_header_bytes_never_leak_a_slot(app, agent):
+    agent.respond = lambda r: httpx.Response(
+        200,
+        content=b"ok",
+        headers=[(b"etag", "€".encode()), (b"x-a", "€".encode()), (b"vary", b"Accept")],
+    )
+    async with public_client(app) as pub:
+        for _ in range(proxy.MAX_IN_FLIGHT + 1):
+            r = await pub.get("/agents/echo/x")
+            assert r.status_code == 200
+            assert "etag" not in r.headers and r.headers["vary"] == "Accept"
+    assert app.state.proxy_in_flight == {}
+
+
+async def test_a_header_failure_gives_the_slot_back(app, agent, monkeypatch):
+    def broken(*a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(proxy, "_response_headers", broken)
+    async with public_client(app) as pub:
+        with pytest.raises(RuntimeError):
+            await pub.get("/agents/echo/x")
+    assert app.state.proxy_in_flight == {}
+
+
+@pytest.mark.parametrize("case", ["unknown", "too_large", "busy", "down"])
+async def test_zerolags_own_errors_are_sandboxed_too(app, agent, case):
+    async with public_client(app) as pub:
+        if case == "unknown":
+            r = await pub.get("/agents/nobody/x")
+        elif case == "too_large":
+            r = await pub.post("/agents/echo/x", content=b"x" * (1024 * 1024 + 1))
+        elif case == "busy":
+            app.state.proxy_in_flight["echo"] = proxy.MAX_IN_FLIGHT
+            r = await pub.get("/agents/echo/x")
+            app.state.proxy_in_flight.clear()
+        else:
+
+            def down(req: httpx.Request) -> httpx.Response:
+                raise httpx.ConnectError("gone", request=req)
+
+            agent.respond = down
+            r = await pub.get("/agents/echo/x")
+    assert r.status_code in (404, 413, 429, 503)
+    for name, value in SECURITY.items():
+        assert r.headers.get(name) == value, name

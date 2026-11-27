@@ -119,6 +119,7 @@ def bearer(key: str) -> dict[str, str]:
 async def test_deploy_shows_the_key_once(app, upstream_mock, fake_target, agents):
     c, owner, pid, out = await deployed(app, upstream_mock)
     key = out["apiKey"]
+    assert key.startswith("zla_") and len(key) > 40
     assert out["slug"] == "refund-helper"
     assert out["status"] == "running"
     base = f"{PUBLIC}/refund-helper"
@@ -279,7 +280,7 @@ async def test_rotate_key(app, upstream_mock, agents):
     r = await c.post(f"/api/projects/{pid}/deploy", json={"rotateKey": True})
     assert r.status_code == 200, r.text
     new_key = r.json()["apiKey"]
-    assert new_key != out["apiKey"]
+    assert new_key != out["apiKey"] and new_key.startswith("zla_")
     assert (await runtime(app, pid)).agent_key_hash == hash_token(new_key)
     async with public_client(app) as pub:
         url = "/agents/refund-helper/v1/runs"
@@ -567,4 +568,35 @@ async def test_redeploy_of_a_new_build_keeps_the_previous_image(
     assert new_image == f"zerolag-agent/refund-helper:{new_id}" != old_image
     assert {old_image, new_image} <= set(fake_target.images)  # kept for a manual rollback
     assert (await runtime(app, pid)).deployed_build_id == new_id
+    await c.aclose()
+
+
+async def test_shutdown_closes_the_proxy_client_even_if_preview_fails(app, monkeypatch):
+    from zerolag.runtime import preview, proxy
+
+    async def broken(app):
+        raise RuntimeError("preview shutdown failed")
+
+    monkeypatch.setattr(preview, "shutdown", broken)
+    with pytest.raises(RuntimeError):
+        async with app.router.lifespan_context(app):
+            client = proxy._client(app)
+    assert client.is_closed and app.state.proxy_http is None
+
+
+async def test_a_key_without_the_prefix_is_kept_on_redeploy(
+    app, upstream_mock, fake_target, agents
+):
+    """Deployments made before keys had the `zla_` prefix keep their key."""
+    c, _, pid, _ = await deployed(app, upstream_mock)
+    container = fake_target.containers["zl-deployed-refund-helper"]
+    container.env["AGENT_API_KEY"] = "legacy-key-without-prefix"
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        rt.agent_key_hash = hash_token("legacy-key-without-prefix")
+        await s.commit()
+    r = await c.post(f"/api/projects/{pid}/deploy", json={})
+    assert r.status_code == 200 and "apiKey" not in r.json()
+    new = fake_target.containers["zl-deployed-refund-helper"]
+    assert new.env["AGENT_API_KEY"] == "legacy-key-without-prefix"
     await c.aclose()

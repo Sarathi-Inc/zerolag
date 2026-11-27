@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 
 HEALTH_TIMEOUT_S = 60.0
 TOKEN_NAME = "Deployed agent"
+AGENT_KEY_PREFIX = "zla_"  # recognisable (and secret-scannable) deployed agent keys
 SLUG_ATTEMPTS = 5
 
 NOT_READY_MESSAGE = "Build and test the agent before deploying it."
@@ -175,7 +176,7 @@ async def _deploy(
         key = old.get("AGENT_API_KEY", "")
         new_key = rotate_key or not key or key_hash is None or hash_token(key) != key_hash
         if new_key:
-            key = secrets.token_urlsafe(32)
+            key = AGENT_KEY_PREFIX + secrets.token_urlsafe(32)
 
         async with app.state.sessionmaker() as s:
             token = await s.get(ModelToken, token_id) if token_id else None
