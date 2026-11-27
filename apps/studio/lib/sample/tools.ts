@@ -1,4 +1,4 @@
-import type { Tool } from "../data/types";
+import type { Tool, ToolCatalogItem } from "../data/types";
 import { ago } from "./time";
 
 const t = (id: string, name: string, description: string, scopes: string[], used: number | null, over: Partial<Tool> = {}): Tool => ({
@@ -25,3 +25,20 @@ export const SAMPLE_TOOLS: Record<string, Tool[]> = {
     t("tool-11", "Gmail", "Emails the daily summary.", ["send"], 60 * 24 * 3),
   ],
 };
+
+const c = (id: string, name: string, description: string, scopes: string[], secretLabel: string | null = "API key"): ToolCatalogItem => ({
+  id, name, description, scopes, secretLabel,
+});
+
+export const TOOL_CATALOG: ToolCatalogItem[] = [
+  c("cat-webhook", "Webhook", "Sends events to a URL you control.", ["post"], "Secret"),
+  c("cat-api", "Custom API", "Calls your own HTTP API.", ["read", "write"], "API key"),
+  c("cat-mcp", "MCP server", "Uses tools from an MCP server.", ["read"], "Access token"),
+  c("cat-gmail", "Gmail", "Reads and sends email.", ["read", "send"], null),
+  c("cat-slack", "Slack", "Posts messages to channels.", ["chat:write"], null),
+  c("cat-shopify", "Shopify", "Checks orders and tracking.", ["orders:read"], null),
+  c("cat-hubspot", "HubSpot", "Reads and updates contacts.", ["contacts:read", "contacts:write"], null),
+  c("cat-postgres", "Postgres", "Runs read-only queries.", ["read"], "Connection string"),
+  c("cat-notion", "Notion", "Reads pages and databases.", ["read"], null),
+  c("cat-search", "Web search", "Searches the public web.", ["read"], null),
+];

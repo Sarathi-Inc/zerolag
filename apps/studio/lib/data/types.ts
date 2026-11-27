@@ -66,6 +66,45 @@ export interface Skill {
   version: string;
   status: Status;
   enabled: boolean;
+  instructions?: string;
+  inputs?: string;
+  outputs?: string;
+  toolNames?: string[];
+}
+export interface SkillInput {
+  name: string;
+  description: string;
+  instructions: string;
+  inputs: string;
+  outputs: string;
+  toolNames: string[];
+}
+
+export interface ToolCatalogItem {
+  id: string;
+  name: string;
+  description: string;
+  scopes: string[];
+  /** label of the credential the tool needs, or null when none */
+  secretLabel: string | null;
+}
+
+export interface RetrievalSettings {
+  citations: boolean;
+  topK: number;
+}
+
+export type ApprovalGate = "purchases" | "payments" | "forms" | "messages";
+export interface BrowserSettings {
+  enabled: boolean;
+  domains: string[];
+  /** names only, never the secret */
+  credentialRefs: string[];
+  allowDownloads: boolean;
+  allowUploads: boolean;
+  screenshots: boolean;
+  traces: boolean;
+  approvals: Record<ApprovalGate, boolean>;
 }
 
 export interface MemoryEntry {

@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import type { Agent, AgentStatus, Draft, KnowledgeSource, ModelToken } from "./data/types";
+import type {
+  Agent, AgentStatus, BrowserSettings, Draft, KnowledgeSource, ModelToken, RetrievalSettings, Skill, Tool,
+} from "./data/types";
 
 export const SESSION_KEY = "zl-studio";
 export const UI_KEY = "zl-studio-ui";
@@ -16,6 +18,15 @@ export interface StudioState {
   drafts: Record<string, Draft>;
   addedSources: Record<string, KnowledgeSource[]>;
   removedSourceIds: string[];
+  /** patches over sample or added sources (status flips, re-sync) */
+  sourceOverrides: Record<string, Partial<KnowledgeSource>>;
+  retrieval: Record<string, RetrievalSettings>;
+  /** tools added this session; the secret itself is never stored, only secretSet */
+  addedTools: Record<string, Tool[]>;
+  toolOverrides: Record<string, Partial<Tool>>;
+  addedSkills: Record<string, Skill[]>;
+  skillOverrides: Record<string, Partial<Skill>>;
+  browser: Record<string, BrowserSettings>;
   tokens: ModelToken[];
   /** token id -> revoked_at, for sample tokens revoked this session */
   revokedTokens: Record<string, string>;
@@ -33,6 +44,13 @@ export interface StudioActions {
   saveDraft: (draft: Draft) => void;
   addSourceTo: (agentId: string, source: KnowledgeSource) => void;
   removeSourceFrom: (id: string) => void;
+  patchSource: (id: string, patch: Partial<KnowledgeSource>) => void;
+  setRetrieval: (agentId: string, r: RetrievalSettings) => void;
+  addToolTo: (agentId: string, tool: Tool) => void;
+  patchTool: (id: string, patch: Partial<Tool>) => void;
+  addSkillTo: (agentId: string, skill: Skill) => void;
+  patchSkill: (id: string, patch: Partial<Skill>) => void;
+  setBrowser: (agentId: string, b: BrowserSettings) => void;
   addToken: (token: ModelToken) => void;
   revokeTokenAt: (id: string, at: string) => void;
   connectIntegration: (id: string) => void;
@@ -47,6 +65,13 @@ export const initialStudioState = (): StudioState => ({
   drafts: {},
   addedSources: {},
   removedSourceIds: [],
+  sourceOverrides: {},
+  retrieval: {},
+  addedTools: {},
+  toolOverrides: {},
+  addedSkills: {},
+  skillOverrides: {},
+  browser: {},
   tokens: [],
   revokedTokens: {},
   connectedIntegrations: [],
@@ -107,6 +132,18 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
             addedSources: { ...s.addedSources, [agentId]: [...(s.addedSources[agentId] ?? []), source] },
           })),
         removeSourceFrom: (id) => set((s) => ({ removedSourceIds: [...s.removedSourceIds, id] })),
+        patchSource: (id, patch) =>
+          set((s) => ({ sourceOverrides: { ...s.sourceOverrides, [id]: { ...s.sourceOverrides[id], ...patch } } })),
+        setRetrieval: (agentId, r) => set((s) => ({ retrieval: { ...s.retrieval, [agentId]: r } })),
+        addToolTo: (agentId, tool) =>
+          set((s) => ({ addedTools: { ...s.addedTools, [agentId]: [...(s.addedTools[agentId] ?? []), tool] } })),
+        patchTool: (id, patch) =>
+          set((s) => ({ toolOverrides: { ...s.toolOverrides, [id]: { ...s.toolOverrides[id], ...patch } } })),
+        addSkillTo: (agentId, skill) =>
+          set((s) => ({ addedSkills: { ...s.addedSkills, [agentId]: [...(s.addedSkills[agentId] ?? []), skill] } })),
+        patchSkill: (id, patch) =>
+          set((s) => ({ skillOverrides: { ...s.skillOverrides, [id]: { ...s.skillOverrides[id], ...patch } } })),
+        setBrowser: (agentId, b) => set((s) => ({ browser: { ...s.browser, [agentId]: b } })),
         addToken: (token) => set((s) => ({ tokens: [token, ...s.tokens] })),
         connectIntegration: (id) =>
           set((s) => ({ connectedIntegrations: [...new Set([...s.connectedIntegrations, id])] })),
@@ -129,6 +166,13 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
           drafts: s.drafts,
           addedSources: s.addedSources,
           removedSourceIds: s.removedSourceIds,
+          sourceOverrides: s.sourceOverrides,
+          retrieval: s.retrieval,
+          addedTools: s.addedTools,
+          toolOverrides: s.toolOverrides,
+          addedSkills: s.addedSkills,
+          skillOverrides: s.skillOverrides,
+          browser: s.browser,
           tokens: s.tokens,
           revokedTokens: s.revokedTokens,
           connectedIntegrations: s.connectedIntegrations,
