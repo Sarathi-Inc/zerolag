@@ -1,0 +1,63 @@
+import httpx
+from sqlalchemy import select
+
+from zerolag.proxy import tokens
+from zerolag.proxy.tokens import ModelToken
+
+PW = "correct-horse-battery"
+
+
+async def _signed_up_client(app, email):
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    r = await c.post("/api/auth/signup", json={"email": email, "password": PW})
+    assert r.status_code == 201
+    return c
+
+
+async def test_create_list_revoke_token(app):
+    a = await _signed_up_client(app, "a@example.com")
+    b = await _signed_up_client(app, "b@example.com")
+    try:
+        r = await a.post("/api/model-tokens", json={"name": "laptop"})
+        assert r.status_code == 201
+        body = r.json()
+        plaintext = body["token"]
+        assert plaintext.startswith("zlm_")
+        assert body["prefix"] == plaintext[:12]
+        assert body["name"] == "laptop"
+
+        listed = (await a.get("/api/model-tokens")).json()
+        assert len(listed) == 1
+        assert "token" not in listed[0] and "token_hash" not in listed[0]
+        assert listed[0]["purpose"] == "dev"
+        assert listed[0]["revoked_at"] is None
+
+        async with app.state.sessionmaker() as s:
+            assert (await tokens.authenticate(s, plaintext)) is not None
+            await s.commit()
+            row = await s.scalar(select(ModelToken))
+            assert row.last_used_at is not None
+
+        assert (await b.get("/api/model-tokens")).json() == []
+
+        assert (await a.delete(f"/api/model-tokens/{body['id']}")).status_code == 204
+        listed = (await a.get("/api/model-tokens")).json()
+        assert listed[0]["revoked_at"] is not None
+        async with app.state.sessionmaker() as s:
+            assert (await tokens.authenticate(s, plaintext)) is None
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_authenticate_ignores_foreign_prefix(app):
+    async with app.state.sessionmaker() as s:
+        assert (await tokens.authenticate(s, "sk-ant-whatever")) is None
+        assert (await tokens.authenticate(s, "zlm_unknown")) is None
+
+
+async def test_token_routes_auth_before_content_type(app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        assert (await c.post("/api/model-tokens")).status_code == 401

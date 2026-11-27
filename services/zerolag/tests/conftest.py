@@ -1,0 +1,94 @@
+import os
+from collections.abc import AsyncIterator, Callable
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from zerolag.app import create_app
+from zerolag.config import Settings
+from zerolag.db import Base, import_all_models, make_sessionmaker
+
+TEST_DB_URL = os.environ.get(
+    "ZEROLAG_TEST_DATABASE_URL",
+    "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_test",
+)
+
+
+@pytest.fixture(scope="session")
+def settings() -> Settings:
+    return Settings(_env_file=None, database_url=TEST_DB_URL, anthropic_api_key="test-upstream-key")
+
+
+@pytest_asyncio.fixture(scope="session")
+async def _engine() -> AsyncIterator[AsyncEngine]:
+    engine = create_async_engine(TEST_DB_URL)
+    yield engine
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def _schema(_engine: AsyncEngine) -> None:
+    import_all_models()
+    async with _engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _truncate(_schema: None, _engine: AsyncEngine) -> None:
+    tables = [f'"{t.name}"' for t in Base.metadata.sorted_tables]
+    if not tables:
+        return
+    async with _engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
+
+
+class UpstreamMock:
+    """httpx client on a MockTransport; tests set `.handler` to script upstream replies."""
+
+    def __init__(self) -> None:
+        self.handler: Callable[[httpx.Request], httpx.Response] = lambda request: httpx.Response(
+            500, json={"error": "no upstream handler set"}
+        )
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self._dispatch))
+
+    def _dispatch(self, request: httpx.Request) -> httpx.Response:
+        return self.handler(request)
+
+
+@pytest_asyncio.fixture
+async def upstream_mock() -> AsyncIterator[UpstreamMock]:
+    mock = UpstreamMock()
+    yield mock
+    await mock.client.aclose()
+
+
+@pytest_asyncio.fixture
+async def app(settings: Settings, upstream_mock: UpstreamMock):
+    application = create_app(settings, upstream=upstream_mock.client)
+    yield application
+    await application.state.engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def client(app) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        yield c
+
+
+@pytest_asyncio.fixture
+async def small_pool_app(settings: Settings, upstream_mock: UpstreamMock):
+    """An app whose engine has exactly one pooled connection (no overflow)."""
+    application = create_app(settings, upstream=upstream_mock.client)
+    await application.state.engine.dispose()
+    application.state.engine = create_async_engine(
+        TEST_DB_URL, pool_size=1, max_overflow=0, pool_timeout=2
+    )
+    application.state.sessionmaker = make_sessionmaker(application.state.engine)
+    yield application
+    await application.state.engine.dispose()

@@ -1,0 +1,53 @@
+# zerolag model catalog.
+# Tiers: small (cheap, simple work), standard (default for harder work), large.
+# The large tier is restricted by policy in Level 1: every Opus model stays
+# `enabled: false` and the proxy refuses it.
+# Prices are USD per million tokens, taken from the Anthropic table on 2026-11-03.
+# They drive estimates and spend limits only; usage is always counted from the
+# provider's own token counts.
+models:
+  - id: anthropic/claude-haiku-5-5
+    provider: anthropic
+    api_model: claude-haiku-5-5
+    label: Claude Haiku 5.5
+    tier: small
+    enabled: true
+    input_per_mtok: 0.10
+    output_per_mtok: 0.50
+    cache_read_per_mtok: 0.01  # verify: not in the table; assumed 0.1x input
+    context: 1000000
+    max_output: 128000
+    supports_tools: true
+    supports_vision: true
+    long_context:
+      threshold_tokens: 100000
+      input_per_mtok: 0.50
+      output_per_mtok: 2.50
+
+  - id: anthropic/claude-sonnet-5-5
+    provider: anthropic
+    api_model: claude-sonnet-5-5
+    label: Claude Sonnet 5.5
+    tier: standard
+    enabled: true
+    input_per_mtok: 2.00
+    output_per_mtok: 10.00
+    cache_read_per_mtok: 0.10
+    context: 1000000
+    max_output: 128000
+    supports_tools: true
+    supports_vision: true
+
+  - id: anthropic/claude-opus-5-5
+    provider: anthropic
+    api_model: claude-opus-5-5
+    label: Claude Opus 5.5
+    tier: large
+    enabled: false
+    input_per_mtok: 4.00
+    output_per_mtok: 20.00
+    cache_read_per_mtok: 0.20
+    context: 1000000
+    max_output: 128000
+    supports_tools: true
+    supports_vision: true
