@@ -150,9 +150,6 @@ async def approve_project(
     project.status = "approved"
     await db.flush()
     await _retitle(db, project)
-    # Committed before replying: the request's own commit runs after the response
-    # is sent, so a read straight after would otherwise still see the plan unapproved.
-    await db.commit()
     return await _draft(db, project)
 
 

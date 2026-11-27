@@ -47,9 +47,6 @@ async def signup(body: Credentials, request: Request, response: Response, db: Db
     except service.EmailTaken:
         raise HTTPException(409, "An account with this email already exists") from None
     token = await service.create_session(db, request.app.state.settings, user)
-    # Committed before replying: the request's own commit runs after the response
-    # is sent, so a call made straight after sign-up could otherwise get a 401.
-    await db.commit()
     _set_cookie(request, response, token)
     return {"id": user.id, "email": user.email}
 
@@ -64,7 +61,6 @@ async def login(body: Credentials, request: Request, response: Response, db: Db)
     except service.TooManyAttempts:
         raise HTTPException(429, "Too many attempts. Try again in a few minutes.") from None
     user = await service.user_for_token(db, token)
-    await db.commit()  # before replying, as in signup
     _set_cookie(request, response, token)
     return {"id": user.id, "email": user.email}
 
