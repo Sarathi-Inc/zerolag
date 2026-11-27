@@ -100,6 +100,11 @@ class DeployTarget(Protocol):
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None: ...
 
+    async def env(self, name: str) -> dict[str, str] | None:
+        """The environment a managed container was started with (None when it is gone).
+        A redeploy reads the agent's keys back from it, since Zerolag keeps only hashes."""
+        ...
+
 
 def docker_available() -> bool:
     """Whether a Docker daemon is configured for the API (it is not contacted here)."""
@@ -130,6 +135,9 @@ class Unavailable:
         raise RuntimeUnavailable
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None:
+        raise RuntimeUnavailable
+
+    async def env(self, name: str) -> dict[str, str] | None:
         raise RuntimeUnavailable
 
 
@@ -269,6 +277,13 @@ class LocalDocker:
             return "missing"
         return "running" if c.status == "running" else "exited"
 
+    def _env(self, client: Any, name: str) -> dict[str, str] | None:
+        c = self._get(client, name)
+        if c is None:
+            return None
+        pairs = ((c.attrs.get("Config") or {}).get("Env")) or []
+        return dict(p.split("=", 1) for p in pairs if "=" in p)
+
     def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
         _check_role(role)
         for c in self._managed(client, [f"zerolag.role={role}"]):
@@ -300,6 +315,9 @@ class LocalDocker:
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None:
         await self._call(self._remove_orphans, role, keep)
+
+    async def env(self, name: str) -> dict[str, str] | None:
+        return await self._call(self._env, name)
 
 
 def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
@@ -371,6 +389,10 @@ class FakeTarget:
         _check_role(role)
         for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
             del self.containers[name]
+
+    async def env(self, name: str) -> dict[str, str] | None:
+        c = self.containers.get(name)
+        return dict(c.env) if c else None
 
     @property
     def transport(self) -> httpx.AsyncBaseTransport:

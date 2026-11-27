@@ -19,7 +19,8 @@ from zerolag.models_catalog.routing import load_provider_base_urls, load_provide
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
-from zerolag.runtime import preview
+from zerolag.runtime import deploy, preview
+from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.usage.routes import router as usage_router
@@ -34,6 +35,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         log.exception("could not mark interrupted builds as failed")
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
+    await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     try:
         yield
     finally:
@@ -79,6 +81,7 @@ def create_app(
     app.state.agent_http = agent_http or httpx.AsyncClient(timeout=AGENT_TIMEOUT_S)
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
+    deploy.init_state(app)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -94,5 +97,7 @@ def create_app(
     app.include_router(projects_router)
     app.include_router(builds_router)
     app.include_router(preview.router)
+    app.include_router(deploy.router)
+    app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
 
     return app
