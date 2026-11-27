@@ -2,7 +2,7 @@
 
 Date: 2026-11-27
 Status: draft, awaiting approval
-Inputs: `agent-studio-ui-guide.md` (repo root, v1.0, "Quiet Luxury × Modern AI") and the design board `Agent Studio UI Guide and Screenshots.webp` (repo root). Both are binding for look and behaviour unless this doc says otherwise.
+Inputs: `agent-studio-ui-guide.md` (repo root, v1.0, "Quiet Luxury × Modern AI"), the app design board `Agent Studio UI Guide and Screenshots.webp`, and the landing/auth/onboarding board `Agent Studio AI Workspace Suite.webp` (both at the repo root). Both are binding for look and behaviour unless this doc says otherwise.
 
 ## 1. Intent
 
@@ -109,7 +109,7 @@ Dark (Claude's call, keeping the same hierarchy and AA contrast):
 
 - **Global sidebar** (240 px; collapsed 68 px; drawer on mobile):
   - logo "zerolag Agent Studio" with a small "Prototype" tag
-  - personal workspace switcher showing "Aankit's workspace", built as a menu with one entry and "Teams — coming later" disabled
+  - workspace switcher showing the single workspace's name (from onboarding; default "Aankit's workspace"), built as a menu with one entry and "Teams — coming later" disabled
   - **New agent**
   - Agents, Templates, Integrations
   - divider
@@ -124,8 +124,11 @@ Dark (Claude's call, keeping the same hierarchy and AA contrast):
 
 | Route | Screen | Source in design |
 |---|---|---|
-| `/sign-in`, `/sign-up` | Centred card: logo, email, password, primary button, link to the other page. Sign-in goes to `/` (sample data; no real auth). | not on board; follows guide style |
-| `/` | **Workspace / Home**: eyebrow "AGENT BUILDER", H1 "Build intelligent agents for your business", supporting line, large composer with Attach · Knowledge · Tools · Browser · Skills · Schedule chips, "Get started with a template" (4 cards + View all), Recent agents list (name, status, last updated) | board 1, guide screen 1 |
+| `/` | **Landing page** (public), per the second board. A top nav has the logo, then Product ▾ / Solutions ▾ / Resources ▾ dropdowns (links to sections of this page), Pricing (goes to a short "Free during the preview" section), **Log in** (secondary) and **Get started →** (primary). The hero has a "✦ Build • Automate • Deploy" pill; H1 "Build, customize and deploy **AI agents** in minutes" with "AI agents" in primary; subtext "A conversational platform to create intelligent agents with knowledge, tools, browser use, memory and scheduling."; **Get started free →** (to `/sign-up`) and **Watch demo · 2 min** (opens a modal with a placeholder). On the right is a live preview of the app (the sidebar plus a creation-chat snippet ending in a "Customer Support Agent · Ready · View agent" card), built from the real components, scaled down and not interactive. Below: a capability strip (Knowledge · Use your data, Tools · Connect anything, Browser Use · Act on websites, Skills · Reusable capabilities, Memory · Stay in context, Scheduler · Run automatically), and a soft lavender wave motif drawn in SVG with CSS variables. | second board (top) |
+| `/sign-in` | **Welcome back**: split layout. Left panel: logo, wave motif, "Build AI agents that work for you" and 4 ticks (Connect your knowledge, Use tools and browse the web, Automate with schedules, Deploy in minutes). Right panel: "Welcome back" / "Sign in to your zerolag Agent Studio account", **Continue with Google**, **Continue with GitHub**, "or", Email, Password (show/hide eye), "Forgot password?", **Sign in**, "Don't have an account? Sign up". The left panel hides on mobile. In the prototype, every sign-in path goes to `/home`. | second board |
+| `/sign-up` | **Create your account**: the same split layout. Left: "Get started with zerolag Agent Studio" and ticks (Create your first agent in minutes, No credit card required, Free tier to explore). Right: Google/GitHub buttons, Full name, Work email, Password, **Create account**, and the Terms/Privacy line. It goes to `/onboarding`. | second board |
+| `/onboarding` | **Onboarding**, a 3-step stepper: Workspace → Use case → Finish. Step 1 "Create your workspace": Workspace name, plus Workspace URL shown as a read-only preview `<slug>.zerolag.app` derived from the name (one workspace only; this is just a preview), then **Create workspace →**. Step 2 "What will you build first?": the 4 use-case cards from the templates, single select, with a "Skip" option. Step 3 "You're all set": a summary and **Go to your workspace** (to `/home`, with the composer pre-filled from the chosen use case). The name entered becomes the workspace name in the sidebar switcher (user, 2026-11-27). | second board |
+| `/home` | **Workspace / Home**: eyebrow "AGENT BUILDER", H1 "Build intelligent agents for your business", supporting line, large composer with Attach · Knowledge · Tools · Browser · Skills · Schedule chips, "Get started with a template" (4 cards + View all), Recent agents list (name, status, last updated) | board 1, guide screen 1 |
 | `/agents` | Agents list: search, status filter, cards or rows with status chip and last updated; empty state | guide §4 |
 | `/agents/new` | **Creation conversation**: back + "New agent" header; user and assistant messages; checklist summary; question cards (radio options, "I'll explain later", skip); composer at the bottom. When the scripted conversation completes, the **PRD side panel** opens (§5.4), then **Build progress** (§5.5) | board 2, guide screens 2–3 |
 | `/agents/[id]` | **Overview / Capabilities**: description, status, 6 capability cards (count or state + status chip, each linking to its tab), Recent activity, Version | board 3, guide screen 4 |
@@ -210,7 +213,7 @@ Each stage shows Waiting / In progress / Completed / Needs attention / Failed, w
 
 - A "Prototype" tag sits next to the logo while data is sample data. It is removed when real data lands.
 - Templates are starter prompts that fill the composer.
-- Sign-in and sign-up are designed in the same style, but don't authenticate in the prototype.
+- Sign-in, sign-up and onboarding follow the second board but don't authenticate or create anything server-side in the prototype; Google/GitHub buttons go through the same path as the form. Landing nav dropdowns link to page sections; Pricing shows "Free during the preview" rather than invented prices.
 - Usage and Settings use sample data in the prototype, even though the API exists. This keeps the prototype consistent; the swap to the API happens in the plan that wires them.
 - Dark-theme token values as in §5.1.
 - Deploy shows Error rate instead of Resolution rate.

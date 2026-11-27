@@ -13,11 +13,12 @@
 - Vitest (data-layer unit tests), Playwright + @axe-core/playwright (e2e)
 - npm. All of these are OSI-licensed.
 
-**Spec:** `docs/superpowers/specs/2026-11-27-zerolag-studio-ui-design.md` (binding), plus `agent-studio-ui-guide.md` and `Agent Studio UI Guide and Screenshots.webp` at the repo root (binding for look and behaviour). Every implementer reads the spec, the guide, and the board image.
+**Spec:** `docs/superpowers/specs/2026-11-27-zerolag-studio-ui-design.md` (binding), plus `agent-studio-ui-guide.md`, `Agent Studio UI Guide and Screenshots.webp` (app board) and `Agent Studio AI Workspace Suite.webp` (landing/auth/onboarding board) at the repo root (binding for look and behaviour). Every implementer reads the spec, the guide, and the board image.
 
 ## Global Constraints
 
-- Product name on screen: **zerolag Agent Studio**, with a small "Prototype" tag next to the logo. Workspace label: **Aankit's workspace**. User: **Aankit Roy**.
+- Product name on screen: **zerolag Agent Studio**, with a small "Prototype" tag next to the logo inside the app. Workspace label: the onboarding name, default **Aankit's workspace**. User: **Aankit Roy**.
+- Routes: `/` is the public **landing page**, the app **Home is `/home`** (user, 2026-11-27). The in-app logo links to `/home`. Sign-in goes to `/home`, sign-up goes to `/onboarding`, and onboarding ends at `/home`.
 - Light tokens are exactly those in spec §5.1 (= guide §3). Dark tokens are exactly those in spec §5.1. They are defined once as CSS variables, and no other hex colour appears in components.
 - Type: Geist Sans, Inter fallback. H1 36/600, H2 28/600, H3 20/600, body 15/400, small 13, caption 12, body line-height 1.5.
 - Radii: cards 14 px, inputs 12 px, buttons 10 px. Spacing on a 4 px scale. Main padding: 32 px desktop, 24 px tablet, 16 px mobile.
@@ -74,7 +75,9 @@ apps/studio/
     layout.tsx                       fonts, ThemeProvider, Toaster
     (auth)/sign-in/page.tsx, (auth)/sign-up/page.tsx
     (studio)/layout.tsx              AppShell (sidebar + main)
-    (studio)/page.tsx                Home
+    page.tsx                         Landing (public, outside the studio shell)
+    onboarding/page.tsx              3-step onboarding (outside the studio shell)
+    (studio)/home/page.tsx           Home
     (studio)/agents/page.tsx
     (studio)/agents/new/page.tsx     → redirects to /agents/new/[draftId]
     (studio)/agents/new/[draftId]/page.tsx
@@ -195,7 +198,7 @@ README.md                            + Studio section
 ### Task 4: App shell: sidebar, user menu, sign-in/up, 404
 
 **Files:**
-- Create: `app/(studio)/layout.tsx`, `components/studio/{app-shell,sidebar,workspace-switcher,user-menu,nav-item,notifications}.tsx`, `app/(auth)/sign-in/page.tsx`, `app/(auth)/sign-up/page.tsx`, `app/not-found.tsx`
+- Create: `app/(studio)/layout.tsx`, `components/studio/{app-shell,sidebar,workspace-switcher,user-menu,nav-item,notifications,auth-split,stepper,wave-motif}.tsx`, `app/(auth)/sign-in/page.tsx`, `app/(auth)/sign-up/page.tsx`, `app/onboarding/page.tsx`, `app/not-found.tsx`
 - Test: `e2e/shell.spec.ts`
 
 **Interfaces:**
@@ -205,27 +208,32 @@ README.md                            + Studio section
   - The workspace switcher is a dropdown with "Aankit's workspace" checked and "Teams — coming later" disabled.
   - The user menu (Aankit Roy) has Profile, Theme (Light / Dark / System radio), and Sign out (goes to `/sign-in`).
   - The notifications bell is a popover with sample items.
-  - Sign-in and sign-up are centred cards in the guide style. Submit goes to `/`, and empty fields show inline errors.
+  - Sign-in and sign-up use the **split layout from the second board** (spec §5.3 rows `/sign-in`, `/sign-up`: left panel with wave motif, headline and ticks, hidden on mobile; right panel with Google/GitHub buttons, "or", fields, password show/hide, primary button, cross-link). Sign-in goes to `/home`, sign-up goes to `/onboarding`, and empty or invalid fields show inline errors.
+  - `/onboarding`, per the spec row: a 3-step `Stepper` (Workspace → Use case → Finish). The workspace name sets the store's `workspaceName`, and the switcher shows it. The URL preview is `<slug>.zerolag.app`. Step 2 is single-select over the 4 templates, with Skip. Finish goes to `/home?prompt=<chosen template prompt>`.
+  - `WaveMotif` is a shared SVG (CSS variables only, Ruling R1) used by the auth panels and the landing page.
 - [ ] **Step 1: Write failing tests:**
   - `sidebar order`: nav item names in order: New agent, Agents, Templates, Integrations, Usage, Settings (desktop).
   - `active item`: on `/usage`, Usage has `aria-current="page"`.
   - `collapse persists`: collapse, reload, and it stays collapsed with width 68 px.
   - `mobile drawer`: at mobile, the sidebar is hidden, the menu button opens it, and choosing Agents navigates and closes the drawer.
   - `theme switch`: User menu → Dark sets the `html.dark` class, which persists across reload.
-  - `sign-in validates then enters`: empty submit shows "Enter your email". Valid input lands on `/`.
+  - `sign-in validates then enters`: empty submit shows "Enter your email". Valid input lands on `/home`. "Continue with Google" also lands on `/home`.
+  - `sign-up → onboarding → home`: sign up, then on step 1 type "Acme": the URL preview shows `acme.zerolag.app`. Create workspace, choose "Customer support", Finish → `/home` with the composer pre-filled, and the sidebar switcher shows "Acme".
+  - `auth split hides left panel on mobile`: at mobile the left panel is not visible and the form is full width.
+  - `logo goes home`: clicking the sidebar logo goes to `/home`.
   - `unknown route shows 404` with a link home.
-  - A11y on `/`, `/sign-in` and the 404 in both themes.
+  - A11y on `/home`, `/sign-in`, `/sign-up`, `/onboarding` and the 404, in both themes.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** lint, typecheck and `npx playwright test e2e/shell.spec.ts`. Expected: pass on all 3 projects.
-- [ ] **Step 5: Commit** `feat(studio): app shell, navigation, sign-in and sign-up`.
+- [ ] **Step 5: Commit** `feat(studio): app shell, navigation, sign-in, sign-up and onboarding`.
 
 ---
 
 ### Task 5: Home, Templates, Agents list
 
 **Files:**
-- Create: `app/(studio)/page.tsx`, `app/(studio)/templates/page.tsx`, `app/(studio)/agents/page.tsx`, `components/studio/{composer,template-card,agent-row}.tsx`
+- Create: `app/(studio)/home/page.tsx`, `app/(studio)/templates/page.tsx`, `app/(studio)/agents/page.tsx`, `components/studio/{composer,template-card,agent-row}.tsx`
 - Test: `e2e/home.spec.ts`
 
 **Interfaces:**
@@ -235,15 +243,16 @@ README.md                            + Studio section
   - Home matches board 1: the "AGENT BUILDER" eyebrow, the H1 "Build intelligent agents for your business", the supporting line "Describe what you need in plain English. I'll design, build, and deploy a production-ready AI agent for you.", the composer (placeholder "What would you like to build?"), "Get started with a template" with 4 cards and "View all →", and "Recent agents" (up to 4 rows: name, status chip, updated relative time).
   - A restrained line motif (a thin SVG on the right of the hero, under 6% opacity) appears only on Home, per guide §7.
   - Submitting the composer calls `createDraft(text)` and navigates to `/agents/new/[draftId]`.
-  - Templates: a gallery grouped by use case. "Use template" goes to `/?prompt=<encoded>`, and Home pre-fills the composer from `?prompt`.
+  - Templates: a gallery grouped by use case. "Use template" goes to `/home?prompt=<encoded>`, and Home pre-fills the composer from `?prompt`.
   - Agents: a search box, a status filter (All / Active / Draft / Needs attention / Paused), and rows linking to `/agents/[id]`. Empty search shows "No agents match".
 - [ ] **Step 1: Write failing tests:**
+  - (all Home tests visit `/home`)
   - `home matches the board copy`: the exact eyebrow, H1, placeholder, 4 template titles and section titles.
   - `composer is the focal point`: the composer is visible above the fold at all 3 viewports.
   - `template fills the composer`: Templates → Customer support → "Use template" → home composer contains the template prompt.
   - `submit starts a creation draft`: typing and pressing Enter goes to the URL `/agents/new/<id>`.
   - `agents filter`: the Draft filter shows only Research Assistant. Searching "zzz" shows "No agents match".
-  - A11y on `/`, `/templates` and `/agents`.
+  - A11y on `/home`, `/templates` and `/agents`.
 - [ ] **Step 2: Run to see them fail.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** lint, typecheck and the spec file. Expected: pass.
@@ -313,7 +322,7 @@ README.md                            + Studio section
   - The draft state persists in the store, so a refresh restores it.
 - [ ] **Step 1: Write failing tests:**
   - `support flow end to end`:
-    1. From Home, type "Build a customer support agent that can answer questions using our documentation, check order status and escalate complex issues to our support team."
+    1. From Home (`/home`), type "Build a customer support agent that can answer questions using our documentation, check order status and escalate complex issues to our support team."
     2. The user message is shown, then the checklist has 3 items.
     3. Choose "Shopify", then "Friendly".
     4. The PRD panel opens with the title and a "v1" chip.
@@ -435,7 +444,39 @@ README.md                            + Studio section
 
 ---
 
-### Task 11: Full sweep, Docker, README
+### Task 11: Landing page
+
+**Files:**
+- Create: `app/page.tsx`, `components/landing/{site-nav,hero,app-preview,capability-strip,pricing-note,demo-dialog,site-footer}.tsx`
+- Test: `e2e/landing.spec.ts`
+
+**Interfaces:**
+- Consumes: `Logo`, `WaveMotif` (Task 4), the sidebar and conversation components (Tasks 4 and 7) for the app preview, `Button`, `Dialog`.
+- Produces the landing page exactly per the spec row `/` and the top half of the second board (`Agent Studio AI Workspace Suite.webp`):
+  - **Site nav:** logo (without the Prototype tag), Product / Solutions / Resources dropdowns (Radix menus whose items link to `#capabilities`, `#how-it-works`, `#pricing`), Pricing (scrolls to `#pricing`), **Log in** (to `/sign-in`) and **Get started →** (to `/sign-up`). On mobile it collapses into a menu button with a sheet.
+  - **Hero:** the pill "✦ Build • Automate • Deploy", the H1 "Build, customize and deploy AI agents in minutes" with "AI agents" in primary, the subtext, **Get started free →** and **Watch demo · 2 min** (a dialog with a 16:9 placeholder and the text "Demo video coming soon").
+  - **App preview:** a non-interactive card (`aria-hidden="true"`, `inert`) rendering the real sidebar and a creation-chat snippet with the board's text, ending in the "Customer Support Agent · Ready · View agent" card. It is hidden below 1024 px.
+  - **Capability strip** (`#capabilities`): the 6 items with Lucide icons and the board copy. 6 columns on desktop, 3 on tablet, 2 on mobile.
+  - `#how-it-works`: 3 short steps (Describe → Review the plan → Test and deploy).
+  - `#pricing`: "Free during the preview", with a Get started button. No invented prices.
+  - Footer: the product name, plus Terms and Privacy as plain text links to `#`.
+  - The wave motif sits behind the hero and the strip, with CSS variables only (Ruling R1).
+- [ ] **Step 1: Write failing tests:**
+  - `landing matches the board copy`: the pill text, the H1 text, "AI agents" coloured `rgb(117, 102, 216)`, the subtext, and both hero buttons.
+  - `navigation`: Log in → `/sign-in`, Get started → `/sign-up`, Get started free → `/sign-up`, Pricing scrolls `#pricing` into view.
+  - `demo dialog`: Watch demo opens a dialog, and Escape closes it with focus returned to the button.
+  - `capability strip`: 6 items in board order.
+  - `preview is decorative`: the preview card is `aria-hidden` and hidden at tablet and mobile.
+  - `mobile nav`: at mobile the menu button opens the sheet and its Log in works. No horizontal scroll.
+  - A11y on `/` in both themes.
+- [ ] **Step 2: Run to see them fail.** Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** lint, typecheck and the spec file on all 3 projects. Expected: pass.
+- [ ] **Step 5: Commit** `feat(studio): public landing page`.
+
+---
+
+### Task 12: Full sweep, Docker, README
 
 **Files:**
 - Create: `apps/studio/Dockerfile`, `apps/studio/.dockerignore`, `e2e/sweep.spec.ts`
@@ -444,14 +485,14 @@ README.md                            + Studio section
 **Interfaces:**
 - Produces:
   - `e2e/sweep.spec.ts` covers every route:
-    - routes: `/`, `/sign-in`, `/sign-up`, `/agents`, `/agents/new` (follows the redirect), `/templates`, `/integrations`, `/usage`, `/settings`, `/kit`, and all 11 tabs for Customer Support Agent and for Research Assistant
+    - routes: `/` (landing), `/home`, `/sign-in`, `/sign-up`, `/onboarding`, `/agents`, `/agents/new` (follows the redirect), `/templates`, `/integrations`, `/usage`, `/settings`, `/kit`, and all 11 tabs for Customer Support Agent and for Research Assistant
     - checks on each route, at each of the 3 viewports, in light and dark: no console errors, no horizontal scroll, and no serious or critical axe violations
     - a full-page screenshot saved to `test-results/screens/<route>-<viewport>-<theme>.png`
   - The Dockerfile is multi-stage: `node:22-alpine` deps → build (`NEXT_PUBLIC_SAMPLE_DELAY` unset) → runtime with the standalone output, a non-root user, and `EXPOSE 3000`.
   - The compose `studio` service builds `apps/studio` on port `3000:3000` with a healthcheck on `/`.
   - README: a "zerolag Agent Studio (UI prototype)" section covering what it is (sample data, not wired to the API yet), `cd apps/studio && npm install && npm run dev`, tests (`npm test`, `npm run e2e`), `docker compose up -d --build studio` → `http://localhost:3000`, and the screenshot location.
 - [ ] **Step 1: Write the sweep test.** Run it and expect failures only where earlier tasks missed something; fix those.
-- [ ] **Step 2: Add the Dockerfile and compose service.** Run `docker compose up -d --build studio`, then `curl -sf localhost:3000` returns 200 and the HTML contains "zerolag Agent Studio".
+- [ ] **Step 2: Add the Dockerfile and compose service.** Run `docker compose up -d --build studio`, then `curl -sf localhost:3000` returns 200 (the landing page) and the HTML contains "zerolag Agent Studio".
 - [ ] **Step 3: Run everything:** `npm run lint && npm run typecheck && npm test && npm run e2e`. Expected: all pass.
 - [ ] **Step 4: Commit** `feat(studio): full-route sweep, Docker service and README`.
 
@@ -460,6 +501,6 @@ README.md                            + Studio section
 ## Done when
 
 - Every route renders on all 3 viewports in light and dark with no console errors, no horizontal scroll, and no serious or critical axe violations.
-- The main flow (Home → creation chat → questions → PRD panel → Approve → build progress → new agent → Test → Knowledge → Deploy → Settings tokens) works by mouse and keyboard.
+- The entry flow (Landing → Get started → Sign up → Onboarding → Home) and the main flow (Home → creation chat → questions → PRD panel → Approve → build progress → new agent → Test → Knowledge → Deploy → Settings tokens) works by mouse and keyboard.
 - `docker compose up -d --build` serves the Studio on `:3000` beside the API on `:8000`.
 - The screenshots in `test-results/screens/` are ready for the user's visual review against the board.
