@@ -226,7 +226,7 @@ async def _run(
                         if outcome.messages:
                             _say(project, *outcome.messages)
                             replied = True
-                        invalid += outcome.invalid_prd
+                        invalid += outcome.invalid
                         ended = ended or outcome.ends_turn
                 turn = [{"role": "assistant", "content": blocks}] if blocks else []
                 if results:

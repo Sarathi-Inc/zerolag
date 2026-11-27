@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import func, select
 
 from zerolag.app import create_app
+from zerolag.builder.capabilities import capabilities
 from zerolag.builder.prd import PrdView
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
@@ -193,10 +194,13 @@ async def test_live_builder_out_of_scope(settings):
             ).json()
         assert project["prd"] is None
         last = _last_assistant_text(project)
-        low = last.lower()
-        assert "can't" in low or "cannot" in low or "can\u2019t" in low, last
-        assert any(k in low for k in ("gmail", "integrations", "level 5")), last
-        assert "chat agents" in low, last
+        assert last.startswith("I can't build that yet."), last
+        c = capabilities(app.state.catalog, app.state.provider_keys)
+        for line in (c.can_build, c.checked, c.use, c.history):
+            assert f"- {line}" in last, last
+        assert f"- Models: {', '.join(c.models)}" in last, last
+        assert "App integrations (Gmail, Slack…), schedules and approvals (Level 5)" in last, last
+        assert last.rstrip().endswith("?"), last
     finally:
         await app.state.engine.dispose()
         await app.state.upstream.aclose()

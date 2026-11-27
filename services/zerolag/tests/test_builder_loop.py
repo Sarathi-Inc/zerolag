@@ -79,6 +79,15 @@ QUESTION = {
     "options": [{"id": "a", "label": "Customers"}, {"id": "b", "label": "Staff"}],
     "allow_other": True,
 }
+DECLINE = {
+    "explanation": "I can't build that yet. Reading your Gmail needs an app connection.",
+    "not_yet": [
+        "App integrations (Gmail, Slack…), schedules and approvals",
+        "Tools and web search",
+    ],
+    "closest_version": "I can build an agent you paste an email into that drafts a reply. "
+    "Want that?",
+}
 SUMMARY = {"intro": "Here's what I understood:", "items": ["Answers FAQs", "Friendly tone"]}
 
 
@@ -135,7 +144,12 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
     body = script.bodies[0]
     assert body["max_tokens"] == 4000
     assert body["model"] == "claude-sonnet-5-5"  # the gateway rewrote the catalog id
-    assert {t["name"] for t in body["tools"]} == {"ask_question", "show_summary", "submit_prd"}
+    assert {t["name"] for t in body["tools"]} == {
+        "ask_question",
+        "show_summary",
+        "submit_prd",
+        "decline_out_of_scope",
+    }
     assert p.status == "conversing"
     assert [m["role"] for m in p.messages] == ["user", "assistant", "assistant"]
     assert p.messages[0]["text"] == "An FAQ bot for my cafe"
@@ -423,7 +437,7 @@ def test_system_prompt_contains_capabilities(app):
     assert caps in prompt
     assert "Zerolag" in prompt
     assert "I can't build that yet." in prompt
-    for name in ("ask_question", "show_summary", "submit_prd"):
+    for name in ("ask_question", "show_summary", "submit_prd", "decline_out_of_scope"):
         assert name in prompt
 
 
@@ -492,3 +506,132 @@ async def test_failing_commit_never_escapes(app, upstream_mock):
         assert p.status == "conversing"
     stored = await _fresh(app, pid)
     assert [m["text"] for m in stored.messages] == ["An FAQ bot"]
+
+
+def _expected_decline(app, explanation, names, closest) -> str:
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    not_yet = [f"- {n.feature} ({n.level})" for n in c.not_yet if n.feature in names]
+    return "\n".join(
+        [
+            explanation,
+            "",
+            "**What I can build today:**",
+            f"- {c.can_build}",
+            f"- {c.checked}",
+            f"- {c.use}",
+            f"- {c.history}",
+            f"- Models: {', '.join(c.models)}",
+            "",
+            "**Not yet:**",
+            *not_yet,
+            "",
+            closest,
+        ]
+    )
+
+
+async def test_decline_renders_exact_capability_list(app, upstream_mock):
+    _, pid = await _project(app)
+    script = Script(upstream_mock, _msg([tool("decline_out_of_scope", DECLINE)]))
+    p = await _turn(app, pid, "Read my Gmail every morning and reply to customers")
+    assert len(script.bodies) == 1
+    assert [m["role"] for m in p.messages] == ["user", "assistant"]
+    rendered = p.messages[-1]["text"]
+    expected = _expected_decline(
+        app, DECLINE["explanation"], DECLINE["not_yet"], DECLINE["closest_version"]
+    )
+    assert rendered == expected
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    assert c.models and f"- Models: {', '.join(c.models)}" in rendered
+    # only the named items, in capabilities() order (Level 2 before Level 5)
+    assert rendered.index("Tools and web search (Level 2)") < rendered.index("(Level 5)")
+    assert "Level 3" not in rendered and "Voice agents" not in rendered
+    assert p.status == "conversing"
+    assert await _versions(app, pid) == []
+
+
+def test_decline_schema_lists_not_yet_features(app):
+    from zerolag.builder.tools import TOOLS
+
+    [decline] = [t for t in TOOLS if t["name"] == "decline_out_of_scope"]
+    items = decline["input_schema"]["properties"]["not_yet"]["items"]
+    features = [n.feature for n in capabilities(app.state.catalog, app.state.provider_keys).not_yet]
+    assert items["enum"] == features
+    assert decline["input_schema"]["required"] == ["explanation", "not_yet", "closest_version"]
+
+
+async def test_decline_unknown_not_yet_is_error_then_retry(app, upstream_mock):
+    _, pid = await _project(app)
+    bad = {**DECLINE, "not_yet": ["Gmail access"]}
+    script = Script(
+        upstream_mock,
+        _msg([tool("decline_out_of_scope", bad)]),
+        _msg([tool("decline_out_of_scope", DECLINE)]),
+    )
+    p = await _turn(app, pid, "Read my Gmail")
+    assert len(script.bodies) == 2
+    err = script.bodies[1]["messages"][-1]["content"][0]
+    assert err["type"] == "tool_result" and err["is_error"] is True
+    assert "Gmail access" in err["content"]
+    for n in capabilities(app.state.catalog, app.state.provider_keys).not_yet:
+        assert n.feature in err["content"]
+    assert [m["role"] for m in p.messages] == ["user", "assistant"]
+    assert p.messages[-1]["text"].startswith("I can't build that yet.")
+
+
+async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
+    _, pid = await _project(app)
+    bad = {**DECLINE, "not_yet": ["Gmail access"]}
+    script = Script(upstream_mock, *[_msg([tool("decline_out_of_scope", bad)]) for _ in range(6)])
+    p = await _turn(app, pid, "Read my Gmail")
+    assert len(script.bodies) == 3
+    assert p.messages[-1]["text"] == GAVE_UP_MESSAGE
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"not_yet": []},
+        {"not_yet": ["Tools and web search"] * 5},
+        {"explanation": "Sorry, no."},
+        {"closest_version": "I can build a drafting agent."},
+    ],
+)
+async def test_decline_input_validated(app, upstream_mock, over):
+    _, pid = await _project(app)
+    script = Script(
+        upstream_mock,
+        _msg([tool("decline_out_of_scope", {**DECLINE, **over})]),
+        _msg([text("ok")], "end_turn"),
+    )
+    await _turn(app, pid, "Read my Gmail")
+    err = script.bodies[1]["messages"][-1]["content"][0]
+    assert err["is_error"] is True
+
+
+async def test_decline_in_prd_state_keeps_plan_and_transcript_valid(app, upstream_mock):
+    _, pid = await _project(app)
+    script = Script(
+        upstream_mock,
+        _msg([tool("submit_prd", prd_input())]),
+        _msg([text("Sorry."), tool("decline_out_of_scope", DECLINE)]),
+        _msg([text("Sure.")], "end_turn"),
+    )
+    await _turn(app, pid, "An FAQ bot")
+    p = await _turn(app, pid, "Also make it read my Gmail")
+    assert p.status == "prd"
+    assert len(await _versions(app, pid)) == 1
+    assert p.messages[-1]["text"].startswith(DECLINE["explanation"])
+    p = await _turn(app, pid, "OK, the drafting version then")
+    msgs = script.bodies[2]["messages"]
+    declined = msgs[-2]["content"][-1]
+    assert declined["type"] == "tool_use" and declined["name"] == "decline_out_of_scope"
+    last = msgs[-1]
+    assert last["role"] == "user"
+    assert last["content"][0] == {
+        "type": "tool_result",
+        "tool_use_id": declined["id"],
+        "content": "Shown to the person; waiting for their reply.",
+    }
+    assert last["content"][-1] == {"type": "text", "text": "OK, the drafting version then"}
+    assert p.messages[-1]["text"] == "Sure."

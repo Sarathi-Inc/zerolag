@@ -7,16 +7,19 @@ error the model sees as an `is_error` tool_result.
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, diff_fields, tier_for
 from zerolag.ids import new_id
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
 WAITING_FOR_ANSWER = "Waiting for the person's answer."
+WAITING_FOR_REPLY = "Shown to the person; waiting for their reply."
+OUT_OF_SCOPE_OPENER = "I can't build that yet."
 SUBMIT_STATES = ("conversing", "prd")
 
 Text = Annotated[str, Field(min_length=1)]
@@ -40,6 +43,59 @@ class AskQuestion(_Input):
 class ShowSummary(_Input):
     intro: Text
     items: Annotated[list[Text], Field(min_length=2, max_length=5)]
+
+
+class DeclineOutOfScope(_Input):
+    explanation: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "One short paragraph saying what you can't build yet. "
+                f'Starts with "{OUT_OF_SCOPE_OPENER}"'
+            ),
+        ),
+    ]
+    not_yet: Annotated[
+        list[Text],
+        Field(
+            min_length=1,
+            max_length=4,
+            description='The "Not yet" features the request needs, each named exactly as listed.',
+        ),
+    ]
+    closest_version: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "One sentence offering the closest agent you can build today, ending with a "
+                "question."
+            ),
+        ),
+    ]
+
+    @field_validator("explanation")
+    @classmethod
+    def _opener(cls, v: str) -> str:
+        v = v.strip()
+        if not v.startswith(OUT_OF_SCOPE_OPENER):
+            raise ValueError(f'must start with "{OUT_OF_SCOPE_OPENER}"')
+        return v
+
+    @field_validator("closest_version")
+    @classmethod
+    def _question(cls, v: str) -> str:
+        v = v.strip()
+        if not v.endswith("?"):
+            raise ValueError("must end with a question")
+        return v
+
+
+def _decline_schema() -> dict[str, Any]:
+    schema = _schema(DeclineOutOfScope)
+    schema["properties"]["not_yet"]["items"]["enum"] = [f for f, _ in NOT_YET]
+    return schema
 
 
 def _inline(schema: dict[str, Any]) -> dict[str, Any]:
@@ -88,6 +144,15 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "input_schema": _schema(Prd),
     },
+    {
+        "name": "decline_out_of_scope",
+        "description": (
+            "Tell the person a request needs something Zerolag can't build yet. Zerolag "
+            "shows your explanation, the full list of what it can build today, the "
+            '"Not yet" items you name, and your closest version. Ends your turn.'
+        ),
+        "input_schema": _decline_schema(),
+    },
 ]
 
 
@@ -96,7 +161,7 @@ class Outcome:
     result: str
     is_error: bool = False
     ends_turn: bool = False
-    invalid_prd: bool = False
+    invalid: bool = False  # counts toward the retry limit
     messages: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -137,6 +202,50 @@ def show_summary(data: Any) -> Outcome:
     return Outcome("shown", messages=[ui_message("assistant", s.intro, checklist=s.items)])
 
 
+def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
+    named = set(d.not_yet)
+    return "\n".join(
+        [
+            d.explanation,
+            "",
+            "**What I can build today:**",
+            f"- {c.can_build}",
+            f"- {c.checked}",
+            f"- {c.use}",
+            f"- {c.history}",
+            f"- Models: {', '.join(c.models)}",
+            "",
+            "**Not yet:**",
+            *(f"- {n.feature} ({n.level})" for n in c.not_yet if n.feature in named),
+            "",
+            d.closest_version,
+        ]
+    )
+
+
+def decline_out_of_scope(data: Any, *, app: Any) -> Outcome:
+    try:
+        d = DeclineOutOfScope.model_validate(data)
+    except ValidationError as exc:
+        return Outcome(_errors(exc), is_error=True, invalid=True)
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    valid = [n.feature for n in c.not_yet]
+    unknown = [f for f in d.not_yet if f not in valid]
+    if unknown:
+        listed = "\n".join(f"- {f}" for f in valid)
+        return Outcome(
+            f"Unknown not_yet items: {', '.join(unknown)}. Each item must be one of these, "
+            f"written exactly:\n{listed}",
+            is_error=True,
+            invalid=True,
+        )
+    return Outcome(
+        WAITING_FOR_REPLY,
+        ends_turn=True,
+        messages=[ui_message("assistant", render_decline(d, c))],
+    )
+
+
 async def latest_version(db: AsyncSession, project_id: str) -> PrdVersion | None:
     return await db.scalar(
         select(PrdVersion)
@@ -152,7 +261,7 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
     try:
         prd = Prd.model_validate(data)
     except ValidationError as exc:
-        return Outcome(_errors(exc), is_error=True, invalid_prd=True)
+        return Outcome(_errors(exc), is_error=True, invalid=True)
 
     previous = await latest_version(db, project.id)
     version = (previous.version if previous else 0) + 1
@@ -188,4 +297,6 @@ async def dispatch(
         return show_summary(data)
     if name == "submit_prd":
         return await submit_prd(data, db=db, project=project, app=app)
+    if name == "decline_out_of_scope":
+        return decline_out_of_scope(data, app=app)
     return Outcome(f"There is no tool named '{name}'.", is_error=True)
