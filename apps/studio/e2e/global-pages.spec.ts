@@ -47,6 +47,10 @@ test("usage numbers", async ({ page }) => {
   const chart = page.getByRole("img", { name: /last 7 days/i });
   await expect(chart).toBeVisible();
   await expect(chart.locator("rect[data-bar]")).toHaveCount(7);
+  if (test.info().project.name === "desktop") {
+    const size = await chart.locator("text").last().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(size).toBeLessThanOrEqual(13);
+  }
   await expect(page.getByRole("heading", { name: "By model" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "By agent" })).toBeVisible();
   await expect(page.getByText("Claude Sonnet").first()).toBeVisible();

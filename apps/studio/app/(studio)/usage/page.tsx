@@ -29,7 +29,7 @@ function Breakdown({ title, rows }: { title: string; rows: { label: string; spen
               </span>
             </div>
             <div aria-hidden="true" className="mt-2 h-1.5 rounded-full bg-surface-muted">
-              <div className="h-full rounded-full bg-primary" style={{ width: `${(r.spent_usd / max) * 100}%` }} />
+              <div className="h-full rounded-full" style={{ width: `${(r.spent_usd / max) * 100}%`, background: "color-mix(in srgb, var(--muted) 65%, var(--surface))" }} />
             </div>
           </div>
         ))}

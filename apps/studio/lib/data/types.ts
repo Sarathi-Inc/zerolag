@@ -143,6 +143,8 @@ export interface Integration {
   name: string;
   description: string;
   category: string;
+  /** shown in the Connect dialog: what connecting lets agents do */
+  grants: string;
   connected: boolean;
 }
 

@@ -83,14 +83,9 @@ export function IntegrationCard({
           <DialogHeader>
             <DialogTitle className="text-xl font-semibold">Connect {integration.name}</DialogTitle>
             <DialogDescription>
-              {integration.description} Your agents can use {integration.name} only after you add it to an agent in
-              its Tools tab, and you review the permissions there.
+              {integration.grants} Review the permissions when you add it to an agent.
             </DialogDescription>
           </DialogHeader>
-          <ul className="list-disc space-y-1 pl-5 text-[13px] text-muted">
-            <li>zerolag stores the credential securely and never shows it again.</li>
-            <li>You can disconnect at any time.</li>
-          </ul>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setOpen(false)}>
               Cancel
