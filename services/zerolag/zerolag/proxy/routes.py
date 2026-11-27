@@ -48,7 +48,7 @@ def _plaintext_token(request: Request) -> str | None:
 
 
 async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
-    """Checks 1-5: token, body, model, daily cap, agent rate. Shared with the streaming path."""
+    """Token, body, model, provider key, daily cap, agent rate. Shared with the streaming path."""
     settings = request.app.state.settings
     plaintext = _plaintext_token(request)
     token = await authenticate(db, plaintext) if plaintext else None
@@ -77,6 +77,8 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return anthropic_error(
             400, "invalid_request_error", f"Model '{name}' is restricted on zerolag"
         )
+    if not settings.anthropic_api_key.get_secret_value():
+        return anthropic_error(503, "api_error", "zerolag has no model provider key configured")
 
     now = datetime.now(UTC)
     user = await db.get(User, token.owner_id)
@@ -125,6 +127,9 @@ async def _stream_response(request: Request, checked: Checked, started: float) -
     if status != 200:
         try:
             await upstream_response.aread()
+        except httpx.TransportError:
+            await _record_fresh(request, checked, Usage(), 502, started, streamed=True)
+            return anthropic_error(502, "api_error", "Could not reach the model provider")
         finally:
             await upstream_response.aclose()
         await _record_fresh(
@@ -192,7 +197,7 @@ async def _record_fresh(
     *,
     streamed: bool,
 ) -> None:
-    """Record in a new session (the request session may be closed). Never raises."""
+    """Record and commit in a new session, before the response is sent. Never raises."""
     try:
         async with request.app.state.sessionmaker() as session:
             await record(
@@ -214,6 +219,9 @@ async def messages(request: Request, db: Db) -> Response:
     checked = await run_checks(request, db)
     if isinstance(checked, Response):
         return checked
+    # Release the request transaction (and the last_used_at row lock) before calling upstream:
+    # same-token calls must not serialise, and recording uses its own pooled connection.
+    await db.commit()
 
     started = time.monotonic()
     if checked.parsed.get("stream") is True:
@@ -227,24 +235,16 @@ async def messages(request: Request, db: Db) -> Response:
             request.headers,
         )
     except httpx.TransportError:
-        await record(
-            db,
-            token=checked.token,
-            model=checked.model,
-            usage=Usage(),
-            status_code=502,
-            latency_ms=int((time.monotonic() - started) * 1000),
-            streamed=False,
-        )
+        await _record_fresh(request, checked, Usage(), 502, started, streamed=False)
         return anthropic_error(502, "api_error", "Could not reach the model provider")
 
-    await record(
-        db,
-        token=checked.token,
-        model=checked.model,
-        usage=_usage_of(upstream_response),
-        status_code=upstream_response.status_code,
-        latency_ms=int((time.monotonic() - started) * 1000),
+    # Committed before the response is returned, so a failed send cannot roll it back.
+    await _record_fresh(
+        request,
+        checked,
+        _usage_of(upstream_response),
+        upstream_response.status_code,
+        started,
         streamed=False,
     )
     headers = {k: v for k in _PASS_HEADERS if (v := upstream_response.headers.get(k))}

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from zerolag.app import create_app
 from zerolag.config import Settings
-from zerolag.db import Base, import_all_models
+from zerolag.db import Base, import_all_models, make_sessionmaker
 
 TEST_DB_URL = os.environ.get(
     "ZEROLAG_TEST_DATABASE_URL",
@@ -79,3 +79,16 @@ async def client(app) -> AsyncIterator[httpx.AsyncClient]:
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as c:
         yield c
+
+
+@pytest_asyncio.fixture
+async def small_pool_app(settings: Settings, upstream_mock: UpstreamMock):
+    """An app whose engine has exactly one pooled connection (no overflow)."""
+    application = create_app(settings, upstream=upstream_mock.client)
+    await application.state.engine.dispose()
+    application.state.engine = create_async_engine(
+        TEST_DB_URL, pool_size=1, max_overflow=0, pool_timeout=2
+    )
+    application.state.sessionmaker = make_sessionmaker(application.state.engine)
+    yield application
+    await application.state.engine.dispose()

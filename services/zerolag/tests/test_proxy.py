@@ -1,10 +1,13 @@
+import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 
 import anthropic
 import httpx
 import httpx2
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from zerolag.accounts.models import User
@@ -251,3 +254,53 @@ async def test_proxy_rejects_non_boolean_stream(app, client, upstream_mock):
         assert r.json()["error"]["type"] == "invalid_request_error"
         assert r.json()["error"]["message"] == "'stream' must be a boolean"
     assert seen == []
+
+
+async def test_proxy_same_token_calls_run_concurrently(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+
+    async def slow(request):
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json=_message({"input_tokens": 1, "output_tokens": 1}))
+
+    upstream_mock.handler = slow
+    started = time.monotonic()
+    rs = await asyncio.gather(
+        *[client.post(URL, json=_body(), headers={"x-api-key": token}) for _ in range(2)]
+    )
+    elapsed = time.monotonic() - started
+    assert [r.status_code for r in rs] == [200, 200]
+    assert elapsed < 0.9, f"same-token calls were serialised ({elapsed:.2f}s)"
+    assert len(await _events(app)) == 2
+
+
+async def test_proxy_meters_with_a_single_pooled_connection(small_pool_app, upstream_mock):
+    token, _, _ = await _setup(small_pool_app)
+    _counting(upstream_mock, httpx.Response(200, json=_message({"input_tokens": 10})))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=small_pool_app), base_url="http://test"
+    ) as c:
+        r = await c.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 200
+    events = await _events(small_pool_app)
+    assert len(events) == 1
+    assert events[0].input_tokens == 10
+
+
+async def test_proxy_without_provider_key_returns_503(app, client, upstream_mock, monkeypatch):
+    monkeypatch.setattr(app.state.settings, "anthropic_api_key", SecretStr(""))
+    token, _, _ = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for body in (_body(), {**_body(), "stream": True}):
+        r = await client.post(URL, json=body, headers={"x-api-key": token})
+        assert r.status_code == 503
+        assert r.json()["type"] == "error"
+        assert r.json()["error"]["type"] == "api_error"
+        assert r.json()["error"]["message"] == "zerolag has no model provider key configured"
+    # token, body and model checks still come first
+    r = await client.post(URL, json=_body())
+    assert r.status_code == 401
+    r = await client.post(URL, json=_body(OPUS), headers={"x-api-key": token})
+    assert r.status_code == 400
+    assert seen == []
+    assert await _events(app) == []

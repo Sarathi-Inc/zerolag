@@ -318,3 +318,37 @@ async def test_stream_disconnect_while_send_blocked(app, upstream_mock, spec):
     assert closed == [True]
     await asyncio.sleep(0.2)
     assert len(await _events(app)) == 1
+
+
+async def test_stream_metered_with_a_single_pooled_connection(small_pool_app, upstream_mock):
+    token, _, _ = await _setup(small_pool_app)
+    _counting(upstream_mock, _sse(FULL))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=small_pool_app), base_url="http://test", timeout=30
+    ) as c:
+        r = await c.post(URL, json=_stream_body(), headers={"x-api-key": token})
+    assert r.status_code == 200
+    assert r.content == FULL
+    events = await _events(small_pool_app)
+    assert len(events) == 1
+    assert events[0].output_tokens == 42
+    assert events[0].streamed is True
+
+
+async def test_stream_non_200_body_read_failure_is_502_and_recorded(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+
+    async def broken():
+        yield b'{"type": "error"'
+        raise httpx.ReadError("connection reset")
+
+    _counting(upstream_mock, httpx.Response(529, content=broken()))
+    r = await client.post(URL, json=_stream_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    assert r.json()["error"]["type"] == "api_error"
+    assert r.json()["error"]["message"] == "Could not reach the model provider"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 502
+    assert events[0].cost_usd == Decimal(0)
+    assert events[0].streamed is True
