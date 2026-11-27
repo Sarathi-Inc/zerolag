@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from zerolag.http import require_json
@@ -20,7 +20,10 @@ class NewToken(BaseModel):
 
 @router.get("")
 async def list_tokens(scope: Scope) -> list[dict]:
-    rows = await scope.list(ModelToken, order_by=ModelToken.created_at.desc())
+    # Only tokens the person made. Builder, preview and agent tokens are Zerolag's own.
+    rows = await scope.list(
+        ModelToken, ModelToken.purpose == "dev", order_by=ModelToken.created_at.desc()
+    )
     return [
         {
             "id": t.id,
@@ -46,6 +49,8 @@ async def create_token(
 @router.delete("/{id}", status_code=204)
 async def revoke_token(id: str, scope: Scope) -> Response:
     row = await scope.get(ModelToken, id)
+    if row.purpose != "dev":
+        raise HTTPException(status_code=404, detail="Not found")
     if row.revoked_at is None:
         row.revoked_at = datetime.now(UTC)
     return Response(status_code=204)

@@ -1,0 +1,46 @@
+"""An Anthropic SDK client that calls Zerolag's own gateway in-process.
+
+Every builder model call goes through the metered gateway with a short-lived `builder`
+token, so the builder's spend is recorded and capped like any other call.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+
+import anthropic
+import httpx2
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.proxy.tokens import ModelToken, issue_token
+
+BASE_URL = "http://zerolag.internal/gateway"
+TOKEN_NAME = "Builder session"
+
+
+@asynccontextmanager
+async def builder_client(
+    app: FastAPI, db: AsyncSession, owner_id: str
+) -> AsyncIterator[anthropic.AsyncAnthropic]:
+    """`db` is the caller's session; it is not used for the token. The token is issued and
+    revoked in short sessions of their own, committed at once, because the gateway
+    authenticates it on another connection while the caller's transaction is still open."""
+    del db
+    async with app.state.sessionmaker() as s:
+        plaintext, row = await issue_token(s, owner_id, "builder", TOKEN_NAME)
+        token_id = row.id
+        await s.commit()
+    try:
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url=BASE_URL
+        ) as http:
+            yield anthropic.AsyncAnthropic(
+                base_url=BASE_URL, api_key=plaintext, http_client=http, max_retries=0
+            )
+    finally:
+        async with app.state.sessionmaker() as s:
+            token = await s.get(ModelToken, token_id)
+            if token is not None and token.revoked_at is None:
+                token.revoked_at = datetime.now(UTC)
+            await s.commit()

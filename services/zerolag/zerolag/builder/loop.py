@@ -1,0 +1,219 @@
+"""One builder turn: the person's message in, the builder's replies out.
+
+The model is called through Zerolag's metered gateway (`builder_client`). Tool calls are
+run in order; the turn ends on a turn-ending tool (a question, a valid plan), on a reply
+with no tool calls, or at the limits. A failure never escapes as a 500: it becomes a
+plain assistant message and the project state is left as it was.
+
+`Project.transcript` holds the Anthropic conversation so later turns continue it. It is
+kept valid: every tool_use is answered by a tool_result in the next user message. After a
+turn-ending tool, that tool_result is stored at once (as a trailing user message) and the
+person's next message is appended to the same user message.
+"""
+
+import asyncio
+import logging
+from datetime import UTC, datetime
+from typing import Any
+
+import anthropic
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.models import User
+from zerolag.builder.capabilities import capabilities, capability_text
+from zerolag.builder.client import builder_client
+from zerolag.builder.models import Project
+from zerolag.builder.prompt import system_prompt
+from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, ui_message
+from zerolag.models_catalog.routing import resolve_model_name
+from zerolag.proxy.limits import effective_cap, spent_today
+
+__all__ = [
+    "CAP_MESSAGE",
+    "ERROR_MESSAGE",
+    "GAVE_UP_MESSAGE",
+    "PLAN_MESSAGE",
+    "BusyError",
+    "TurnError",
+    "WrongStateError",
+    "run_turn",
+]
+
+log = logging.getLogger(__name__)
+
+CAP_MESSAGE = "You've reached today's spend limit of ${cap}. It resets at 00:00 UTC."
+ERROR_MESSAGE = "Something went wrong on my side — try again."
+GAVE_UP_MESSAGE = "I couldn't put the plan together — try rephrasing what you need."
+MAX_CALLS = 6
+MAX_PRD_RETRIES = 2
+MAX_TOKENS = 4000
+TURN_STATES = ("conversing", "prd")
+_SKIPPED = "Not run: your turn had already ended."
+
+
+class TurnError(Exception):
+    """A turn that can't start. `str(exc)` is a plain sentence for the person."""
+
+    message = ""
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
+class BusyError(TurnError):
+    message = "The builder is still working on your last message."
+
+
+class WrongStateError(TurnError):
+    message = "This plan is approved. Start a new agent to make changes."
+
+
+# One lock per project in this process. A second turn while one runs is refused, not queued.
+_locks: dict[str, asyncio.Lock] = {}
+
+
+async def run_turn(app: FastAPI, db: AsyncSession, project: Project, user_text: str) -> Project:
+    lock = _locks.setdefault(project.id, asyncio.Lock())
+    if lock.locked():
+        raise BusyError()
+    try:
+        async with lock:
+            await db.refresh(project)
+            if project.status not in TURN_STATES:
+                raise WrongStateError()
+            await _run(app, db, project, user_text)
+            await db.commit()
+            return project
+    finally:
+        if not lock.locked() and _locks.get(project.id) is lock:
+            del _locks[project.id]
+
+
+def _say(project: Project, *messages: dict[str, Any]) -> None:
+    project.messages = [*project.messages, *messages]  # reassign: plain JSON column
+
+
+def _mark_answer(messages: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Record the person's reply on the open question, as an option id when it matches."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m["role"] == "user":
+            return messages
+        q = m.get("question")
+        if q is None:
+            continue
+        if "answer" in q:
+            return messages
+        reply = text.strip().lower()
+        options = q["options"]
+        answer = next(
+            (o["id"] for o in options if reply in (o["id"].lower(), o["label"].lower())), text
+        )
+        return [*messages[:i], {**m, "question": {**q, "answer": answer}}, *messages[i + 1 :]]
+    return messages
+
+
+def _with_user_text(transcript: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    block = {"type": "text", "text": text}
+    if transcript and transcript[-1]["role"] == "user":
+        last = transcript[-1]
+        return [*transcript[:-1], {"role": "user", "content": [*last["content"], block]}]
+    return [*transcript, {"role": "user", "content": [block]}]
+
+
+def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict[str, Any]:
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+    if is_error:
+        block["is_error"] = True
+    return block
+
+
+def _request_extras(app: FastAPI, model_name: str) -> dict[str, Any]:
+    model = resolve_model_name(app.state.catalog, model_name)
+    if model is not None and model.provider == "anthropic":
+        return {"cache_control": {"type": "ephemeral"}}  # cache the growing prefix
+    return {}
+
+
+async def _run(app: FastAPI, db: AsyncSession, project: Project, user_text: str) -> None:
+    project.messages = _mark_answer(list(project.messages), user_text)
+    _say(project, ui_message("user", user_text))
+    project.transcript = _with_user_text(list(project.transcript), user_text)
+    await db.commit()  # the person's message is kept whatever happens next
+
+    caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
+    system = system_prompt(caps)
+    model = app.state.settings.builder_model
+    extras = _request_extras(app, model)
+    replied = False
+    try:
+        async with builder_client(app, db, project.owner_id) as client:
+            calls = invalid = 0
+            while True:
+                if calls == MAX_CALLS or invalid > MAX_PRD_RETRIES:
+                    _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
+                    return
+                calls += 1
+                response = await client.messages.create(
+                    model=model,
+                    max_tokens=MAX_TOKENS,
+                    system=system,
+                    tools=TOOLS,
+                    messages=project.transcript,
+                    **extras,
+                )
+                blocks: list[dict[str, Any]] = []
+                results: list[dict[str, Any]] = []
+                ended = False
+                for b in response.content:
+                    if b.type == "text":
+                        blocks.append({"type": "text", "text": b.text})
+                        if b.text.strip() and not ended:
+                            _say(project, ui_message("assistant", b.text.strip()))
+                            replied = True
+                    elif b.type == "tool_use":
+                        blocks.append(
+                            {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
+                        )
+                        if ended:
+                            results.append(_tool_result(b.id, _SKIPPED, is_error=True))
+                            continue
+                        outcome = await dispatch(b.name, b.input, db=db, project=project, app=app)
+                        results.append(_tool_result(b.id, outcome.result, outcome.is_error))
+                        if outcome.messages:
+                            _say(project, *outcome.messages)
+                            replied = True
+                        invalid += outcome.invalid_prd
+                        ended = ended or outcome.ends_turn
+                turn = [{"role": "assistant", "content": blocks}] if blocks else []
+                if results:
+                    turn.append({"role": "user", "content": results})
+                project.transcript = [*project.transcript, *turn]
+                if ended:
+                    return
+                if not results:
+                    if not replied:
+                        _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
+                    return
+    except anthropic.RateLimitError:
+        _say(project, ui_message("assistant", await _cap_message(app, db, project.owner_id)))
+    except anthropic.APIError:
+        log.warning("builder model call failed for project %s", project.id, exc_info=True)
+        _say(project, ui_message("assistant", ERROR_MESSAGE))
+    except Exception:
+        # Unknown failure: drop this turn's unsaved work (the person's message is committed).
+        log.exception("builder turn failed for project %s", project.id)
+        await db.rollback()
+        await db.refresh(project)
+        _say(project, ui_message("assistant", ERROR_MESSAGE))
+
+
+async def _cap_message(app: FastAPI, db: AsyncSession, owner_id: str) -> str:
+    """The cap message when the daily cap is what refused the call; otherwise (a provider
+    rate limit passed through) the generic error."""
+    user = await db.get(User, owner_id)
+    cap = effective_cap(user, app.state.settings) if user else None
+    if cap is not None and await spent_today(db, owner_id, datetime.now(UTC)) >= cap:
+        return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+    return ERROR_MESSAGE

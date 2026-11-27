@@ -76,3 +76,26 @@ def test_diff_fields():
     assert diff_fields(make(), make(rules=["Be brief", "Be kind"])) == ["rules"]
     assert diff_fields(make(), make(outOfScope=[], name="x")) == ["name", "outOfScope"]
     assert diff_fields(make(), make()) == []
+
+
+def test_diff_model_tier_only_when_picked_tier_moves():
+    assert diff_fields(make(), make(complexity={"user_facing": True})) == []
+    assert diff_fields(make(), make(complexity={"multi_step": True})) == ["modelTier"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"job": ""},
+        {"input": ""},
+        {"output": ""},
+        {"tone": ""},
+        {"rules": [""]},
+        {"outOfScope": [""]},
+        {"examples": [{"input": "", "checks": ["c"]}] * 3},
+        {"examples": [{"input": "q", "checks": [""]}] * 3},
+    ],
+)
+def test_prd_rejects_empty_strings(over):
+    with pytest.raises(ValidationError):
+        make(**over)

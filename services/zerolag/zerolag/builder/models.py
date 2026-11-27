@@ -36,6 +36,8 @@ class Project(Base):
     title: Mapped[str] = mapped_column(String)
     prompt: Mapped[str] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, default="conversing")
+    # Plain JSON columns: changes are not tracked in place. Always assign a new list
+    # (`p.messages = [*p.messages, msg]`), never append to the loaded one.
     messages: Mapped[list[Any]] = mapped_column(JSON, default=list)
     transcript: Mapped[list[Any]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
