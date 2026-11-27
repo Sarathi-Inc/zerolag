@@ -356,7 +356,13 @@ function DraftView({
                     }}
                   />
                   {approved ? (
-                    <BuildProgress projectId={draft.id} build={build} onRetry={buildAgain} retrying={retrying} />
+                    <BuildProgress
+                      projectId={draft.id}
+                      build={build}
+                      starting={draft.status === "building"}
+                      onRetry={buildAgain}
+                      retrying={retrying}
+                    />
                   ) : null}
                   {buildLost ? (
                     <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-muted">

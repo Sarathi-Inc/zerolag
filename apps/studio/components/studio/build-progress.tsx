@@ -60,7 +60,7 @@ export function CaseList({ cases, className }: { cases: BuildCase[]; className?:
               {!c.passed && c.failures.length ? (
                 <ul className="mt-1 flex flex-col gap-0.5 text-[13px] text-muted">
                   {c.failures.map((f, i) => (
-                    <li key={i}>{f.endsWith(".") ? f : `${f}.`}</li>
+                    <li key={i}>{/[.!?]$/.test(f) ? f : `${f}.`}</li>
                   ))}
                 </ul>
               ) : null}
@@ -116,13 +116,29 @@ export function BuildProgress({
   build,
   onRetry,
   retrying,
+  starting = false,
 }: {
   projectId: string;
+  /** the build was just started and its first progress hasn't arrived yet */
+  starting?: boolean;
   /** null for a plan approved before builds existed */
   build: Build | null;
   onRetry: () => void;
   retrying: boolean;
 }) {
+  if (!build && starting) {
+    return (
+      <Shell>
+        <Title
+          icon={LoaderCircle}
+          tone="text-primary motion-safe:animate-spin"
+          title="Starting the build…"
+          body="I'll show each step as it happens."
+        />
+      </Shell>
+    );
+  }
+
   if (!build) {
     return (
       <Shell>

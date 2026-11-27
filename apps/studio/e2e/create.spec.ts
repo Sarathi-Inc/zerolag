@@ -556,6 +556,35 @@ test.describe("the build", () => {
     await expect(card.getByText("Some test cases still fail.")).toHaveCount(0);
   });
 
+  test("a fix round says so, then the agent is ready", async ({ page }) => {
+    const id = await approvedProject(page, "fix-round,slow");
+    await page.goto(`/agents/new/${id}`);
+    const card = buildCard(page);
+    await expect(card.getByText("fixing them (fix 1 of 3)")).toBeVisible({ timeout: 30_000 });
+    await expect(card.getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+    expect((await (await page.request.get(`/api/projects/${id}/build`)).json()).round).toBe(1);
+  });
+
+  test("right after approve, before any progress, the card says the build is starting", async ({ page }) => {
+    await toPrd(page);
+    await page.route("**/api/projects/*/approve", async (route) => {
+      const res = await route.fetch();
+      const json = await res.json();
+      await route.fulfill({ response: res, json: { ...json, build: null } });
+    });
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route("**/api/projects/*/build", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await panel(page).getByRole("button", { name: "Approve" }).click();
+    await expect(buildCard(page).getByRole("heading", { name: "Starting the build…" })).toBeVisible();
+    await expect(buildCard(page).getByRole("button", { name: "Build the agent" })).toHaveCount(0);
+    release();
+    await expect(buildCard(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+  });
+
   test("a reload mid-build shows the current progress, then Ready", async ({ page }) => {
     const id = await approvedProject(page, "slow");
     await page.goto(`/agents/new/${id}`);
