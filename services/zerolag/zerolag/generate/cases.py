@@ -13,8 +13,13 @@ MAX_OUTPUT_CHARS = 100_000
 MAX_CASES_BYTES = 64 * 1024
 MAX_CHECKS = 10
 MAX_PATTERN = 300
-MAX_SCHEMA_DEPTH = 10
-REGEX_TIMEOUT = 0.5
+
+from zerolag.generate.schema import (
+    REGEX_TIMEOUT,
+    TIMEOUT_SENTENCE,
+    SafeValidator,
+    vet_schema,
+)
 
 
 class _Strict(BaseModel):
@@ -46,20 +51,6 @@ class MaxChars(_Strict):
     value: Annotated[int, Field(ge=1)]
 
 
-def _vet_schema(node: Any, depth: int = 1, in_names: bool = False) -> None:
-    """Model-written schemas can't carry regexes (they could hang the build) or nest deeply."""
-    if depth > MAX_SCHEMA_DEPTH:
-        raise ValueError("Schemas can't be nested more than 10 levels deep.")
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if not in_names and key in ("pattern", "patternProperties"):
-                raise ValueError("Schemas can't use 'pattern'; use a regex check instead.")
-            _vet_schema(value, depth + 1, in_names=key in ("properties", "$defs", "definitions"))
-    elif isinstance(node, list):
-        for item in node:
-            _vet_schema(item, depth + 1)
-
-
 class JsonSchemaValid(_Strict):
     kind: Literal["json_schema_valid"]
     schema_: dict[str, Any] = Field(alias="schema")
@@ -69,7 +60,7 @@ class JsonSchemaValid(_Strict):
     @field_validator("schema_")
     @classmethod
     def _safe_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
-        _vet_schema(schema)
+        vet_schema(schema)
         return schema
 
 
@@ -182,13 +173,19 @@ def _check(check: Check, output: str) -> str | None:
             except ValueError:
                 return "The reply isn't valid JSON"
             try:
-                jsonschema.validate(data, check.schema_)
-            except jsonschema.ValidationError as e:
+                SafeValidator.check_schema(check.schema_)
+                errors = list(SafeValidator(check.schema_).iter_errors(data))
+            except jsonschema.SchemaError:
+                return "The expected JSON shape in this test is not a valid JSON Schema"
+            except jsonschema.ValidationError as e:  # a pattern that couldn't be evaluated
+                return e.message
+            if any(e.message == TIMEOUT_SENTENCE for e in errors):
+                return TIMEOUT_SENTENCE
+            if errors:
+                e = jsonschema.exceptions.best_match(errors)
                 where = ".".join(str(p) for p in e.absolute_path)
                 at = f" at '{where}'" if where else ""
                 return f"The reply's JSON doesn't match the expected shape{at}: {e.message}"
-            except jsonschema.SchemaError:
-                return "The expected JSON shape in this test is not a valid JSON Schema"
         case JsonPathEquals():
             try:
                 data = _json(output)

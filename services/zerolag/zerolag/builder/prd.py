@@ -1,9 +1,10 @@
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
+from zerolag.generate.schema import vet_schema
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.router import Complexity as RouterComplexity
 from zerolag.models_catalog.router import pick_tier
@@ -47,6 +48,13 @@ class Prd(_Strict):
     # Optional so plans stored before these existed still validate.
     output_format: Literal["text", "json"] = "text"
     output_schema: dict[str, Any] | None = None
+
+    @field_validator("output_schema")
+    @classmethod
+    def _bounded_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
+        if schema is not None:
+            vet_schema(schema)
+        return schema
 
 
 class ModelTier(_Strict):

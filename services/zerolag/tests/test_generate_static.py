@@ -205,14 +205,34 @@ def test_pattern_length_cap() -> None:
         chk(kind="regex", pattern="a" * 301)
 
 
-def test_schema_pattern_rejected_but_property_named_pattern_allowed() -> None:
-    for schema in (
-        {"type": "string", "pattern": "(a+)+$"},
-        {"properties": {"a": {"patternProperties": {"x": {}}}}},
-    ):
-        with pytest.raises(ValueError, match="Schemas can't use 'pattern'"):
-            chk(kind="json_schema_valid", schema=schema)
-    chk(kind="json_schema_valid", schema={"properties": {"pattern": {"type": "string"}}})
+def test_schema_pattern_bypass_times_out_fast() -> None:
+    import time
+
+    bypass = {"properties": {"properties": {"type": "string", "pattern": "(a|aa)+$"}}}
+    c = chk(kind="json_schema_valid", schema=bypass)
+    start = time.monotonic()
+    out = fails(c, '{"properties": "' + "a" * 50 + '!"}')
+    assert time.monotonic() - start < 3
+    assert out == ["The check's pattern took too long to evaluate."]
+
+
+def test_benign_schema_pattern_validates_and_long_one_is_rejected() -> None:
+    c = chk(
+        kind="json_schema_valid",
+        schema={
+            "properties": {"a": {"properties": {"id": {"type": "string", "pattern": "^[a-z]+$"}}}}
+        },
+    )
+    assert fails(c, '{"a": {"id": "abc"}}') == []
+    assert "doesn't match the expected shape" in fails(c, '{"a": {"id": "AB1"}}')[0]
+    with pytest.raises(ValueError, match="300 characters"):
+        chk(kind="json_schema_valid", schema={"type": "string", "pattern": "a" * 301})
+    chk(kind="json_schema_valid", schema={"enum": ["pattern"], "default": {"pattern": "x"}})
+
+
+def test_prd_output_schema_is_bounded() -> None:
+    with pytest.raises(ValueError, match="300 characters"):
+        prd(template="io", outputFormat="json", outputSchema={"pattern": "a" * 301})
 
 
 def test_schema_depth_cap() -> None:
