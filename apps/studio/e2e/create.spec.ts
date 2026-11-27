@@ -30,6 +30,7 @@ async function toPrd(page: Page) {
   await page.getByRole("radio", { name: "Friendly" }).click();
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByText("v1", { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder("What should change?")).toBeVisible();
 }
 
 test("support flow end to end", async ({ page }) => {
@@ -216,3 +217,80 @@ for (const scheme of ["light", "dark"] as const) {
     await expectNoA11yViolations(page);
   });
 }
+
+test("the plan panel stays open through a change request at real speed", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "the side panel is desktop only");
+  test.setTimeout(60_000);
+  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "40"));
+  await toPrd(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __detached: boolean; __streamed: boolean };
+    const el = document.querySelector('[data-testid="prd-panel"]')!;
+    w.__detached = false;
+    w.__streamed = false;
+    new MutationObserver(() => {
+      if (!el.isConnected) w.__detached = true;
+      if (document.querySelector('[role="log"] [aria-busy="true"]')) w.__streamed = true;
+    }).observe(document.body, { childList: true, subtree: true, attributes: true });
+  });
+  await panel(page).getByRole("button", { name: "Request changes" }).click();
+  const box = page.getByPlaceholder("What should change?");
+  await box.fill("Make it more formal");
+  await box.press("Enter");
+  await expect(conversation(page).getByText("Done. I've updated the plan.")).toBeVisible();
+  await expect(panel(page).getByText("v2", { exact: true })).toBeVisible();
+  const flags = await page.evaluate(() => {
+    const w = window as unknown as { __detached: boolean; __streamed: boolean };
+    return { __detached: w.__detached, __streamed: w.__streamed };
+  });
+  expect(flags.__streamed, "the reply streamed (real-delay path)").toBe(true);
+  expect(flags.__detached, "the panel never left the page").toBe(false);
+});
+
+test("a synthetic click answers; arrow keys only select", async ({ page }) => {
+  await startSupport(page);
+  const log = conversation(page);
+  const userTurns = log.locator('[data-testid="message"][data-role="user"]');
+  await expect(userTurns).toHaveCount(1);
+  const q1 = log.getByRole("radiogroup", { name: "Where should I retrieve order information from?" });
+  await q1.getByRole("radio", { name: "Shopify" }).focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(q1.getByRole("radio", { name: "Custom API" })).toBeFocused();
+  await expect(q1.getByRole("radio", { name: "Custom API" })).toBeChecked();
+  await expect(log.getByText("Press Enter to choose")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(userTurns).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(userTurns).toHaveCount(2);
+  await expect(userTurns.nth(1)).toContainText("Custom API");
+
+  const q2 = log.getByRole("radiogroup", { name: "How should the agent sound?" });
+  await q2.getByRole("radio", { name: "Professional" }).dispatchEvent("click");
+  await expect(userTurns).toHaveCount(3);
+  await expect(userTurns.nth(2)).toContainText("Professional");
+});
+
+test("new question cards are announced once", async ({ page }) => {
+  await startSupport(page);
+  await expect(page.getByTestId("announcer")).toHaveText("Where should I retrieve order information from?");
+  await page.getByRole("radio", { name: "Shopify" }).click();
+  await expect(page.getByTestId("announcer")).toHaveText("How should the agent sound?");
+});
+
+test("the draft page fits the viewport", async ({ page }) => {
+  await startSupport(page);
+  await expect(page.getByRole("radiogroup", { name: "Where should I retrieve order information from?" })).toBeVisible();
+  const fits = await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight + 1);
+  expect(fits, "no page-level scroll").toBe(true);
+  await expect(chatBox(page)).toBeInViewport();
+});
+
+test("leaving /agents/new before the draft exists stays put", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "uses the sidebar link");
+  await page.addInitScript(() => localStorage.setItem("zl-sample-delay", "600"));
+  await page.goto("/agents/new");
+  await page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true }).click();
+  await expect(page).toHaveURL(/\/agents$/);
+  await page.waitForTimeout(1500);
+  await expect(page).toHaveURL(/\/agents$/);
+});

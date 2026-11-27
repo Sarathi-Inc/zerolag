@@ -51,8 +51,8 @@ export function Conversation({
   messages: DraftMessage[];
   firstUnseen: number;
   markSeen: (id: string) => void;
-  onAnswer: (optionId: string) => void;
-  onSkip: () => void;
+  onAnswer: (optionId: string) => void | boolean | Promise<void | boolean>;
+  onSkip: () => void | boolean | Promise<void | boolean>;
   busy: boolean;
   empty: ReactNode;
   footer?: ReactNode;
@@ -60,6 +60,13 @@ export function Conversation({
   const logRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const visible = firstUnseen === -1 ? messages : messages.slice(0, firstUnseen + 1);
+  /** a card or checklist shown this session, announced once */
+  const [announcement, setAnnouncement] = useState("");
+  function revealed(m: DraftMessage) {
+    markSeen(m.id);
+    if (m.question) setAnnouncement(m.question.text);
+    else if (m.checklist) setAnnouncement(`Proposed plan: ${m.checklist.join(". ")}.`);
+  }
 
   // Stay pinned to the newest message unless the reader has scrolled up;
   // a new turn or card always brings the view back to the bottom.
@@ -90,43 +97,48 @@ export function Conversation({
   }, []);
 
   return (
-    <div
-      ref={logRef}
-      role="log"
-      aria-label="Conversation"
-      // completed messages announce themselves (StreamingText); the log itself stays quiet
-      aria-live="off"
-      tabIndex={0}
-      className="min-h-0 flex-1 overflow-y-auto rounded-card outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-primary"
-    >
-      <div ref={innerRef} className="mx-auto flex w-full max-w-[820px] flex-col gap-6 px-1 py-4 md:py-6">
-        {messages.length === 0 ? empty : null}
-        {visible.map((m, i) => {
-          if (m.role === "user") {
+    <>
+      <p data-testid="announcer" aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
+      <div
+        ref={logRef}
+        role="log"
+        aria-label="Conversation"
+        // completed messages announce themselves (StreamingText); the log itself stays quiet
+        aria-live="off"
+        tabIndex={0}
+        className="min-h-0 flex-1 overflow-y-auto rounded-card outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-primary"
+      >
+        <div ref={innerRef} className="mx-auto flex w-full max-w-[820px] flex-col gap-6 px-1 py-4 md:py-6">
+          {messages.length === 0 ? empty : null}
+          {visible.map((m, i) => {
+            if (m.role === "user") {
+              return (
+                <Message key={m.id} role="user">
+                  {m.text}
+                </Message>
+              );
+            }
+            const revealing = i === firstUnseen;
+            const continued = i > 0 && visible[i - 1].role === "assistant";
             return (
-              <Message key={m.id} role="user">
-                {m.text}
+              <Message key={m.id} role="assistant" continued={continued}>
+                {m.text || revealing ? (
+                  <p className={m.text ? undefined : "sr-only"}>
+                    <StreamingText text={m.text} animate={revealing} onDone={() => revealed(m)} />
+                  </p>
+                ) : null}
+                {!revealing && m.checklist ? <ChecklistSummary items={m.checklist} /> : null}
+                {!revealing && m.question ? (
+                  <QuestionCard question={m.question} onAnswer={onAnswer} onSkip={onSkip} busy={busy} />
+                ) : null}
               </Message>
             );
-          }
-          const revealing = i === firstUnseen;
-          const continued = i > 0 && visible[i - 1].role === "assistant";
-          return (
-            <Message key={m.id} role="assistant" continued={continued}>
-              {m.text || revealing ? (
-                <p className={m.text ? undefined : "sr-only"}>
-                  <StreamingText text={m.text} animate={revealing} onDone={() => markSeen(m.id)} />
-                </p>
-              ) : null}
-              {!revealing && m.checklist ? <ChecklistSummary items={m.checklist} /> : null}
-              {!revealing && m.question ? (
-                <QuestionCard question={m.question} onAnswer={onAnswer} onSkip={onSkip} busy={busy} />
-              ) : null}
-            </Message>
-          );
-        })}
-        {firstUnseen === -1 ? footer : null}
+          })}
+          {firstUnseen === -1 ? footer : null}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

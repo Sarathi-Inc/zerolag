@@ -14,6 +14,10 @@ import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { LogoMark } from "@/components/studio/logo";
 import { Skeleton } from "@/components/ui/skeleton";
+import { prdPanelOpen } from "@/components/studio/prd-open";
+import { toast } from "sonner";
+
+const FAILED = "Something went wrong — try again";
 
 const CHAT_PLACEHOLDER = "Message zerolag Agent Studio…";
 const CHANGES_PLACEHOLDER = "What should change?";
@@ -50,7 +54,6 @@ function EmptyConversation() {
 function DraftView({ initial }: { initial: Draft }) {
   const [draft, setDraft] = useState(initial);
   const [pending, setPending] = useState(false);
-  const [changing, setChanging] = useState(false);
   /** plan version the reader closed; the panel opens again for a newer one */
   const [closedFor, setClosedFor] = useState<number | null>(null);
   const [viewing, setViewing] = useState(false);
@@ -61,23 +64,37 @@ function DraftView({ initial }: { initial: Draft }) {
 
   const prd = draft.prd;
   const reviewing = draft.status === "prd";
-  const panelOpen = !!prd && ((reviewing && !streaming && closedFor !== prd.version) || viewing);
+  const panelOpen =
+    !!prd &&
+    prdPanelOpen({
+      reviewing,
+      streaming,
+      version: prd.version,
+      closedFor,
+      viewing,
+      // a newer version only comes from a change request on a plan already shown
+      shownVersion: prd.version > 1 ? prd.version - 1 : null,
+    });
   const building = draft.status === "building" || draft.status === "ready";
 
-  async function run(step: () => Promise<Draft>) {
+  /** Runs a step; on failure shows a toast and resolves false so the control unlocks. */
+  async function run(step: () => Promise<Draft>): Promise<boolean> {
     setPending(true);
     try {
       setDraft(await step());
+      return true;
+    } catch {
+      toast(FAILED);
+      return false;
     } finally {
       setPending(false);
     }
   }
 
   async function send(text: string) {
-    await run(() => advanceDraft(draft.id, text));
-    setChanging(false);
-    setViewing(false);
-    return true;
+    const ok = await run(() => advanceDraft(draft.id, text));
+    if (ok) setViewing(false);
+    return ok;
   }
 
   function closePanel() {
@@ -86,7 +103,6 @@ function DraftView({ initial }: { initial: Draft }) {
   }
 
   function requestChanges() {
-    setChanging(true);
     if (desktop) {
       composerRef.current?.focus();
     } else {
@@ -95,11 +111,17 @@ function DraftView({ initial }: { initial: Draft }) {
     }
   }
 
-  async function approve() {
-    await approvePrd(draft.id);
-    closePanel();
-    const next = await getDraft(draft.id);
-    if (next) setDraft(next);
+  async function approve(): Promise<boolean> {
+    try {
+      await approvePrd(draft.id);
+      const next = await getDraft(draft.id);
+      closePanel();
+      if (next) setDraft(next);
+      return true;
+    } catch {
+      toast(FAILED);
+      return false;
+    }
   }
 
   async function refresh() {
@@ -112,7 +134,7 @@ function DraftView({ initial }: { initial: Draft }) {
       ? "Building your agent…"
       : draft.status === "ready"
         ? "Your agent is ready. Open it to keep going."
-        : changing && reviewing
+        : reviewing
           ? CHANGES_PLACEHOLDER
           : CHAT_PLACEHOLDER;
 

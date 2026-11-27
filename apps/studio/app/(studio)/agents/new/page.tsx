@@ -9,13 +9,21 @@ import { Skeleton } from "@/components/ui/skeleton";
 /** Starts an empty draft and moves to its conversation. */
 export default function Page() {
   const router = useRouter();
-  const started = useRef(false);
+  /** one draft per visit, even when strict mode runs the effect twice */
+  const draft = useRef<Promise<string> | null>(null);
   const hydrated = useStoreHydrated();
 
   useEffect(() => {
-    if (!hydrated || started.current) return;
-    started.current = true;
-    createDraft("").then((id) => router.replace(`/agents/new/${id}`));
+    if (!hydrated) return;
+    let live = true;
+    draft.current ??= createDraft("");
+    draft.current.then((id) => {
+      // the reader may have left while the draft was being made
+      if (live) router.replace(`/agents/new/${id}`);
+    });
+    return () => {
+      live = false;
+    };
   }, [hydrated, router]);
 
   return (

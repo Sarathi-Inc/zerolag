@@ -17,7 +17,8 @@ export interface PrdPanelProps {
   open: boolean;
   onClose: () => void;
   /** null once the plan is approved: the panel is then read only */
-  onApprove: (() => Promise<void>) | null;
+  /** resolve false (or reject) to unlock Approve again */
+  onApprove: (() => Promise<boolean | void>) | null;
   onRequestChanges: () => void;
   /** Where focus goes when a sheet closes; call preventDefault to take it. */
   onCloseAutoFocus?: (e: Event) => void;
@@ -142,7 +143,18 @@ function Actions({ onApprove, onRequestChanges }: Pick<PrdPanelProps, "onApprove
           if (once.current) return;
           once.current = true;
           setClicked(true);
-          void onApprove();
+          void (async () => {
+            let ok = false;
+            try {
+              ok = (await onApprove()) !== false;
+            } catch {
+              ok = false;
+            }
+            if (!ok) {
+              once.current = false;
+              setClicked(false);
+            }
+          })();
         }}
       >
         Approve
