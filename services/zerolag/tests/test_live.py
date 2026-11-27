@@ -1,3 +1,4 @@
+import contextlib
 import os
 from decimal import Decimal
 
@@ -112,6 +113,7 @@ async def _builder_app_and_client(settings, email):
     real = Settings(database_url=settings.database_url)
     app = create_app(real, upstream=None)
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    await client.__aenter__()
     r = await client.post("/api/auth/signup", json={"email": email, "password": "correct horse"})
     assert r.status_code == 201
     return app, client
@@ -137,7 +139,7 @@ def _last_assistant_text(project: dict) -> str:
 async def test_live_builder_in_scope(settings):
     app, client = await _builder_app_and_client(settings, "live-builder-in@example.com")
     try:
-        async with client:
+        async with contextlib.aclosing(client):
             project = (
                 await client.post(
                     "/api/projects",
@@ -179,7 +181,7 @@ async def test_live_builder_in_scope(settings):
 async def test_live_builder_out_of_scope(settings):
     app, client = await _builder_app_and_client(settings, "live-builder-out@example.com")
     try:
-        async with client:
+        async with contextlib.aclosing(client):
             project = (
                 await client.post(
                     "/api/projects",
