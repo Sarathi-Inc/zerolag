@@ -4,6 +4,7 @@ import { GeistMono } from "geist/font/mono";
 import { ThemeProvider } from "next-themes";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
+import { StoreHydrator } from "@/components/studio/store-hydrator";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
@@ -26,6 +27,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           storageKey="zl-theme"
           disableTransitionOnChange
         >
+          <StoreHydrator />
           <TooltipProvider>{children}</TooltipProvider>
           <Toaster />
         </ThemeProvider>
