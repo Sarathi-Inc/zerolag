@@ -5,6 +5,7 @@ from zerolag.models_catalog.catalog import (
     LongContextPrice,
     ModelInfo,
     NoModelForTier,
+    ProviderInfo,
     Tier,
     TierDisabled,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "LongContextPrice",
     "ModelInfo",
     "NoModelForTier",
+    "ProviderInfo",
     "Tier",
     "TierDisabled",
 ]

@@ -32,6 +32,17 @@ def test_cost_haiku_long_context():
     assert cost_usd(HAIKU, Usage(input_tokens=50_000, output_tokens=10_000)) == Decimal("0.010000")
 
 
+def test_cost_long_context_cache_read():
+    sol = CATALOG.get("openai/gpt-6.2-sol")
+    u = Usage(input_tokens=300_000, cache_read_tokens=100_000, output_tokens=1_000)
+    assert cost_usd(sol, u) == Decimal("1.235000")
+
+
+def test_cost_fee_multiplier():
+    u = Usage(input_tokens=1_000_000)
+    assert cost_usd(SONNET, u, fee_multiplier=Decimal("1.06")) == Decimal("2.120000")
+
+
 def test_usage_from_anthropic_split_cache():
     u = Usage.from_anthropic(
         {

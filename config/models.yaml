@@ -1,10 +1,62 @@
 # zerolag model catalog.
 # Tiers: small (cheap, simple work), standard (default for harder work), large.
-# The large tier is restricted by policy in Level 1: every Opus model stays
-# `enabled: false` and the proxy refuses it.
-# Prices are USD per million tokens, taken from the Anthropic table on 2026-11-03.
-# They drive estimates and spend limits only; usage is always counted from the
+# The large tier is restricted by policy in Level 1: every Opus model and every
+# other large model (gpt-6.2-astra, kimi-k3) stays `enabled: false` and the
+# proxy refuses it.
+# Prices are USD per million tokens. Anthropic prices come from the Anthropic
+# table (2026-11-03). OpenAI prices were verified against OpenAI's pricing page
+# on 2026-11-27 (Standard tier). Every other provider's prices were taken from
+# imo's list of 2026-08-19 and are to verify (marked `# verify`); those models
+# stay disabled until checked.
+# Prices drive estimates and spend limits only; usage is always counted from the
 # provider's own token counts.
+providers:
+  anthropic:
+    label: Anthropic
+    env_key: ANTHROPIC_API_KEY
+    base_url: https://api.anthropic.com
+    base_url_env: ZEROLAG_ANTHROPIC_BASE_URL
+    wire: anthropic
+    openrouter_fallback: false
+  openai:
+    label: OpenAI
+    env_key: OPENAI_API_KEY
+    base_url: https://api.openai.com/v1
+    wire: openai
+    openrouter_fallback: false
+  moonshot:
+    label: Moonshot (Kimi)
+    env_key: MOONSHOT_API_KEY
+    base_url: https://api.moonshot.ai/v1
+    wire: openai
+    openrouter_fallback: true
+  qwen:
+    label: Qwen (DashScope)
+    env_key: DASHSCOPE_API_KEY
+    base_url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+    base_url_env: QWEN_BASE_URL
+    wire: openai
+    openrouter_fallback: true
+  deepseek:
+    label: DeepSeek
+    env_key: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1
+    wire: openai
+    openrouter_fallback: true
+  groq:
+    label: Groq
+    env_key: GROQ_API_KEY
+    base_url: https://api.groq.com/openai/v1
+    wire: openai
+    openrouter_fallback: true
+  openrouter:
+    label: OpenRouter
+    env_key: OPENROUTER_API_KEY
+    base_url: https://openrouter.ai/api/v1
+    wire: openai
+    openrouter_fallback: false
+    fee_multiplier: 1.06
+
 models:
   - id: anthropic/claude-haiku-5-5
     provider: anthropic
@@ -51,3 +103,199 @@ models:
     max_output: 128000
     supports_tools: true
     supports_vision: true
+
+  - id: openai/gpt-6-luna
+    provider: openai
+    api_model: gpt-6-luna
+    label: GPT-6 Luna
+    tier: small
+    enabled: true
+    input_per_mtok: 0.10
+    output_per_mtok: 0.50
+    cache_read_per_mtok: 0.01
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: true
+    long_context:
+      threshold_tokens: 272000
+      input_per_mtok: 0.20
+      cache_read_per_mtok: 0.02
+      output_per_mtok: 0.75
+
+  - id: openai/gpt-6.1-terra
+    provider: openai
+    api_model: gpt-6.1-terra
+    label: GPT-6.1 Terra
+    tier: standard
+    enabled: true
+    input_per_mtok: 1.00
+    output_per_mtok: 5.00
+    cache_read_per_mtok: 0.05
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: true
+    long_context:
+      threshold_tokens: 272000
+      input_per_mtok: 2.00
+      cache_read_per_mtok: 0.10
+      output_per_mtok: 7.50
+
+  - id: openai/gpt-6.2-sol
+    provider: openai
+    api_model: gpt-6.2-sol
+    label: GPT-6.2 Sol
+    tier: standard
+    enabled: true
+    input_per_mtok: 2.00
+    output_per_mtok: 10.00
+    cache_read_per_mtok: 0.10
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: true
+    long_context:
+      threshold_tokens: 272000
+      input_per_mtok: 4.00
+      cache_read_per_mtok: 0.20
+      output_per_mtok: 15.00
+
+  - id: openai/gpt-6.2-astra
+    provider: openai
+    api_model: gpt-6.2-astra
+    label: GPT-6.2 Astra
+    tier: large
+    enabled: false
+    input_per_mtok: 8.00
+    output_per_mtok: 40.00
+    cache_read_per_mtok: 0.40
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: true
+    long_context:
+      threshold_tokens: 272000
+      input_per_mtok: 16.00
+      cache_read_per_mtok: 0.80
+      output_per_mtok: 60.00
+
+  - id: moonshot/kimi-k2.7-code
+    provider: moonshot
+    api_model: kimi-k2.7-code
+    label: Kimi K2.7 Code
+    tier: small
+    enabled: false
+    input_per_mtok: 0.73  # verify (imo, 2026-08-19)
+    output_per_mtok: 3.50  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.73  # verify (imo, 2026-08-19)
+    context: 262144
+    max_output: 64000
+    supports_tools: true
+    supports_vision: true
+    openrouter_model: moonshotai/kimi-k2.7-code
+
+  - id: moonshot/kimi-k3
+    provider: moonshot
+    api_model: kimi-k3
+    label: Kimi K3
+    tier: large
+    enabled: false
+    input_per_mtok: 3.0  # verify (imo, 2026-08-19)
+    output_per_mtok: 15.0  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 3.0  # verify (imo, 2026-08-19)
+    context: 1048576
+    max_output: 64000
+    supports_tools: true
+    supports_vision: true
+    openrouter_model: moonshotai/kimi-k3
+
+  - id: qwen/qwen3.7-flash
+    provider: qwen
+    api_model: qwen3.7-flash
+    label: Qwen 3.7 Flash
+    tier: small
+    enabled: false
+    input_per_mtok: 0.03  # verify (imo, 2026-08-19)
+    output_per_mtok: 0.13  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.03  # verify (imo, 2026-08-19)
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: true
+    openrouter_model: qwen/qwen3.7-flash
+
+  - id: qwen/qwen3-coder-next
+    provider: qwen
+    api_model: qwen3-coder-next
+    label: Qwen3 Coder Next
+    tier: small
+    enabled: false
+    input_per_mtok: 0.12  # verify (imo, 2026-08-19)
+    output_per_mtok: 0.80  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.12  # verify (imo, 2026-08-19)
+    context: 262144
+    max_output: 32000
+    supports_tools: true
+    supports_vision: false
+    openrouter_model: qwen/qwen3-coder-next
+
+  - id: qwen/qwen3.7-max
+    provider: qwen
+    api_model: qwen3.7-max
+    label: Qwen 3.7 Max
+    tier: standard
+    enabled: false
+    input_per_mtok: 1.48  # verify (imo, 2026-08-19)
+    output_per_mtok: 4.42  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 1.48  # verify (imo, 2026-08-19)
+    context: 1000000
+    max_output: 32000
+    supports_tools: true
+    supports_vision: false
+    openrouter_model: qwen/qwen3.7-max
+
+  - id: groq/llama-3.1-8b-instant
+    provider: groq
+    api_model: llama-3.1-8b-instant
+    label: Llama 3.1 8B Instant (Groq)
+    tier: small
+    enabled: false
+    input_per_mtok: 0.05  # verify (imo, 2026-08-19)
+    output_per_mtok: 0.08  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.05  # verify (imo, 2026-08-19)
+    context: 131072
+    max_output: 8192
+    supports_tools: true
+    supports_vision: false
+    openrouter_model: meta-llama/llama-3.1-8b-instruct
+
+  - id: groq/gpt-oss-20b
+    provider: groq
+    api_model: openai/gpt-oss-20b
+    label: GPT-OSS 20B (Groq)
+    tier: small
+    enabled: false
+    input_per_mtok: 0.075  # verify (imo, 2026-08-19)
+    output_per_mtok: 0.30  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.075  # verify (imo, 2026-08-19)
+    context: 131072
+    max_output: 65536
+    supports_tools: true
+    supports_vision: false
+    openrouter_model: openai/gpt-oss-20b
+
+  - id: groq/gpt-oss-120b
+    provider: groq
+    api_model: openai/gpt-oss-120b
+    label: GPT-OSS 120B (Groq)
+    tier: small
+    enabled: false
+    input_per_mtok: 0.15  # verify (imo, 2026-08-19)
+    output_per_mtok: 0.60  # verify (imo, 2026-08-19)
+    cache_read_per_mtok: 0.15  # verify (imo, 2026-08-19)
+    context: 131072
+    max_output: 65536
+    supports_tools: true
+    supports_vision: false
+    openrouter_model: openai/gpt-oss-120b

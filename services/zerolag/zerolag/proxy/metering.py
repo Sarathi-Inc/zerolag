@@ -47,20 +47,28 @@ class Usage:
         )
 
 
-def cost_usd(model: ModelInfo, u: Usage) -> Decimal:
+def cost_usd(model: ModelInfo, u: Usage, fee_multiplier: Decimal = Decimal(1)) -> Decimal:
     in_price, out_price = model.input_per_mtok, model.output_per_mtok
+    cache_read_price = model.cache_read_per_mtok
     prompt_total = (
         u.input_tokens + u.cache_read_tokens + u.cache_write_5m_tokens + u.cache_write_1h_tokens
     )
     if model.long_context and prompt_total > model.long_context.threshold_tokens:
-        in_price, out_price = model.long_context.input_per_mtok, model.long_context.output_per_mtok
+        lc = model.long_context
+        in_price, out_price = lc.input_per_mtok, lc.output_per_mtok
+        if lc.cache_read_per_mtok is not None:
+            cache_read_price = lc.cache_read_per_mtok
     total = (
-        u.input_tokens * in_price
-        + u.cache_write_5m_tokens * in_price * _WRITE_5M
-        + u.cache_write_1h_tokens * in_price * _WRITE_1H
-        + u.cache_read_tokens * model.cache_read_per_mtok
-        + u.output_tokens * out_price
-    ) / _MTOK
+        (
+            u.input_tokens * in_price
+            + u.cache_write_5m_tokens * in_price * _WRITE_5M
+            + u.cache_write_1h_tokens * in_price * _WRITE_1H
+            + u.cache_read_tokens * cache_read_price
+            + u.output_tokens * out_price
+        )
+        / _MTOK
+        * fee_multiplier
+    )
     return total.quantize(_QUANTUM, rounding=ROUND_HALF_UP)
 
 
