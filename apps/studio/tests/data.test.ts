@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   addSource,
   createDraft,
@@ -16,6 +16,20 @@ import {
   getBuild,
 } from "@/lib/data";
 import { initialStudioState, useStudio } from "@/lib/store";
+
+const ORIGINAL_DELAY = process.env.NEXT_PUBLIC_SAMPLE_DELAY;
+afterEach(() => {
+  if (ORIGINAL_DELAY === undefined) delete process.env.NEXT_PUBLIC_SAMPLE_DELAY;
+  else process.env.NEXT_PUBLIC_SAMPLE_DELAY = ORIGINAL_DELAY;
+});
+
+async function toBuilding(prompt: string): Promise<string> {
+  const id = await createDraft(prompt);
+  await advanceDraft(id, "Shopify");
+  await advanceDraft(id, "later");
+  await approvePrd(id);
+  return id;
+}
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_SAMPLE_DELAY = "0";
@@ -119,8 +133,12 @@ describe("creation", () => {
     d = await advanceDraft(id, "Make it shorter");
     expect(d.prd?.version).toBe(2);
     await approvePrd(id);
-    await new Promise((r) => setTimeout(r, 400));
-    const build = await getBuild(id);
+    const deadline = Date.now() + 5000;
+    let build = await getBuild(id);
+    while (!build.every((s) => s.status === "completed") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+      build = await getBuild(id);
+    }
     expect(build.every((s) => s.status === "completed")).toBe(true);
     const before = (await listAgents()).length;
     const a1 = await finishDraft(id);
@@ -128,5 +146,25 @@ describe("creation", () => {
     expect(a2).toBe(a1);
     expect((await listAgents()).length).toBe(before + 1);
     expect((await listAgents())[0].id).toBe(a1);
+  });
+
+  it("two same-named drafts finished back to back get distinct agents", async () => {
+    const a = await toBuilding("Build a customer support agent");
+    const b = await toBuilding("Build a customer support agent");
+    const [x, y] = await Promise.all([finishDraft(a), finishDraft(b)]);
+    expect(x).toBeTruthy();
+    expect(y).toBeTruthy();
+    expect(x).not.toBe(y);
+    expect((await listAgents()).length).toBe(6);
+  });
+
+  it("finishDraft returns null for a draft with no PRD or not building", async () => {
+    const early = await createDraft("Build a customer support agent");
+    expect(await finishDraft(early)).toBeNull();
+    const planned = await createDraft("Build a customer support agent");
+    await advanceDraft(planned, "Shopify");
+    await advanceDraft(planned, "later");
+    expect(await finishDraft(planned)).toBeNull();
+    expect((await listAgents()).length).toBe(4);
   });
 });

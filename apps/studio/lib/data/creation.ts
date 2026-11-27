@@ -126,14 +126,18 @@ export async function getBuild(id: string): Promise<BuildStage[]> {
 }
 
 /** Turns the finished draft into an agent. Idempotent: a second call returns the same id. */
-export async function finishDraft(id: string): Promise<string> {
+export async function finishDraft(id: string): Promise<string | null> {
   await delay();
   const store = useStudio.getState();
   const d = load(id);
   if (d.agentId) return d.agentId;
-  const prd: Prd = d.prd!;
-  const agentId = `${slug(prd.name)}-${id.slice(1, 7)}`;
-  if (!allAgents().some((a) => a.id === agentId)) {
+  if (!d.prd || d.status !== "building") return null;
+  const prd: Prd = d.prd;
+  const taken = new Set(allAgents().map((a) => a.id));
+  const base = `${slug(prd.name)}-${id.slice(-6)}`;
+  let agentId = base;
+  for (let n = 2; taken.has(agentId); n++) agentId = `${base}-${n}`;
+  {
     const empty = { count: 0, state: "draft" as const };
     const agent: Agent = {
       id: agentId,
