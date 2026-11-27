@@ -1,0 +1,22 @@
+name: zerolag
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: zerolag
+      POSTGRES_PASSWORD: zerolag
+      POSTGRES_DB: zerolag
+    ports:
+      - "5432:5432"
+    volumes:
+      - zerolag-pg:/var/lib/postgresql/data
+      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zerolag -d zerolag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  zerolag-pg:

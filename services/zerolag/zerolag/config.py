@@ -1,0 +1,30 @@
+from decimal import Decimal
+from pathlib import Path
+
+from pydantic import AliasChoices, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="ZEROLAG_",
+        env_file=REPO_ROOT / ".env",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    database_url: str = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag"
+    anthropic_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ZEROLAG_ANTHROPIC_API_KEY"),
+    )
+    anthropic_base_url: str = "https://api.anthropic.com"
+    models_config: Path = REPO_ROOT / "config" / "models.yaml"
+    default_daily_cap_usd: Decimal = Decimal("5.00")
+    agent_rpm_limit: int = 60
+    session_days: int = 30
+    cookie_secure: bool = False
+    login_max_failures: int = 10
+    login_window_minutes: int = 15
