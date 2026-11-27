@@ -50,6 +50,7 @@ export function AddSourceDialog({
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   async function finish(input: AddSourceInput) {
     setBusy(true);
@@ -61,7 +62,10 @@ export function AddSourceDialog({
   }
 
   function pickFile(file: File | undefined) {
-    if (file) finish({ kind: "file", name: file.name, detail: formatSize(file.size) });
+    if (!file) return;
+    if (!/\.(pdf|docx|txt|md)$/i.test(file.name)) return setFileError("That file type isn't supported");
+    setFileError(null);
+    finish({ kind: "file", name: file.name, detail: formatSize(file.size) });
   }
 
   function submitUrl() {
@@ -109,11 +113,12 @@ export function AddSourceDialog({
                 type="file"
                 aria-label="Choose a file"
                 className="sr-only"
-                accept=".pdf,.doc,.docx,.txt,.md"
+                accept=".pdf,.docx,.txt,.md"
                 disabled={busy}
                 onChange={(e) => pickFile(e.target.files?.[0])}
               />
             </label>
+            {fileError ? <div className="mt-3"><FieldError>{fileError}</FieldError></div> : null}
           </TabsContent>
           <TabsContent value="website">
             <form

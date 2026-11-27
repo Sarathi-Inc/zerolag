@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BookOpen, Plus } from "lucide-react";
 import {
   addSource,
@@ -49,17 +49,12 @@ export default function Page() {
     };
   }, [id]);
 
-  const change = useCallback(
-    (patch: Partial<RetrievalSettings>) => {
-      setRetrieval((cur) => {
-        if (!cur) return cur;
-        const next = { ...cur, ...patch };
-        saveRetrieval(id, next);
-        return next;
-      });
-    },
-    [id],
-  );
+  function change(patch: Partial<RetrievalSettings>) {
+    if (!retrieval) return;
+    const next = { ...retrieval, ...patch };
+    setRetrieval(next);
+    void saveRetrieval(id, next);
+  }
 
   const addButton = (
     <Button onClick={() => setAdding(true)}>

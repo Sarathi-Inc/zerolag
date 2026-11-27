@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { ChevronLeft, Lock, Plug, Search } from "lucide-react";
 import { listToolCatalog, type ToolCatalogItem } from "@/lib/data";
 import { Button } from "@/components/ui/button";
@@ -54,8 +55,13 @@ function CatalogBody({
   async function save() {
     if (!chosen) return;
     setBusy(true);
-    await onAdd(chosen.id, secret);
-    onDone();
+    try {
+      await onAdd(chosen.id, secret);
+      onDone();
+    } catch {
+      setBusy(false);
+      toast("Couldn't save — try again");
+    }
   }
 
   if (chosen) {

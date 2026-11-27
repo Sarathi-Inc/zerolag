@@ -59,11 +59,16 @@ function SkillForm({
   async function save() {
     if (!name.trim()) return setError("Give the skill a name");
     setBusy(true);
-    await onSave(
-      { name: name.trim(), description: description.trim(), instructions, inputs, outputs, toolNames: tools },
-      skill?.id,
-    );
-    onDone();
+    try {
+      await onSave(
+        { name: name.trim(), description: description.trim(), instructions, inputs, outputs, toolNames: tools },
+        skill?.id,
+      );
+      onDone();
+    } catch {
+      setBusy(false);
+      toast("Couldn't save — try again");
+    }
   }
 
   return (
