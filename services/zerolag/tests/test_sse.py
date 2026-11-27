@@ -100,3 +100,11 @@ def test_sse_close_processes_final_event_without_blank_line():
     assert acc.usage.output_tokens == 9
     acc.close()  # idempotent
     assert acc.usage.output_tokens == 9
+
+
+def test_sse_unicode_line_separators_inside_data_do_not_split():
+    data = {"type": "message_delta", "note": "a b\u0085c d", "usage": {"output_tokens": 7}}
+    raw = f"event: message_delta\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+    acc = UsageAccumulator()
+    acc.feed(raw)
+    assert acc.usage == Usage(output_tokens=7)

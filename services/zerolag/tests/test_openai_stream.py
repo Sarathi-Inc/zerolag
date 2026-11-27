@@ -3,6 +3,7 @@ from pathlib import Path
 
 import anthropic
 import httpx2
+import pytest
 
 from zerolag.proxy.metering import Usage
 from zerolag.proxy.openai_compat.stream import StreamTranslator
@@ -355,3 +356,77 @@ async def test_official_sdk_parses_translated_stream():
     assert msg.usage.input_tokens == 100
     assert msg.usage.output_tokens == 30
     assert msg.usage.cache_read_input_tokens == 20
+
+
+def test_unicode_line_separators_in_text_are_preserved():
+    text = "a\u0085b c d"
+    t = StreamTranslator(MODEL)
+    raw_in = b"".join(
+        [
+            b"data: "
+            + json.dumps({"choices": [{"delta": {"content": text}}]}, ensure_ascii=False).encode()
+            + b"\n\n",
+            _chunk({"content": "c d"}),
+            DONE,
+        ]
+    )
+    raw = t.feed(raw_in) + t.close()
+    # emitted bytes are pure ASCII, so no downstream splitter can tear them
+    raw.decode("ascii")
+    blocks = _blocks(_events(raw))
+    assert blocks[0][1] == text + "c d"
+    assert t.output_chars == len(text) + 3
+
+
+ERROR_CHUNK = b'data: {"error": {"message": "upstream exploded", "type": "server_error"}}\n\n'
+
+
+def test_mid_stream_error_ends_with_error_event():
+    t = StreamTranslator(MODEL)
+    raw = t.feed(_chunk({"content": "par"}) + ERROR_CHUNK + _chunk({"content": "late"}) + DONE)
+    assert t.close() == b""
+    assert t.errored is True
+    events = _events(raw)
+    assert _names(events) == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "error",
+    ]
+    assert events[-1][1] == {
+        "type": "error",
+        "error": {"type": "api_error", "message": "The model provider returned an error"},
+    }
+    assert "upstream exploded" not in raw.decode()
+
+
+def test_error_as_first_chunk():
+    t = StreamTranslator(MODEL)
+    raw = t.feed(ERROR_CHUNK)
+    assert _names(_events(raw)) == ["message_start", "error"]
+    assert t.errored is True
+    assert t.close() == b""
+
+
+def test_not_errored_on_normal_stream():
+    t, _ = _run(_chunk({"content": "x"}), DONE)
+    assert t.errored is False
+
+
+async def test_official_sdk_raises_on_mid_stream_error():
+    t = StreamTranslator(MODEL)
+    raw = t.feed(_chunk({"content": "par"}) + ERROR_CHUNK) + t.close()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=raw)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        sdk = anthropic.AsyncAnthropic(
+            base_url="http://test", api_key="x", http_client=http, max_retries=0
+        )
+        with pytest.raises(anthropic.APIError):
+            async with sdk.messages.stream(
+                model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+            ) as stream:
+                await stream.get_final_message()

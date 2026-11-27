@@ -188,6 +188,8 @@ def test_usage_cached_clamped_to_prompt():
         {"prompt_tokens": "10", "completion_tokens": 2.0},
         {"prompt_tokens": True, "completion_tokens": False},
         {"prompt_tokens_details": {"cached_tokens": 4}},
+        {"prompt_tokens": -1},
+        {"prompt_tokens": -1, "completion_tokens": -1},
     ],
 )
 def test_usage_without_counts_is_unknown(u):

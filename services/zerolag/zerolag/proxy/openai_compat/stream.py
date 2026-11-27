@@ -17,7 +17,9 @@ from zerolag.proxy.metering import Usage
 from zerolag.proxy.openai_compat.response import STOP_REASON, usage_from_openai
 
 _SEPARATOR = re.compile(rb"\r\n\r\n|\n\n|\r\r")
+_LINE = re.compile(rb"\r\n|\r|\n")
 _UNKNOWN_TOOL = "unknown_tool"
+_PROVIDER_ERROR = "The model provider returned an error"
 
 
 @dataclass
@@ -29,7 +31,8 @@ class _Tool:
 
 
 def _event(name: str, data: dict) -> bytes:
-    payload = json.dumps({"type": name, **data}, ensure_ascii=False, separators=(",", ":"))
+    # ASCII-only JSON: no raw U+2028/U+0085 for a downstream line splitter to tear
+    payload = json.dumps({"type": name, **data}, ensure_ascii=True, separators=(",", ":"))
     return f"event: {name}\ndata: {payload}\n\n".encode()
 
 
@@ -47,6 +50,7 @@ class StreamTranslator:
         self._finish: str | None = None
         self._usage: Usage | None = None
         self.output_chars = 0
+        self.errored = False
 
     @property
     def usage(self) -> Usage | None:
@@ -80,10 +84,11 @@ class StreamTranslator:
     # -- parsing ---------------------------------------------------------
 
     def _handle(self, block: bytes, out: list[bytes]) -> None:
+        # SSE lines end only at CR/LF; str.splitlines would also split on U+2028 etc.
         data_lines = [
-            line[5:].removeprefix(" ")
-            for line in block.decode("utf-8", errors="replace").splitlines()
-            if line.startswith("data:")
+            line[5:].removeprefix(b" ").decode("utf-8", errors="replace")
+            for line in _LINE.split(block)
+            if line.startswith(b"data:")
         ]
         if not data_lines:
             return
@@ -98,6 +103,9 @@ class StreamTranslator:
         if not isinstance(payload, dict):
             return
         self._start(out)
+        if isinstance(payload.get("error"), dict):
+            self._fail(out)
+            return
         usage = usage_from_openai(payload.get("usage"))
         if usage is not None:
             self._usage = usage
@@ -227,6 +235,13 @@ class StreamTranslator:
             )
         )
         out.append(_event("message_stop", {}))
+        self._done = True
+
+    def _fail(self, out: list[bytes]) -> None:
+        """A provider error mid-stream: close the open block, send an error event, stop."""
+        self._close_block(out)
+        out.append(_event("error", {"error": {"type": "api_error", "message": _PROVIDER_ERROR}}))
+        self.errored = True
         self._done = True
 
     def _anthropic_usage(self) -> dict[str, Any]:
