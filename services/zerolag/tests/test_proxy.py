@@ -1,0 +1,241 @@
+import json
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import anthropic
+import httpx
+import httpx2
+from sqlalchemy import select
+
+from zerolag.accounts.models import User
+from zerolag.proxy.metering import UsageEvent
+from zerolag.proxy.tokens import ModelToken, issue_token
+
+URL = "/proxy/anthropic/v1/messages"
+SONNET = "claude-sonnet-5-5"
+HAIKU = "claude-haiku-5-5"
+OPUS = "claude-opus-5-5"
+
+
+def _message(usage: dict | None = None) -> dict:
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": HAIKU,
+        "content": [{"type": "text", "text": "hi"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": usage if usage is not None else {"input_tokens": 0, "output_tokens": 0},
+    }
+
+
+def _body(model: str = HAIKU) -> dict:
+    return {"model": model, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+
+
+async def _setup(app, email="a@example.com", agent_id=None):
+    async with app.state.sessionmaker() as s:
+        user = User(email=email, password_hash="x")
+        s.add(user)
+        await s.flush()
+        plaintext, row = await issue_token(
+            s, user.id, "agent" if agent_id else "dev", "t", agent_id
+        )
+        await s.commit()
+        return plaintext, user.id, row.id
+
+
+async def _seed_event(app, owner_id, token_id, cost):
+    async with app.state.sessionmaker() as s:
+        s.add(
+            UsageEvent(
+                owner_id=owner_id,
+                token_id=token_id,
+                model_id="anthropic/claude-haiku-5-5",
+                cost_usd=Decimal(cost),
+                status_code=200,
+                latency_ms=1,
+                streamed=False,
+                created_at=datetime.now(UTC),
+            )
+        )
+        await s.commit()
+
+
+async def _events(app):
+    async with app.state.sessionmaker() as s:
+        return list((await s.scalars(select(UsageEvent))).all())
+
+
+def _counting(upstream_mock, response):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    upstream_mock.handler = handler
+    return seen
+
+
+async def test_proxy_forwards_and_meters(app, client, upstream_mock, settings):
+    token, owner_id, _ = await _setup(app)
+    payload = _message({"input_tokens": 1000, "output_tokens": 200})
+    seen = _counting(
+        upstream_mock,
+        httpx.Response(200, json=payload, headers={"request-id": "req_123", "x-secret": "no"}),
+    )
+    r = await client.post(URL, json=_body(SONNET), headers={"x-api-key": token})
+    assert r.status_code == 200
+    assert r.json() == payload
+    assert r.headers["request-id"] == "req_123"
+    assert "x-secret" not in r.headers
+    assert len(seen) == 1
+    assert seen[0].headers["x-api-key"] == settings.anthropic_api_key.get_secret_value()
+    assert token not in json.dumps(dict(seen[0].headers))
+    assert "authorization" not in seen[0].headers
+    assert seen[0].headers["anthropic-version"] == "2023-06-01"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].cost_usd == Decimal("0.004000")
+    assert events[0].owner_id == owner_id
+    assert events[0].status_code == 200
+    assert events[0].streamed is False
+
+
+async def test_proxy_accepts_bearer_and_does_not_forward_it(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    r = await client.post(URL, json=_body(), headers={"authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    assert "authorization" not in seen[0].headers
+    assert token not in seen[0].headers["x-api-key"]
+
+
+async def test_proxy_works_with_official_sdk(app, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    # the SDK (>=2) requires its own httpx2 client; the ASGI transport is the same idea
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://test"
+    ) as http:
+        sdk = anthropic.AsyncAnthropic(
+            base_url="http://test/proxy/anthropic",
+            api_key=token,
+            http_client=http,
+            max_retries=0,
+        )
+        msg = await sdk.messages.create(
+            model=HAIKU, max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+        )
+    assert isinstance(msg, anthropic.types.Message)
+    assert msg.content[0].text == "hi"
+
+
+async def test_proxy_rejects_missing_and_revoked_token(app, client, upstream_mock):
+    token, _, token_id = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    r = await client.post(URL, json=_body())
+    assert r.status_code == 401
+    assert r.json()["error"]["type"] == "authentication_error"
+    assert r.json()["error"]["message"] == "Invalid zerolag model token"
+    r = await client.post(URL, json=_body(), headers={"x-api-key": "zlm_unknown"})
+    assert r.status_code == 401
+    async with app.state.sessionmaker() as s:
+        row = await s.get(ModelToken, token_id)
+        row.revoked_at = datetime.now(UTC)
+        await s.commit()
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 401
+    assert r.json()["type"] == "error"
+    assert r.json()["error"]["type"] == "authentication_error"
+    assert seen == []
+
+
+async def test_proxy_rejects_bad_body(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    h = {"x-api-key": token, "content-type": "application/json"}
+    for content in (b"not json", b"{}", b"[1]", b'{"model": 5}'):
+        r = await client.post(URL, content=content, headers=h)
+        assert r.status_code == 400, content
+        assert r.json()["error"]["type"] == "invalid_request_error"
+    assert seen == []
+
+
+async def test_proxy_rejects_unknown_and_opus(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    r = await client.post(URL, json=_body("gpt-4o"), headers={"x-api-key": token})
+    assert r.status_code == 400
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert r.json()["error"]["message"] == "Model 'gpt-4o' is not available on zerolag"
+    r = await client.post(URL, json=_body(OPUS), headers={"x-api-key": token})
+    assert r.status_code == 400
+    assert r.json()["error"]["message"] == f"Model '{OPUS}' is restricted on zerolag"
+    assert seen == []
+
+
+async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
+    token, owner_id, token_id = await _setup(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    await _seed_event(app, owner_id, token_id, "4.999999")
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 200
+    await _seed_event(app, owner_id, token_id, "0.000001")
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 429
+    assert r.json()["error"]["type"] == "rate_limit_error"
+    assert (
+        r.json()["error"]["message"]
+        == "Daily spend limit of $5.00 reached. It resets at 00:00 UTC."
+    )
+    assert len(seen) == 1
+
+
+async def test_proxy_agent_rpm_limit(app, client, upstream_mock, monkeypatch, settings):
+    monkeypatch.setattr(settings, "agent_rpm_limit", 2)
+    agent_token, _, _ = await _setup(app, "agent@example.com", agent_id="agt_1")
+    dev_token, _, _ = await _setup(app, "dev@example.com")
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for _ in range(2):
+        r = await client.post(URL, json=_body(), headers={"x-api-key": agent_token})
+        assert r.status_code == 200
+    r = await client.post(URL, json=_body(), headers={"x-api-key": agent_token})
+    assert r.status_code == 429
+    assert r.json()["error"]["type"] == "rate_limit_error"
+    assert (
+        r.json()["error"]["message"] == "Too many requests for this agent. Try again in a minute."
+    )
+    assert len(seen) == 2
+    for _ in range(4):
+        r = await client.post(URL, json=_body(), headers={"x-api-key": dev_token})
+        assert r.status_code == 200
+
+
+async def test_proxy_passes_upstream_error_through(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    err = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    _counting(upstream_mock, httpx.Response(529, json=err))
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 529
+    assert r.json() == err
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 529
+    assert events[0].cost_usd == Decimal(0)
+
+
+async def test_proxy_upstream_unreachable(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.ConnectError("boom"))
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 502
+    assert r.json()["error"]["type"] == "api_error"
+    assert r.json()["error"]["message"] == "Could not reach the model provider"
+    events = await _events(app)
+    assert len(events) == 1
+    assert events[0].status_code == 502
