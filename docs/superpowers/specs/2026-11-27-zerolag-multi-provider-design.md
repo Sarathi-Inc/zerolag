@@ -229,9 +229,9 @@ mentioning `stream_options` → retry without it. A 400 mentioning
 `reasoning_effort` → retry without it.
 
 **Errors**: provider 4xx/5xx become an Anthropic error body with the provider
-status kept: 400 → `invalid_request_error`, 401/403 →
-`api_error` "The model provider rejected zerolag's credentials" (never blame
-the caller's token), 404 → `not_found_error`, 429 → `rate_limit_error`,
+status kept, except 401/403: 400 → `invalid_request_error`, 401/403 →
+**502** `api_error` "The model provider rejected zerolag's credentials" (a 401
+would make the SDK blame the caller's `zlm_` token), 404 → `not_found_error`, 429 → `rate_limit_error`,
 5xx → `api_error`. Transport errors → the existing 502. Every outcome is
 recorded, as in Plan 1.
 
