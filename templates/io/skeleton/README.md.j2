@@ -27,6 +27,7 @@ Or without Docker: `uv run --env-file .env uvicorn --factory app.main:create_app
 | `MODEL_BASE_URL` | Optional Anthropic-compatible base URL. |
 | `AGENT_API_KEY` | The key callers must send. |
 | `DATABASE_URL` | Optional; run history goes to SQLite at `data/runs.db` by default. |
+| `PUBLIC_URL` | Optional public base URL for the A2A agent card; defaults to the request's URL. |
 
 ## Call it
 

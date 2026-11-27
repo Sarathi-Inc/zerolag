@@ -6,9 +6,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .runs import ConversationNotFound, Run, Runner
+from .store import InvalidInput
 
-MAX_INPUT_CHARS = 100_000
-Message = Annotated[str, Field(min_length=1, max_length=MAX_INPUT_CHARS, strict=True)]
+Message = Annotated[str, Field(strict=True)]  # length and blank checks: Runner.run
 
 router = APIRouter()
 
@@ -43,6 +43,8 @@ def _result(run: Run) -> dict[str, Any]:
 async def _run(request: Request, message: str, conversation_id: str | None) -> dict[str, Any]:
     try:
         return _result(await _runner(request).run(message, conversation_id))
+    except InvalidInput as e:
+        raise HTTPException(422, str(e)) from None
     except ConversationNotFound:
         raise HTTPException(404, "No conversation with that id.") from None
 
@@ -82,7 +84,7 @@ async def list_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: str | None = None,
 ) -> dict[str, Any]:
-    if cursor is not None and not cursor.isdigit():
+    if cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 18):
         raise HTTPException(400, "That cursor isn't valid; use next_cursor from the last page.")
     runs, next_seq = await _runner(request).page(limit, int(cursor) if cursor else None)
     return {

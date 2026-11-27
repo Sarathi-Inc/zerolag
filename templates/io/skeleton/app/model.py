@@ -17,6 +17,7 @@ MAX_TOKENS = 4096
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    truncated: bool = False  # the reply hit MAX_TOKENS and was cut off
 
 
 class ModelError(Exception):
@@ -56,7 +57,11 @@ class Model:
         except anthropic.APIConnectionError as e:
             raise ModelError("The model couldn't be reached.") from e
         text = "".join(block.text for block in reply.content if block.type == "text").strip()
-        usage = Usage(reply.usage.input_tokens, reply.usage.output_tokens)
+        usage = Usage(
+            reply.usage.input_tokens,
+            reply.usage.output_tokens,
+            truncated=reply.stop_reason == "max_tokens",
+        )
         if not text:
             raise ModelError(f"The model returned no text (stop reason: {reply.stop_reason}).")
         return text, usage

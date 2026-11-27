@@ -8,6 +8,9 @@ import pytest
 ROOT = Path(__file__).parent
 SHARED = [
     "app/__init__.py",
+    "app/a2a.py",
+    "app/main.py",
+    "app/store.py",
     "app/settings.py",
     "app/model.py",
     "app/auth.py",

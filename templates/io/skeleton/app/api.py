@@ -6,8 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .runs import Run, Runner
-
-MAX_INPUT_CHARS = 100_000
+from .store import InvalidInput
 
 router = APIRouter()
 
@@ -15,7 +14,7 @@ router = APIRouter()
 class RunIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    input: Annotated[str, Field(min_length=1, max_length=MAX_INPUT_CHARS, strict=True)]
+    input: Annotated[str, Field(strict=True)]  # length and blank checks: Runner.run
 
 
 def _runner(request: Request) -> Runner:
@@ -33,7 +32,10 @@ async def health() -> dict[str, str]:
 
 @router.post("/v1/runs")
 async def create_run(body: RunIn, request: Request) -> dict[str, Any]:
-    return _result(await _runner(request).run(body.input))
+    try:
+        return _result(await _runner(request).run(body.input))
+    except InvalidInput as e:
+        raise HTTPException(422, str(e)) from None
 
 
 @router.get("/v1/runs/{run_id}")
@@ -50,7 +52,7 @@ async def list_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     cursor: str | None = None,
 ) -> dict[str, Any]:
-    if cursor is not None and not cursor.isdigit():
+    if cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 18):
         raise HTTPException(400, "That cursor isn't valid; use next_cursor from the last page.")
     runs, next_seq = await _runner(request).page(limit, int(cursor) if cursor else None)
     return {

@@ -98,5 +98,5 @@ async def test_a2a_failed_run_is_an_error(make_agent):
 async def test_a2a_rejects_an_empty_message(make_agent):
     async with make_agent() as agent:
         r = await agent.client.post("/a2a", json=message_send(" "), headers=agent.auth)
-    assert "text part" in r.json()["error"]["message"]
+    assert r.json()["error"]["message"] == "The input is empty."
     assert agent.model.requests == []

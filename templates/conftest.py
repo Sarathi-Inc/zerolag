@@ -117,13 +117,13 @@ def import_main(package_dir: Path) -> Any:
     return importlib.import_module(f"{name}.main")
 
 
-Reply = str | tuple[int, str]
+Reply = str | tuple[int, str] | dict[str, str]
 
 
 @dataclass
 class FakeModel:
-    """Answers each Messages call with the next scripted reply: a text, or `(status, message)`
-    for an upstream error. Records every request body."""
+    """Answers each Messages call with the next scripted reply: a text, `(status, message)`
+    for an upstream error, or `{"text": …, "stop_reason": …}`. Records every request."""
 
     replies: list[Reply] = field(default_factory=list)
     default: str = "Hello from the fake model."
@@ -141,6 +141,10 @@ class FakeModel:
                 headers={"x-should-retry": "false"},  # keep the SDK from retrying in tests
                 json={"type": "error", "error": {"type": "api_error", "message": message}},
             )
+        if isinstance(reply, dict):
+            text, stop_reason = reply["text"], reply["stop_reason"]
+        else:
+            text, stop_reason = reply, "end_turn"
         return httpx2.Response(
             200,
             json={
@@ -148,12 +152,24 @@ class FakeModel:
                 "type": "message",
                 "role": "assistant",
                 "model": body["model"],
-                "content": [{"type": "text", "text": reply}],
-                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": stop_reason,
                 "stop_sequence": None,
                 "usage": {"input_tokens": 11, "output_tokens": 7},
             },
         )
+
+
+def a2a_message(text: str, context_id: str | None = None) -> dict[str, Any]:
+    """A JSON-RPC `message/send` request body (A2A v0.3)."""
+    message: dict[str, Any] = {
+        "role": "user",
+        "messageId": f"m-{uuid.uuid4().hex[:6]}",
+        "parts": [{"kind": "text", "text": text}],
+    }
+    if context_id:
+        message["contextId"] = context_id
+    return {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": message}}
 
 
 @dataclass
@@ -163,6 +179,38 @@ class Agent:
     model: FakeModel
     package: Path
     auth: dict[str, str] = field(default_factory=lambda: {"Authorization": f"Bearer {AGENT_KEY}"})
+
+    @asynccontextmanager
+    async def mcp(self) -> AsyncIterator[Any]:
+        """An MCP client session over streamable HTTP against the app."""
+        from mcp import Client
+        from mcp.client.streamable_http import streamable_http_client
+
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=self.app),
+            base_url="http://agent.test",
+            headers=self.auth,
+        )
+        async with (
+            http,
+            Client(streamable_http_client("http://agent.test/mcp", http_client=http)) as c,
+        ):
+            yield c
+
+    async def a2a(self, text: str, context_id: str | None = None) -> dict[str, Any]:
+        r = await self.client.post("/a2a", json=a2a_message(text, context_id), headers=self.auth)
+        return r.json()
+
+    async def runs(self) -> list[dict[str, Any]]:
+        return (await self.client.get("/v1/runs", headers=self.auth)).json()["runs"]
+
+    def break_model(self) -> None:
+        """Make the next model calls raise an unexpected error (not a ModelError)."""
+
+        async def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("kaboom")
+
+        self.app.state.runner.model.complete = boom
 
 
 @pytest.fixture
@@ -175,7 +223,9 @@ def template_name(request: pytest.FixtureRequest) -> str:
 def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
     @asynccontextmanager
     async def _make(
-        replies: list[Reply] | None = None, prd: dict[str, Any] | None = None
+        replies: list[Reply] | None = None,
+        prd: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> AsyncIterator[Agent]:
         data = copy.deepcopy(PRD)
         data["template"] = template_name
@@ -188,15 +238,16 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         )
         main = import_main(package)
         fake = FakeModel(replies=list(replies or []))
-        settings = main.Settings(
+        config = main.Settings(
             model=data["modelTier"]["modelId"],
             model_api_key="test-model-key",
             model_base_url="http://gateway.test/gateway",
             agent_api_key=AGENT_KEY,
             database_url=f"sqlite+aiosqlite:///{package / 'runs.db'}",
+            **(settings or {}),
         )
         model_http = httpx2.AsyncClient(transport=httpx2.MockTransport(fake.handler))
-        app = main.create_app(settings, http_client=model_http)
+        app = main.create_app(config, http_client=model_http)
         async with (
             model_http,
             app.router.lifespan_context(app),

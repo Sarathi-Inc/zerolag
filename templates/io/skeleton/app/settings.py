@@ -17,6 +17,7 @@ class Settings:
     model: str = ""
     model_base_url: str | None = None
     database_url: str = ""
+    public_url: str | None = None  # the agent card's base URL; else the request's
     root: Path = ROOT
     spec: dict[str, Any] = field(default_factory=dict)
 
@@ -40,6 +41,7 @@ class Settings:
             model=os.environ.get("MODEL", ""),
             model_base_url=os.environ.get("MODEL_BASE_URL") or None,
             database_url=os.environ.get("DATABASE_URL", ""),
+            public_url=os.environ.get("PUBLIC_URL") or None,
         )
 
     @property

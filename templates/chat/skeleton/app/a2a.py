@@ -2,6 +2,7 @@
 `message/send` at `/a2a`, built on the `a2a-sdk` server components. Each message is one run.
 """
 
+import logging
 from typing import Any
 
 from a2a.helpers.proto_helpers import get_message_text, new_text_message
@@ -26,13 +27,17 @@ from fastapi.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 
 from .runs import Runner
+from .settings import Settings
+from .store import UNEXPECTED, InvalidInput
+
+log = logging.getLogger("agent.a2a")
 
 CARD_PATH = "/.well-known/agent-card.json"
 RPC_PATH = "/a2a"
 
 
 class RunFailed(Exception):
-    pass
+    """Sent back as the JSON-RPC error; the message is safe to show."""
 
 
 class Executor(AgentExecutor):
@@ -40,14 +45,17 @@ class Executor(AgentExecutor):
         self.runner = runner
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-        text = get_message_text(context.message).strip() if context.message else ""
-        if not text:
-            raise ValueError("Send the message as a text part.")
-        # An A2A context is a conversation: its earlier messages go along with this one.
-        await self.runner.ensure_conversation(context.context_id)
-        result = await self.runner.run(text, conversation_id=context.context_id)
+        text = get_message_text(context.message) if context.message else ""
+        try:
+            conversation_id = await self.runner.conversation_for_context(context.context_id)
+            result = await self.runner.run(text, conversation_id)
+        except InvalidInput as e:
+            raise RunFailed(str(e)) from None
+        except Exception:
+            log.exception("An A2A message failed unexpectedly")
+            raise RunFailed(UNEXPECTED) from None
         if result.status != "succeeded":
-            raise RunFailed(result.error or "The run failed.")
+            raise RunFailed(result.error or UNEXPECTED)
         await event_queue.enqueue_event(
             new_text_message(
                 result.output or "", context_id=context.context_id, task_id=context.task_id
@@ -59,6 +67,8 @@ class Executor(AgentExecutor):
 
 
 def agent_card(spec: dict[str, Any], url: str) -> AgentCard:
+    template = str(spec["template"]).split("@")[0]
+    json_out = (spec.get("output") or {}).get("format") == "json"
     return AgentCard(
         name=spec["name"],
         description=spec["job"],
@@ -69,13 +79,13 @@ def agent_card(spec: dict[str, Any], url: str) -> AgentCard:
         ],
         capabilities=AgentCapabilities(streaming=False, push_notifications=False),
         default_input_modes=["text/plain"],
-        default_output_modes=["text/plain"],
+        default_output_modes=["application/json" if json_out else "text/plain"],
         skills=[
             AgentSkill(
-                id="chat",
+                id=template,
                 name=spec["name"],
                 description=spec["job"],
-                tags=["chat"],
+                tags=[template],
                 input_modes=["text/plain"],
             )
         ],
@@ -88,7 +98,8 @@ def agent_card(spec: dict[str, Any], url: str) -> AgentCard:
     )
 
 
-def build_a2a(runner: Runner, spec: dict[str, Any]) -> list[BaseRoute]:
+def build_a2a(runner: Runner, settings: Settings) -> list[BaseRoute]:
+    spec = settings.spec
     handler = DefaultRequestHandler(
         agent_executor=Executor(runner),
         task_store=InMemoryTaskStore(),
@@ -96,8 +107,8 @@ def build_a2a(runner: Runner, spec: dict[str, Any]) -> list[BaseRoute]:
     )
 
     async def card(request: Request) -> JSONResponse:
-        url = str(request.base_url).rstrip("/") + RPC_PATH
-        return JSONResponse(agent_card_to_dict(agent_card(spec, url)))
+        base = settings.public_url or str(request.base_url)
+        return JSONResponse(agent_card_to_dict(agent_card(spec, base.rstrip("/") + RPC_PATH)))
 
     return [
         Route(CARD_PATH, card, methods=["GET"]),

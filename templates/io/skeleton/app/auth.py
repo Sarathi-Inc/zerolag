@@ -5,18 +5,25 @@ import json
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-PUBLIC_PATHS = frozenset({"/health", "/.well-known/agent-card.json", "/docs", "/openapi.json"})
+PUBLIC_PATHS = frozenset({"/health", "/.well-known/agent-card.json"})
 
 
 class BearerAuth:
-    """Rejects HTTP requests without `Authorization: Bearer <AGENT_API_KEY>` with a 401."""
+    """Rejects HTTP requests without `Authorization: Bearer <AGENT_API_KEY>` with a 401, and
+    refuses every other connection type (websockets) except the app's lifespan."""
 
     def __init__(self, app: ASGIApp, api_key: str) -> None:
         self.app = app
         self._expected = f"Bearer {api_key}".encode()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] in PUBLIC_PATHS or self._allowed(scope):
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["path"] in PUBLIC_PATHS or self._allowed(scope):
             await self.app(scope, receive, send)
             return
         body = json.dumps({"detail": "Send your agent API key as 'Authorization: Bearer <key>'."})

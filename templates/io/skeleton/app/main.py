@@ -27,9 +27,7 @@ def create_app(
     settings = settings or Settings.from_env()
     _log_runs()
     model = Model(settings.model, settings.model_api_key, settings.model_base_url, http_client)
-    runner = Runner(
-        settings.database_url, model, settings.prompt, settings.spec.get("output") or {}
-    )
+    runner = Runner(settings, model)
 
     spec = settings.spec
     mcp, mcp_routes = build_mcp(runner, spec["name"], spec["job"])
@@ -44,11 +42,18 @@ def create_app(
             await runner.stop()
             await model.close()
 
-    app = FastAPI(title=spec["name"], description=spec["job"], lifespan=lifespan)
+    app = FastAPI(
+        title=spec["name"],
+        description=spec["job"],
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.runner = runner
     app.state.settings = settings
     app.include_router(router)
-    app.router.routes.extend([*mcp_routes, *build_a2a(runner, spec)])
+    app.router.routes.extend([*mcp_routes, *build_a2a(runner, settings)])
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app
 
