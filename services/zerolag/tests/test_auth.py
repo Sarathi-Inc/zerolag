@@ -66,7 +66,7 @@ async def test_logout_invalidates_session(client, app):
     token = r.cookies["zl_session"]
     assert (await client.post("/api/auth/logout", json={})).status_code == 204
     client.cookies.clear()
-    me = await client.get("/api/auth/me", cookies={"zl_session": token})
+    me = await client.get("/api/auth/me", headers={"Cookie": f"zl_session={token}"})
     assert me.status_code == 401
     async with app.state.sessionmaker() as s:
         assert (await s.scalar(select(LoginSession.id))) is None
