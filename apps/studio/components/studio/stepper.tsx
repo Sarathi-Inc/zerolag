@@ -17,22 +17,19 @@ export function Stepper({ steps, current }: { steps: string[]; current: number }
               <span
                 aria-hidden="true"
                 className={cn(
-                  "absolute top-3 right-1/2 h-px w-full",
+                  "absolute top-3 right-[calc(50%+16px)] h-px w-[calc(100%-32px)]",
                   i <= current ? "bg-primary" : "bg-border",
                 )}
               />
             ) : null}
             <span
               className={cn(
-                "relative z-10 flex size-6 items-center justify-center rounded-full border-2 bg-surface",
-                done || active ? "border-primary" : "border-input",
+                "flex size-6 items-center justify-center rounded-full border-2",
+                done ? "border-primary bg-primary-solid" : active ? "border-primary bg-surface" : "border-input bg-surface",
               )}
             >
-              {done ? (
-                <Check className="size-3.5 text-primary" strokeWidth={3} />
-              ) : active ? (
-                <span className="size-2.5 rounded-full bg-primary" />
-              ) : null}
+              {done ? <Check className="size-3.5 text-primary-foreground" strokeWidth={3} aria-hidden="true" /> : null}
+              {active ? <span className="size-2.5 rounded-full bg-primary-solid" /> : null}
             </span>
             <span className={cn(active ? "font-medium text-text" : "text-muted")}>{label}</span>
             <span className="sr-only">{done ? "(completed)" : active ? "(current step)" : ""}</span>

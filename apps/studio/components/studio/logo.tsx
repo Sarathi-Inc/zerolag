@@ -16,19 +16,28 @@ export function LogoMark({ className }: { className?: string }) {
   );
 }
 
-export function Logo({ collapsed = false, className }: { collapsed?: boolean; className?: string }) {
+export function Logo({
+  collapsed = false,
+  stacked = false,
+  className,
+}: {
+  collapsed?: boolean;
+  /** Put the Prototype tag under the name (for narrow spaces like the sidebar). */
+  stacked?: boolean;
+  className?: string;
+}) {
   return (
     <span className={cn("inline-flex items-center gap-2.5", className)}>
       <LogoMark />
       {collapsed ? (
         <span className="sr-only">zerolag Agent Studio</span>
       ) : (
-        <>
-          <span className="text-[15px] font-semibold tracking-tight text-text">zerolag Agent Studio</span>
-          <span className="rounded-full bg-primary-soft px-2 py-0.5 text-xs font-medium text-primary-ink">
+        <span className={cn("flex gap-2", stacked ? "flex-col items-start gap-0.5 leading-none" : "items-center")}>
+          <span className="text-[15px] font-semibold tracking-tight whitespace-nowrap text-text">zerolag Agent Studio</span>
+          <span className="rounded-full border border-primary/30 bg-surface px-2 py-0.5 text-xs leading-none font-medium text-primary-ink">
             Prototype
           </span>
-        </>
+        </span>
       )}
     </span>
   );

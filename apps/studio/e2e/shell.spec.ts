@@ -122,7 +122,12 @@ test("sign-up → onboarding → home", async ({ page }) => {
   await expect(page).toHaveURL(/\/onboarding$/);
 
   await page.getByLabel("Workspace name").fill("Acme");
-  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme.zerolag.app");
+  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
+  await expect(page.getByText(".zerolag.app")).toBeVisible();
+  await page.getByLabel("Workspace URL").fill("acme-hq");
+  await page.getByLabel("Workspace name").fill("Acme");
+  await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
+  await page.getByLabel("Workspace URL").fill("acme");
   await page.getByRole("button", { name: "Create workspace" }).click();
 
   await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
@@ -158,6 +163,13 @@ test("auth split shows left panel from tablet up", async ({ page }, info) => {
   await page.goto("/sign-up");
   await expect(page.getByTestId("auth-panel")).toBeVisible();
   await expect(page.getByText("No credit card required")).toBeVisible();
+});
+
+test("mobile top-bar logo goes home", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "mobile only");
+  await page.goto("/usage");
+  await page.getByRole("link", { name: "zerolag Agent Studio" }).click();
+  await expect(page).toHaveURL(/\/home$/);
 });
 
 test("unknown route shows 404", async ({ page }) => {

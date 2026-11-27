@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { Menu } from "lucide-react";
 import { Notifications } from "./notifications";
 import { SidebarBody } from "./sidebar";
@@ -40,9 +41,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <SidebarBody onNavigate={() => setOpen(false)} />
             </SheetContent>
           </Sheet>
-          <span className="flex-1 md:hidden">
+          <Link href="/home" className="flex-1 rounded-button p-1 outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden">
             <Logo collapsed />
-          </span>
+          </Link>
           <Notifications />
         </div>
         <main className="flex-1 px-4 pb-8 md:px-6 xl:px-8">{children}</main>

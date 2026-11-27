@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 /** Soft lavender wave motif. Colour comes from CSS variables only. */
-export function WaveMotif({ className }: { className?: string }) {
+export function WaveMotif({ className, style }: { className?: string; style?: React.CSSProperties }) {
   const lines = Array.from({ length: 14 }, (_, i) => i);
   return (
     <svg
@@ -9,6 +9,7 @@ export function WaveMotif({ className }: { className?: string }) {
       fill="none"
       preserveAspectRatio="xMidYMid slice"
       aria-hidden="true"
+      style={style}
       className={cn("text-primary", className)}
     >
       <path

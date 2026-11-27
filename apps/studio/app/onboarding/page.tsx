@@ -43,7 +43,8 @@ export default function OnboardingPage() {
     listTemplates().then(setTemplates);
   }, []);
 
-  const slug = slugify(name);
+  const [slugEdit, setSlugEdit] = useState<string | null>(null);
+  const slug = slugEdit ?? slugify(name);
   const template = templates.find((t) => t.id === chosen);
   const href = template ? `/home?prompt=${encodeURIComponent(template.prompt)}` : "/home";
 
@@ -72,7 +73,7 @@ export default function OnboardingPage() {
         {step === 0 ? (
           <form noValidate onSubmit={createWorkspace} className="flex flex-col gap-5">
             <div className="text-center">
-              <h1 className="text-[28px] leading-tight font-semibold text-text">Create your workspace</h1>
+              <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your workspace</h1>
               <p className="mt-1 text-[15px] text-muted">Set up your workspace to start building agents.</p>
             </div>
             <div>
@@ -90,13 +91,20 @@ export default function OnboardingPage() {
             </div>
             <div>
               <label htmlFor="ws-url" className="mb-1.5 block text-[13px] font-medium text-text">Workspace URL</label>
-              <Input
-                id="ws-url"
-                readOnly
-                value={slug ? `${slug}.zerolag.app` : ""}
-                placeholder="your-workspace.zerolag.app"
-                className="bg-surface-muted"
-              />
+              <div className="flex h-10 items-stretch overflow-hidden rounded-input border border-input bg-surface focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/30">
+                <input
+                  id="ws-url"
+                  value={slug}
+                  onChange={(e) => setSlugEdit(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+                  placeholder="your-workspace"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className="min-w-0 flex-1 bg-transparent px-2.5 text-[15px] text-text outline-none placeholder:text-muted"
+                />
+                <span className="flex items-center border-l border-border bg-surface-muted px-3 text-[15px] text-muted select-none">
+                  .zerolag.app
+                </span>
+              </div>
             </div>
             <Button type="submit" className="w-full">
               Create workspace <ArrowRight />
@@ -107,7 +115,7 @@ export default function OnboardingPage() {
         {step === 1 ? (
           <div className="flex flex-col gap-5">
             <div className="text-center">
-              <h1 className="text-[28px] leading-tight font-semibold text-text">What will you build first?</h1>
+              <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">What will you build first?</h1>
               <p className="mt-1 text-[15px] text-muted">Pick a starting point. You can change it any time.</p>
             </div>
             <RadioGroup
@@ -146,7 +154,7 @@ export default function OnboardingPage() {
         {step === 2 ? (
           <div className="flex flex-col gap-5">
             <div className="text-center">
-              <h1 className="text-[28px] leading-tight font-semibold text-text">You&apos;re all set</h1>
+              <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">You&apos;re all set</h1>
               <p className="mt-1 text-[15px] text-muted">Your workspace is ready.</p>
             </div>
             <dl className="rounded-card border border-border bg-surface p-4 text-[15px]">
@@ -156,7 +164,7 @@ export default function OnboardingPage() {
               </div>
               <div className="flex justify-between gap-4 py-1.5">
                 <dt className="text-muted">URL</dt>
-                <dd className="font-medium text-text">{slug}.zerolag.app</dd>
+                <dd className="font-medium text-text">{slug || "your-workspace"}.zerolag.app</dd>
               </div>
               <div className="flex justify-between gap-4 py-1.5">
                 <dt className="text-muted">First agent</dt>

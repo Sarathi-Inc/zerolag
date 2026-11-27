@@ -12,7 +12,7 @@ import {
   Plus,
   Settings,
 } from "lucide-react";
-import { LogoMark } from "./logo";
+import { Logo, LogoMark } from "./logo";
 import { NavItem } from "./nav-item";
 import { UserMenu } from "./user-menu";
 import { WorkspaceSwitcher } from "./workspace-switcher";
@@ -54,17 +54,7 @@ export function SidebarBody({
           aria-label={collapsed ? "zerolag Agent Studio" : undefined}
           className="rounded-button p-1 outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
-          {collapsed ? (
-            <LogoMark />
-          ) : (
-            <span className="flex items-center gap-2.5">
-              <LogoMark />
-              <span className="flex flex-col items-start gap-0.5 leading-none">
-                <span className="text-[15px] font-semibold tracking-tight whitespace-nowrap text-text">zerolag Agent Studio</span>
-                <span className="rounded-full bg-primary-soft px-1.5 py-0.5 text-[11px] font-medium text-primary-ink">Prototype</span>
-              </span>
-            </span>
-          )}
+          {collapsed ? <LogoMark /> : <Logo stacked />}
         </Link>
         {onToggle ? (
           <Button

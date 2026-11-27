@@ -32,9 +32,12 @@ export function AuthSplit({
         <Link href="/" className="relative z-10 w-fit">
           <Logo />
         </Link>
-        <WaveMotif className="pointer-events-none absolute inset-x-0 top-[18%] h-[45%] w-full" />
+        <WaveMotif
+          className="pointer-events-none absolute inset-x-0 top-[18%] h-[45%] w-full"
+          style={{ maskImage: "linear-gradient(to bottom, transparent, black 20%, black 55%, transparent)" }}
+        />
         <div className="relative z-10">
-          <p className="text-[28px] leading-tight font-semibold text-text lg:text-4xl">{headline}</p>
+          <p className="text-[28px] leading-tight font-semibold text-balance text-text lg:text-4xl">{headline}</p>
           <ul className="mt-6 flex flex-col gap-3 text-[15px] text-text">
             {ticks.map((t) => (
               <li key={t} className="flex items-center gap-2.5">
