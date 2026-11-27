@@ -48,6 +48,8 @@ export default defineConfig({
         // model calls come back to its gateway, and on to the mock.
         ZEROLAG_RUNTIME: "inprocess",
         ZEROLAG_AGENT_GATEWAY_URL: "http://localhost:8100/gateway",
+        // Deployed agents' public addresses point at this API, so e2e can call what the Deploy tab shows.
+        ZEROLAG_PUBLIC_BASE_URL: "http://localhost:8100",
       },
     },
     {

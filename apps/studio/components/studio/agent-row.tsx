@@ -72,7 +72,13 @@ export function ProjectRow({ project }: { project: ProjectSummary }) {
     <Row
       href={project.status === "ready" ? `/agents/${project.id}` : `/agents/new/${project.id}`}
       name={project.title}
-      chip={<ProjectStatusChip status={project.status} />}
+      chip={
+        project.deployment === "running" ? (
+          <StatusChip status="active" label="Live" />
+        ) : (
+          <ProjectStatusChip status={project.status} />
+        )
+      }
       updatedAt={project.updatedAt}
     />
   );

@@ -1,9 +1,10 @@
+import { api } from "../api";
 import { SAMPLE_DEPLOYMENTS } from "../sample/deploy";
 import { SAMPLE_VERSIONS } from "../sample/versions";
 import { useStudio } from "../store";
 import { clone, delay } from "./delay";
 import { setAgentStatus } from "./agents";
-import type { Deployment } from "./types";
+import type { Deployment, ProjectDeployment } from "./types";
 
 const BASE = "http://localhost:8000/agents";
 
@@ -63,3 +64,27 @@ export async function rollbackDeployment(agentId: string): Promise<Deployment | 
   useStudio.getState().setDeploymentOf(agentId, next);
   return clone(next);
 }
+
+// --- Real agents: the deploy API (services/zerolag/zerolag/runtime/deploy.py) ---------------
+
+const projectPath = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
+
+export async function getProjectDeployment(id: string): Promise<ProjectDeployment> {
+  return api<ProjectDeployment>(`${projectPath(id)}/deployment`);
+}
+
+/** Deploys (or redeploys) the latest ready build. `apiKey` is set only when a key was made. */
+export async function deployProject(id: string, opts: { rotateKey?: boolean } = {}): Promise<ProjectDeployment> {
+  return api<ProjectDeployment>(`${projectPath(id)}/deploy`, {
+    method: "POST",
+    body: opts.rotateKey ? { rotateKey: true } : {},
+  });
+}
+
+/** Stops the agent: its address answers 404 and its key stops working. */
+export async function undeployProject(id: string): Promise<ProjectDeployment> {
+  return api<ProjectDeployment>(`${projectPath(id)}/undeploy`, { method: "POST", body: {} });
+}
+
+/** The latest ready build's files, as a zip download (same-origin, so the session applies). */
+export const packageUrl = (id: string) => `${projectPath(id)}/package.zip`;
