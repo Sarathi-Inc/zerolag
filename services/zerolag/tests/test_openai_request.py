@@ -350,3 +350,72 @@ def test_unknown_block_type_is_bad_request(openai_model, openai_route):
     msgs = [{"role": "user", "content": [{"type": "mystery"}]}]
     with pytest.raises(BadRequest):
         convert({"messages": msgs}, openai_model, openai_route)
+
+
+@pytest.mark.parametrize(
+    "key", ["context_management", "service_tier", "inference_geo", "speed", "made_up"]
+)
+def test_unknown_top_level_key_refused(key, openai_model, openai_route):
+    with pytest.raises(UnsupportedFeature) as exc:
+        convert({key: "x"}, openai_model, openai_route)
+    assert exc.value.feature == key
+
+
+def test_top_level_cache_control_dropped(openai_model, openai_route):
+    out = convert({"cache_control": {"type": "ephemeral"}}, openai_model, openai_route)
+    assert "cache_control" not in out
+
+
+@pytest.mark.parametrize("key", ["defer_loading", "input_examples", "made_up"])
+def test_unknown_tool_key_refused(key, openai_model, openai_route):
+    tool = {"name": "f", "input_schema": {"type": "object"}, key: True}
+    with pytest.raises(UnsupportedFeature) as exc:
+        convert({"tools": [tool]}, openai_model, openai_route)
+    assert exc.value.feature == key
+
+
+def test_tool_cache_control_dropped(openai_model, openai_route):
+    tool = {"name": "f", "input_schema": {"type": "object"}, "cache_control": {"type": "ephemeral"}}
+    out = convert({"tools": [tool]}, openai_model, openai_route)
+    assert "cache_control" not in json.dumps(out)
+
+
+def test_strict_tools(openai_model, openai_route, groq_model, groq_route):
+    def tool(**kw):
+        return {"name": "f", "input_schema": {"type": "object"}, **kw}
+
+    out = convert({"tools": [tool(strict=True)]}, openai_model, openai_route)
+    assert out["tools"][0]["function"]["strict"] is True
+    for kw in ({"strict": False}, {}):
+        out = convert({"tools": [tool(**kw)]}, openai_model, openai_route)
+        assert "strict" not in out["tools"][0]["function"]
+        convert({"tools": [tool(**kw)]}, groq_model, groq_route)
+    with pytest.raises(UnsupportedFeature) as exc:
+        convert({"tools": [tool(strict=True)]}, groq_model, groq_route)
+    assert exc.value.feature == "strict tools"
+
+
+def test_document_in_tool_result_refused(openai_model, openai_route):
+    content = [
+        {
+            "type": "tool_result",
+            "tool_use_id": "A",
+            "content": [{"type": "document", "source": {}}],
+        }
+    ]
+    with pytest.raises(UnsupportedFeature) as exc:
+        convert({"messages": [{"role": "user", "content": content}]}, openai_model, openai_route)
+    assert exc.value.feature == "document"
+
+
+@pytest.mark.parametrize("choice", [{"type": "any"}, {"type": "tool", "name": "f"}])
+def test_tool_choice_requires_tools(choice, openai_model, openai_route):
+    with pytest.raises(BadRequest) as exc:
+        convert({"tool_choice": choice}, openai_model, openai_route)
+    assert exc.value.message == "tool_choice requires tools"
+
+
+@pytest.mark.parametrize("choice", [{"type": "auto"}, {"type": "none"}])
+def test_tool_choice_auto_none_without_tools_dropped(choice, openai_model, openai_route):
+    out = convert({"tool_choice": choice}, openai_model, openai_route)
+    assert "tool_choice" not in out

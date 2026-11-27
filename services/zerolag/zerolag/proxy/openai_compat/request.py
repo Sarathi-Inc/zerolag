@@ -20,6 +20,11 @@ class BadRequest(Exception):
 
 
 _REFUSED_TOP_LEVEL = ("container", "mcp_servers", "output_config", "top_k")
+_TOP_LEVEL_KEYS = {
+    "model", "messages", "max_tokens", "system", "stop_sequences", "stream", "temperature",
+    "top_p", "tools", "tool_choice", "thinking", "metadata", "cache_control",
+}  # fmt: skip
+_TOOL_KEYS = {"name", "description", "input_schema", "type", "cache_control", "strict"}
 _THINKING_BLOCKS = {"thinking", "redacted_thinking"}
 
 
@@ -40,6 +45,18 @@ def to_openai_request(
     tools = body.get("tools") or []
     if any(t.get("type", "custom") != "custom" for t in tools):
         raise UnsupportedFeature("server tools")
+    for key in body:
+        if key not in _TOP_LEVEL_KEYS:
+            raise UnsupportedFeature(key)
+    for tool in tools:
+        for key in tool:
+            if key not in _TOOL_KEYS:
+                raise UnsupportedFeature(key)
+        if tool.get("strict") and route.provider.name != "openai":
+            raise UnsupportedFeature("strict tools")
+    choice = body.get("tool_choice")
+    if not tools and choice and choice.get("type") in ("any", "tool"):
+        raise BadRequest("tool_choice requires tools")
 
     max_tokens = body.get("max_tokens")
     if max_tokens is not None and max_tokens > model.max_output:
@@ -69,7 +86,7 @@ def to_openai_request(
         if include_usage:
             out["stream_options"] = {"include_usage": True}
     if tools:
-        out["tools"] = [_tool(t) for t in tools]
+        out["tools"] = [_tool(t, route) for t in tools]
         choice = body.get("tool_choice")
         if choice:
             mapped = _tool_choice(choice)
@@ -158,6 +175,7 @@ def _tool_result(block: dict) -> dict:
     content = block.get("content")
     if isinstance(content, list):
         for inner in content:
+            _check_block(inner)
             if inner.get("type") == "image":
                 raise UnsupportedFeature("images in tool results")
         text = "\n".join(_text_of(inner) for inner in content)
@@ -194,11 +212,13 @@ def _assistant(content: Any) -> dict:
     return msg
 
 
-def _tool(tool: dict) -> dict:
+def _tool(tool: dict, route: Route) -> dict:
     fn: dict[str, Any] = {"name": tool["name"]}
     if tool.get("description"):
         fn["description"] = tool["description"]
     fn["parameters"] = tool.get("input_schema") or {"type": "object", "properties": {}}
+    if tool.get("strict") and route.provider.name == "openai":
+        fn["strict"] = True
     return {"type": "function", "function": fn}
 
 
