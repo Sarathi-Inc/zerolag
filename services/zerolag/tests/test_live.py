@@ -1,12 +1,14 @@
 import os
+from decimal import Decimal
 
 import anthropic
 import httpx
 import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from zerolag.app import create_app
+from zerolag.builder.prd import PrdView
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
 
@@ -101,6 +103,98 @@ async def test_live_openai_roundtrip(settings):
         async with app.state.sessionmaker() as s:
             events = list((await s.scalars(select(UsageEvent))).all())
         assert len(events) == 2
+    finally:
+        await app.state.engine.dispose()
+        await app.state.upstream.aclose()
+
+
+async def _builder_app_and_client(settings, email):
+    real = Settings(database_url=settings.database_url)
+    app = create_app(real, upstream=None)
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    r = await client.post("/api/auth/signup", json={"email": email, "password": "correct horse"})
+    assert r.status_code == 201
+    return app, client
+
+
+async def _spend(app) -> Decimal:
+    async with app.state.sessionmaker() as s:
+        total = await s.scalar(select(func.coalesce(func.sum(UsageEvent.cost_usd), 0)))
+    return Decimal(total)
+
+
+def _last_assistant_text(project: dict) -> str:
+    """All assistant text after the person's last message: the reply may be split across
+    several messages (an explanation, then the list of what Zerolag can build)."""
+    parts: list[str] = []
+    for m in reversed(project["messages"]):
+        if m["role"] == "user":
+            break
+        parts.append(m.get("text") or (m.get("question") or {}).get("text") or "")
+    return " ".join(reversed(parts))
+
+
+async def test_live_builder_in_scope(settings):
+    app, client = await _builder_app_and_client(settings, "live-builder-in@example.com")
+    try:
+        async with client:
+            project = (
+                await client.post(
+                    "/api/projects",
+                    json={
+                        "prompt": "Build an agent that answers questions about our refund "
+                        "policy: 30 days, unused items, receipt needed."
+                    },
+                )
+            ).json()
+            turns = 1
+            while project["status"] != "prd" and turns < 4:
+                question = next(
+                    (
+                        m["question"]
+                        for m in reversed(project["messages"])
+                        if m.get("question") and "answer" not in m["question"]
+                    ),
+                    None,
+                )
+                assert question is not None, f"no question and no PRD: {project['messages'][-1]}"
+                r = await client.post(
+                    f"/api/projects/{project['id']}/messages",
+                    json={"text": question["options"][0]["label"]},
+                )
+                assert r.status_code == 200
+                project = r.json()
+                turns += 1
+        assert project["status"] == "prd", f"no PRD after {turns} turns"
+        prd = PrdView.model_validate(project["prd"])
+        assert prd.template == "chat"
+        assert len(prd.examples) >= 3
+        spend = await _spend(app)
+        assert Decimal(0) < spend < Decimal("0.10"), spend
+    finally:
+        await app.state.engine.dispose()
+        await app.state.upstream.aclose()
+
+
+async def test_live_builder_out_of_scope(settings):
+    app, client = await _builder_app_and_client(settings, "live-builder-out@example.com")
+    try:
+        async with client:
+            project = (
+                await client.post(
+                    "/api/projects",
+                    json={
+                        "prompt": "Build an agent that reads my Gmail every morning and "
+                        "replies to customers."
+                    },
+                )
+            ).json()
+        assert project["prd"] is None
+        last = _last_assistant_text(project)
+        low = last.lower()
+        assert "can't" in low or "cannot" in low or "can\u2019t" in low, last
+        assert any(k in low for k in ("gmail", "integrations", "level 5")), last
+        assert "chat agents" in low, last
     finally:
         await app.state.engine.dispose()
         await app.state.upstream.aclose()
