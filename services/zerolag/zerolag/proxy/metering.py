@@ -156,6 +156,7 @@ async def record(
     latency_ms: int,
     streamed: bool,
     estimated: bool = False,
+    fee_multiplier: Decimal = Decimal(1),
 ) -> UsageEvent:
     event = UsageEvent(
         owner_id=token.owner_id,
@@ -167,7 +168,7 @@ async def record(
         cache_read_tokens=usage.cache_read_tokens,
         cache_write_5m_tokens=usage.cache_write_5m_tokens,
         cache_write_1h_tokens=usage.cache_write_1h_tokens,
-        cost_usd=cost_usd(model, usage),
+        cost_usd=cost_usd(model, usage, fee_multiplier),
         status_code=status_code,
         latency_ms=latency_ms,
         streamed=streamed,

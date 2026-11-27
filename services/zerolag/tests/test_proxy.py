@@ -7,7 +7,6 @@ from decimal import Decimal
 import anthropic
 import httpx
 import httpx2
-from pydantic import SecretStr
 from sqlalchemy import select
 
 from zerolag.accounts.models import User
@@ -288,7 +287,7 @@ async def test_proxy_meters_with_a_single_pooled_connection(small_pool_app, upst
 
 
 async def test_proxy_without_provider_key_returns_503(app, client, upstream_mock, monkeypatch):
-    monkeypatch.setattr(app.state.settings, "anthropic_api_key", SecretStr(""))
+    monkeypatch.delitem(app.state.provider_keys, "anthropic")
     token, _, _ = await _setup(app)
     seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
     for body in (_body(), {**_body(), "stream": True}):
@@ -296,7 +295,10 @@ async def test_proxy_without_provider_key_returns_503(app, client, upstream_mock
         assert r.status_code == 503
         assert r.json()["type"] == "error"
         assert r.json()["error"]["type"] == "api_error"
-        assert r.json()["error"]["message"] == "zerolag has no model provider key configured"
+        assert (
+            r.json()["error"]["message"] == "zerolag has no key configured for provider 'anthropic'"
+        )
+        assert r.headers["x-should-retry"] == "false"
     # token, body and model checks still come first
     r = await client.post(URL, json=_body())
     assert r.status_code == 401

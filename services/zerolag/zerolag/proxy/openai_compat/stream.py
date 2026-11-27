@@ -60,6 +60,11 @@ class StreamTranslator:
     def saw_usage(self) -> bool:
         return self._usage is not None
 
+    @property
+    def finished(self) -> bool:
+        """The provider ended the message: ``[DONE]``, an error chunk, or a finish_reason."""
+        return self._done or self._finish is not None
+
     def feed(self, chunk: bytes) -> bytes:
         if self._done:
             return b""
