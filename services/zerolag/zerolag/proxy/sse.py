@@ -25,6 +25,9 @@ class UsageAccumulator:
     def usage(self) -> Usage:
         return Usage.from_anthropic(self._fields)
 
+    def _merge(self, usage: dict) -> None:
+        self._fields.update({k: v for k, v in usage.items() if v is not None})
+
     def _handle(self, block: bytes) -> None:
         name = None
         data_lines: list[str] = []
@@ -47,8 +50,8 @@ class UsageAccumulator:
         elif kind == "message_start":
             usage = (payload.get("message") or {}).get("usage")
             if isinstance(usage, dict):
-                self._fields.update(usage)
+                self._merge(usage)
         elif kind == "message_delta":
             usage = payload.get("usage")
             if isinstance(usage, dict):
-                self._fields.update(usage)
+                self._merge(usage)

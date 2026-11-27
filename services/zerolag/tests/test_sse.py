@@ -66,3 +66,26 @@ def test_sse_error_event():
         )
     )
     assert acc.error["error"]["type"] == "overloaded_error"
+
+
+def test_sse_null_fields_never_erase_counts():
+    acc = UsageAccumulator()
+    acc.feed(
+        _ev(
+            "message_start",
+            {"message": {"usage": {"input_tokens": 25, "cache_read_input_tokens": 7}}},
+        )
+    )
+    acc.feed(
+        _ev(
+            "message_delta",
+            {
+                "usage": {
+                    "input_tokens": None,
+                    "cache_read_input_tokens": None,
+                    "output_tokens": 42,
+                }
+            },
+        )
+    )
+    assert acc.usage == Usage(input_tokens=25, cache_read_tokens=7, output_tokens=42)
