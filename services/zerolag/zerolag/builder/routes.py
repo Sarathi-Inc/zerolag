@@ -15,12 +15,15 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.tools import latest_version
+from zerolag.http import require_json
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.scoped import OwnerScope, owner_scope
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
+# CSRF guard, declared after `Scope` on each write route so login is checked first.
+Json = Annotated[None, Depends(require_json)]
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 UNTITLED = "New agent"
@@ -81,7 +84,9 @@ async def _turn(request: Request, scope: OwnerScope, project: Project, text: str
 
 
 @router.post("", status_code=201)
-async def create_project(request: Request, scope: Scope, body: CreateBody) -> dict[str, Any]:
+async def create_project(
+    request: Request, scope: Scope, _json: Json, body: CreateBody
+) -> dict[str, Any]:
     prompt = body.prompt or ""
     project = scope.add(
         Project(title=_title_of(prompt) or UNTITLED, prompt=prompt, status="conversing")
@@ -114,7 +119,7 @@ async def get_project(project_id: str, scope: Scope) -> dict[str, Any]:
 
 @router.post("/{project_id}/messages")
 async def send_message(
-    project_id: str, request: Request, scope: Scope, body: MessageBody
+    project_id: str, request: Request, scope: Scope, _json: Json, body: MessageBody
 ) -> dict[str, Any]:
     project = await scope.get(Project, project_id)
     first = not project.prompt and project.status == "conversing"
@@ -129,7 +134,11 @@ async def send_message(
 
 @router.post("/{project_id}/approve")
 async def approve_project(
-    project_id: str, request: Request, scope: Scope, body: ApproveBody | None = None
+    project_id: str,
+    request: Request,
+    scope: Scope,
+    _json: Json,
+    body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     db = scope.db
     project = await scope.get(Project, project_id)

@@ -112,6 +112,22 @@ describe("creation", () => {
     ]);
   });
 
+  it("every write is a JSON request with a JSON body (the API's CSRF guard)", async () => {
+    const writes: { headers: HeadersInit | undefined; body: BodyInit | null | undefined }[] = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      writes.push({ headers: init?.headers, body: init?.body });
+      return new Response(JSON.stringify({ id: "prj_1" }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    await createDraft("");
+    await advanceDraft("prj_1", "Friendly");
+    await approvePrd("prj_1");
+    expect(writes).toHaveLength(3);
+    for (const w of writes) {
+      expect(w.headers).toEqual({ "Content-Type": "application/json" });
+      expect(() => JSON.parse(String(w.body))).not.toThrow();
+    }
+  });
+
   it("startDraft makes an empty project and queues the description once", async () => {
     const id = await startDraft("Build a FAQ bot");
     expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: {} }]);

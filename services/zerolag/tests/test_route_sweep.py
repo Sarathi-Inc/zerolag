@@ -108,3 +108,19 @@ async def test_route_sweep_isolation(app):
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_route_sweep_body_routes_require_json(app):
+    """CSRF guard: every body-carrying /api route refuses a non-JSON content type."""
+    routes = [r for r in _api_routes(app) if r[0] in {"POST", "PUT", "PATCH"}]
+    assert ("POST", "/api/projects") in routes
+    assert ("POST", "/api/projects/{project_id}/approve") in routes
+    c = await _user_client(app, "a@example.com")
+    try:
+        for method, path in routes:
+            url = _PARAM.sub("x", path)
+            for headers in ({"Content-Type": "text/plain"}, {}):
+                r = await c.request(method, url, content=b"{}", headers=headers)
+                assert r.status_code == 415, f"{method} {path} {headers} -> {r.status_code}"
+    finally:
+        await c.aclose()

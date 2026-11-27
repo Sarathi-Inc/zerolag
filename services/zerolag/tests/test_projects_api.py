@@ -109,7 +109,9 @@ async def test_approve_latest(c, upstream_mock):
 async def test_approve_without_body(c, upstream_mock):
     Script(upstream_mock, _plan())
     d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
-    assert (await c.post(f"/api/projects/{d['id']}/approve")).status_code == 200
+    url = f"/api/projects/{d['id']}/approve"
+    r = await c.post(url, headers={"Content-Type": "application/json"})
+    assert r.status_code == 200
 
 
 async def test_approve_with_tier_override_makes_new_version(c, app, upstream_mock):
@@ -289,3 +291,28 @@ async def test_approve_override_without_routable_model_is_409(c, app, upstream_m
     assert r.status_code == 409
     assert r.json() == {"detail": "That model size isn't available right now."}
     assert (await c.get(f"/api/projects/{d['id']}")).json()["status"] == "prd"
+
+
+async def test_project_writes_require_json(c, upstream_mock):
+    s = Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    calls = len(s.bodies)
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    for url, body in (
+        ("/api/projects", b"prompt=x"),
+        (f"/api/projects/{d['id']}/messages", b"text=x"),
+        (f"/api/projects/{d['id']}/approve", b""),
+    ):
+        r = await c.post(url, content=body, headers=form)
+        assert r.status_code == 415, url
+    assert len(s.bodies) == calls
+    listed = (await c.get("/api/projects")).json()
+    assert len(listed) == 1 and listed[0]["status"] == "prd"
+
+
+async def test_project_writes_check_login_before_content_type(app):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as anon:
+        for url in ("/api/projects", "/api/projects/x/messages", "/api/projects/x/approve"):
+            assert (await anon.post(url)).status_code == 401, url
