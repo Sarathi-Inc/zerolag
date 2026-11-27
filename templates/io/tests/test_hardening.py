@@ -282,19 +282,38 @@ print(json.dumps([
 def _probe(code, *args):
     import subprocess
     import sys
+    import tempfile
     from pathlib import Path
 
     skeleton = Path(__file__).parents[1] / "skeleton"
     head = "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport app.schema as m\n"
-    done = subprocess.run(
-        [sys.executable, "-c", head + code, str(skeleton), *args],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        child = subprocess.Popen(
+            [sys.executable, "-c", head + code, str(skeleton), *args], stdout=out, stderr=err
+        )
+        _watch(child, subprocess)
+        out.seek(0)
+        err.seek(0)
+        assert child.returncode == 0, err.read()
+        return json.loads(out.read())
+
+
+def _watch(child, subprocess, secs=5, max_mb=400):
+    """Wait for `child`, killing it once it runs longer than `secs` or its resident memory
+    passes `max_mb` (macOS can't cap address space, so this polls RSS instead)."""
+    import time
+
+    start, peak = time.monotonic(), 0
+    while child.poll() is None:
+        rss = subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(child.pid)], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        peak = max(peak, int(rss) // 1024 if rss else 0)
+        if peak > max_mb or time.monotonic() - start > secs:
+            child.kill()
+            child.wait()
+            pytest.fail(f"child killed: {peak} MB after {time.monotonic() - start:.1f}s")
+        time.sleep(0.02)
 
 
 @pytest.mark.parametrize(
@@ -354,3 +373,78 @@ def test_schema_node_budget():
     assert "500" in _probe(
         "print(json.dumps(m.check({}, json.loads(sys.argv[2]))))", json.dumps(schema)
     )
+
+
+UNSUPPORTED = (
+    "The output schema isn't a valid JSON Schema: The pattern uses something Zerolag doesn't "
+    "support. Use plain text, character classes, groups and simple repeats."
+)
+REPEATS = (
+    "The output schema isn't a valid JSON Schema: "
+    "The pattern repeats too much; keep repeat counts at 100 or less."
+)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "error"),
+    [
+        (r"\d{4294967294}", REPEATS),
+        (r"\w{2000000}", REPEATS),
+        (r"(?:\d{2000000}){2}", REPEATS),
+        (r"(?<n>a|(?&n)b)+", UNSUPPORTED),
+        (r"a{4294967294}", REPEATS),
+        (r"(?:a{100000}){100000}", REPEATS),
+        (r"\p{L}{4294967294}", UNSUPPORTED),
+        (r"(?R)", UNSUPPORTED),
+        (r"(?=a)", UNSUPPORTED),
+        (r"[[:alpha:]]", UNSUPPORTED),
+        (r"a+?", UNSUPPORTED),
+    ],
+)
+def test_only_whitelisted_patterns_reach_the_engine(pattern, error):
+    code = """
+import time
+start = time.monotonic()
+out = m.check("ab" * 3000, {"type": "string", "pattern": sys.argv[2]})
+print(json.dumps([out, time.monotonic() - start]))
+"""
+    out, secs = _probe(code, pattern)
+    assert out == error
+    assert secs < 0.5
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (r"^\d{3}-\d{4}$", "555-1234", "5551234"),
+        (r"(?i)refund", "REFUND please", "money back"),
+        (r"[A-Z][a-z]+", "Hello", "hello"),
+        (r"(cat|dog)s?", "dogs", "bird"),
+        (r"\$\d+(\.\d{2})?", "$12.50", "12.50"),
+    ],
+)
+def test_realistic_patterns_still_work(pattern, good, bad):
+    code = """
+schema = {"type": "string", "pattern": sys.argv[2]}
+print(json.dumps([m.check(sys.argv[3], schema), m.check(sys.argv[4], schema)]))
+"""
+    ok, failed = _probe(code, pattern, good, bad)
+    assert ok is None
+    assert failed.startswith("The reply didn't match the output schema")
+
+
+@pytest.mark.parametrize("error", ["MemoryError", "RecursionError"])
+@pytest.mark.parametrize("where", ["search", "compile"])
+def test_engine_blowups_are_a_plain_failure(error, where):
+    code = f"""
+class Boom:
+    error = m.regex.error
+    compile = staticmethod(m.regex.compile)
+    search = staticmethod(m.regex.search)
+def boom(*args, **kwargs):
+    raise {error}
+setattr(Boom, "{where}", staticmethod(boom))
+m.regex = Boom
+print(json.dumps(m.check("a", {{"type": "string", "pattern": "^a"}})))
+"""
+    assert _probe(code) == "The reply couldn't be checked against the output shape in time."

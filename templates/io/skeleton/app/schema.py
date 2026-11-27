@@ -32,6 +32,8 @@ def check(value: Any, schema: dict[str, Any]) -> str | None:
     try:
         vet_schema(schema)
         error = best_match(SafeValidator(schema).iter_errors(value))
+    except PatternTooSlow:  # the engine ran out of memory or stack compiling a pattern
+        return TIMED_OUT
     except ValueError as e:
         return f"The output schema isn't a valid JSON Schema: {e}"
     except ValidationError as e:  # a pattern that couldn't be evaluated
@@ -53,7 +55,6 @@ MAX_PATTERN = 300
 MAX_REPEAT = 100
 MAX_REPEATS = 2
 TIME_BUDGET = 2.0  # seconds for one whole check, shared by every regex search in it
-REPEATS_SENTENCE = "The pattern repeats too much; keep repeat counts at 100 or less."
 
 # The keywords Zerolag accepts in a JSON schema, in the order they are listed to the user.
 ALLOWED_KEYWORDS: tuple[str, ...] = (
@@ -79,37 +80,204 @@ ALLOWED_KEYWORDS: tuple[str, ...] = (
 _TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
 _NUMBERS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 _COUNTS = ("minLength", "maxLength", "minItems", "maxItems")
-_COUNTED = regex.compile(r"\{\s*(\d*)\s*(?:,\s*(\d*)\s*)?\}")
-_BRACED_ESCAPE = regex.compile(r"[A-Za-z]\{[^}]*\}")  # \x{41}, \p{L}, \N{SPACE}, ...
+# ---- pattern whitelist (kept identical in templates/io/skeleton/app/schema.py) ----
+# A pattern is parsed against a small whitelist before the regex engine ever sees it, so
+# nothing outside plain text, classes, groups and small repeats can reach `regex.compile`.
+
+MAX_GROUP_DEPTH = 5
+UNSUPPORTED_SENTENCE = (
+    "The pattern uses something Zerolag doesn't support. "
+    "Use plain text, character classes, groups and simple repeats."
+)
+REPEATS_SENTENCE = "The pattern repeats too much; keep repeat counts at 100 or less."
+PATTERN_SYNTAX = (
+    "A pattern (in a regex check or a schema) may use only: plain characters; a backslash before a symbol (\\. \\( \\$ \\- "
+    "...); \\d \\D \\w \\W \\s \\S \\b \\B \\n \\t; character classes like [A-Za-z0-9_] or "
+    "[^,]; . ^ $ and |; groups (...) and (?:...) nested at most 5 deep; repeats ? * + {n} "
+    "{n,} {n,m} with n and m at most 100 and at most 2 counted repeats per pattern; and "
+    "(?i) at the very start for case-insensitive. No lookarounds, backreferences, named "
+    "groups, lazy or possessive repeats, other flags or other escapes."
+)
+_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")  # escaped: always a literal
+_SETS = frozenset("dDwWsS")
+_COUNTED_REPEAT = regex.compile(r"\{([0-9]+)(,([0-9]*))?\}")
+
+
+class PatternTooSlow(ValueError):
+    """The engine ran out of memory or stack on a pattern; it reads as a timeout."""
+
+    def __init__(self) -> None:
+        super().__init__("The pattern took too long to evaluate.")
+
+
+class _Unsupported(Exception):
+    def __init__(self, sentence: str = UNSUPPORTED_SENTENCE) -> None:
+        super().__init__(sentence)
+        self.sentence = sentence
+
+
+class _Invalid(Exception):
+    pass
+
+
+def _class_end(p: str, i: int) -> int:
+    """Index just past the character class that opens at p[i] == '['."""
+    i += 1
+    if p.startswith("^", i):
+        i += 1
+    items: list[tuple[str, str]] = []  # ("char", c), ("set", ""), ("dash", "-")
+    while True:
+        if i >= len(p):
+            raise _Invalid
+        c = p[i]
+        if c == "]":
+            break
+        if c == "[" or p[i : i + 2] in ("&&", "--", "||", "~~"):
+            raise _Unsupported
+        if c == "\\":
+            e = p[i + 1 : i + 2]
+            if not e:
+                raise _Invalid
+            if e in _PUNCTUATION:
+                items.append(("char", e))
+            elif e in "nt":
+                items.append(("char", "\n" if e == "n" else "\t"))
+            elif e in _SETS:
+                items.append(("set", ""))
+            else:
+                raise _Unsupported
+            i += 2
+            continue
+        items.append(("dash", c) if c == "-" else ("char", c))
+        i += 1
+    if not items:
+        raise _Unsupported
+    k = 0
+    while k < len(items):
+        kind, lo = items[k]
+        if kind == "char" and k + 2 < len(items) and items[k + 1][0] == "dash":
+            hi_kind, hi = items[k + 2]
+            if hi_kind != "char":
+                raise _Unsupported
+            if hi < lo:
+                raise _Invalid
+            k += 3
+        elif kind == "dash" and 0 < k < len(items) - 1:
+            raise _Unsupported  # a dash that is neither a range nor at either end
+        else:
+            k += 1
+    return i + 1
+
+
+def _check_syntax(p: str) -> None:
+    """Raise _Unsupported / _Invalid unless `p` uses only the whitelisted syntax."""
+    i = 4 if p.startswith("(?i)") else 0
+    depth = counted = 0
+    repeatable = False  # whether the previous token can take a repeat
+    while i < len(p):
+        c = p[i]
+        if c == "\\":
+            e = p[i + 1 : i + 2]
+            if not e:
+                raise _Invalid
+            if e in _PUNCTUATION or e in _SETS or e in "nt":
+                repeatable = True
+            elif e in "bB":
+                repeatable = False
+            else:
+                raise _Unsupported
+            i += 2
+        elif c == "[":
+            i = _class_end(p, i)
+            repeatable = True
+        elif c == "(":
+            if p.startswith("(?:", i):
+                i += 3
+            elif p.startswith("(?", i):
+                raise _Unsupported
+            else:
+                i += 1
+            depth += 1
+            if depth > MAX_GROUP_DEPTH:
+                raise _Unsupported
+            repeatable = False
+        elif c == ")":
+            if depth == 0:
+                raise _Invalid
+            depth -= 1
+            i += 1
+            repeatable = True
+        elif c in "?*+":
+            if not repeatable:
+                raise _Unsupported
+            i += 1
+            repeatable = False
+        elif c == "{":
+            m = _COUNTED_REPEAT.match(p, i)
+            if not m or not repeatable:
+                raise _Unsupported
+            counted += 1
+            bounds = [b for b in (m[1], m[3]) if b]
+            if counted > MAX_REPEATS or any(len(b) > 3 or int(b) > MAX_REPEAT for b in bounds):
+                raise _Unsupported(REPEATS_SENTENCE)
+            if m[3] and int(m[3]) < int(m[1]):
+                raise _Invalid
+            i = m.end()
+            repeatable = False
+        elif c in "]}":
+            raise _Unsupported
+        elif c in "^$|":
+            i += 1
+            repeatable = False
+        else:  # '.' or a plain character
+            i += 1
+            repeatable = True
+    if depth:
+        raise _Invalid
 
 
 def vet_pattern(pattern: Any) -> None:
-    """Raise ValueError unless `pattern` is a short regex with few, small counted repeats
-    that compiles. Run before compiling ANY model- or PRD-supplied pattern: the regex engine
-    can take unbounded time and memory just compiling `(?:a{4294967294}){4294967294}`."""
+    """Raise ValueError unless `pattern` is a short regex that uses only the whitelisted
+    syntax (PATTERN_SYNTAX) and compiles. Run before compiling ANY model- or PRD-supplied
+    pattern: anything the whitelist doesn't name (escapes like \\p{..}, recursion, huge
+    counted repeats) can take unbounded time and memory in the regex engine."""
     if not isinstance(pattern, str):
         raise ValueError("A pattern must be a string.")  # noqa: TRY004 (pydantic)
     if len(pattern) > MAX_PATTERN:
         raise ValueError(f"A pattern can't be longer than {MAX_PATTERN} characters.")
-    repeats, i = 0, 0
-    while i < len(pattern):
-        if pattern[i] == "\\":
-            braced = _BRACED_ESCAPE.match(pattern, i + 1)
-            i = braced.end() if braced else i + 2
-            continue
-        counted = _COUNTED.match(pattern, i) if pattern[i] == "{" else None
-        if counted and (counted.group(1) or counted.group(2)):
-            repeats += 1
-            bounds = [int(b) for b in counted.groups() if b]
-            if repeats > MAX_REPEATS or max(bounds) > MAX_REPEAT:
-                raise ValueError(REPEATS_SENTENCE)
-            i = counted.end()
-            continue
-        i += 1
+    invalid = f"The pattern '{pattern}' isn't a valid regular expression"
+    try:
+        _check_syntax(pattern)
+    except _Unsupported as e:
+        raise ValueError(e.sentence) from None
+    except _Invalid:
+        raise ValueError(invalid) from None
     try:
         regex.compile(pattern)
     except regex.error:
-        raise ValueError(f"The pattern '{pattern}' isn't a valid regular expression") from None
+        raise ValueError(invalid) from None
+    except (MemoryError, RecursionError):
+        raise PatternTooSlow from None
+
+
+def search(pattern: str, text: str, deadline: float) -> bool:
+    """regex.search bounded by `deadline` (a time.monotonic() value). Raises TimeoutError
+    once the deadline has passed (or the engine runs out of memory or stack), and ValueError
+    for a pattern that fails `vet_pattern`."""
+    try:
+        vet_pattern(pattern)
+    except PatternTooSlow:
+        raise TimeoutError from None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    try:
+        return regex.search(pattern, text, timeout=remaining) is not None
+    except (MemoryError, RecursionError):
+        raise TimeoutError from None
+
+
+# ---- pattern whitelist end ----
 
 
 def _number(value: Any) -> bool:
@@ -169,16 +337,6 @@ def _vet(schema: Any, depth: int, seen: list[int]) -> None:
             vet_pattern(value)
         elif key in ("description", "title") and not isinstance(value, str):
             raise ValueError(bad + "a string.")
-
-
-def search(pattern: str, text: str, deadline: float) -> bool:
-    """regex.search bounded by `deadline` (a time.monotonic() value). Raises TimeoutError
-    once the deadline has passed, and ValueError for a pattern that fails `vet_pattern`."""
-    vet_pattern(pattern)
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    return regex.search(pattern, text, timeout=remaining) is not None
 
 
 _deadline: ContextVar[float | None] = ContextVar("schema_deadline", default=None)
