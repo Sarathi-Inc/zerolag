@@ -576,14 +576,17 @@ def test_content_length_goes_when_the_body_is_chunked():
     assert dict(proxy._response_headers(sized, "echo"))[b"content-length"] == b"5"
 
 
-@pytest.mark.parametrize("sent", [["application/octet-stream"], []])
+@pytest.mark.parametrize(
+    "sent",
+    [["application/octet-stream"], ["application/octet-stream; charset=utf-8"], []],
+)
 async def test_binary_answers_download_instead_of_rendering(app, agent, sent):
     agent.respond = lambda r: httpx.Response(
         200, content=b"\x00\x01", headers=[("content-type", v) for v in sent]
     )
     async with public_client(app) as pub:
         r = await pub.get("/agents/echo/x")
-    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["content-type"].split(";")[0] == "application/octet-stream"
     assert r.headers.get_list("content-disposition") == ['attachment; filename="response.bin"']
 
 

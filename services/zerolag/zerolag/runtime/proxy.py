@@ -252,7 +252,7 @@ def _response_headers(response: httpx.Response, slug: str) -> list[tuple[bytes, 
     if types or response.status_code not in (204, 304):
         served = _content_type(types)
         out.append((b"content-type", served.encode()))
-        if served == MISSING_TYPE:  # bytes of unknown kind are saved, never shown
+        if served.split(";")[0] == MISSING_TYPE:  # bytes of unknown kind are saved, never shown
             out.append((b"content-disposition", DOWNLOAD.encode()))
         elif served.startswith("text/event-stream"):  # a buffering proxy would stall it
             out.append((b"x-accel-buffering", b"no"))
