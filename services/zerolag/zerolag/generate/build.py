@@ -34,7 +34,7 @@ from zerolag.generate.cases import parse_cases
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.runner import CapReached, CaseResult, StartFailed, run_cases
 from zerolag.proxy.limits import effective_cap, spent_today
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, ModelToken
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +61,11 @@ REBUILD_STATES = ("build_failed", "ready", "approved")  # approved: a plan appro
 MAX_FIX_ROUNDS = 3
 MAX_CALLS = 12
 MAX_TOKENS = 8000
+# One builder token serves the whole build, and the gateway refuses a builder token older
+# than BUILDER_TOKEN_TTL, so the build must time out first (the token is issued after the
+# timeout starts).
 BUILD_TIMEOUT = 15 * 60.0
+assert BUILD_TIMEOUT <= BUILDER_TOKEN_TTL.total_seconds()
 START_TEXT = "Build the agent from the approved plan."
 NUDGE_TEXT = "Write both files with write_slot, then call report_done."
 _SKIPPED = "Not run: report_done already ran in this turn."
@@ -264,10 +268,12 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
     except TimeoutError:
         error = TIMEOUT_MESSAGE
     except asyncio.CancelledError:
-        await asyncio.shield(
-            _finish(app, project_id, build_id, state, "build_failed", INTERRUPTED_MESSAGE)
-        )
-        _running.discard(project_id)
+        try:  # a second cancel can interrupt the wait, never the lock release
+            await asyncio.shield(
+                _finish(app, project_id, build_id, state, "build_failed", INTERRUPTED_MESSAGE)
+            )
+        finally:
+            _running.discard(project_id)
         raise
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)

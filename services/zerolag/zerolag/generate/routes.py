@@ -18,6 +18,7 @@ from zerolag.generate.build import (
     build_running,
     latest_build,
     start_build,
+    summary,
 )
 from zerolag.scoped import OwnerScope, owner_scope
 
@@ -32,13 +33,7 @@ async def get_build(project_id: str, scope: Scope) -> dict[str, Any]:
     build = await latest_build(scope.db, project.id)
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return {
-        "status": build.status,
-        "stages": build.stages,
-        "cases": build.cases,
-        "error": build.error,
-        "round": build.round,
-    }
+    return {**summary(build), "round": build.round}
 
 
 @router.post("/{project_id}/rebuild")

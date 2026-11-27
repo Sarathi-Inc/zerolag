@@ -1,7 +1,9 @@
 import json
+import re
 from typing import Any
 
 from zerolag.builder.tools import OUT_OF_SCOPE_OPENER
+from zerolag.generate.schema import ALLOWED_KEYWORDS, MAX_PATTERN, MAX_SCHEMA_DEPTH
 
 _PROMPT = """\
 You are the Zerolag builder. You help people who are not technical turn an idea into a \
@@ -121,7 +123,7 @@ example in the plan, in the same order. Each case has:
   - {kind: max_words, value: 80}: the reply has at most this many words.
   - {kind: max_chars, value: 500}: the reply has at most this many characters.
   - {kind: json_schema_valid, schema: {type: object, required: [category]}}: the reply is \
-JSON matching the schema.
+JSON matching the schema. <schema_rules>
   - {kind: json_path_equals, path: "category", value: "billing"}: a dotted path into the \
 reply's JSON has exactly this value (use numbers for list positions, like items.0.name).
 Pick checks that a good reply passes every time and a bad one fails. Check the meaning \
@@ -147,12 +149,27 @@ _CHAT_INPUT = (
 )
 
 
+_PLACEHOLDER = re.compile(r"<(output|chat_input|schema_rules|fits|prd)>")
+_SCHEMA_RULES = (
+    "A schema may use only these keywords: {keywords}. additionalProperties must be true "
+    "or false, a pattern is at most {pattern} characters, and schemas nest at most "
+    "{depth} levels deep."
+)
+
+
 def generation_prompt(prd: dict[str, Any], fits: str) -> str:
     """The generation turn's system prompt. Inputs: the approved PRD and the template's
-    `fits` line."""
-    return (
-        _GENERATION.replace("<fits>", fits.strip() + "\n")
-        .replace("<prd>", json.dumps(prd, indent=2, ensure_ascii=False))
-        .replace("<output>", _JSON_OUTPUT if prd.get("outputFormat") == "json" else "")
-        .replace("<chat_input>", _CHAT_INPUT if prd.get("template") == "chat" else "")
+    `fits` line. Placeholders are filled in one pass, so PRD text that looks like a
+    placeholder is kept verbatim."""
+    schema_rules = _SCHEMA_RULES.format(
+        keywords=", ".join(ALLOWED_KEYWORDS), pattern=MAX_PATTERN, depth=MAX_SCHEMA_DEPTH
     )
+    values = {
+        "output": _JSON_OUTPUT if prd.get("outputFormat") == "json" else "",
+        "chat_input": _CHAT_INPUT if prd.get("template") == "chat" else "",
+        "schema_rules": schema_rules,
+        "fits": fits.strip() + "\n",
+        "prd": json.dumps(prd, indent=2, ensure_ascii=False),
+    }
+    # One pass: substituted text is never scanned again for placeholders.
+    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _GENERATION)

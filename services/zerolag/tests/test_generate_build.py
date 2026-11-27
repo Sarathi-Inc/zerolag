@@ -574,3 +574,66 @@ async def test_build_continues_after_approve_returns(app, upstream_mock):
     await settle()
     assert await _status(app, pid) == "ready"
     assert (await _build(app, pid)).status == "ready"
+
+
+async def test_cancel_twice_still_releases_the_build_lock(app, upstream_mock, monkeypatch):
+    up = Upstream(upstream_mock, _msg([write("prompt.md", GOOD_PROMPT)]))
+    up.gate = asyncio.Event()  # the build waits on its first model call
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_finish(*args, **kwargs):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(build_mod, "_finish", slow_finish)
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    for _ in range(200):
+        if up.builder_bodies:
+            break
+        await asyncio.sleep(0.01)
+    (task,) = list(build_mod._tasks)
+    task.cancel()
+    await asyncio.wait_for(entered.wait(), 5)
+    task.cancel()  # interrupts the shielded wait for _finish
+    await asyncio.gather(task, return_exceptions=True)
+    assert not build_mod.build_running(pid)
+    release.set()
+
+    async with app.state.sessionmaker() as s:  # what the shielded _finish would record
+        await s.execute(update(Project).where(Project.id == pid).values(status="build_failed"))
+        await s.commit()
+    monkeypatch.undo()
+    up.builder = []
+    up.gate.set()  # the cancelled build's upstream call may still be in flight: let it drain
+    await asyncio.sleep(0.1)
+    up.builder = [_msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()])]
+    r = await c.post(f"/api/projects/{pid}/rebuild", json={})
+    assert r.status_code == 200
+    await settle()
+    assert (await _build(app, pid)).error is None
+    assert await _status(app, pid) == "ready"
+    await c.aclose()
+
+
+def test_generation_prompt_keeps_prd_text_verbatim():
+    from zerolag.builder.prompt import generation_prompt
+
+    data = PrdView.model_validate(
+        {**copy.deepcopy(PRD), "rules": ["Say <output> and <chat_input> and <schema_rules>"]}
+    ).model_dump(by_alias=True, mode="json")
+    prompt = generation_prompt(data, "A chat agent <prd>")
+    assert "Say <output> and <chat_input> and <schema_rules>" in prompt
+    assert "A chat agent <prd>" in prompt
+    assert prompt.count('"name": "Refund helper"') == 1
+    assert "additionalProperties must be true or false" in prompt
+    from zerolag.generate.schema import ALLOWED_KEYWORDS
+
+    assert ", ".join(ALLOWED_KEYWORDS) in prompt
+
+
+def test_build_timeout_fits_the_builder_token_ttl():
+    from zerolag.proxy.tokens import BUILDER_TOKEN_TTL
+
+    assert build_mod.BUILD_TIMEOUT <= BUILDER_TOKEN_TTL.total_seconds()
