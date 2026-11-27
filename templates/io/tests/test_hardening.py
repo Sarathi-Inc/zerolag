@@ -277,3 +277,80 @@ print(json.dumps([
     assert done.returncode == 0, done.stderr
     timed_out = "The reply couldn't be checked against the output shape in time."
     assert json.loads(done.stdout) == [None, timed_out, True]
+
+
+def _probe(code, *args):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    skeleton = Path(__file__).parents[1] / "skeleton"
+    head = "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport app.schema as m\n"
+    done = subprocess.run(
+        [sys.executable, "-c", head + code, str(skeleton), *args],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["(?:a{4294967294}){4294967294}", "(?:(?:(?:a{1,1000}){1,1000}){1,1000})$", "a{101}"],
+)
+def test_counted_repeats_are_rejected_before_compiling(pattern):
+    error = _probe(
+        "print(json.dumps(m.check('a', {'type': 'string', 'pattern': sys.argv[2]})))", pattern
+    )
+    assert error == (
+        "The output schema isn't a valid JSON Schema: "
+        "The pattern repeats too much; keep repeat counts at 100 or less."
+    )
+
+
+def test_one_time_budget_per_check():
+    code = """
+import time
+class Slow:
+    error = m.regex.error
+    compile = staticmethod(m.regex.compile)
+    calls = []
+    @staticmethod
+    def search(pattern, text, timeout):
+        Slow.calls.append(timeout)
+        if timeout < 0.4:
+            time.sleep(timeout)
+            raise TimeoutError
+        time.sleep(0.4)
+        return object()
+m.regex = Slow
+schema = {"type": "object", "properties": {f"p{i}": {"pattern": "^a"} for i in range(10)}}
+start = time.monotonic()
+out = m.check({f"p{i}": "a" for i in range(10)}, schema)
+print(json.dumps([out, time.monotonic() - start, Slow.calls]))
+"""
+    out, secs, calls = _probe(code)
+    assert out == "The reply couldn't be checked against the output shape in time."
+    assert secs < 2.3
+    assert len(calls) < 10 and calls == sorted(calls, reverse=True) and calls[0] <= 2.0
+
+
+def test_pattern_errors_during_validation_are_caught():
+    code = """
+m.vet_schema = lambda schema: None
+print(json.dumps(m.check("a", {"pattern": "("})))
+"""
+    assert _probe(code) == (
+        "The output schema isn't a valid JSON Schema: The pattern '(' isn't a valid regular "
+        "expression"
+    )
+
+
+def test_schema_node_budget():
+    schema = {"type": "object", "properties": {f"p{i}": {} for i in range(500)}}
+    assert "500" in _probe(
+        "print(json.dumps(m.check({}, json.loads(sys.argv[2]))))", json.dumps(schema)
+    )
