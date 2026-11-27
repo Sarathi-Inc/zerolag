@@ -275,6 +275,10 @@ test("new question cards are announced once", async ({ page }) => {
   await expect(page.getByTestId("announcer")).toHaveText("Where should I retrieve order information from?");
   await page.getByRole("radio", { name: "Shopify" }).click();
   await expect(page.getByTestId("announcer")).toHaveText("How should the agent sound?");
+  await page.reload();
+  await expect(conversation(page).getByRole("radiogroup", { name: "How should the agent sound?" })).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("announcer")).toHaveText("");
 });
 
 test("the draft page fits the viewport", async ({ page }) => {

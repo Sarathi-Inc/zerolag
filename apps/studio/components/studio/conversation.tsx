@@ -60,7 +60,7 @@ export function Conversation({
   const logRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const visible = firstUnseen === -1 ? messages : messages.slice(0, firstUnseen + 1);
-  /** a card or checklist shown this session, announced once */
+  /** a card or checklist revealed live (not restored), announced once */
   const [announcement, setAnnouncement] = useState("");
   function revealed(m: DraftMessage) {
     markSeen(m.id);
@@ -126,7 +126,7 @@ export function Conversation({
               <Message key={m.id} role="assistant" continued={continued}>
                 {m.text || revealing ? (
                   <p className={m.text ? undefined : "sr-only"}>
-                    <StreamingText text={m.text} animate={revealing} onDone={() => revealed(m)} />
+                    <StreamingText text={m.text} animate={revealing} onDone={() => (revealing ? revealed(m) : markSeen(m.id))} />
                   </p>
                 ) : null}
                 {!revealing && m.checklist ? <ChecklistSummary items={m.checklist} /> : null}
