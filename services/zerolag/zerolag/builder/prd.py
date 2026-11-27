@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -44,6 +44,9 @@ class Prd(_Strict):
     tone: Text
     examples: Annotated[list[Example], Field(min_length=3, max_length=5)]
     complexity: Complexity
+    # Optional so plans stored before these existed still validate.
+    output_format: Literal["text", "json"] = "text"
+    output_schema: dict[str, Any] | None = None
 
 
 class ModelTier(_Strict):

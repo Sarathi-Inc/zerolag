@@ -19,6 +19,7 @@ COPY services/zerolag/zerolag services/zerolag/zerolag
 COPY services/zerolag/migrations services/zerolag/migrations
 COPY services/zerolag/alembic.ini services/zerolag/alembic.ini
 COPY config config
+COPY templates templates
 RUN uv sync --frozen --no-dev --package zerolag
 
 ENV PATH="/app/.venv/bin:$PATH"
