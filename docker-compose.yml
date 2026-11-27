@@ -28,6 +28,22 @@ services:
         required: false
     environment:
       ZEROLAG_DATABASE_URL: postgresql+asyncpg://zerolag:zerolag@postgres:5432/zerolag
+      # Agent containers run on their own network (not the one Postgres is on) and
+      # reach the model gateway through the API at this address.
+      ZEROLAG_DOCKER_NETWORK: zerolag_agents
+      ZEROLAG_AGENT_GATEWAY_URL: http://api:8000/gateway
+      ZEROLAG_PUBLIC_BASE_URL: http://localhost:8000
+    # LOCAL USE ONLY. The Docker socket is root-equivalent on this machine: whoever
+    # controls the API can start any container. Never mount it in a shared or hosted
+    # deployment. The API runs as a non-root user, so it joins the socket's group
+    # (Docker Desktop: root, gid 0; on Linux set DOCKER_GID=$(stat -c %g /var/run/docker.sock)).
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    networks:
+      - default
+      - agents
     ports:
       - "8000:8000"
     depends_on:
@@ -55,6 +71,14 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+networks:
+  # Where agent containers run. Not internal (agents need to reach their model provider
+  # through the gateway and the internet); Postgres is not attached to it.
+  agents:
+    name: zerolag_agents
+    labels:
+      zerolag.managed: "true"
 
 volumes:
   zerolag-pg:
