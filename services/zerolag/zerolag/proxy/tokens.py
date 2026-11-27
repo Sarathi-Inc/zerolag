@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, select
@@ -12,6 +12,9 @@ from zerolag.ids import new_id
 
 PREFIX = "zlm_"
 Purpose = Literal["builder", "preview", "agent", "dev"]
+# A builder token lives for one turn (it is revoked when the turn ends); this bounds the
+# damage if one leaks or is never revoked. Far above the longest turn.
+BUILDER_TOKEN_TTL = timedelta(minutes=15)
 
 
 def _now() -> datetime:
@@ -65,6 +68,8 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
         return None
     row = await db.scalar(select(ModelToken).where(ModelToken.token_hash == hash_token(plaintext)))
     if row is None or row.revoked_at is not None:
+        return None
+    if row.purpose == "builder" and row.created_at < _now() - BUILDER_TOKEN_TTL:
         return None
     row.last_used_at = _now()
     await db.flush()
