@@ -230,3 +230,53 @@ async def test_list_only_own_projects(app, c, upstream_mock):
         assert (await b.get("/api/projects")).json() == []
     async with app.state.sessionmaker() as s:
         assert len((await s.scalars(select(Project))).all()) == 1
+
+
+async def test_approve_while_turn_running_is_409_then_succeeds(c, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    gate = asyncio.Event()
+    calls = []
+
+    async def slow(request):
+        calls.append(request)
+        await gate.wait()
+        return httpx.Response(200, json=_plan(name="Renamed"))
+
+    upstream_mock.client._transport = httpx.MockTransport(slow)
+    first = asyncio.create_task(
+        c.post(f"/api/projects/{d['id']}/messages", json={"text": "rename it"})
+    )
+    for _ in range(200):
+        if calls:
+            break
+        await asyncio.sleep(0.01)
+    r = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    assert r.status_code == 409
+    assert r.json() == {"detail": "The builder is still working on your last message."}
+    gate.set()
+    assert (await first).json()["prd"]["version"] == 2
+    ok = await c.post(f"/api/projects/{d['id']}/approve", json={})
+    assert ok.status_code == 200 and ok.json()["prd"]["version"] == 2
+
+
+async def test_busy_message_does_not_set_prompt(c, upstream_mock):
+    d = (await c.post("/api/projects", json={})).json()
+    s = Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "An FAQ bot"})
+    assert r.json()["prompt"] == "An FAQ bot" and r.json()["title"] == "An FAQ bot"
+    assert len(s.bodies) == 1
+
+
+async def test_approve_override_without_routable_model_is_409(c, app, upstream_mock):
+    Script(upstream_mock, _plan())
+    d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    saved = app.state.provider_keys
+    app.state.provider_keys = {}
+    try:
+        r = await c.post(f"/api/projects/{d['id']}/approve", json={"modelTier": "standard"})
+    finally:
+        app.state.provider_keys = saved
+    assert r.status_code == 409
+    assert r.json() == {"detail": "That model size isn't available right now."}
+    assert (await c.get(f"/api/projects/{d['id']}")).json()["status"] == "prd"

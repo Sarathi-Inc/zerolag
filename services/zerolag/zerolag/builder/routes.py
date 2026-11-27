@@ -11,10 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.builder.loop import TurnError, run_turn
+from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.tools import latest_version
+from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.scoped import OwnerScope, owner_scope
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -24,6 +25,7 @@ UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 UNTITLED = "New agent"
 APPROVED_MESSAGE = "This plan is already approved."
+NO_TIER_MESSAGE = "That model size isn't available right now."
 NO_PLAN_MESSAGE = "There's no plan to approve yet."
 
 
@@ -109,10 +111,13 @@ async def send_message(
     project_id: str, request: Request, scope: Scope, body: MessageBody
 ) -> dict[str, Any]:
     project = await scope.get(Project, project_id)
-    if not project.prompt and project.status == "conversing":
-        project.prompt = body.text  # an empty project starts from its first message
-        project.title = _title_of(body.text)
+    first = not project.prompt and project.status == "conversing"
     await _turn(request, scope, project, body.text)
+    if first:  # an empty project starts from its first message
+        project.prompt = body.text
+        if project.title == UNTITLED:
+            project.title = _title_of(body.text)
+        await scope.db.flush()  # _draft refreshes the row
     return await _draft(scope.db, project)
 
 
@@ -124,6 +129,8 @@ async def approve_project(
     project = await scope.get(Project, project_id)
     # Lock the project row: a second approve waits here, then sees the new status.
     await db.refresh(project, with_for_update=True)
+    if turn_running(project.id):  # a running turn could still submit a new version
+        raise HTTPException(status_code=409, detail=BusyError.message)
     if project.status == "approved":
         raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
     latest = await latest_version(db, project.id)
@@ -150,9 +157,13 @@ async def _override_tier(
     view = PrdView.model_validate(latest.data)
     prd = Prd.model_validate(view.model_dump(by_alias=True, include=set(Prd.model_fields)))
     app = request.app
+    try:
+        model_tier = tier_for(prd, app.state.catalog, app.state.provider_keys, override=tier)
+    except (NoModelForTier, TierDisabled) as exc:
+        raise HTTPException(status_code=409, detail=NO_TIER_MESSAGE) from exc
     new = view.model_copy(
         update={
-            "model_tier": tier_for(prd, app.state.catalog, app.state.provider_keys, override=tier),
+            "model_tier": model_tier,
             "version": view.version + 1,
             "changed": ["modelTier"],
         }
