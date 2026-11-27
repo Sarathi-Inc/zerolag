@@ -16,12 +16,14 @@ import pytest
 from sqlalchemy import select, update
 
 from zerolag.accounts.models import User
+from zerolag.builder.loop import ERROR_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.generate import build as build_mod
 from zerolag.generate.build import (
     BUILDING_MESSAGE,
     CASES_FAIL_MESSAGE,
+    CHECKS_FAIL_MESSAGE,
     INTERRUPTED_MESSAGE,
     SLOT_PATH_MESSAGE,
     STAGE_NAMES,
@@ -217,7 +219,8 @@ async def test_happy_path_ready_with_stages_in_order(app, upstream_mock, snapsho
 
     assert await _status(app, pid) == "ready"
     b = (await c.get(f"/api/projects/{pid}/build")).json()
-    assert set(b) == {"status", "stages", "cases", "error", "round"}
+    assert set(b) == {"status", "stages", "cases", "checks", "error", "round"}
+    assert b["checks"] == []
     assert b["status"] == "ready" and b["error"] is None and b["round"] == 0
     assert [s["name"] for s in b["stages"]] == list(STAGE_NAMES)
     assert all(s["status"] == "completed" for s in b["stages"])
@@ -235,7 +238,7 @@ async def test_happy_path_ready_with_stages_in_order(app, upstream_mock, snapsho
 
     draft = (await c.get(f"/api/projects/{pid}")).json()
     assert draft["status"] == "ready"
-    assert draft["build"] == {k: b[k] for k in ("status", "stages", "cases", "error")}
+    assert draft["build"] == {k: b[k] for k in ("status", "stages", "cases", "checks", "error")}
     assert draft["prd"]["name"] == "Refund helper"
 
     first = up.builder_bodies[0]
@@ -637,3 +640,90 @@ def test_build_timeout_fits_the_builder_token_ttl():
     from zerolag.proxy.tokens import BUILDER_TOKEN_TTL
 
     assert build_mod.BUILD_TIMEOUT <= BUILDER_TOKEN_TTL.total_seconds()
+
+
+async def test_failed_static_checks_are_kept_on_the_build(app, upstream_mock):
+    """The Needs-attention card shows which package check failed, in plain words."""
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", "TODO: " + GOOD_PROMPT), write("tests/cases.yaml", CASES)]),
+        *[_msg([done()]) for _ in range(4)],
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "build_failed"
+    assert b["error"] == CHECKS_FAIL_MESSAGE
+    assert b["checks"] == [
+        "The instructions are complete: prompt.md still contains placeholder text ('TODO')"
+    ]
+    assert (await c.get(f"/api/projects/{pid}")).json()["build"]["checks"] == b["checks"]
+    await c.aclose()
+
+
+async def test_start_failure_is_kept_on_the_build(app, upstream_mock, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise StartFailed("The agent didn't start: boom")
+
+    monkeypatch.setattr(build_mod, "run_cases", broken)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+        *[_msg([done()]) for _ in range(3)],
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["checks"] == ["The agent didn't start: boom"]
+    await c.aclose()
+
+
+async def test_starting_stage_completes_when_health_passes(app, upstream_mock, monkeypatch):
+    """The "Starting the agent" stage is done once /health answers, not at the first case."""
+
+    async def started_then_capped(app, owner_id, files, cases, on_case, on_started=None):
+        await on_started()
+        raise CapReached("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
+
+    monkeypatch.setattr(build_mod, "run_cases", started_then_capped)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    stages = {s["name"]: s["status"] for s in b["stages"]}
+    assert stages["Starting the agent"] == "completed"
+    assert stages["Running test cases"] == "failed"
+    await c.aclose()
+
+
+async def test_a_timeout_inside_the_build_is_not_the_build_deadline(
+    app, upstream_mock, monkeypatch
+):
+    """Only the build's own deadline reads "took too long"; any other TimeoutError is the
+    generic error."""
+
+    async def timed_out(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(build_mod, "run_cases", timed_out)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "build_failed"
+    assert b["error"] == ERROR_MESSAGE != TIMEOUT_MESSAGE
+    await c.aclose()

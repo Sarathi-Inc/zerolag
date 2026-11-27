@@ -130,6 +130,7 @@ def summary(build: Build | None) -> dict[str, Any] | None:
         "status": build.status,
         "stages": build.stages,
         "cases": build.cases,
+        "checks": build.checks,
         "error": build.error,
     }
 
@@ -156,6 +157,7 @@ async def start_build(app: FastAPI, db: AsyncSession, project: Project, prd_vers
             prd_version=prd_version,
             stages=initial_stages(),
             cases=[],
+            checks=[],
         )
         db.add(build)
         project.status = "building"
@@ -182,7 +184,11 @@ async def stop_builds() -> None:
 async def recover_interrupted(app: FastAPI) -> None:
     """On startup: builds and projects left `building` by a restart become `build_failed`,
     and `preview` tokens left live by it are revoked (they are always ephemeral: the case
-    runner issues and revokes them)."""
+    runner issues and revokes them).
+
+    Assumes a single API process: `_running` only knows this process's builds, so with
+    several workers one would fail (and revoke the preview tokens of) builds another is
+    still running."""
     now = datetime.now(UTC)
     async with app.state.sessionmaker() as s:
         builds = await s.scalars(select(Build).where(Build.status == "building"))
@@ -229,6 +235,7 @@ class _State:
     prd: PrdView
     stages: list[dict[str, str]] = field(default_factory=initial_stages)
     cases: list[dict[str, Any]] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)  # failed package checks, plain sentences
     round: int = 0
     slots: dict[str, str] = field(default_factory=dict)
     files: dict[str, str] | None = None
@@ -248,6 +255,7 @@ async def _save(app: FastAPI, state: _State) -> None:
             return
         build.stages = state.stages
         build.cases = state.cases
+        build.checks = state.checks
         build.round = state.round
         await s.commit()
 
@@ -256,9 +264,10 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
     """The background build. Never raises (except cancellation, after recording it)."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
+    deadline: asyncio.Timeout | None = None
     try:
         state = await _load(app, project_id, build_id)
-        async with asyncio.timeout(BUILD_TIMEOUT):
+        async with asyncio.timeout(BUILD_TIMEOUT) as deadline:
             await _generate(app, state)
         status, error = "ready", None
     except _Stop as stop:
@@ -266,7 +275,10 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
     except CapReached as exc:
         error = str(exc)
     except TimeoutError:
-        error = TIMEOUT_MESSAGE
+        if deadline is not None and deadline.expired():
+            error = TIMEOUT_MESSAGE
+        else:  # some other timeout inside the build, not its deadline
+            log.exception("build %s failed for project %s", build_id, project_id)
     except asyncio.CancelledError:
         try:  # a second cancel can interrupt the wait, never the lock release
             await asyncio.shield(
@@ -326,6 +338,7 @@ async def _finish(
                 build.stages = stages
                 if state is not None:
                     build.cases = state.cases
+                    build.checks = state.checks
                     build.round = state.round
                 build.status = status
                 build.error = error
@@ -471,6 +484,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     """Checks 1-6. Returns (passed, the failures as the model's tool_result)."""
     state.reports += 1
     state.cases = []
+    state.checks = []
     for i in (WRITE_PROMPT, WRITE_CASES):
         if state.stages[i]["status"] != "completed":
             path = templates.SLOT_PATHS[i]
@@ -487,6 +501,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     failed = [c for c in static if not c.passed]
     if failed:
         state.set(CHECK, "failed")
+        state.checks = [f"{c.name}: {c.detail}" for c in failed]
         lines = [f"- {c.name}: {c.detail}" for c in failed]
         return await _failed(app, state, CHECKS_FAIL_MESSAGE, "Some checks failed:", lines)
 
@@ -495,17 +510,20 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     await _save(app, state)
     cases = await asyncio.to_thread(parse_cases, state.slots["tests/cases.yaml"])
 
+    async def on_started() -> None:  # /health answered
+        state.set(START, "completed")
+        state.set(RUN, "in_progress")
+        await _save(app, state)
+
     async def on_case(result: CaseResult) -> None:
-        if state.stages[START]["status"] != "completed":
-            state.set(START, "completed")
-            state.set(RUN, "in_progress")
         state.cases = [*state.cases, result.to_dict()]
         await _save(app, state)
 
     try:
-        results = await run_cases(app, state.owner_id, files, cases, on_case)
+        results = await run_cases(app, state.owner_id, files, cases, on_case, on_started)
     except StartFailed as e:
         state.set(START, "failed")
+        state.checks = [str(e)]  # already a plain sentence
         return await _failed(app, state, CHECKS_FAIL_MESSAGE, "The agent didn't start:", [f"- {e}"])
     state.set(START, "completed")
     failing = [r for r in results if not r.passed]

@@ -70,13 +70,19 @@ class CaseResult:
 
 
 OnCase = Callable[[CaseResult], Awaitable[None] | None]
+OnStarted = Callable[[], Awaitable[None] | None]
 
 
 async def run_cases(
-    app: FastAPI, owner_id: str, files: dict[str, str], cases: list[Case], on_case: OnCase
+    app: FastAPI,
+    owner_id: str,
+    files: dict[str, str],
+    cases: list[Case],
+    on_case: OnCase,
+    on_started: OnStarted | None = None,
 ) -> list[CaseResult]:
-    """Start the agent from `files`, check /health, run every case (a failure is rerun once;
-    passing then marks it flaky) and call `on_case` after each. Raises `StartFailed` when
+    """Start the agent from `files`, check /health (then call `on_started`), run every case
+    (a failure is rerun once; passing then marks it flaky) and call `on_case` after each. Raises `StartFailed` when
     the agent doesn't start and `CapReached` when the daily cap refuses a model call."""
     tmp = Path(tempfile.mkdtemp(prefix="zerolag-preview-"))
     module_name = f"zl_agent_{uuid.uuid4().hex}"
@@ -99,7 +105,9 @@ async def run_cases(
             except Exception as e:
                 raise StartFailed(f"The agent didn't start: {e}") from e
             try:
-                return await _serve(app, owner_id, agent, agent_key, template, cases, on_case)
+                return await _serve(
+                    app, owner_id, agent, agent_key, template, cases, on_case, on_started
+                )
             finally:
                 try:
                     await lifespan.__aexit__(None, None, None)
@@ -126,6 +134,7 @@ async def _serve(
     template: str,
     cases: list[Case],
     on_case: OnCase,
+    on_started: OnStarted | None,
 ) -> list[CaseResult]:
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=agent),
@@ -133,6 +142,10 @@ async def _serve(
         headers={"Authorization": f"Bearer {agent_key}"},
     ) as client:
         await _health(client)
+        if on_started is not None:
+            started = on_started()
+            if inspect.isawaitable(started):
+                await started
         results: list[CaseResult] = []
         for index, case in enumerate(cases):
             result = await _run_case(app, owner_id, client, template, index, case)

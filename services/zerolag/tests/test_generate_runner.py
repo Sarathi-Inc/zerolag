@@ -132,6 +132,22 @@ async def test_all_cases_pass(app, upstream_mock):
     assert not [m for m in sys.modules if m.startswith("zl_agent_")]
 
 
+async def test_on_started_runs_after_health_before_the_first_case(app, upstream_mock):
+    owner = await _owner(app)
+    Upstream(upstream_mock)
+    files, cases = package()
+    events: list[str] = []
+
+    async def on_started() -> None:
+        events.append("started")
+
+    async def on_case(result: CaseResult) -> None:
+        events.append(f"case {result.index}")
+
+    await run_cases(app, owner, files, cases, on_case, on_started=on_started)
+    assert events == ["started", "case 0", "case 1", "case 2"]
+
+
 async def test_failure_then_pass_is_flaky(app, upstream_mock):
     owner = await _owner(app)
     up = Upstream(upstream_mock, {"I want my money back": ["I can help with that."]})

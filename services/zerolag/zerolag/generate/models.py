@@ -40,6 +40,8 @@ class Build(Base):
     # Plain JSON columns: assign new values, never mutate in place.
     stages: Mapped[list[Any]] = mapped_column(JSON, default=list)
     cases: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # The package checks that failed on the last report, as plain sentences.
+    checks: Mapped[list[Any]] = mapped_column(JSON, default=list, server_default="[]")
     error: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
