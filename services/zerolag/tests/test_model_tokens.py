@@ -83,3 +83,23 @@ async def test_builder_tokens_expire_after_their_lifetime(app):
         assert (await tokens.authenticate(s, fresh)) is not None
         assert (await tokens.authenticate(s, old)) is None
         assert (await tokens.authenticate(s, dev)) is not None  # people's own tokens don't expire
+
+
+async def test_preview_tokens_expire_like_builder_tokens(app):
+    """A preview token lives for one case run; the gateway refuses it after the same
+    lifetime as a builder token, so a leaked or never-revoked one can't be used for long."""
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.accounts.models import User
+
+    async with app.state.sessionmaker() as s:
+        user = User(email="p@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        fresh, _ = await tokens.issue_token(s, user.id, "preview", "p")
+        old, old_row = await tokens.issue_token(s, user.id, "preview", "p")
+        old_row.created_at = datetime.now(UTC) - tokens.PREVIEW_TOKEN_TTL - timedelta(seconds=1)
+        await s.commit()
+        assert tokens.PREVIEW_TOKEN_TTL == tokens.BUILDER_TOKEN_TTL
+        assert (await tokens.authenticate(s, fresh)) is not None
+        assert (await tokens.authenticate(s, old)) is None
