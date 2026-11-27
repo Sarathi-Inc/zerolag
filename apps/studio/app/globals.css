@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
@@ -14,6 +17,9 @@
   --success: #169b61;
   --warning: #c58a32;
   --danger: #c65353;
+  --primary-foreground: #ffffff;
+  --danger-solid: color-mix(in srgb, var(--danger) 85%, var(--text));
+  --danger-foreground: #ffffff;
   --shadow-float-value: 0 8px 24px -4px rgb(31 32 39 / 0.12), 0 2px 6px rgb(31 32 39 / 0.06);
   color-scheme: light;
 }
@@ -30,6 +36,9 @@
   --success: #3dbe86;
   --warning: #d9a24e;
   --danger: #e07070;
+  --primary-foreground: #141416;
+  --danger-solid: var(--danger);
+  --danger-foreground: #141416;
   --shadow-float-value: 0 8px 24px -4px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
   color-scheme: dark;
 }
@@ -46,6 +55,22 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
+
+  /* aliases consumed by the shadcn primitives */
+  --color-foreground: var(--text);
+  --color-muted-foreground: var(--muted);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--text);
+  --color-accent: var(--surface-muted);
+  --color-accent-foreground: var(--text);
+  --color-secondary: var(--surface);
+  --color-secondary-foreground: var(--text);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--primary);
+  --color-input: color-mix(in srgb, var(--border) 70%, var(--muted));
+  --color-destructive: var(--danger-solid);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-primary-ink: color-mix(in srgb, var(--primary) 70%, var(--text));
 
   --font-sans: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
