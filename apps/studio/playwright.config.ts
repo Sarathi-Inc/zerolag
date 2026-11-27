@@ -21,10 +21,35 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], viewport: { width: 390, height: 844 } },
     },
   ],
-  webServer: {
-    command: "npx next dev -p 3100",
-    port: 3100,
-    reuseExistingServer: !process.env.CI,
-    env: { NEXT_PUBLIC_SAMPLE_DELAY: "0" },
-  },
+  // Three servers: scripted Anthropic mock (4010), the Zerolag API on its own e2e
+  // database (8100; not zerolag_test, which pytest drops and truncates), and Next (3100) rewriting /api/* to that API. The API and
+  // mock never reuse a running server, so tests cannot reach the Docker `api`.
+  webServer: [
+    {
+      command: "node e2e/mock-anthropic.mjs",
+      url: "http://localhost:4010/health",
+      reuseExistingServer: false,
+    },
+    {
+      command:
+        "uv run --package zerolag python apps/studio/e2e/ensure-db.py && " +
+        "uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head && " +
+        "uv run --package zerolag uvicorn zerolag.app:create_app --factory --port 8100",
+      cwd: "../..",
+      url: "http://localhost:8100/health",
+      reuseExistingServer: false,
+      timeout: 120_000,
+      env: {
+        ZEROLAG_DATABASE_URL: "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_e2e",
+        ZEROLAG_ANTHROPIC_BASE_URL: "http://localhost:4010",
+        ANTHROPIC_API_KEY: "test",
+      },
+    },
+    {
+      command: "npx next dev -p 3100",
+      port: 3100,
+      reuseExistingServer: !process.env.CI,
+      env: { NEXT_PUBLIC_SAMPLE_DELAY: "0", API_URL: "http://localhost:8100" },
+    },
+  ],
 });

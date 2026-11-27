@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Check, GitBranch } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Logo } from "./logo";
 import { WaveMotif } from "./wave-motif";
@@ -58,14 +59,15 @@ export function AuthSplit({
   );
 }
 
-export function ProviderButtons({ onSelect }: { onSelect: () => void }) {
+export function ProviderButtons() {
+  const onSelect = (name: string) => toast(`${name} sign-in is coming in a later release`);
   return (
     <div className="flex flex-col gap-3">
-      <Button type="button" variant="secondary" onClick={onSelect} className="w-full">
+      <Button type="button" variant="secondary" onClick={() => onSelect("Google")} className="w-full">
         <GoogleMark />
         Continue with Google
       </Button>
-      <Button type="button" variant="secondary" onClick={onSelect} className="w-full">
+      <Button type="button" variant="secondary" onClick={() => onSelect("GitHub")} className="w-full">
         <GitBranch />
         Continue with GitHub
       </Button>

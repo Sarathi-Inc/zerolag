@@ -42,6 +42,8 @@ services:
   studio:
     build:
       context: apps/studio
+      args:
+        API_URL: http://api:8000
     ports:
       - "3000:3000"
     healthcheck:

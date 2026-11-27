@@ -1,15 +1,37 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-export const test = base.extend({
-  page: async ({ page }, run) => {
+let counter = 0;
+
+/** A fresh email per call: tests never share accounts and never truncate the DB. */
+export function uniqueEmail(prefix = "e2e") {
+  counter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${process.pid}-${counter}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+}
+
+export const PASSWORD = "correct-horse-battery";
+
+export const test = base.extend<{ signedIn: boolean; account: { email: string; password: string } }>({
+  // Most specs assume a signed-in user. Opt out with `test.use({ signedIn: false })`.
+  signedIn: [true, { option: true }],
+  account: async ({}, run) => run({ email: uniqueEmail(), password: PASSWORD }),
+  page: async ({ page, context, signedIn, account }, run) => {
+    if (signedIn) {
+      // Sign up through the API (same origin via the Next rewrite); the cookie lands in the context.
+      const res = await context.request.post("/api/auth/signup", {
+        data: { email: account.email, password: account.password },
+      });
+      expect(res.status(), "signup for the signed-in fixture").toBe(201);
+    }
     const errors: string[] = [];
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
       // Chrome logs a 404 document response as a console error; that is expected
       // when a test deliberately opens an unknown route.
       const isOwn404 = /status of 404/.test(msg.text()) && msg.location().url === page.url();
-      if (!isOwn404) errors.push(`console.error: ${msg.text()}`);
+      // Chrome also logs every expected 401/409/429 API response as a console error.
+      const isAuthStatus = /status of (401|409|429)/.test(msg.text()) && msg.location().url.includes("/api/");
+      if (!isOwn404 && !isAuthStatus) errors.push(`console.error: ${msg.text()}`);
     });
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
     await run(page);
@@ -28,4 +50,9 @@ export async function expectNoA11yViolations(page: Page) {
     bad.map((v) => `${v.id}: ${v.help} (${v.nodes.length} nodes)`),
     "no serious/critical a11y violations",
   ).toEqual([]);
+}
+
+/** Auth forms mark themselves once React is attached; fill them only after. */
+export async function formReady(page: Page) {
+  await page.locator("form[data-hydrated]").waitFor();
 }
