@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --primary: #7566d8;
+  --primary-soft: #f1edff;
+  --background: #fafaf8;
+  --surface: #ffffff;
+  --surface-muted: #f7f7f5;
+  --border: #eaeae6;
+  --text: #1f2027;
+  --muted: #687080;
+  --success: #169b61;
+  --warning: #c58a32;
+  --danger: #c65353;
+  --shadow-float-value: 0 8px 24px -4px rgb(31 32 39 / 0.12), 0 2px 6px rgb(31 32 39 / 0.06);
+  color-scheme: light;
+}
+
+.dark {
+  --primary: #8b7fe8;
+  --primary-soft: #2a2550;
+  --background: #141416;
+  --surface: #1b1b1f;
+  --surface-muted: #202025;
+  --border: #2c2c33;
+  --text: #ececee;
+  --muted: #9a9aa6;
+  --success: #3dbe86;
+  --warning: #d9a24e;
+  --danger: #e07070;
+  --shadow-float-value: 0 8px 24px -4px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-primary: var(--primary);
+  --color-primary-soft: var(--primary-soft);
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+
+  --font-sans: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+
+  --radius-card: 14px;
+  --radius-input: 12px;
+  --radius-button: 10px;
+
+  --shadow-float: var(--shadow-float-value);
+}
+
+body {
+  background: var(--background);
+  color: var(--text);
+  font-family: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}

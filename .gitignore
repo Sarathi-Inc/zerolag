@@ -48,3 +48,9 @@ runtime/piece-runtime/pieces/
 .conformance-results/
 .a2a-tck/
 .superpowers/
+
+# apps/studio
+apps/studio/node_modules/
+apps/studio/.next/
+apps/studio/playwright-report/
+apps/studio/test-results/
