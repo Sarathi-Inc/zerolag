@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plug, Plus, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { LATER_LEVELS } from "@/lib/later-levels";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
@@ -16,12 +17,12 @@ const LINE_HEIGHT = 24;
 const MAX_LINES = 8;
 
 const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
-  { label: "Attach", tip: "Documents arrive in Level 4", icon: Paperclip },
-  { label: "Knowledge", tip: "Documents arrive in Level 4", icon: BookOpen },
-  { label: "Tools", tip: "Tools arrive in Level 2", icon: Plug },
-  { label: "Browser", tip: "Browsing arrives in Level 2", icon: Globe },
-  { label: "Skills", tip: "Skills arrive in Level 9", icon: Layers },
-  { label: "Schedule", tip: "Schedules arrive in Level 5", icon: CalendarClock },
+  { label: "Attach", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: Paperclip },
+  { label: "Knowledge", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: BookOpen },
+  { label: "Tools", tip: `Tools arrive in ${LATER_LEVELS.tools.level}`, icon: Plug },
+  { label: "Browser", tip: `Browsing arrives in ${LATER_LEVELS.browser.level}`, icon: Globe },
+  { label: "Skills", tip: `Skills arrive in ${LATER_LEVELS.skills.level}`, icon: Layers },
+  { label: "Schedule", tip: `Schedules arrive in ${LATER_LEVELS.schedule.level}`, icon: CalendarClock },
 ];
 
 export interface ComposerProps {
@@ -81,7 +82,18 @@ export function Composer({
     if (!canSend) return;
     const text = value;
     setValue("");
-    const restore = () => setValue((now) => (now === "" ? text : now));
+    // The failed text comes back only into an empty composer; if the person has
+    // typed since, their new text stays and the old one is offered to copy.
+    const restore = () => {
+      if (ref.current && ref.current.value !== "") {
+        toast("Your last message wasn't sent", {
+          description: text,
+          action: { label: "Copy", onClick: () => void navigator.clipboard?.writeText(text).catch(() => {}) },
+        });
+        return;
+      }
+      setValue(text);
+    };
     try {
       // false: the caller has already explained the failure (e.g. a toast with the API detail)
       if ((await onSubmit(text.trim())) === false) restore();

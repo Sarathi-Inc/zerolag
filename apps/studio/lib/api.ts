@@ -25,6 +25,11 @@ function detailOf(data: unknown, fallback: string): string {
   return fallback;
 }
 
+/** What to tell the person about a failed call: the API's own sentence when there is one. */
+export function errorMessage(e: unknown, fallback = "Something went wrong — try again."): string {
+  return e instanceof ApiError && e.detail ? e.detail : fallback;
+}
+
 /** Full-page navigation (drops in-memory state) to sign-in, remembering where the user was. */
 export function redirectToSignIn() {
   useStudio.getState().clearFullNames();

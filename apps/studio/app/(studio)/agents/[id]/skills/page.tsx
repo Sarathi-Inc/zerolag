@@ -3,5 +3,5 @@
 import { LaterLevel } from "@/components/studio/later-level";
 
 export default function Page() {
-  return <LaterLevel feature="Skills" level="Level 9" />;
+  return <LaterLevel area="skills" />;
 }

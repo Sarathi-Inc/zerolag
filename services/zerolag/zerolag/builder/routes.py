@@ -96,7 +96,13 @@ async def create_project(request: Request, scope: Scope, body: CreateBody) -> di
 async def list_projects(scope: Scope) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
     return [
-        {"id": p.id, "title": p.title, "status": p.status, "updatedAt": _iso(p.updated_at)}
+        {
+            "id": p.id,
+            "title": p.title,
+            "status": p.status,
+            "updatedAt": _iso(p.updated_at),
+            "messageCount": len(p.messages or []),
+        }
         for p in projects
     ]
 
@@ -144,6 +150,9 @@ async def approve_project(
     project.status = "approved"
     await db.flush()
     await _retitle(db, project)
+    # Committed before replying: the request's own commit runs after the response
+    # is sent, so a read straight after would otherwise still see the plan unapproved.
+    await db.commit()
     return await _draft(db, project)
 
 

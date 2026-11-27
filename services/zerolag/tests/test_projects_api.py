@@ -92,7 +92,7 @@ async def test_plan_flow_list_get_message_title(c, upstream_mock):
     other = (await c.post("/api/projects", json={"prompt": "Second"})).json()
     listed = (await c.get("/api/projects")).json()
     assert [p["id"] for p in listed] == [other["id"], d["id"]]
-    assert set(listed[0]) == {"id", "title", "status", "updatedAt"}
+    assert set(listed[0]) == {"id", "title", "status", "updatedAt", "messageCount"}
     assert listed[1]["title"] == "Cafe FAQ bot"
 
 
@@ -218,6 +218,15 @@ async def test_empty_message_rejected(c, upstream_mock):
     d = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
     r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "  "})
     assert r.status_code == 422
+
+
+async def test_list_counts_messages(c, upstream_mock):
+    Script(upstream_mock, _msg([text("hi")], "end_turn"))
+    empty = (await c.post("/api/projects", json={})).json()
+    talked = (await c.post("/api/projects", json={"prompt": "An FAQ bot"})).json()
+    counts = {p["id"]: p["messageCount"] for p in (await c.get("/api/projects")).json()}
+    assert counts == {empty["id"]: 0, talked["id"]: len(talked["messages"])}
+    assert counts[talked["id"]] == 2
 
 
 async def test_list_only_own_projects(app, c, upstream_mock):

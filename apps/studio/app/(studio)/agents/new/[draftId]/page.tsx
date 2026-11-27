@@ -5,7 +5,7 @@ import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
 import { ArrowLeft, CircleCheck, CloudOff } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import {
   SKIP_REPLY,
   advanceDraft,
@@ -37,8 +37,9 @@ const APPROVED_PLACEHOLDER = "This plan is approved.";
 /** A turn whose reply hasn't landed (e.g. after a refresh mid-turn) is polled for this long. */
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
+const STILL_WORKING = "Still working — refresh in a moment.";
 
-const detailOf = (e: unknown) => (e instanceof ApiError && e.detail ? e.detail : FAILED);
+const detailOf = (e: unknown) => errorMessage(e, FAILED);
 
 function Header({ title }: { title: string }) {
   return (
@@ -88,11 +89,22 @@ function ApprovedCard() {
 /** The person's last message has no reply yet: a turn is (or was) running on the server. */
 const awaitingReply = (d: Draft) => d.status !== "approved" && d.messages.at(-1)?.role === "user";
 
-function DraftView({ initial, firstMessage }: { initial: Draft; firstMessage: string | null }) {
+function DraftView({
+  initial,
+  firstMessage,
+  onLost,
+}: {
+  initial: Draft;
+  firstMessage: string | null;
+  /** the project can't be read any more (404) or the API is unreachable */
+  onLost: (why: "missing" | "failed") => void;
+}) {
   const [draft, setDraft] = useState(initial);
   /** the message being sent, shown at once while the builder works */
   const [sending, setSending] = useState<DraftMessage | null>(null);
   const [polling, setPolling] = useState(() => awaitingReply(initial));
+  /** polling hit its limit while the server still had no reply */
+  const [stalled, setStalled] = useState(false);
   /** plan version the reader closed; the panel opens again for a newer one */
   const [closedFor, setClosedFor] = useState<number | null>(null);
   const [viewing, setViewing] = useState(false);
@@ -124,6 +136,7 @@ function DraftView({ initial, firstMessage }: { initial: Draft; firstMessage: st
     async (text: string): Promise<boolean> => {
       if (inFlight.current) return false;
       inFlight.current = true;
+      setStalled(false);
       setSending({ id: `local-${Date.now()}`, role: "user", text });
       try {
         const next = await advanceDraft(initial.id, text);
@@ -164,19 +177,27 @@ function DraftView({ initial, firstMessage }: { initial: Draft; firstMessage: st
           setPolling(false);
           return;
         }
-      } catch {
-        /* keep waiting; give up at the limit */
+      } catch (e) {
+        if (!live) return;
+        // a 401 is already on its way to sign-in
+        if (!(e instanceof ApiError && e.status === 401)) {
+          setPolling(false);
+          onLost(e instanceof ApiError && e.status === 404 ? "missing" : "failed");
+        }
+        return;
       }
       if (!live) return;
-      if (Date.now() - started > POLL_LIMIT_MS) setPolling(false);
-      else timer = setTimeout(tick, POLL_MS);
+      if (Date.now() - started > POLL_LIMIT_MS) {
+        setPolling(false);
+        setStalled(true);
+      } else timer = setTimeout(tick, POLL_MS);
     };
     timer = setTimeout(tick, POLL_MS);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [polling, initial.id]);
+  }, [polling, initial.id, onLost]);
 
   function answer(optionId: string) {
     const q = draft.messages.findLast((m) => m.question && m.question.answer === undefined)?.question;
@@ -246,6 +267,11 @@ function DraftView({ initial, firstMessage }: { initial: Draft; firstMessage: st
             }
           />
           <div className="pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            {stalled ? (
+              <p role="status" className="mx-auto mb-2 w-full max-w-[820px] text-[13px] text-muted">
+                {STILL_WORKING}
+              </p>
+            ) : null}
             <Composer
               variant="inline"
               inputRef={composerRef}
@@ -284,6 +310,11 @@ export default function Page() {
   const { draftId } = useParams<{ draftId: string }>();
   const [state, setState] = useState<Loaded | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const onLost = useCallback(
+    (why: "missing" | "failed") =>
+      setState(why === "missing" ? { id: draftId, missing: true } : { id: draftId, failed: true }),
+    [draftId],
+  );
 
   useEffect(() => {
     let live = true;
@@ -338,5 +369,5 @@ export default function Page() {
     );
   }
   if ("missing" in state) notFound();
-  return <DraftView key={state.draft.id} initial={state.draft} firstMessage={state.first} />;
+  return <DraftView key={state.draft.id} initial={state.draft} firstMessage={state.first} onLost={onLost} />;
 }
