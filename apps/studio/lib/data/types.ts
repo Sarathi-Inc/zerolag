@@ -228,7 +228,7 @@ export interface DraftQuestion {
   id: string;
   text: string;
   options: QuestionOption[];
-  /** option id or free text, once answered */
+  /** option id or free text, once answered; "" when skipped */
   answer?: string;
 }
 export interface DraftMessage {

@@ -1,4 +1,4 @@
-import { BUILD_STAGE_LABELS, PLAN_INTRO, SCRIPTS, V2_RULE, type Script } from "../sample/scripts";
+import { BUILD_STAGE_LABELS, PLAN_INTRO, SCRIPTS, SKIP_REPLY, V2_RULE, type Script } from "../sample/scripts";
 import { useStudio } from "../store";
 import { allAgents } from "./agents";
 import { sampleDelayMs, clone, delay } from "./delay";
@@ -44,23 +44,38 @@ function load(id: string): Draft {
   return d;
 }
 
-export async function createDraft(prompt: string): Promise<string> {
-  await delay();
+const titleOf = (prompt: string) => (prompt.length > 60 ? `${prompt.slice(0, 57)}...` : prompt);
+
+/** Puts the request in as the first user message and plays the matching script. */
+function begin(draft: Draft, prompt: string): Draft {
   const script = pickScript(prompt);
-  const id = uid("d");
-  const draft: Draft = {
-    id,
+  return play({
+    ...draft,
     prompt,
-    title: prompt.length > 60 ? `${prompt.slice(0, 57)}...` : prompt,
+    title: titleOf(prompt),
     scriptId: script.id,
     step: 0,
-    status: "conversing",
     messages: [{ id: uid("m"), role: "user", text: prompt }],
+  });
+}
+
+/** Creates a draft. With an empty prompt the conversation starts empty and the first message begins it. */
+export async function createDraft(prompt: string): Promise<string> {
+  await delay();
+  const id = uid("d");
+  const empty: Draft = {
+    id,
+    prompt: "",
+    title: "",
+    scriptId: "generic",
+    step: 0,
+    status: "conversing",
+    messages: [],
     prd: null,
     buildStartedAt: null,
     agentId: null,
   };
-  useStudio.getState().saveDraft(play(draft));
+  useStudio.getState().saveDraft(prompt.trim() ? begin(empty, prompt) : empty);
   return id;
 }
 
@@ -78,6 +93,12 @@ export async function advanceDraft(id: string, reply: string): Promise<Draft> {
   await delay();
   const draft = load(id);
   const d: Draft = { ...draft, messages: [...draft.messages] };
+
+  if (d.messages.length === 0) {
+    const started = begin(d, reply);
+    useStudio.getState().saveDraft(started);
+    return clone(started);
+  }
 
   if (d.status === "prd" && d.prd) {
     d.messages.push({ id: uid("m"), role: "user", text: reply });
@@ -102,6 +123,21 @@ export async function advanceDraft(id: string, reply: string): Promise<Draft> {
   return clone(useStudio.getState().drafts[id]);
 }
 
+/** Skips the open question: the script moves on with a sensible default. */
+export async function skipQuestion(id: string): Promise<Draft> {
+  await delay();
+  const draft = load(id);
+  const d: Draft = { ...draft, messages: [...draft.messages] };
+  const qIndex = d.messages.findLastIndex((m) => m.question && m.question.answer === undefined);
+  if (qIndex === -1) return clone(d);
+  const q = d.messages[qIndex].question!;
+  d.messages[qIndex] = { ...d.messages[qIndex], question: { ...q, answer: "" } };
+  d.messages.push({ id: uid("m"), role: "assistant", text: SKIP_REPLY });
+  d.step += 1;
+  useStudio.getState().saveDraft(play(d));
+  return clone(useStudio.getState().drafts[id]);
+}
+
 export async function approvePrd(id: string): Promise<void> {
   await delay();
   const d = load(id);
@@ -111,7 +147,7 @@ export async function approvePrd(id: string): Promise<void> {
 }
 
 /** Stage time: derived from the clock so a refresh keeps the progress. */
-const stageMs = () => (sampleDelayMs() === 0 ? 60 : 900);
+const stageMs = () => (sampleDelayMs() === 0 ? 60 : 700);
 
 export async function getBuild(id: string): Promise<BuildStage[]> {
   await delay();

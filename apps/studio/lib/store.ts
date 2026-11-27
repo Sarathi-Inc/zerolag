@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import type { Agent, Draft, KnowledgeSource, ModelToken } from "./data/types";
@@ -139,3 +140,12 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
  */
 export const useStudio = createStudioStore({ skipHydration: true });
 export const hydrateStudioStore = () => useStudio.persist.rehydrate();
+
+/** True once the session store has been restored from storage (client only). */
+export function useStoreHydrated(): boolean {
+  return useSyncExternalStore(
+    (notify) => useStudio.persist.onFinishHydration(notify),
+    () => useStudio.persist.hasHydrated(),
+    () => false,
+  );
+}

@@ -14,6 +14,7 @@ import {
   advanceDraft,
   approvePrd,
   getBuild,
+  skipQuestion,
 } from "@/lib/data";
 import { initialStudioState, useStudio } from "@/lib/store";
 
@@ -156,6 +157,35 @@ describe("creation", () => {
     expect(y).toBeTruthy();
     expect(x).not.toBe(y);
     expect((await listAgents()).length).toBe(6);
+  });
+
+  it("an empty draft starts the script with the first message", async () => {
+    const id = await createDraft("");
+    let d = (await getDraft(id))!;
+    expect(d.messages).toEqual([]);
+    expect(d.status).toBe("conversing");
+    d = await advanceDraft(id, "Build a customer support agent");
+    expect(d.scriptId).toBe("support");
+    expect(d.prompt).toBe("Build a customer support agent");
+    expect(d.messages[0]).toMatchObject({ role: "user", text: "Build a customer support agent" });
+    const texts = d.messages.map((m) => m.text);
+    expect(texts).toContain("A few quick questions to get started.");
+    expect(d.messages.at(-1)?.question?.text).toBe("Where should I retrieve order information from?");
+    d = await advanceDraft(id, "Shopify");
+    expect(d.messages.at(-1)?.question).toMatchObject({
+      text: "How should the agent sound?",
+      options: [{ label: "Friendly" }, { label: "Professional" }, { label: "Concise" }],
+    });
+  });
+
+  it("skipping a question moves on without a user message", async () => {
+    const id = await createDraft("Build a customer support agent");
+    const before = (await getDraft(id))!.messages.length;
+    const d = await skipQuestion(id);
+    const q = d.messages.find((m) => m.question?.id === "orders")!.question!;
+    expect(q.answer).toBe("");
+    expect(d.messages.slice(before).some((m) => m.role === "user")).toBe(false);
+    expect(d.messages.at(-1)?.question?.id).toBe("tone");
   });
 
   it("finishDraft returns null for a draft with no PRD or not building", async () => {

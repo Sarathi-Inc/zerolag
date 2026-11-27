@@ -50,16 +50,12 @@ test("template fills the composer", async ({ page }) => {
 });
 
 test("submit starts a creation draft", async ({ page }) => {
-  // The route does not exist until Task 7: stub it so a 404 does not trip the console guard.
-  await page.route(/\/agents\/new\/[\w-]+/, (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>stub</title>" }),
-  );
   await page.goto("/home");
   const box = page.getByPlaceholder("What would you like to build?");
   await box.fill("An agent that triages my inbox");
   await box.press("Enter");
-  // /agents/new/[draftId] is built in a later task; assert the URL only.
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await expect(page.getByRole("log", { name: "Conversation" }).getByText("An agent that triages my inbox")).toBeVisible();
 });
 
 test("composer keyboard rules", async ({ page }) => {

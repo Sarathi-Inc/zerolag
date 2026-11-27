@@ -1,0 +1,266 @@
+"use client";
+
+import { useId, useRef, useState, type ReactNode } from "react";
+import { FileText, X } from "lucide-react";
+import type { Prd, PrdField } from "@/lib/data";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { StatusChip } from "./status-chip";
+import { DESKTOP, MOBILE, useMediaQuery } from "@/lib/use-media-query";
+import { cn } from "@/lib/utils";
+
+const TEMPLATE_LABEL: Record<Prd["template"], string> = { chat: "Chat agent", io: "One-shot tool" };
+const TIER_LABEL: Record<Prd["modelTier"]["tier"], string> = { small: "Small model", standard: "Standard model" };
+
+export interface PrdPanelProps {
+  prd: Prd;
+  open: boolean;
+  onClose: () => void;
+  /** null once the plan is approved: the panel is then read only */
+  onApprove: (() => Promise<void>) | null;
+  onRequestChanges: () => void;
+  /** Where focus goes when a sheet closes; call preventDefault to take it. */
+  onCloseAutoFocus?: (e: Event) => void;
+}
+
+function VersionChip({ version }: { version: number }) {
+  return (
+    <span className="inline-flex h-6 items-center rounded-full border border-border bg-surface-muted px-2 text-xs font-medium text-text">
+      v{version}
+    </span>
+  );
+}
+
+function Field({
+  id,
+  label,
+  changed,
+  version,
+  children,
+}: {
+  id: PrdField;
+  label: string;
+  changed: boolean;
+  version: number;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-testid={`prd-field-${id}`}
+      data-changed={changed}
+      className={cn("flex flex-col gap-1.5 rounded-input", changed && "-mx-3 bg-primary-soft px-3 py-3")}
+    >
+      <dt className="flex items-center gap-2 text-xs font-medium tracking-[0.08em] text-muted uppercase">
+        <span>{label}</span>
+        {changed ? (
+          <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium tracking-normal text-primary-ink normal-case">
+            Updated in v{version}
+          </span>
+        ) : null}
+      </dt>
+      <dd className="text-[15px] leading-6 text-text">{children}</dd>
+    </div>
+  );
+}
+
+function Bullets({ items }: { items: string[] }) {
+  return (
+    <ul className="flex list-disc flex-col gap-1 pl-5 marker:text-muted">
+      {items.map((i) => (
+        <li key={i}>{i}</li>
+      ))}
+    </ul>
+  );
+}
+
+function PrdFields({ prd }: { prd: Prd }) {
+  const changed = (f: PrdField) => !!prd.changed?.includes(f);
+  const reason = prd.modelTier.reason.replace(/^\w+:\s*/, "");
+  const f = (id: PrdField, label: string, body: ReactNode) => (
+    <Field id={id} label={label} changed={changed(id)} version={prd.version}>
+      {body}
+    </Field>
+  );
+  return (
+    <dl className="flex flex-col gap-5">
+      {f("job", "Job", prd.job)}
+      {f("template", "Template", TEMPLATE_LABEL[prd.template])}
+      {f("input", "Input", prd.input)}
+      {f("output", "Output", prd.output)}
+      {f("rules", "Rules", <Bullets items={prd.rules} />)}
+      {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}
+      {f("tone", "Tone", prd.tone)}
+      {f(
+        "examples",
+        "Examples",
+        <ul className="flex flex-col gap-2">
+          {prd.examples.map((ex) => (
+            <li key={ex.input} className="rounded-input border border-border bg-surface p-3">
+              <p className="text-[15px] text-text">&ldquo;{ex.input}&rdquo;</p>
+              <ul aria-label="Checks" className="mt-2 flex flex-wrap gap-1.5">
+                {ex.checks.map((c) => (
+                  <li key={c} className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-xs text-text">
+                    {c}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>,
+      )}
+      {f(
+        "modelTier",
+        "Model",
+        <>
+          <span className="font-medium">{TIER_LABEL[prd.modelTier.tier]}</span>
+          <span className="block text-[13px] text-muted">{reason.charAt(0).toUpperCase() + reason.slice(1)}</span>
+        </>,
+      )}
+    </dl>
+  );
+}
+
+function Actions({ onApprove, onRequestChanges }: Pick<PrdPanelProps, "onApprove" | "onRequestChanges">) {
+  const [clicked, setClicked] = useState(false);
+  const once = useRef(false);
+  if (!onApprove) {
+    return (
+      <div className="flex items-center gap-2 text-[13px] text-muted">
+        <StatusChip status="completed" label="Approved" />
+        The build uses this plan.
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <Button variant="secondary" onClick={onRequestChanges} disabled={clicked}>
+        Request changes
+      </Button>
+      <Button
+        disabled={clicked}
+        onClick={() => {
+          if (once.current) return;
+          once.current = true;
+          setClicked(true);
+          void onApprove();
+        }}
+      >
+        Approve
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The plan for review. A side panel beside the chat on desktop, an overlay
+ * sheet on tablet and a full-screen sheet on mobile.
+ */
+export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCloseAutoFocus }: PrdPanelProps) {
+  const desktop = useMediaQuery(DESKTOP);
+  const mobile = useMediaQuery(MOBILE);
+  const titleId = useId();
+  const subtitle = onApprove ? "Review the plan, then approve it to start the build." : "The approved plan for this agent.";
+
+  const header = (title: ReactNode, description: ReactNode, close: ReactNode) => (
+    <div className="flex items-start gap-3 border-b border-border px-5 py-4">
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium tracking-[0.14em] text-muted">PLAN</p>
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          {title}
+          <VersionChip version={prd.version} />
+        </div>
+        {description}
+      </div>
+      {close}
+    </div>
+  );
+  const closeButton = (
+    <Button variant="tertiary" size="icon" aria-label="Close plan" onClick={onClose} className="-mt-1 -mr-2">
+      <X />
+    </Button>
+  );
+  const body = (
+    <div
+      role="region"
+      aria-label="Plan details"
+      tabIndex={0}
+      className="min-h-0 flex-1 overflow-y-auto px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
+    >
+      <PrdFields prd={prd} />
+    </div>
+  );
+  const footer = (
+    <div className="border-t border-border px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <Actions key={prd.version} onApprove={onApprove} onRequestChanges={onRequestChanges} />
+    </div>
+  );
+
+  if (desktop) {
+    if (!open) return null;
+    return (
+      <aside
+        data-testid="prd-panel"
+        aria-labelledby={titleId}
+        className="flex w-[44%] shrink-0 flex-col overflow-hidden rounded-card border border-border bg-surface motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-4 motion-safe:duration-200"
+      >
+        {header(
+          <h2 id={titleId} className="text-xl font-semibold text-text">
+            {prd.name}
+          </h2>,
+          <p className="mt-1 text-[13px] text-muted">{subtitle}</p>,
+          closeButton,
+        )}
+        {body}
+        {footer}
+      </aside>
+    );
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={(v) => !v && onClose()}>
+      <SheetContent
+        data-testid="prd-panel"
+        side="right"
+        showCloseButton={false}
+        onCloseAutoFocus={onCloseAutoFocus}
+        className={cn(
+          "gap-0 bg-surface",
+          mobile
+            ? "data-[side=right]:w-full data-[side=right]:border-l-0 data-[side=right]:sm:max-w-none"
+            : "data-[side=right]:w-[min(560px,92vw)] data-[side=right]:sm:max-w-none",
+        )}
+      >
+        {header(
+          <SheetTitle asChild>
+            <h2 className="text-xl font-semibold text-text">{prd.name}</h2>
+          </SheetTitle>,
+          <SheetDescription className="mt-1 text-[13px] text-muted">{subtitle}</SheetDescription>,
+          closeButton,
+        )}
+        {body}
+        {footer}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** The plan's summary card in the conversation; opens the panel. */
+export function PlanCard({ prd, approved, onOpen }: { prd: Prd; approved: boolean; onOpen: () => void }) {
+  return (
+    <div className="flex items-center gap-3 rounded-card border border-border bg-surface p-3 pl-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
+      <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-input bg-primary-soft text-primary">
+        <FileText className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 text-[15px] font-medium text-text">
+          <span className="truncate">{prd.name}</span>
+          <VersionChip version={prd.version} />
+        </p>
+        <p className="text-[13px] text-muted">{approved ? "Plan approved" : "Plan ready for review"}</p>
+      </div>
+      <Button variant="secondary" size="sm" onClick={onOpen}>
+        View plan
+      </Button>
+    </div>
+  );
+}

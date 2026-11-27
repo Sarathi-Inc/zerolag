@@ -29,8 +29,9 @@ export const SCRIPTS: Script[] = [
           "Escalate complex issues to a human support team",
         ],
       },
+      { kind: "say", text: "A few quick questions to get started." },
       { kind: "ask", id: "orders", text: "Where should I retrieve order information from?", options: [opt("Shopify"), opt("Custom API"), later] },
-      { kind: "ask", id: "escalate", text: "How should I hand complex issues to your team?", options: [opt("Email the support team"), opt("Post in Slack"), later] },
+      { kind: "ask", id: "tone", text: "How should the agent sound?", options: [opt("Friendly"), opt("Professional"), opt("Concise")] },
     ],
     prd: {
       name: "Customer Support Agent",
@@ -177,4 +178,5 @@ export const BUILD_STAGE_LABELS = [
 ] as const;
 
 export const PLAN_INTRO = "Here's the plan. Have a look and approve it, or ask for changes.";
+export const SKIP_REPLY = "No problem. I'll use a sensible default.";
 export const V2_RULE = "Keep replies to 120 words or fewer.";
