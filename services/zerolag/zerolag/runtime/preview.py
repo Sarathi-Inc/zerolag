@@ -167,7 +167,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     app.state.preview_keys[project_id] = key
     try:
         env = agents.agent_env(app, model, plaintext, key)
-        await target.run(name, tag, env, agents.labels(owner_id, project_id), "preview")
+        await agents.run_image(app, name, tag, env, agents.labels(owner_id, project_id), "preview")
         await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
         async with app.state.sessionmaker() as s:
             await s.execute(

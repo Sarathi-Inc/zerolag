@@ -84,6 +84,8 @@ async def test_build_and_run_refund_agent_on_the_network() -> None:
 
     client = docker.from_env()
     network_created = not client.networks.list(names=[NETWORK])
+    if network_created:  # docker compose makes it in the stack; LocalDocker never does
+        client.networks.create(NETWORK, driver="bridge", labels={MANAGED: "true"})
 
     suffix = secrets.token_hex(4)
     slug = f"refund-test-{suffix}"

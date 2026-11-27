@@ -18,6 +18,7 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.generate.models import Build
 from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
+from zerolag.runtime.target import ImageMissing
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,18 @@ async def ensure_image(app: FastAPI, ref: str, build_id: str) -> str:
         await app.state.target.build(tag, files)
         built.add(tag)
     return tag
+
+
+async def run_image(
+    app: FastAPI, name: str, tag: str, env: dict[str, str], labels: dict[str, str], role: str
+) -> str:
+    """`target.run`, forgetting the image when it has gone (removed outside Zerolag), so the
+    next `ensure_image` builds it again instead of trusting this process's cache."""
+    try:
+        return await app.state.target.run(name, tag, env, labels, role)
+    except ImageMissing:
+        app.state.agent_images.discard(tag)
+        raise
 
 
 async def wait_healthy(app: FastAPI, name: str, timeout: float) -> None:

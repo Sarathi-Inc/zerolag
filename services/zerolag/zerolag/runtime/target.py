@@ -30,6 +30,13 @@ AGENT_PORT = 8000
 DOCKER_SOCKET = Path("/var/run/docker.sock")
 
 UNAVAILABLE_MESSAGE = "Zerolag can't start agents here — Docker isn't available to the API."
+NETWORK_MISSING_MESSAGE = (
+    "Zerolag's agents network is missing — start the stack with docker compose."
+)
+NETWORK_UNMANAGED_MESSAGE = (
+    "The agents network {network} wasn't made by Zerolag — remove it and start the stack "
+    "with docker compose."
+)
 
 # Global Constraints: per-container limits. No host ports are ever published.
 MEM_LIMIT = "512m"
@@ -56,6 +63,13 @@ class BuildFailed(Exception):
 
 class RunFailed(RuntimeError):
     """The agent container could not be started; the message says why in plain words."""
+
+
+class ImageMissing(RunFailed):
+    """The image to run is gone (removed outside Zerolag): build it again."""
+
+    def __init__(self, image: str) -> None:
+        super().__init__(f"The agent image {image} is missing. Build the agent again.")
 
 
 class NameConflict(RunFailed):
@@ -191,18 +205,17 @@ class LocalDocker:
         return found[0] if found else None
 
     def _ensure_network(self, client: Any) -> None:
-        """Agents get a network of their own (never the one Postgres is on). The API joins
-        it too, so agents can reach the gateway. Created here if it does not exist yet."""
+        """Agents get a network of their own (never the one Postgres is on), made by docker
+        compose with the managed label; the API joins it too, so agents reach the gateway.
+        It is never created here: a network made on the fly would not have the API on it."""
         if self._network_ready:
             return
-        if not client.networks.list(names=[self.network]):
-            try:
-                client.networks.create(
-                    self.network, driver="bridge", internal=False, labels={MANAGED: "true"}
-                )
-            except docker.errors.APIError as e:
-                if e.status_code != 409:  # 409: created concurrently, fine
-                    raise
+        # The daemon's name filter matches substrings: keep the exact name only.
+        found = [n for n in client.networks.list(names=[self.network]) if n.name == self.network]
+        if not found:
+            raise RunFailed(NETWORK_MISSING_MESSAGE)
+        if not any((n.attrs.get("Labels") or {}).get(MANAGED) == "true" for n in found):
+            raise RunFailed(NETWORK_UNMANAGED_MESSAGE.format(network=self.network))
         self._network_ready = True
 
     def _build(self, client: Any, tag: str, files: dict[str, str]) -> str:
@@ -251,12 +264,12 @@ class LocalDocker:
                 security_opt=SECURITY_OPT,
             )
         except docker.errors.ImageNotFound as e:
-            raise RunFailed(f"The agent image {image} is missing. Build the agent again.") from e
+            raise ImageMissing(image) from e
         except docker.errors.NotFound as e:
             if "network" in str(e).lower():
                 self._network_ready = False
-                raise RunFailed(f"The agent network {self.network} is missing.") from e
-            raise RunFailed(f"The agent image {image} is missing. Build the agent again.") from e
+                raise RunFailed(NETWORK_MISSING_MESSAGE) from e
+            raise ImageMissing(image) from e
         except docker.errors.APIError as e:
             if e.status_code == 409:
                 raise NameConflict(name) from e

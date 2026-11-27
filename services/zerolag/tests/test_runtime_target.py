@@ -19,6 +19,7 @@ from zerolag.runtime.target import (
     UNAVAILABLE_MESSAGE,
     BuildFailed,
     FakeTarget,
+    ImageMissing,
     LocalDocker,
     NameConflict,
     RunFailed,
@@ -204,17 +205,24 @@ class StubImages:
         return StubImage(), [{"stream": "ok"}]
 
 
+class StubNetwork:
+    def __init__(self, name: str, labels: dict[str, str] | None = None) -> None:
+        self.name = name
+        self.attrs = {"Labels": {"zerolag.managed": "true"} if labels is None else labels}
+
+
 class StubNetworks:
     def __init__(self, existing: list[str] | None = None) -> None:
-        self.existing = list(existing or [])
+        self.existing = [StubNetwork(n) for n in existing or []]
         self.created: list[tuple[str, dict[str, Any]]] = []
 
-    def list(self, names: list[str]) -> list[str]:
-        return [n for n in self.existing if n in names]
+    def list(self, names: list[str]) -> list[StubNetwork]:
+        # Like the daemon: the name filter matches substrings.
+        return [n for n in self.existing if any(want in n.name for want in names)]
 
     def create(self, name: str, **kw: Any) -> None:
         self.created.append((name, kw))
-        self.existing.append(name)
+        self.existing.append(StubNetwork(name, kw.get("labels")))
 
 
 class StubClient:
@@ -363,14 +371,15 @@ async def test_local_run_name_conflict_with_a_foreign_container() -> None:
     ("error", "message"),
     [
         (docker.errors.ImageNotFound("No such image: img"), "The agent image img is missing"),
-        (docker.errors.NotFound("network zerolag_agents not found"), "network zerolag_agents"),
+        (docker.errors.NotFound("network zerolag_agents not found"), "agents network is missing"),
     ],
 )
 async def test_local_run_missing_image_or_network(error: Exception, message: str) -> None:
     client = StubClient()
     client.containers.run_error = error
-    with pytest.raises(RunFailed, match=message):
+    with pytest.raises(RunFailed, match=message) as err:
         await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert isinstance(err.value, ImageMissing) is isinstance(error, docker.errors.ImageNotFound)
 
 
 async def test_local_vanished_containers_are_a_no_op() -> None:
@@ -399,17 +408,23 @@ async def test_local_lost_connection_is_unavailable() -> None:
         await local(client).status("zl-preview-a")
 
 
-async def test_local_creates_the_agent_network_once_when_missing() -> None:
+async def test_local_never_creates_the_agent_network() -> None:
+    """A network made on the fly would not have the API on it: compose makes it."""
+    client = StubClient(networks=["zerolag_agents_old"])  # a substring match isn't it
+    with pytest.raises(RunFailed) as err:
+        await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert str(err.value) == (
+        "Zerolag's agents network is missing — start the stack with docker compose."
+    )
+    assert client.networks.created == [] and client.containers.items == []
+
+
+async def test_local_refuses_an_agent_network_it_did_not_make() -> None:
     client = StubClient(networks=[])
-    docker_target = local(client)
-    await docker_target.run("zl-preview-a", "img", {}, LABELS, "preview")
-    await docker_target.run("zl-preview-b", "img", {}, LABELS, "preview")
-    assert client.networks.created == [
-        (
-            "zerolag_agents",
-            {"driver": "bridge", "internal": False, "labels": {"zerolag.managed": "true"}},
-        )
-    ]
+    client.networks.existing.append(StubNetwork("zerolag_agents", labels={}))
+    with pytest.raises(RunFailed, match="wasn't made by Zerolag"):
+        await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert client.containers.items == []
 
 
 async def test_local_uses_an_existing_network() -> None:

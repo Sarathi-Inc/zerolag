@@ -15,7 +15,13 @@ from typing import Any
 import httpx2
 
 from zerolag.generate.runner import InProcessAgent
-from zerolag.runtime.target import FakeContainer, FakeTarget, RunFailed, _check_role, _labels
+from zerolag.runtime.target import (
+    FakeContainer,
+    FakeTarget,
+    ImageMissing,
+    _check_role,
+    _labels,
+)
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +43,7 @@ class InProcessTarget(FakeTarget):
         all_labels = _labels(labels, role)
         files = self.images.get(image)
         if files is None:
-            raise RunFailed(f"The agent image {image} is missing. Build the agent again.")
+            raise ImageMissing(image)
         await self._close(name)
         agent = InProcessAgent(files, env, http_client=self.model_http)
         cid = f"inproc{next(self._ids)}"
