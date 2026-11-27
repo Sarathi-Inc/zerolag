@@ -1,12 +1,15 @@
 import asyncio
 import contextlib
 import os
+import secrets
 from decimal import Decimal
 
 import anthropic
 import httpx
 import httpx2
 import pytest
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy import func, select
 
 from zerolag.app import create_app
@@ -261,3 +264,122 @@ async def test_live_build_refund_agent(settings):
     finally:
         await app.state.engine.dispose()
         await app.state.upstream.aclose()
+
+
+def _next_answer(project: dict) -> str | None:
+    return next(
+        (
+            m["question"]["options"][0]["label"]
+            for m in reversed(project["messages"])
+            if m.get("question") and "answer" not in m["question"]
+        ),
+        None,
+    )
+
+
+@pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1")
+async def test_live_deploy_refund_agent():
+    """Build the refund agent, deploy it in a real container, call it over REST, MCP and A2A,
+    undeploy. Needs the Docker stack up (`docker compose -p zerolag up -d --build`): it drives
+    http://localhost:8000, so the agent container reaches the model gateway at api:8000.
+    Real model calls (build plus a few agent calls); expect a few cents, cap $0.25."""
+    base = os.environ.get("ZEROLAG_API_URL", "http://localhost:8000")
+    email = f"live-deploy-{secrets.token_hex(4)}@example.com"
+    project_id = None
+    async with httpx.AsyncClient(base_url=base, timeout=120) as api:
+        try:
+            r = await api.post(
+                "/api/auth/signup", json={"email": email, "password": "correct horse"}
+            )
+            assert r.status_code == 201, r.text
+            project = (
+                await api.post(
+                    "/api/projects",
+                    json={
+                        "prompt": "Build an agent that answers questions about our refund "
+                        "policy: 30 days, unused items, receipt needed."
+                    },
+                )
+            ).json()
+            project_id = project["id"]
+            turns = 1
+            while project["status"] != "prd" and turns < 4:
+                answer = _next_answer(project)
+                assert answer is not None, f"no question and no PRD: {project['messages'][-1]}"
+                r = await api.post(f"/api/projects/{project_id}/messages", json={"text": answer})
+                assert r.status_code == 200, r.text
+                project = r.json()
+                turns += 1
+            assert project["status"] == "prd", f"no PRD after {turns} turns"
+            r = await api.post(f"/api/projects/{project_id}/approve", json={})
+            assert r.status_code == 200, r.text
+
+            build: dict = {}
+            for _ in range(90):  # up to 180 s
+                await asyncio.sleep(2)
+                build = (await api.get(f"/api/projects/{project_id}/build")).json()
+                if build["status"] != "building":
+                    break
+            assert build["status"] == "ready", build
+
+            # Deploy answers at once; the image build and container start can take a while.
+            r = await api.post(f"/api/projects/{project_id}/deploy", json={})
+            assert r.status_code == 200, r.text
+            assert r.json()["status"] == "deploying", r.json()
+            key = r.json()["apiKey"]
+            for _ in range(240):
+                await asyncio.sleep(2)
+                dep = (await api.get(f"/api/projects/{project_id}/deployment")).json()
+                if dep["status"] != "deploying":
+                    break
+            assert dep["status"] == "running", dep
+            ep = dep["endpoints"]
+            auth = {"Authorization": f"Bearer {key}"}
+
+            # REST: no key -> 401; with the key -> a reply.
+            assert (await api.post(ep["rest"], json={"input": "hi"})).status_code == 401
+            r = await api.post(
+                ep["rest"], json={"input": "Can I return an unused item?"}, headers=auth
+            )
+            assert r.status_code == 200, r.text
+            assert r.json().get("output"), r.json()
+
+            # MCP through the proxy, with the real SDK client.
+            http = httpx2.AsyncClient(headers=auth, timeout=120)
+            async with http, Client(streamable_http_client(ep["mcp"], http_client=http)) as c:
+                tools = (await c.list_tools()).tools
+                assert [t.name for t in tools] == ["send_message"]
+                res = await c.call_tool("send_message", {"message": "How many days do I have?"})
+                assert not res.is_error, res
+
+            # A2A: the public card, then message/send.
+            card = (await api.get(ep["a2aCard"])).json()
+            assert card["name"] and card["skills"] is not None
+            r = await api.post(
+                ep["a2a"],
+                headers=auth,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "message/send",
+                    "params": {
+                        "message": {
+                            "role": "user",
+                            "messageId": "m-1",
+                            "parts": [{"kind": "text", "text": "Do I need a receipt?"}],
+                        }
+                    },
+                },
+            )
+            assert r.status_code == 200 and "result" in r.json(), r.text
+
+            r = await api.post(f"/api/projects/{project_id}/undeploy", json={})
+            assert r.status_code == 200 and r.json()["status"] != "running", r.text
+            assert (
+                await api.post(ep["rest"], json={"input": "hi"}, headers=auth)
+            ).status_code == 404
+            project_id = None
+        finally:
+            if project_id:  # best effort: never leave the container running
+                with contextlib.suppress(Exception):
+                    await api.post(f"/api/projects/{project_id}/undeploy", json={})

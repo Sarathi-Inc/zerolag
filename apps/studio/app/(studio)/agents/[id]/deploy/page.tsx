@@ -7,7 +7,7 @@ import {
   deployAgent, getDeployment, rollbackDeployment, updateDeployment, type Deployment,
 } from "@/lib/data";
 import { useAgent, useProject, useRefreshAgent } from "@/components/studio/agent-context";
-import { NextUpdate } from "@/components/studio/project-overview";
+import { ProjectDeploy } from "@/components/studio/project-deploy";
 import { DeployPanel, DeployProgress } from "@/components/studio/deploy-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
@@ -89,6 +89,7 @@ function SamplePage() {
 }
 
 export default function Page() {
-  // a real agent's deploy arrives in the next update; sample agents keep the prototype
-  return useProject() ? <NextUpdate area="deploy" /> : <SamplePage />;
+  // a real agent deploys for real; sample agents keep the prototype
+  const project = useProject();
+  return project ? <ProjectDeploy project={project} /> : <SamplePage />;
 }

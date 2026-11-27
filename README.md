@@ -35,7 +35,85 @@ With `ANTHROPIC_API_KEY` in `.env` and the stack running:
 4. Approve the plan. Zerolag builds the agent and shows its progress (see below).
 
 Each builder turn is a few real model calls (a few cents) and counts toward the daily spend
-cap, as does a build. Deploying the finished agent is the next step and isn't in this release.
+cap, as does a build. Once the build is ready you can test the agent and deploy it (next section).
+
+### Test and deploy an agent
+
+Open a Ready agent. The **Test** tab starts a throwaway container with your agent and lets
+you chat with it (or fill in its form, for input/output agents) before anything is public.
+When it behaves, open **Deploy**, press Deploy, and **copy the API key: it is shown once**
+(deploy again with a new key from the same page if you lose it). Stop takes the agent down.
+A deploy answers at once with the key and builds and starts the agent in the background (the
+first build can take a few minutes); the page follows it until the agent is live, or says why
+it failed.
+
+Agents run as Docker containers on the machine that runs Zerolag, on their own network
+(`zerolag_agents`). They reach models only through Zerolag's gateway (`http://api:8000/gateway`),
+are not on Postgres's network (Postgres itself listens on `127.0.0.1` only), and publish no
+ports: every call goes through the API at `http://localhost:8000/agents/<slug>/...`.
+The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
+
+> **Warning: local use only.** To start those containers, `docker-compose.yml` mounts the Docker
+> socket (`/var/run/docker.sock`) into the `api` service. Access to that socket is
+> root-equivalent on your machine. Never reuse this compose file for a shared or hosted
+> deployment. The API runs as a non-root user and joins the socket's group through
+> `group_add`: Docker Desktop (macOS) needs nothing (gid 0); on Linux set
+> `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` before `docker compose up`. Without the
+> socket, Test and Deploy answer "Zerolag can't start agents here".
+
+Calling a deployed agent (use your slug and key; every call except the A2A card needs the key):
+
+```bash
+export BASE=http://localhost:8000/agents/refund-helper
+export KEY=...   # the key shown when you deployed
+
+# REST: one message in, one reply out
+curl -s $BASE/v1/runs -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"input": "Can I return an unused item?"}'
+```
+
+MCP (streamable HTTP, one tool: `send_message`). In any MCP client's config:
+
+```json
+{
+  "mcpServers": {
+    "refund-helper": {
+      "url": "http://localhost:8000/agents/refund-helper/mcp",
+      "headers": { "Authorization": "Bearer <key>" }
+    }
+  }
+}
+```
+
+A2A: the agent card is public; `message/send` needs the key.
+
+```bash
+curl -s $BASE/.well-known/agent-card.json
+curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message":
+       {"role": "user", "messageId": "1", "parts": [{"kind": "text", "text": "Do I need a receipt?"}]}}}'
+```
+
+A2A 1.0 clients send `A2A-Version: 1.0` (and may call `SendMessage`); Zerolag passes that
+header on. A raw MCP `curl` needs `Accept: application/json, text/event-stream`.
+
+Agents answer on Zerolag's own origin, so the proxy defuses what they send: only a short list of
+headers gets through, answers are never cached (`Cache-Control: private, no-store`), an auth
+challenge is always plain `Bearer`, and HTML or unknown types are never rendered. It passes no
+CORS headers either: in Level 1 agents are called **server-to-server** (keep the key on your
+server), so browser code on another site can't call them.
+
+Deployed containers keep running when the API restarts. On start, Zerolag removes deployed
+containers that no record knows of (for example after the database was wiped). So before
+`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). To remove every
+container Zerolag made, by hand:
+
+```bash
+docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
+```
+
+The agent's run history is kept inside its container and is lost when it is replaced
+(the history page arrives in the next update).
 
 ### How a build works
 
@@ -158,6 +236,10 @@ uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head
 uv run --package zerolag uvicorn zerolag.app:create_app --factory --reload
 ```
 
+An API started this way can't run agents: **Test and Deploy need the compose stack**
+(`docker compose -p zerolag up -d --build`), whose `api` container is on the `zerolag_agents`
+network that compose makes, where agents are reached by container name.
+
 Tests (no network; they use a mocked upstream and the `zerolag_test` database):
 
 ```bash
@@ -169,13 +251,17 @@ The test database is created by `deploy/postgres/init.sql` only on a fresh volum
 
 Live tests (opt-in; real calls: one Haiku call through the proxy, well under $0.01, an in-scope
 and an out-of-scope builder turn, a few cents, and one full build of the refund agent, under
-$0.25):
+$0.25); the deploy test below additionally needs the Docker stack up:
 
 ```bash
 docker compose -p zerolag exec -T postgres createdb -U zerolag zerolag_live
 ZEROLAG_LIVE=1 ZEROLAG_TEST_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_live \
   uv run --package zerolag pytest services/zerolag/tests -m live -v
 ```
+
+The deploy live test (`test_live_deploy_refund_agent`: build, deploy, REST, MCP, A2A, undeploy; under
+$0.25) drives the running Docker stack at `http://localhost:8000` (so the agent container reaches
+the gateway at `api:8000`) and needs `ZEROLAG_DOCKER=1` as well as `ZEROLAG_LIVE=1`.
 
 Give live runs their own database (`ZEROLAG_TEST_DATABASE_URL`, as above) so they never share
 `zerolag_test` with a default run going on at the same time.

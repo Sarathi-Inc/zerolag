@@ -2,6 +2,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
@@ -19,6 +20,10 @@ from zerolag.models_catalog.routing import load_provider_base_urls, load_provide
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
+from zerolag.runtime import deploy, inprocess, preview
+from zerolag.runtime import proxy as agent_proxy
+from zerolag.runtime.agents import AGENT_TIMEOUT_S
+from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.usage.routes import router as usage_router
 
 log = logging.getLogger(__name__)
@@ -30,8 +35,41 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
-    yield
-    await stop_builds()
+    await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
+    await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
+    try:
+        yield
+    finally:
+        try:
+            try:
+                await preview.shutdown(app)
+            finally:
+                await deploy.shutdown(app)
+        finally:
+            try:
+                await stop_builds()
+            finally:
+                await _close_owned(app)
+
+
+async def _close_owned(app: FastAPI) -> None:
+    """Close what create_app made itself (never a client or target a caller passed in)."""
+    for close in app.state.owned:
+        try:
+            await close()
+        except Exception:
+            log.exception("could not close a client on shutdown")
+
+
+def _agent_client(target: DeployTarget | None) -> httpx.AsyncClient:
+    """Zerolag's own calls to agent containers: no cookies kept, no env proxy."""
+    kw: dict[str, Any] = {
+        "timeout": AGENT_TIMEOUT_S,
+        "cookies": agent_proxy.no_cookies(),
+        "trust_env": False,
+    }
+    client = getattr(target, "client", None)
+    return client(**kw) if client is not None else httpx.AsyncClient(**kw)
 
 
 def create_app(
@@ -40,6 +78,8 @@ def create_app(
     upstream: httpx.AsyncClient | None = None,
     provider_keys: Mapping[str, str] | None = None,
     base_urls: Mapping[str, str] | None = None,
+    target: DeployTarget | None = None,
+    agent_http: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Zerolag", lifespan=_lifespan)
@@ -64,6 +104,20 @@ def create_app(
         keys["anthropic"] = anthropic_key
     app.state.provider_keys = keys
     app.state.upstream = upstream or httpx.AsyncClient()
+    app.state.owned = []  # async closers for what this function made, run on shutdown
+    # Where agent containers run; LocalDocker connects on first use, not here.
+    # ZEROLAG_RUNTIME=inprocess (e2e/dev only) serves agents inside this process instead.
+    if target is None and (target := inprocess.from_env(os.environ)) is not None:
+        app.state.owned.append(target.aclose)
+    app.state.target = target if target is not None else default_target(settings.docker_network)
+    # Zerolag's own calls to agent containers (tests pass FakeTarget's transport).
+    if agent_http is None:
+        agent_http = _agent_client(app.state.target)
+        app.state.owned.insert(0, agent_http.aclose)
+    app.state.agent_http = agent_http
+    app.state.agent_images = set()  # image tags built by this process
+    preview.init_state(app)
+    deploy.init_state(app)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -78,5 +132,8 @@ def create_app(
     app.include_router(capabilities_router)
     app.include_router(projects_router)
     app.include_router(builds_router)
+    app.include_router(preview.router)
+    app.include_router(deploy.router)
+    app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
 
     return app

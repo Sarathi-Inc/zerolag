@@ -216,6 +216,29 @@ export interface Draft {
   createdAt: string;
   updatedAt: string;
 }
+/** A real agent's deployment (services/zerolag/zerolag/runtime/models.py DEPLOY_STATUSES). */
+export type DeployState = "none" | "deploying" | "running" | "stopped" | "failed";
+
+/** Where a deployed agent answers: all under Zerolag's /agents/<slug>. */
+export interface Endpoints {
+  rest: string;
+  mcp: string;
+  a2aCard: string;
+  a2a: string;
+}
+
+/** GET/POST /api/projects/{id}/deployment|deploy|undeploy. */
+export interface ProjectDeployment {
+  slug: string | null;
+  status: DeployState;
+  endpoints: Endpoints | null;
+  deployedAt: string | null;
+  /** a plain sentence when it failed or stopped by itself */
+  error: string | null;
+  /** only right after it was made (first deploy, or a rotation): never shown again */
+  apiKey?: string;
+}
+
 /** A row of GET /api/projects. */
 export interface ProjectSummary {
   id: string;
@@ -224,4 +247,6 @@ export interface ProjectSummary {
   updatedAt: string;
   /** 0 for a project nobody has written in yet */
   messageCount: number;
+  /** its deployment's state; "running" shows as Live */
+  deployment?: DeployState;
 }

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
@@ -25,6 +26,7 @@ from zerolag.generate.build import (
 )
 from zerolag.http import require_json
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
+from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -125,6 +127,7 @@ async def create_project(
 @router.get("")
 async def list_projects(scope: Scope) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
+    deployed = await _deployments(scope.db, [p.id for p in projects])
     return [
         {
             "id": p.id,
@@ -132,9 +135,22 @@ async def list_projects(scope: Scope) -> list[dict[str, Any]]:
             "status": p.status,
             "updatedAt": _iso(p.updated_at),
             "messageCount": len(p.messages or []),
+            "deployment": deployed.get(p.id, "none"),
         }
         for p in projects
     ]
+
+
+async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, str]:
+    """Each project's deploy status (none, deploying, running, stopped, failed)."""
+    if not project_ids:
+        return {}
+    rows = await db.execute(
+        select(AgentRuntime.project_id, AgentRuntime.deployed_status).where(
+            AgentRuntime.project_id.in_(project_ids)
+        )
+    )
+    return {project_id: status for project_id, status in rows}
 
 
 @router.get("/{project_id}")

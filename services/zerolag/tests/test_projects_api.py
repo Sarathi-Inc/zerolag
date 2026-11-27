@@ -18,6 +18,7 @@ from test_builder_loop import (
 from zerolag.builder.models import Project
 from zerolag.builder.prd import PrdView
 from zerolag.generate import build as build_mod
+from zerolag.runtime.models import AgentRuntime
 
 
 @pytest.fixture(autouse=True)
@@ -104,7 +105,8 @@ async def test_plan_flow_list_get_message_title(c, upstream_mock):
     other = (await c.post("/api/projects", json={"prompt": "Second"})).json()
     listed = (await c.get("/api/projects")).json()
     assert [p["id"] for p in listed] == [other["id"], d["id"]]
-    assert set(listed[0]) == {"id", "title", "status", "updatedAt", "messageCount"}
+    assert set(listed[0]) == {"id", "title", "status", "updatedAt", "messageCount", "deployment"}
+    assert listed[0]["deployment"] == "none"
     assert listed[1]["title"] == "Cafe FAQ bot"
 
 
@@ -361,3 +363,24 @@ async def test_first_message_sets_prompt_and_title_with_the_message(c, upstream_
         gate.set()
         r = await first
     assert r.json()["prompt"] == "A cafe FAQ bot" and r.json()["title"] == "A cafe FAQ bot"
+
+
+async def test_list_shows_each_projects_deployment(app, c, upstream_mock):
+    """The Agents list marks a running deployment "Live" from this field."""
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    live = (await c.post("/api/projects", json={"prompt": "Live one"})).json()
+    Script(upstream_mock, _msg([text("ok")], "end_turn"))
+    idle = (await c.post("/api/projects", json={"prompt": "Idle one"})).json()
+    async with app.state.sessionmaker() as s:
+        project = await s.get(Project, live["id"])
+        s.add(
+            AgentRuntime(
+                project_id=project.id,
+                owner_id=project.owner_id,
+                slug="live-one",
+                deployed_status="running",
+            )
+        )
+        await s.commit()
+    listed = {p["id"]: p["deployment"] for p in (await c.get("/api/projects")).json()}
+    assert listed == {live["id"]: "running", idle["id"]: "none"}

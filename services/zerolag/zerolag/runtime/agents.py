@@ -1,0 +1,138 @@
+"""Shared by preview and deploy: the build to run, its image, the container's env, waiting
+for /health, and calling the agent with its key.
+
+The agent's HTTP client is `app.state.agent_http` (tests give it FakeTarget's transport).
+"""
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.builder.models import PrdVersion, Project
+from zerolag.generate.models import Build
+from zerolag.runtime import images
+from zerolag.runtime.models import AgentRuntime
+from zerolag.runtime.target import ImageMissing
+
+log = logging.getLogger(__name__)
+
+HEALTH_POLL_S = 0.5
+HEALTH_REQUEST_TIMEOUT_S = 2.0
+AGENT_TIMEOUT_S = 120.0
+
+
+class AgentDidNotStart(Exception):
+    """The container ran but never answered /health in time, or exited."""
+
+
+async def latest_ready_build(db: AsyncSession, project_id: str) -> Build | None:
+    return await db.scalar(
+        select(Build)
+        .where(Build.project_id == project_id, Build.status == "ready")
+        .order_by(Build.created_at.desc(), Build.id.desc())
+        .limit(1)
+    )
+
+
+async def model_of(db: AsyncSession, build: Build) -> str:
+    """The PRD's `modelTier.modelId` for the plan version the build was made from."""
+    data = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == build.project_id, PrdVersion.version == build.prd_version
+        )
+    )
+    return str(((data or {}).get("modelTier") or {}).get("modelId") or "")
+
+
+async def runtime_for(db: AsyncSession, project: Project) -> AgentRuntime:
+    """The project's runtime record, created (not committed) on first use."""
+    row = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+    if row is None:
+        row = AgentRuntime(project_id=project.id, owner_id=project.owner_id)
+        db.add(row)
+        await db.flush()
+    return row
+
+
+def labels(owner_id: str, project_id: str) -> dict[str, str]:
+    return {"zerolag.owner": owner_id, "zerolag.project": project_id}
+
+
+def agent_env(
+    app: FastAPI, model: str, model_token: str, agent_key: str, public_url: str | None = None
+) -> dict[str, str]:
+    """DATABASE_URL stays unset: the agent keeps its run history in SQLite in the container."""
+    env = {
+        "MODEL": model,
+        "MODEL_BASE_URL": app.state.settings.agent_gateway_url,
+        "MODEL_API_KEY": model_token,
+        "AGENT_API_KEY": agent_key,
+    }
+    if public_url:
+        env["PUBLIC_URL"] = public_url
+    return env
+
+
+async def ensure_image(app: FastAPI, ref: str, build_id: str) -> str:
+    """Build the image of a build once per process (Docker's layer cache covers restarts);
+    returns its tag. No DB connection is held during the build."""
+    tag = images.image_tag(ref, build_id)
+    built: set[str] = app.state.agent_images
+    if tag not in built:
+        async with app.state.sessionmaker() as db:
+            files = await images.package_files(db, build_id)
+        await app.state.target.build(tag, files)
+        built.add(tag)
+    return tag
+
+
+async def run_image(
+    app: FastAPI, name: str, tag: str, env: dict[str, str], labels: dict[str, str], role: str
+) -> str:
+    """`target.run`, forgetting the image when it has gone (removed outside Zerolag), so the
+    next `ensure_image` builds it again instead of trusting this process's cache."""
+    try:
+        return await app.state.target.run(name, tag, env, labels, role)
+    except ImageMissing:
+        app.state.agent_images.discard(tag)
+        raise
+
+
+async def wait_healthy(app: FastAPI, name: str, timeout: float) -> None:
+    """Poll the container's /health until it answers 200; raise `AgentDidNotStart` when it
+    exits or `timeout` seconds pass."""
+    target = app.state.target
+    url = f"{await target.url(name)}/health"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            r = await app.state.agent_http.get(url, timeout=HEALTH_REQUEST_TIMEOUT_S)
+            if r.status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        if await target.status(name) != "running":
+            raise AgentDidNotStart(f"{name} exited while starting")
+        if time.monotonic() >= deadline:
+            raise AgentDidNotStart(f"{name} didn't answer /health within {timeout:g}s")
+        await asyncio.sleep(min(HEALTH_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
+async def call_agent(
+    app: FastAPI, name: str, key: str, method: str, path: str, body: Any = None
+) -> httpx.Response:
+    """One request to the agent with its key as the bearer. Raises httpx errors as is."""
+    url = f"{await app.state.target.url(name)}{path}"
+    return await app.state.agent_http.request(
+        method,
+        url,
+        json=body,
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        timeout=AGENT_TIMEOUT_S,
+    )

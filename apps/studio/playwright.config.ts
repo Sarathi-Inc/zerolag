@@ -34,7 +34,8 @@ export default defineConfig({
       command:
         "uv run --package zerolag python apps/studio/e2e/ensure-db.py && " +
         "uv run --package zerolag alembic -c services/zerolag/alembic.ini upgrade head && " +
-        "uv run --package zerolag uvicorn zerolag.app:create_app --factory --port 8100",
+        // keep-alive outlasts Node's (5 s) so the Next proxy never reuses a socket the API is closing (ECONNRESET)
+        "uv run --package zerolag uvicorn zerolag.app:create_app --factory --port 8100 --timeout-keep-alive 65",
       cwd: "../..",
       url: "http://localhost:8100/health",
       reuseExistingServer: false,
@@ -43,6 +44,12 @@ export default defineConfig({
         ZEROLAG_DATABASE_URL: "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_e2e",
         ZEROLAG_ANTHROPIC_BASE_URL: "http://localhost:4010",
         ANTHROPIC_API_KEY: "test",
+        // The Test tab's agents run inside this API process (no Docker in e2e); their
+        // model calls come back to its gateway, and on to the mock.
+        ZEROLAG_RUNTIME: "inprocess",
+        ZEROLAG_AGENT_GATEWAY_URL: "http://localhost:8100/gateway",
+        // Deployed agents' public addresses point at this API, so e2e can call what the Deploy tab shows.
+        ZEROLAG_PUBLIC_BASE_URL: "http://localhost:8100",
       },
     },
     {

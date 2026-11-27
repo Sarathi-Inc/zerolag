@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Clock, RotateCcw, Sparkles } from "lucide-react";
 import { startDraft, sendTestMessage, type TestReply } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
-import { NextUpdate } from "@/components/studio/project-overview";
+import { ProjectTest } from "@/components/studio/project-test";
 import { Citation } from "@/components/studio/citation";
 import { Composer } from "@/components/studio/composer";
 import { Message } from "@/components/studio/message";
@@ -148,6 +148,7 @@ function SamplePage() {
 }
 
 export default function Page() {
-  // a real agent's test arrives in the next update; sample agents keep the prototype
-  return useProject() ? <NextUpdate area="test" /> : <SamplePage />;
+  // a real agent talks to its own preview session; sample agents keep the prototype
+  const project = useProject();
+  return project ? <ProjectTest project={project} /> : <SamplePage />;
 }

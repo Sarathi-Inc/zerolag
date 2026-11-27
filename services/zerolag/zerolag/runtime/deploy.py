@@ -1,0 +1,546 @@
+"""Deploying an agent: a long-running `zl-deployed-<slug>` container, reached publicly
+through `/agents/<slug>/…` (see `proxy.py`), plus the package as a zip.
+
+Secrets: the agent's `AGENT_API_KEY` is shown to the person once, when it is made (first
+deploy, or `rotateKey`), and only its hash is stored. Its `agent` model token is stored
+hashed too. A redeploy keeps both by reading them back from the running container's
+environment (checked against the stored hashes); when that container is gone, new ones are
+made (and the new key is shown). Undeploy removes the container and revokes the token, so
+the next deploy makes a new key.
+
+A deploy answers at once (`deploying`, plus the key when one was made) and builds and
+starts the agent in the background, so a slow first build never loses the key to a request
+timeout; `GET /deployment` reports how it ends (`running`, or `failed` with the cause).
+
+Assumes a single API process, like previews: the per-project lock lives in memory.
+"""
+
+import asyncio
+import contextlib
+import io
+import logging
+import secrets
+import zipfile
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+import docker.errors
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from zerolag.builder.models import Project
+from zerolag.builder.routes import Json
+from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
+from zerolag.runtime import agents, images, proxy
+from zerolag.runtime.models import AgentRuntime, slugify
+from zerolag.runtime.target import (
+    BuildFailed,
+    RunFailed,
+    RuntimeUnavailable,
+    container_name,
+)
+from zerolag.scoped import OwnerScope, owner_scope
+
+log = logging.getLogger(__name__)
+
+HEALTH_TIMEOUT_S = 60.0
+STOP_WAIT_S = 10.0  # on shutdown, how long a cancelled deploy may take to record itself
+TOKEN_NAME = "Deployed agent"
+AGENT_KEY_PREFIX = "zla_"  # recognisable (and secret-scannable) deployed agent keys
+SLUG_ATTEMPTS = 5
+
+NOT_READY_MESSAGE = "Build and test the agent before deploying it."
+BUSY_MESSAGE = "Zerolag is already deploying this agent."
+DID_NOT_START_MESSAGE = "Your agent didn't start — deploy again."
+IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again."
+STOPPED_MESSAGE = "The agent stopped — deploy again."
+NO_PACKAGE_MESSAGE = "Build the agent before downloading it."
+STOP_FAILED_MESSAGE = "Zerolag couldn't stop your agent — try again."
+
+
+class _NotReady(Exception):
+    pass
+
+
+def init_state(app: FastAPI) -> None:
+    app.state.deploys = {}  # project id -> the deploy or undeploy in flight
+    proxy.init_state(app)
+
+
+async def shutdown(app: FastAPI) -> None:
+    """Deployed containers keep running; a deploy still in flight is cancelled (its record
+    says why, or the next startup settles it), and the public proxy's client is closed."""
+    try:
+        tasks = list(app.state.deploys.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=STOP_WAIT_S)
+    finally:
+        await proxy.shutdown(app)
+
+
+def _failure_message(error: BaseException) -> str:
+    """What the person sees for a failed deploy: the cause when it is known."""
+    if isinstance(error, agents.AgentDidNotStart):
+        return DID_NOT_START_MESSAGE
+    if isinstance(error, BuildFailed):
+        return IMAGE_FAILED_MESSAGE
+    if isinstance(error, RuntimeUnavailable | RunFailed):
+        return str(error)
+    return STOPPED_MESSAGE
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z") if dt else None
+
+
+def endpoints(app: FastAPI, slug: str) -> dict[str, str]:
+    base = app.state.settings.agent_public_url(slug)
+    return {
+        "rest": f"{base}/v1/runs",
+        "mcp": f"{base}/mcp",
+        "a2aCard": f"{base}/.well-known/agent-card.json",
+        "a2a": f"{base}/a2a",
+    }
+
+
+def _view(app: FastAPI, runtime: AgentRuntime | None, api_key: str | None = None) -> dict:
+    if runtime is None:
+        return {
+            "slug": None,
+            "status": "none",
+            "endpoints": None,
+            "deployedAt": None,
+            "error": None,
+        }
+    out: dict[str, Any] = {
+        "slug": runtime.slug,
+        "status": runtime.deployed_status,
+        "endpoints": endpoints(app, runtime.slug) if runtime.slug else None,
+        "deployedAt": _iso(runtime.deployed_at),
+        "error": runtime.last_error,
+    }
+    if api_key is not None:
+        out["apiKey"] = api_key  # only when newly made: it is never shown again
+    return out
+
+
+# --- deploy / undeploy ----------------------------------------------------------------------
+
+
+async def _assign_slug(app: FastAPI, project: Project) -> str:
+    """Fix the project's slug at first deploy. Two first deploys can pick the same free
+    slug at once; the loser hits the unique index and tries the next suffix."""
+    for _ in range(SLUG_ATTEMPTS):
+        async with app.state.sessionmaker() as s:
+            runtime = await agents.runtime_for(s, project)
+            if runtime.slug:
+                await s.commit()
+                return runtime.slug
+            runtime.slug = slugify(project.title, await _taken_slugs(s))
+            try:
+                await s.commit()
+            except IntegrityError:
+                await s.rollback()
+                continue
+            return runtime.slug
+    raise RuntimeError(f"could not find a free slug for {project.id}")
+
+
+async def _taken_slugs(s: Any) -> set[str]:
+    rows = await s.scalars(select(AgentRuntime.slug).where(AgentRuntime.slug.is_not(None)))
+    return set(rows)
+
+
+@dataclass
+class _Plan:
+    """What a deploy settled on before answering the request; the rest runs after."""
+
+    project_id: str
+    build_id: str
+    owner_id: str
+    model: str
+    slug: str
+    name: str
+    runtime_id: str
+    token_id: str | None
+    before: str  # the record's status before this deploy
+    key_hash_before: str | None
+    old_env: dict[str, str]
+    key: str
+    new_key: bool
+
+
+async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
+    """The quick part, answered to the request: check the build, fix the slug, choose the
+    key (kept from the running container unless it is new or rotated) and record
+    `deploying` with that key's hash. Nothing slow (image build, start) happens here."""
+    target = app.state.target
+    async with app.state.sessionmaker() as s:
+        project = await s.get(Project, project_id)
+        build = await agents.latest_ready_build(s, project_id)
+        if project is None or project.status != "ready" or build is None:
+            raise _NotReady
+        build_id, owner_id = build.id, project.owner_id
+        model = await agents.model_of(s, build)
+        s.expunge(project)
+    slug = await _assign_slug(app, project)
+    name = container_name("deployed", slug)
+    old = await target.env(name) or {}  # no Docker: refused here, before anything changes
+
+    async with app.state.sessionmaker() as s:
+        runtime = await agents.runtime_for(s, project)
+        key_hash = runtime.agent_key_hash
+        key = old.get("AGENT_API_KEY", "")
+        new_key = rotate_key or not key or key_hash is None or hash_token(key) != key_hash
+        if new_key:
+            key = AGENT_KEY_PREFIX + secrets.token_urlsafe(32)
+        plan = _Plan(
+            project_id=project_id,
+            build_id=build_id,
+            owner_id=owner_id,
+            model=model,
+            slug=slug,
+            name=name,
+            runtime_id=runtime.id,
+            token_id=runtime.agent_token_id,
+            before=runtime.deployed_status,
+            key_hash_before=key_hash,
+            old_env=old,
+            key=key,
+            new_key=new_key,
+        )
+        runtime.deployed_status = "deploying"
+        # Stored now: the key is shown in this answer, before the agent has started.
+        runtime.agent_key_hash = hash_token(key)
+        runtime.last_error = None
+        await s.commit()
+    return plan
+
+
+async def _finish(app: FastAPI, plan: _Plan) -> None:
+    """The slow part, in the background: build the image, start the container with the
+    plan's key, wait for /health, then record `running` (or `failed` with the cause)."""
+    name = plan.name
+    issued_token: str | None = None  # a token this deploy made, revoked if it fails
+    try:
+        tag = await agents.ensure_image(app, plan.slug, plan.build_id)
+        async with app.state.sessionmaker() as s:
+            token = await s.get(ModelToken, plan.token_id) if plan.token_id else None
+            plaintext = plan.old_env.get("MODEL_API_KEY", "")
+            if (
+                token is None
+                or token.revoked_at is not None
+                or not plaintext
+                or hash_token(plaintext) != token.token_hash
+            ):
+                plaintext, token = await issue_token(
+                    s, plan.owner_id, "agent", TOKEN_NAME, agent_id=plan.runtime_id
+                )
+                issued_token = token.id
+            await s.commit()
+            new_token_id = token.id
+
+        env = agents.agent_env(
+            app,
+            plan.model,
+            plaintext,
+            plan.key,
+            public_url=app.state.settings.agent_public_url(plan.slug),
+        )
+        # Same name: the target removes the previous container first (its image is kept).
+        labels = agents.labels(plan.owner_id, plan.project_id)
+        await agents.run_image(app, name, tag, env, labels, "deployed")
+        await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
+    except BaseException as e:
+        log.warning("deploy of %s failed: %r", plan.project_id, e)
+        await _shielded(_failed(app, plan, issued_token, e))
+        raise
+
+    async with app.state.sessionmaker() as s:
+        runtime = await s.get(AgentRuntime, plan.runtime_id)
+        assert runtime is not None
+        if plan.token_id and plan.token_id != new_token_id:  # replaced: the old one is dead
+            old_token = await s.get(ModelToken, plan.token_id)
+            if old_token is not None and old_token.revoked_at is None:
+                old_token.revoked_at = _now()
+        runtime.deployed_build_id = plan.build_id
+        runtime.deployed_container = name
+        runtime.deployed_status = "running"
+        runtime.agent_key_hash = hash_token(plan.key)
+        runtime.agent_token_id = new_token_id
+        runtime.deployed_at = _now()
+        runtime.last_error = None
+        await s.commit()
+
+
+async def _deploy(
+    app: FastAPI, project_id: str, rotate_key: bool, ready: "asyncio.Future[Any]"
+) -> None:
+    """`_prepare`, whose outcome answers the request through `ready`, then `_finish`."""
+    try:
+        plan = await _prepare(app, project_id, rotate_key)
+        async with app.state.sessionmaker() as s:
+            runtime = await s.get(AgentRuntime, plan.runtime_id)
+            assert runtime is not None
+            s.expunge(runtime)
+    except BaseException as e:
+        if not ready.done():
+            ready.set_exception(e)
+        raise
+    if not ready.done():
+        ready.set_result((runtime, plan.key if plan.new_key else None))
+    await _finish(app, plan)
+
+
+async def _failed(
+    app: FastAPI, plan: _Plan, issued_token: str | None, error: BaseException
+) -> None:
+    """Record why the deploy failed. When the previous container still serves (the deploy
+    failed before replacing it) the record stays `running`, with the old key's hash back
+    and the cause in `error`; otherwise it is `failed` with the cause."""
+    name = plan.name
+    started = await _status(app, name)
+    message = _failure_message(error)
+    async with app.state.sessionmaker() as s:
+        runtime = await s.get(AgentRuntime, plan.runtime_id)
+        if issued_token is not None:
+            token = await s.get(ModelToken, issued_token)
+            if (
+                token is not None
+                and token.revoked_at is None
+                and (runtime is None or runtime.agent_token_id != issued_token)
+            ):
+                token.revoked_at = _now()
+        if runtime is not None:
+            if isinstance(error, agents.AgentDidNotStart):
+                with contextlib.suppress(Exception):
+                    await app.state.target.remove(name)
+                runtime.deployed_status = "failed"
+                runtime.deployed_container = name  # its address answers 503, not 404
+            elif started == "running" and plan.before == "running":
+                runtime.deployed_status = "running"  # the previous container still serves
+                runtime.agent_key_hash = plan.key_hash_before  # with its own key
+            else:
+                runtime.deployed_status = "failed"
+                if plan.before not in ("none", "stopped"):
+                    runtime.deployed_container = name
+            runtime.last_error = message
+        await s.commit()
+
+
+async def _status(app: FastAPI, name: str) -> str:
+    try:
+        return await app.state.target.status(name)
+    except Exception:  # noqa: BLE001 - only steers the failure record; unknown is "missing"
+        return "missing"
+
+
+async def _shielded(coro: Any) -> None:
+    task = asyncio.ensure_future(coro)
+    with contextlib.suppress(BaseException):
+        await asyncio.shield(task)
+
+
+async def _undeploy(app: FastAPI, project_id: str) -> AgentRuntime | None:
+    async with app.state.sessionmaker() as s:
+        runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project_id))
+        if runtime is None:
+            return None
+        if runtime.slug:
+            await app.state.target.remove(container_name("deployed", runtime.slug))
+        if runtime.agent_token_id:
+            token = await s.get(ModelToken, runtime.agent_token_id)
+            if token is not None and token.revoked_at is None:
+                token.revoked_at = _now()
+        if runtime.deployed_status != "none":
+            runtime.deployed_status = "stopped"
+        runtime.deployed_container = None
+        runtime.agent_token_id = None
+        runtime.agent_key_hash = None  # the key went with the container
+        runtime.last_error = None
+        await s.commit()
+        await s.refresh(runtime)
+        s.expunge(runtime)
+        return runtime
+
+
+def _retrieve(task: "asyncio.Task[Any]") -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+def _track(app: FastAPI, project_id: str, coro: Any) -> "asyncio.Task[Any]":
+    """One deploy or undeploy per project at a time (a second one is refused, not queued),
+    in its own task so a dropped request doesn't abandon it half-way."""
+    running: dict[str, asyncio.Task[Any]] = app.state.deploys
+    if project_id in running:
+        coro.close()
+        raise HTTPException(status_code=409, detail=BUSY_MESSAGE)
+    task = asyncio.create_task(coro)
+    running[project_id] = task
+    task.add_done_callback(lambda _t: running.pop(project_id, None))
+    task.add_done_callback(_retrieve)
+    return task
+
+
+async def _exclusive(app: FastAPI, project_id: str, coro: Any) -> Any:
+    return await asyncio.shield(_track(app, project_id, coro))
+
+
+async def _start_deploy(
+    app: FastAPI, project_id: str, rotate_key: bool
+) -> tuple[AgentRuntime, str | None]:
+    """Start a deploy; answer as soon as its quick part is done (the rest carries on)."""
+    ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    ready.add_done_callback(_retrieve_future)
+    _track(app, project_id, _deploy(app, project_id, rotate_key, ready))
+    return await asyncio.shield(ready)
+
+
+def _retrieve_future(f: "asyncio.Future[Any]") -> None:
+    if not f.cancelled():
+        f.exception()  # the request may be gone; never "exception was never retrieved"
+
+
+async def settle(app: FastAPI, project_id: str) -> None:
+    """Wait for this project's deploy or undeploy in flight, if any (tests, shutdown)."""
+    task = app.state.deploys.get(project_id)
+    if task is not None:
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(task)
+
+
+async def startup(app: FastAPI) -> None:
+    """Deployed containers keep running across restarts (`unless-stopped`). A record that
+    says running whose container is gone or exited becomes failed; a deploy cut short by the
+    restart is settled by what its container is doing now. Then, and only once the records
+    were read, deployed containers no record knows of (left by a wiped database) go."""
+    try:
+        keep: set[str] = set()
+        async with app.state.sessionmaker() as s:
+            rows = list(await s.scalars(select(AgentRuntime)))
+            for runtime in rows:
+                name = runtime.deployed_container or (
+                    container_name("deployed", runtime.slug) if runtime.slug else None
+                )
+                if name is None or runtime.deployed_status in ("none", "stopped"):
+                    continue
+                keep.add(name)
+                if runtime.deployed_status not in ("running", "deploying"):
+                    continue
+                status = await app.state.target.status(name)
+                if status != "running":
+                    runtime.deployed_status = "failed"
+                    runtime.last_error = STOPPED_MESSAGE
+                elif runtime.deployed_status == "deploying":
+                    runtime.deployed_status = "running"
+            await s.commit()
+        await app.state.target.remove_orphans("deployed", keep=keep)
+    except RuntimeUnavailable:
+        log.info("no Docker daemon: deployed agents aren't checked")
+    except Exception:
+        log.exception("could not check deployed agents")
+
+
+# --- routes ---------------------------------------------------------------------------------
+
+router = APIRouter(prefix="/api/projects", tags=["deploy"])
+
+Scope = Annotated[OwnerScope, Depends(owner_scope)]
+
+
+async def _owned(project_id: str, scope: Scope) -> Project:
+    """Resolved before the body is validated, so another person's project is a 404 first."""
+    project = await scope.get(Project, project_id)
+    await scope.db.commit()  # hold no connection while the agent builds and starts
+    return project
+
+
+Owned = Annotated[Project, Depends(_owned)]
+
+
+class DeployBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    rotate_key: bool = Field(default=False, alias="rotateKey")
+
+
+@router.post("/{project_id}/deploy")
+async def deploy_route(
+    request: Request,
+    _json: Json,
+    project: Owned,
+    body: Annotated[DeployBody | None, Body()] = None,
+) -> dict[str, Any]:
+    """Answers at once with `deploying` (and the new key, when one was made); the image
+    build and start carry on in the background: GET /deployment reports how it ends."""
+    app = request.app
+    if project.status != "ready":
+        raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE)
+    rotate = bool(body and body.rotate_key)
+    try:
+        runtime, key = await _start_deploy(app, project.id, rotate)
+    except _NotReady:
+        raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE) from None
+    except RuntimeUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    return _view(app, runtime, key)
+
+
+@router.get("/{project_id}/deployment")
+async def get_deployment(request: Request, project: Owned) -> dict[str, Any]:
+    async with request.app.state.sessionmaker() as s:
+        runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+        return _view(request.app, runtime)
+
+
+@router.post("/{project_id}/undeploy")
+async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[str, Any]:
+    app = request.app
+    try:
+        runtime = await _exclusive(app, project.id, _undeploy(app, project.id))
+    except RuntimeUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    except docker.errors.APIError as e:
+        log.warning("undeploy of %s failed: %s", project.id, e)
+        raise HTTPException(status_code=503, detail=STOP_FAILED_MESSAGE) from None
+    return _view(app, runtime)
+
+
+def _shippable(path: str) -> bool:
+    """Defence in depth: a package never holds secrets, but no `.env*` file (other than
+    `.env.example`) and no path outside the package ever leaves anyway."""
+    try:
+        images._safe(path)
+    except ValueError:
+        return False
+    return not any(p.startswith(".env") and p != ".env.example" for p in path.split("/"))
+
+
+@router.get("/{project_id}/package.zip")
+async def package_zip(request: Request, project: Owned) -> Response:
+    async with request.app.state.sessionmaker() as s:
+        build = await agents.latest_ready_build(s, project.id)
+        if build is None:
+            raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
+        files = await images.package_files(s, build.id)
+    folder = slugify(project.title, set())
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(files):
+            if _shippable(path):
+                z.writestr(f"{folder}/{path}", files[path])
+    return Response(
+        buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{folder}.zip"'},
+    )
