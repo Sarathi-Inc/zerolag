@@ -6,7 +6,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: "list",
-  use: { baseURL: "http://localhost:3000", trace: "retain-on-failure" },
+  use: { baseURL: "http://localhost:3100", trace: "retain-on-failure" },
   projects: [
     {
       name: "desktop",
@@ -22,8 +22,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev",
-    port: 3000,
+    command: "npx next dev -p 3100",
+    port: 3100,
     reuseExistingServer: !process.env.CI,
     env: { NEXT_PUBLIC_SAMPLE_DELAY: "0" },
   },

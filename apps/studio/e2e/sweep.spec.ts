@@ -40,10 +40,8 @@ for (const theme of ["light", "dark"] as const) {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       await page.goto(route);
       if (route === "/agents/new") await page.waitForURL(/\/agents\/new\/[^/]+$/);
-      await expect(page.locator("main, [role='main'], h1").first()).toBeVisible();
+      await expect(page.locator("h1").first()).toBeVisible();
       await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
-      // let streamed/animated content settle
-      await page.waitForTimeout(400);
 
       const overflow = await page.evaluate(() => {
         const el = document.scrollingElement!;
@@ -54,7 +52,7 @@ for (const theme of ["light", "dark"] as const) {
       await expectNoA11yViolations(page);
 
       await page.screenshot({
-        path: `test-results/screens/${slug(route)}-${info.project.name}-${theme}.png`,
+        path: `screens/${slug(route)}-${info.project.name}-${theme}.png`,
         fullPage: true,
       });
     });
