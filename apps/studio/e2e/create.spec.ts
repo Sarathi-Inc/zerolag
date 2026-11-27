@@ -556,6 +556,24 @@ test.describe("the build", () => {
     await expect(card.getByText("Some test cases still fail.")).toHaveCount(0);
   });
 
+  test("a failed package check shows which check, in plain words; Try again builds it", async ({ page }) => {
+    await toPrd(page, `${SUPPORT_PROMPT} ${mark("bad-package")}`);
+    await panel(page).getByRole("button", { name: "Approve" }).click();
+    const card = buildCard(page);
+    await expect(card.getByRole("heading", { name: "Your agent needs attention" })).toBeVisible({ timeout: 30_000 });
+    await expect(card).toContainText("The agent didn't pass its checks.");
+    const checks = card.getByRole("list", { name: "Checks that didn't pass" }).getByRole("listitem");
+    await expect(checks).toHaveCount(1);
+    await expect(checks.first()).toHaveText(
+      "The instructions are complete: prompt.md still contains placeholder text ('TODO').",
+    );
+    await expect(card.getByText("still fail")).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Try again" }).click();
+    await expect(card.getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
+    await expect(card.getByRole("list", { name: "Checks that didn't pass" })).toHaveCount(0);
+  });
+
   test("a fix round says so, then the agent is ready", async ({ page }) => {
     const id = await approvedProject(page, "fix-round,slow");
     await page.goto(`/agents/new/${id}`);

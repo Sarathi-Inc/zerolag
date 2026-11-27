@@ -6,10 +6,10 @@ import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleX, LoaderCircle, 
 import type { Build, BuildCase, BuildStageStatus } from "@/lib/data";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { StatusChip } from "./status-chip";
+import { buildingText } from "./build-text";
 import { cn } from "@/lib/utils";
 
 export const READY_TEXT = "Your agent is ready — every test case passed.";
-const FIX_ROUNDS = 3;
 
 const STAGE_ICON: Record<BuildStageStatus, { icon: LucideIcon; className: string }> = {
   waiting: { icon: Circle, className: "text-muted" },
@@ -173,6 +173,7 @@ export function BuildProgress({
 
   if (build.status === "build_failed") {
     const failing = build.cases.filter((c) => !c.passed);
+    const checks = build.checks ?? [];
     return (
       <Shell>
         <Title
@@ -181,6 +182,21 @@ export function BuildProgress({
           title="Your agent needs attention"
           body={build.error ?? "The build didn't finish."}
         />
+        {checks.length ? (
+          <div className="mt-4 border-t border-border pt-4">
+            <p className="mb-2 text-[13px] text-muted">
+              {checks.length === 1 ? "This check didn't pass:" : `These ${checks.length} checks didn't pass:`}
+            </p>
+            <ul aria-label="Checks that didn't pass" className="flex flex-col gap-2">
+              {checks.map((c, i) => (
+                <li key={i} className="flex gap-3 text-[15px] break-words text-text">
+                  <CircleX aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
+                  <span className="min-w-0">{/[.!?]$/.test(c) ? c : `${c}.`}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {failing.length ? (
           <div className="mt-4 border-t border-border pt-4">
             <p className="mb-3 text-[13px] text-muted">
@@ -199,18 +215,13 @@ export function BuildProgress({
     );
   }
 
-  const round = build.round ?? 0;
   return (
     <Shell>
       <Title
         icon={LoaderCircle}
         tone="text-primary motion-safe:animate-spin"
         title="Building your agent"
-        body={
-          round > 0
-            ? `Some test cases didn't pass, so I'm fixing them (fix ${round} of ${FIX_ROUNDS}).`
-            : "I'll show each step as it happens. You can leave — the build keeps going."
-        }
+        body={buildingText(build)}
       />
       <ol aria-label="Build stages" className="mt-4 flex flex-col gap-0.5 border-t border-border pt-3">
         {build.stages.map((s) => {

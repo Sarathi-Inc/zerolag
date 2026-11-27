@@ -26,7 +26,8 @@ const TONES = { friendly: "Friendly and warm", professional: "Professional", con
  *  plan's job, so the generation turn (whose system prompt holds the plan) and the agent's own calls
  *  (whose system prompt is the generated prompt.md) can see it. Flags: `fail-once` (the first build
  *  fails every round; the next passes), `fix-round` (the first report fails, the fix passes),
- *  `slow` (each agent call takes a while), `flaky` (test case 2 fails once, then passes). */
+ *  `slow` (each agent call takes a while), `flaky` (test case 2 fails once, then passes),
+ *  `bad-package` (the first build's prompt.md keeps a TODO, so its package check fails every round). */
 const MARKER = /\[zl:([A-Za-z0-9]+):([a-z,-]*)\]/;
 
 function marker(text) {
@@ -112,7 +113,9 @@ function generationReply(body) {
     build = buildsByToken.get(mark.token) ?? 1;
   }
   const broken = (mark?.flags.has("fail-once") && build === 1) || (mark?.flags.has("fix-round") && round === 0);
+  const placeholder = mark?.flags.has("bad-package") && build === 1;
   const prompt = [
+    ...(placeholder ? ["TODO: finish these instructions."] : []),
     "You are the Customer FAQ Assistant. Answer customers' questions about orders, shipping and returns.",
     "If you are unsure, say so and give the support email. Never promise refunds.",
     "",

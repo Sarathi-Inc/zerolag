@@ -196,6 +196,8 @@ export interface Build {
   status: BuildStatus;
   stages: BuildStage[];
   cases: BuildCase[];
+  /** the package checks that failed on the last try (or why the agent didn't start), as plain sentences */
+  checks?: string[];
   /** a plain sentence once the build failed */
   error: string | null;
   /** the fix round in progress (0 for the first try) */
