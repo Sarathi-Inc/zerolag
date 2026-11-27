@@ -19,6 +19,7 @@ from zerolag.models_catalog.routing import load_provider_base_urls, load_provide
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
+from zerolag.runtime.target import DeployTarget, default_target
 from zerolag.usage.routes import router as usage_router
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ def create_app(
     upstream: httpx.AsyncClient | None = None,
     provider_keys: Mapping[str, str] | None = None,
     base_urls: Mapping[str, str] | None = None,
+    target: DeployTarget | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Zerolag", lifespan=_lifespan)
@@ -64,6 +66,8 @@ def create_app(
         keys["anthropic"] = anthropic_key
     app.state.provider_keys = keys
     app.state.upstream = upstream or httpx.AsyncClient()
+    # Where agent containers run; LocalDocker connects on first use, not here.
+    app.state.target = target if target is not None else default_target(settings.docker_network)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

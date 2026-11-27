@@ -28,3 +28,12 @@ class Settings(BaseSettings):
     login_max_failures: int = 10
     login_window_minutes: int = 15
     builder_model: str = "anthropic/claude-sonnet-5-5"
+    # Agent runtime: containers join this compose network only (no host ports).
+    docker_network: str = "zerolag_default"
+    # The model gateway as seen from inside an agent container.
+    agent_gateway_url: str = "http://api:8000/gateway"
+    # Where people reach Zerolag; deployed agents live under <base>/agents/<slug>.
+    public_base_url: str = "http://localhost:8000"
+
+    def agent_public_url(self, slug: str) -> str:
+        return f"{self.public_base_url.rstrip('/')}/agents/{slug}"

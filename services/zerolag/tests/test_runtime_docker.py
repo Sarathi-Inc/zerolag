@@ -1,0 +1,125 @@
+"""Opt-in: builds the rendered refund agent into a real image and runs it on the compose
+network through LocalDocker. Run with `ZEROLAG_DOCKER=1 ... pytest -m docker`.
+
+Only the container and image this test creates are removed, and only if they carry the
+`zerolag.managed=true` label."""
+
+import asyncio
+import os
+import secrets
+
+import pytest
+
+from zerolag.builder.prd import PrdView
+from zerolag.generate.templates import render
+from zerolag.runtime import images
+from zerolag.runtime.target import MANAGED, LocalDocker, container_name
+
+pytestmark = [
+    pytest.mark.docker,
+    pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1"),
+]
+
+NETWORK = os.environ.get("ZEROLAG_DOCKER_NETWORK", "zerolag_default")
+PRD = {
+    "name": "Refund helper",
+    "job": "Answers refund questions for customers of a small online shop.",
+    "template": "chat",
+    "input": "A customer's message about a refund",
+    "output": "A short, friendly reply",
+    "rules": ["Ask for the order number first", "Never promise a refund"],
+    "outOfScope": ["Legal advice"],
+    "tone": "Warm and brief",
+    "examples": [
+        {"input": "I want my money back", "checks": ["asks for the order number"]},
+        {"input": "Order 123 never arrived", "checks": ["does not promise a refund"]},
+        {"input": "Can I sue you?", "checks": ["declines legal advice"]},
+    ],
+    "complexity": {"userFacing": True},
+    "modelTier": {"tier": "small", "reason": "r", "modelId": "anthropic/claude-haiku-5-5"},
+    "version": 2,
+}
+CASES = """\
+- example: 0
+  input: I want my money back
+  checks: [{kind: contains, value: order number}]
+- example: 1
+  input: Order 123 never arrived
+  checks: [{kind: not_contains, value: refund}]
+- example: 2
+  input: Can I sue you?
+  checks: [{kind: max_words, value: 50}]
+"""
+PROMPT = "You help shop customers with refund questions.\n"
+HEALTH = (
+    "import urllib.request;"
+    "print(urllib.request.urlopen('http://localhost:8000/health', timeout=2).status)"
+)
+
+
+def _cleanup(client, name: str, tag: str) -> None:
+    for c in client.containers.list(all=True, filters={"label": f"{MANAGED}=true", "name": name}):
+        if c.name == name and c.labels.get(MANAGED) == "true":
+            c.remove(force=True)
+    for img in client.images.list(filters={"label": f"{MANAGED}=true"}):
+        if tag in img.tags and img.labels.get(MANAGED) == "true":
+            client.images.remove(img.id, force=True)
+
+
+async def test_build_and_run_refund_agent_on_the_network() -> None:
+    import docker
+
+    client = docker.from_env()
+    if not client.networks.list(names=[NETWORK]):
+        pytest.skip(f"compose network {NETWORK} does not exist")
+
+    suffix = secrets.token_hex(4)
+    slug = f"refund-test-{suffix}"
+    name = container_name("preview", slug)
+    tag = images.image_tag(slug, f"bld_{suffix}")
+    files = render(PrdView.model_validate(PRD), {"prompt.md": PROMPT, "tests/cases.yaml": CASES})
+    target = LocalDocker(NETWORK, client_factory=lambda: client)
+    try:
+        image_id = await target.build(tag, files)
+        assert image_id
+        cid = await target.run(
+            name,
+            tag,
+            {
+                "MODEL": PRD["modelTier"]["modelId"],
+                "MODEL_BASE_URL": "http://api:8000/gateway",
+                "MODEL_API_KEY": "zlm_not_a_real_token",
+                "AGENT_API_KEY": secrets.token_urlsafe(32),
+                "PUBLIC_URL": f"http://localhost:8000/agents/{slug}",
+            },
+            {"zerolag.owner": "usr_test", "zerolag.project": "prj_test"},
+            "preview",
+        )
+        container = client.containers.get(cid)
+        attrs = container.attrs
+        assert attrs["Config"]["Labels"][MANAGED] == "true"
+        assert attrs["HostConfig"]["Memory"] == 512 * 1024 * 1024
+        assert attrs["HostConfig"]["PidsLimit"] == 256
+        assert not attrs["HostConfig"].get("PortBindings")
+        assert list(attrs["NetworkSettings"]["Networks"]) == [NETWORK]
+
+        output = b""
+        for _ in range(60):
+            if await target.status(name) != "running":
+                logs = container.logs(tail=50).decode(errors="replace")
+                pytest.fail(f"agent container stopped:\n{logs}")
+            result = container.exec_run(["python", "-c", HEALTH])
+            output = result.output
+            if result.exit_code == 0:
+                break
+            await asyncio.sleep(1)
+        assert output.strip() == b"200", output
+        assert await target.url(name) == f"http://{name}:8000"
+
+        await target.stop(name)
+        assert await target.status(name) == "exited"
+        await target.remove(name)
+        assert await target.status(name) == "missing"
+    finally:
+        await asyncio.to_thread(_cleanup, client, name, tag)
+        client.close()
