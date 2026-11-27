@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Copy, FlaskConical, MoreHorizontal, Pause, Rocket, Share2, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, FlaskConical, MoreHorizontal, Pause, Play, Rocket, Share2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import type { Agent } from "@/lib/data";
+import { setAgentStatus, type Agent } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,10 +22,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useRefreshAgent } from "./agent-context";
 import { StatusChip } from "./status-chip";
 
 export function AgentHeader({ agent }: { agent: Agent }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const refresh = useRefreshAgent();
+  const paused = agent.status === "paused";
   const base = `/agents/${agent.id}`;
 
   async function share() {
@@ -79,8 +82,14 @@ export function AgentHeader({ agent }: { agent: Agent }) {
               <DropdownMenuItem onSelect={() => toast(`Duplicated as "${agent.name} (copy)"`)}>
                 <Copy aria-hidden="true" /> Duplicate
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => toast("Agent paused")}>
-                <Pause aria-hidden="true" /> Pause
+              <DropdownMenuItem
+                onSelect={async () => {
+                  await setAgentStatus(agent.id, paused ? "active" : "paused");
+                  await refresh();
+                  toast(paused ? "Agent resumed" : "Agent paused");
+                }}
+              >
+                {paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />} {paused ? "Resume" : "Pause"}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setConfirmDelete(true)}>

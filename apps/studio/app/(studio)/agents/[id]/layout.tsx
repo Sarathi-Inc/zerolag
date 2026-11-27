@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { notFound, useParams, usePathname, useRouter } from "next/navigation";
 import { getAgent, type Agent } from "@/lib/data";
 import { useStoreHydrated, useStudio } from "@/lib/store";
@@ -43,6 +43,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   // Adjusting state while rendering: the redirect has landed once the path moves off the Overview.
   if (redirecting && pathname !== base) setRedirecting(false);
   const ready = !!agent && !redirecting;
+  const refresh = useCallback(async () => setAgent(await getAgent(id)), [id]);
 
   useEffect(() => {
     if (ready) setLastTab(id, active);
@@ -53,7 +54,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
       {agent && ready ? (
-        <AgentProvider value={agent}>
+        <AgentProvider value={{ agent, refresh }}>
           <AgentHeader agent={agent} />
           <div className="mt-6">
             <AgentTabs agentId={id} active={active} />

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import type { Agent, Draft, KnowledgeSource, ModelToken } from "./data/types";
+import type { Agent, AgentStatus, Draft, KnowledgeSource, ModelToken } from "./data/types";
 
 export const SESSION_KEY = "zl-studio";
 export const UI_KEY = "zl-studio-ui";
@@ -21,6 +21,8 @@ export interface StudioState {
   revokedTokens: Record<string, string>;
   /** integration ids connected this session */
   connectedIntegrations: string[];
+  /** status overrides applied on top of agents (e.g. Pause), by agent id */
+  agentStatus: Record<string, AgentStatus>;
 }
 
 export interface StudioActions {
@@ -34,6 +36,7 @@ export interface StudioActions {
   addToken: (token: ModelToken) => void;
   revokeTokenAt: (id: string, at: string) => void;
   connectIntegration: (id: string) => void;
+  setAgentStatusOf: (id: string, status: AgentStatus) => void;
 }
 
 export const initialStudioState = (): StudioState => ({
@@ -47,6 +50,7 @@ export const initialStudioState = (): StudioState => ({
   tokens: [],
   revokedTokens: {},
   connectedIntegrations: [],
+  agentStatus: {},
 });
 
 // sessionStorage holds everything except sidebarCollapsed, which lives in
@@ -106,6 +110,7 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
         addToken: (token) => set((s) => ({ tokens: [token, ...s.tokens] })),
         connectIntegration: (id) =>
           set((s) => ({ connectedIntegrations: [...new Set([...s.connectedIntegrations, id])] })),
+        setAgentStatusOf: (id, status) => set((s) => ({ agentStatus: { ...s.agentStatus, [id]: status } })),
         revokeTokenAt: (id, at) =>
           set((s) => ({
             tokens: s.tokens.map((t) => (t.id === id ? { ...t, revoked_at: at } : t)),
@@ -127,6 +132,7 @@ export function createStudioStore(opts: { skipHydration?: boolean } = {}) {
           tokens: s.tokens,
           revokedTokens: s.revokedTokens,
           connectedIntegrations: s.connectedIntegrations,
+          agentStatus: s.agentStatus,
         }),
       },
     ),

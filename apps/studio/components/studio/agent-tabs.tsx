@@ -36,7 +36,7 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
   // On narrow screens keep the active tab in view, without scrolling the page.
   useEffect(() => {
     const list = listRef.current;
-    const el = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    const el = list?.querySelector<HTMLElement>('[aria-current="page"]');
     if (!list || !el) return;
     const left = el.offsetLeft - (list.clientWidth - el.offsetWidth) / 2;
     list.scrollLeft = Math.max(0, left);
@@ -44,9 +44,8 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
 
   return (
     <div className="border-b border-border">
-      <div
+      <nav
         ref={listRef}
-        role="tablist"
         aria-label="Agent sections"
         className="-mb-px flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
@@ -55,8 +54,7 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
           return (
             <Link
               key={t.slug}
-              role="tab"
-              aria-selected={selected}
+              aria-current={selected ? "page" : undefined}
               href={`/agents/${agentId}${t.path}`}
               className={cn(
                 "shrink-0 border-b-2 px-3 py-3 text-[15px] transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset",
@@ -69,7 +67,7 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
             </Link>
           );
         })}
-      </div>
+      </nav>
     </div>
   );
 }

@@ -4,12 +4,12 @@ const SUPPORT = "/agents/customer-support-agent";
 const LONG = "/agents/long-name-fixture";
 const TABS = ["Overview", "Test", "Knowledge", "Tools", "Browser", "Skills", "Memory", "Schedule", "Activity", "Versions", "Deploy"];
 
-const tablist = (page: import("@playwright/test").Page) => page.getByRole("tablist", { name: "Agent sections" });
+const tablist = (page: import("@playwright/test").Page) => page.getByRole("navigation", { name: "Agent sections" });
 
 test("tabs in order", async ({ page }) => {
   await page.goto(SUPPORT);
-  await expect(tablist(page).getByRole("tab")).toHaveText(TABS);
-  await expect(tablist(page).getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  await expect(tablist(page).getByRole("link")).toHaveText(TABS);
+  await expect(tablist(page).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   const m = await tablist(page).evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
   if (test.info().project.name === "mobile") {
     expect(m.sw).toBeGreaterThan(m.cw);
@@ -41,7 +41,7 @@ test("capability cards link", async ({ page }) => {
   await page.goto(SUPPORT);
   await page.getByRole("region", { name: "Agent capabilities" }).getByRole("link", { name: /Knowledge/ }).click();
   await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("tab", { name: "Knowledge" })).toHaveAttribute("aria-selected", "true");
+  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
 });
 
 test("header actions", async ({ page, context }) => {
@@ -61,16 +61,25 @@ test("header actions", async ({ page, context }) => {
   await expect(page).toHaveURL(`${SUPPORT}/test`);
 });
 
+test("pause updates the header status", async ({ page }) => {
+  await page.goto(SUPPORT);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Pause" }).click();
+  await expect(page.getByRole("main").getByText("Paused", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Resume" })).toBeVisible();
+});
+
 test("last tab remembered", async ({ page }) => {
   await page.goto(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("tab", { name: "Knowledge" })).toHaveAttribute("aria-selected", "true");
+  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("link", { name: "Back to agents" }).click();
   await page.waitForURL(/\/agents$/);
   await page.getByRole("list", { name: "Agents" }).getByRole("link", { name: /Customer Support Agent/ }).click();
   await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("tab", { name: "Knowledge" })).toHaveAttribute("aria-selected", "true");
+  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
   // choosing Overview explicitly is not redirected back
-  await tablist(page).getByRole("tab", { name: "Overview" }).click();
+  await tablist(page).getByRole("link", { name: "Overview" }).click();
   await expect(page).toHaveURL(SUPPORT);
   await expect(page.getByRole("heading", { level: 2, name: "Agent capabilities" })).toBeVisible();
 });
@@ -122,7 +131,7 @@ test("long name truncates", async ({ page }) => {
   await expect(page.getByText("Draft", { exact: true }).first()).toBeVisible();
   await h1.hover();
   await expect(page.getByRole("tooltip")).toHaveText(full);
-  await expect(tablist(page).getByRole("tab")).toHaveCount(11);
+  await expect(tablist(page).getByRole("link")).toHaveCount(11);
 });
 
 test("long name stays out of Home's recent agents", async ({ page }) => {
