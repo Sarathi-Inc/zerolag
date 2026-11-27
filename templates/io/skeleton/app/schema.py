@@ -1,20 +1,20 @@
-"""Checks a JSON reply against the output schema, with every regex the schema carries run on
-the `regex` engine under a timeout. Stdlib `re` has no timeout, so a pattern that
-backtracks badly could otherwise hang a run.
+"""Checks a JSON reply against the output schema.
 
-The keywords that reach a regex (pattern, patternProperties, additionalProperties,
-unevaluatedProperties) are re-implemented here on top of jsonschema's Draft 2020-12
-validator; every other keyword is jsonschema's own.
+Only a small allowlist of keywords is accepted (`vet_schema`), so no `$schema`, `$ref`,
+combinator or regex-bearing keyword other than `pattern` ever reaches the validator. The
+validator (`SafeValidator`) knows only those keywords, runs `pattern` on the `regex` engine
+with a timeout (stdlib `re` has none, so a pattern that backtracks badly could otherwise hang
+a run), and is pinned so a subschema can never switch it to another validator class.
+Zerolag vets the schema the same way before it is written into the PRD.
 """
 
 from typing import Any
 
+import attrs
 import regex
-from jsonschema import Draft202012Validator, SchemaError, ValidationError, validators
-from jsonschema._utils import extras_msg
+from jsonschema import Draft202012Validator, ValidationError, validators
 from jsonschema.exceptions import best_match
 
-REGEX_TIMEOUT = 0.5  # seconds, per regex evaluation
 TIMED_OUT = "The reply couldn't be checked against the output shape in time."
 
 
@@ -25,10 +25,10 @@ class PatternTimeout(Exception):
 def check(value: Any, schema: dict[str, Any]) -> str | None:
     """None when `value` matches `schema`, else a plain sentence saying why not."""
     try:
-        SafeValidator.check_schema(schema)
+        vet_schema(schema)
         error = best_match(SafeValidator(schema).iter_errors(value))
-    except SchemaError as e:
-        return f"The output schema isn't a valid JSON Schema: {e.message}"
+    except ValueError as e:
+        return f"The output schema isn't a valid JSON Schema: {e}"
     except PatternTimeout:
         return TIMED_OUT
     except RecursionError:
@@ -38,15 +38,105 @@ def check(value: Any, schema: dict[str, Any]) -> str | None:
     return None
 
 
+MAX_SCHEMA_DEPTH = 10
+MAX_PATTERN = 300
+REGEX_TIMEOUT = 0.5
+
+# The keywords Zerolag accepts in a JSON schema, in the order they are listed to the user.
+ALLOWED_KEYWORDS: tuple[str, ...] = (
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "const",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "additionalProperties",
+    "pattern",
+    "description",
+    "title",
+)
+_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
+_NUMBERS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+_COUNTS = ("minLength", "maxLength", "minItems", "maxItems")
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def vet_schema(schema: Any, depth: int = 1) -> None:
+    """Raise ValueError unless `schema` uses only the allowlisted keywords, with sane values,
+    nested at most MAX_SCHEMA_DEPTH deep. The root and each value of `properties` and `items`
+    are schemas; property names are free strings; nothing else is a schema."""
+    if depth > MAX_SCHEMA_DEPTH:
+        raise ValueError(f"Schemas can't be nested more than {MAX_SCHEMA_DEPTH} levels deep.")
+    if not isinstance(schema, dict):
+        raise ValueError("Each schema must be a JSON object.")  # noqa: TRY004 (pydantic)
+    for key, value in schema.items():
+        if key not in ALLOWED_KEYWORDS:
+            raise ValueError(
+                f"The schema uses '{key}', which Zerolag doesn't support. "
+                f"Use: {', '.join(ALLOWED_KEYWORDS)}."
+            )
+        bad = f"The schema's '{key}' must be "
+        if key == "type":
+            names = value if isinstance(value, list) else [value]
+            if not names or any(n not in _TYPES for n in names) or len(set(names)) != len(names):
+                raise ValueError(bad + f"one of {', '.join(_TYPES)}, or a list of them.")
+        elif key == "properties":
+            if not isinstance(value, dict):
+                raise ValueError(bad + "an object mapping names to schemas.")
+            for sub in value.values():
+                vet_schema(sub, depth + 1)
+        elif key == "items":
+            vet_schema(value, depth + 1)
+        elif key == "required":
+            if not isinstance(value, list) or not all(isinstance(n, str) for n in value):
+                raise ValueError(bad + "a list of property names.")
+        elif key == "enum":
+            if not isinstance(value, list) or not value:
+                raise ValueError(bad + "a non-empty list.")
+        elif key in _NUMBERS:
+            if not _number(value):
+                raise ValueError(bad + "a number.")
+        elif key in _COUNTS:
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(bad + "a whole number, 0 or more.")
+        elif key == "additionalProperties":
+            if not isinstance(value, bool):
+                raise ValueError(bad + "true or false.")
+        elif key == "pattern":
+            if not isinstance(value, str):
+                raise ValueError(bad + "a string.")
+            if len(value) > MAX_PATTERN:
+                raise ValueError(f"A schema pattern can't be longer than {MAX_PATTERN} characters.")
+            try:
+                regex.compile(value)
+            except regex.error:
+                raise ValueError(
+                    f"The schema pattern '{value}' isn't a valid regular expression"
+                ) from None
+        elif key in ("description", "title") and not isinstance(value, str):
+            raise ValueError(bad + "a string.")
+
+
 def _search(pattern: str, text: str) -> bool:
+    if len(pattern) > MAX_PATTERN:
+        raise ValidationError(f"A schema pattern can't be longer than {MAX_PATTERN} characters.")
     try:
         return regex.search(pattern, text, timeout=REGEX_TIMEOUT) is not None
     except TimeoutError:
         raise PatternTimeout from None
     except regex.error:
-        raise ValidationError(
-            f"The schema pattern '{pattern}' isn't a valid regular expression"
-        ) from None
+        raise ValidationError(f"The schema pattern '{pattern}' isn't a valid regular expression")
 
 
 def _pattern(validator: Any, patrn: str, instance: Any, schema: Any) -> Any:
@@ -54,113 +144,38 @@ def _pattern(validator: Any, patrn: str, instance: Any, schema: Any) -> Any:
         yield ValidationError(f"{instance!r} does not match {patrn!r}")
 
 
-def _pattern_properties(validator: Any, props: dict[str, Any], instance: Any, schema: Any) -> Any:
-    if not validator.is_type(instance, "object"):
-        return
-    for pattern, subschema in props.items():
-        for k, v in instance.items():
-            if _search(pattern, k):
-                yield from validator.descend(v, subschema, path=k, schema_path=pattern)
-
-
-def _valid(errors: Any) -> bool:
-    return next(iter(errors), None) is None
-
-
 def _additional_properties(validator: Any, ap: Any, instance: Any, schema: Any) -> Any:
-    if not validator.is_type(instance, "object"):
-        return
-    props = schema.get("properties", {})
-    patterns = list(schema.get("patternProperties", {}))
-    extras = {k for k in instance if k not in props and not any(_search(p, k) for p in patterns)}
-    if validator.is_type(ap, "object"):
-        for extra in extras:
-            yield from validator.descend(instance[extra], ap, path=extra)
-    elif not ap and extras:
-        if patterns:
-            verb = "does" if len(extras) == 1 else "do"
-            joined = ", ".join(repr(each) for each in sorted(extras))
+    if ap is False and validator.is_type(instance, "object"):
+        extras = sorted(k for k in instance if k not in schema.get("properties", {}))
+        if extras:
+            joined = ", ".join(repr(k) for k in extras)
+            verb = "was" if len(extras) == 1 else "were"
             yield ValidationError(
-                f"{joined} {verb} not match any of the regexes: "
-                + ", ".join(repr(each) for each in sorted(patterns))
+                f"Additional properties are not allowed ({joined} {verb} unexpected)"
             )
-        else:
-            msg = "Additional properties are not allowed (%s %s unexpected)"
-            yield ValidationError(msg % extras_msg(sorted(extras, key=str)))
 
 
-def _evaluated_keys(validator: Any, instance: Any, schema: Any) -> list[Any]:
-    """jsonschema's find_evaluated_property_keys_by_schema, with regexes via `_search`."""
-    if validator.is_type(schema, "boolean"):
-        return []
-    keys: list[Any] = []
-    for ref_key in ("$ref", "$dynamicRef"):
-        ref = schema.get(ref_key)
-        if ref is not None:
-            resolved = validator._resolver.lookup(ref)
-            keys += _evaluated_keys(
-                validator.evolve(schema=resolved.contents, _resolver=resolved.resolver),
-                instance,
-                resolved.contents,
-            )
-    properties = schema.get("properties")
-    if validator.is_type(properties, "object"):
-        keys += properties.keys() & instance.keys()
-    for keyword in ("additionalProperties", "unevaluatedProperties"):
-        if (sub := schema.get(keyword)) is None:
-            continue
-        keys += [k for k, v in instance.items() if _valid(validator.descend(v, sub))]
-    if "patternProperties" in schema:
-        for prop in instance:
-            for pattern in schema["patternProperties"]:
-                if _search(pattern, prop):
-                    keys.append(prop)
-    for prop, sub in schema.get("dependentSchemas", {}).items():
-        if prop in instance:
-            keys += _evaluated_keys(validator, instance, sub)
-    for keyword in ("allOf", "oneOf", "anyOf"):
-        for sub in schema.get(keyword, []):
-            if _valid(validator.descend(instance, sub)):
-                keys += _evaluated_keys(validator, instance, sub)
-    if "if" in schema:
-        if validator.evolve(schema=schema["if"]).is_valid(instance):
-            keys += _evaluated_keys(validator, instance, schema["if"])
-            if "then" in schema:
-                keys += _evaluated_keys(validator, instance, schema["then"])
-        elif "else" in schema:
-            keys += _evaluated_keys(validator, instance, schema["else"])
-    return keys
+_STOCK = Draft202012Validator.VALIDATORS
+_KEYWORDS = {k: _STOCK[k] for k in ALLOWED_KEYWORDS if k in _STOCK} | {
+    "pattern": _pattern,
+    "additionalProperties": _additional_properties,
+}
 
-
-def _unevaluated_properties(validator: Any, up: Any, instance: Any, schema: Any) -> Any:
-    if not validator.is_type(instance, "object"):
-        return
-    evaluated = _evaluated_keys(validator, instance, schema)
-    bad = []
-    for prop in instance:
-        if prop not in evaluated:
-            for _ in validator.descend(instance[prop], up, path=prop, schema_path=prop):
-                bad.append(prop)
-    if bad:
-        if up is False:
-            msg = "Unevaluated properties are not allowed (%s %s unexpected)"
-            yield ValidationError(msg % extras_msg(sorted(bad, key=str)))
-        else:
-            msg = (
-                "Unevaluated properties are not valid under "
-                "the given schema (%s %s unevaluated and invalid)"
-            )
-            yield ValidationError(msg % extras_msg(bad))
-
-
-# No other keyword reaches `re`: the rest only descend, and `format` is annotation-only
-# without a FormatChecker.
-SafeValidator = validators.extend(
-    Draft202012Validator,
-    {
-        "pattern": _pattern,
-        "patternProperties": _pattern_properties,
-        "additionalProperties": _additional_properties,
-        "unevaluatedProperties": _unevaluated_properties,
-    },
+SafeValidator: Any = validators.create(
+    meta_schema=Draft202012Validator.META_SCHEMA,
+    validators=_KEYWORDS,
+    type_checker=Draft202012Validator.TYPE_CHECKER,
 )
+
+
+def _pinned_evolve(self: Any, **changes: Any) -> Any:
+    """jsonschema's evolve, minus the `$schema` lookup: always the same validator class."""
+    cls = type(self)
+    changes.setdefault("schema", self.schema)
+    for field in attrs.fields(cls):
+        if field.init and field.alias not in changes:
+            changes[field.alias] = getattr(self, field.name)
+    return cls(**changes)
+
+
+SafeValidator.evolve = _pinned_evolve

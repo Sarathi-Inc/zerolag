@@ -170,58 +170,110 @@ async def test_schema_patterns_still_work(make_agent):
         "outputFormat": "json",
         "outputSchema": {
             "type": "object",
-            "properties": {"code": {"type": "string", "pattern": "^[A-Z]{3}$"}},
-            "patternProperties": {"^x_": {"type": "number"}},
+            "required": ["code"],
+            "additionalProperties": False,
+            "properties": {
+                "code": {"type": "string", "pattern": "^[A-Z]{3}$"},
+                "items": {"type": "array", "items": {"enum": [1, 2]}},
+            },
         },
     }
-    replies = ['{"code": "ABC", "x_n": 1}', '{"code": "abc"}', '{"x_n": "one"}']
+    replies = ['{"code": "ABC", "items": [1]}', '{"code": "abc"}', '{"code": "ABC", "x": 1}']
+    replies += ['{"code": "ABC", "items": [3]}', "{}"]
     async with make_agent(replies=replies, prd=prd) as agent:
         results = [
             (await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)).json()
             for _ in replies
         ]
-    assert [r["status"] for r in results] == ["succeeded", "failed", "failed"]
+    assert [r["status"] for r in results] == ["succeeded"] + ["failed"] * 4
     assert results[1]["error"].startswith("The reply didn't match the output schema")
 
 
-@pytest.mark.parametrize(
-    "schema",
-    [
-        {"type": "object", "additionalProperties": False, "patternProperties": {"(a|aa)+$": {}}},
-        {"type": "object", "patternProperties": {"(a|aa)+$": {}}, "additionalProperties": False},
-        {"type": "object", "unevaluatedProperties": False, "patternProperties": {"(a|aa)+$": {}}},
-        {"type": "object", "patternProperties": {"(a|aa)+$": {}}, "unevaluatedProperties": False},
-    ],
-)
-async def test_slow_property_patterns_time_out(make_agent, schema):
-    import time
-
-    reply = json.dumps({"a" * 40 + "!": 1})
-    prd = {"outputFormat": "json", "outputSchema": schema}
-    async with make_agent(replies=[reply], prd=prd) as agent:
-        started = time.monotonic()
+async def test_unsupported_output_schema_is_a_failed_run(make_agent):
+    prd = {"outputFormat": "json", "outputSchema": {"type": "object", "anyOf": []}}
+    async with make_agent(replies=['{"a": 1}'], prd=prd) as agent:
         r = await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
-        elapsed = time.monotonic() - started
-    assert elapsed < 5
     assert r.json()["status"] == "failed"
-    assert r.json()["error"] == "The reply couldn't be checked against the output shape in time."
+    assert "uses 'anyOf', which Zerolag doesn't support" in r.json()["error"]
 
 
-async def test_additional_and_unevaluated_properties_still_work(make_agent):
-    schemas = [
-        {"type": "object", "properties": {"a": {}}, "additionalProperties": False},
-        {"type": "object", "patternProperties": {"^x_": {}}, "unevaluatedProperties": False},
-    ]
-    results = []
-    for schema in schemas:
-        replies = (
-            ['{"a": 1}', '{"a": 1, "b": 2}']
-            if "properties" in schema
-            else ['{"x_1": 1}', '{"x_1": 1, "y": 2}']
-        )
-        prd = {"outputFormat": "json", "outputSchema": schema}
-        async with make_agent(replies=replies, prd=prd) as agent:
-            for _ in replies:
-                r = await agent.client.post("/v1/runs", json={"input": "x"}, headers=agent.auth)
-                results.append(r.json()["status"])
-    assert results == ["succeeded", "failed", "succeeded", "failed"]
+D7 = "http://json-schema.org/draft-07/schema#"
+SLOW = "(a|aa)+$"
+# Schemas that once got a catastrophic regex past the time-limited validator.
+BYPASSES = [
+    ({"properties": {"x": {"$schema": D7, "pattern": SLOW}}}, {"x": "a" * 5000 + "!"}),
+    (
+        {
+            "properties": {
+                "x": {"$schema": D7, "additionalProperties": False, "patternProperties": {SLOW: {}}}
+            }
+        },
+        {"x": {"a" * 40 + "!": 1}},
+    ),
+    ({"$schema": D7, "pattern": SLOW}, "a" * 5000 + "!"),
+    (
+        {"$ref": "#/$defs/d", "$defs": {"d": {"$id": "urn:d", "$schema": D7, "pattern": SLOW}}},
+        "a" * 5000 + "!",
+    ),
+    ({"patternProperties": {SLOW: {}}, "additionalProperties": False}, {"a" * 40 + "!": 1}),
+    ({"patternProperties": {SLOW: {}}, "unevaluatedProperties": False}, {"a" * 40 + "!": 1}),
+    ({"type": "string", "pattern": "a" * 301}, "a"),
+]
+PROBE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from app.schema import check
+schema, instance = json.loads(sys.stdin.read())
+print(json.dumps(check(instance, schema)))
+"""
+
+
+@pytest.mark.parametrize("index", range(len(BYPASSES)))
+def test_schema_bypasses_are_rejected_fast(index):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    skeleton = Path(__file__).parents[1] / "skeleton"
+    done = subprocess.run(
+        [sys.executable, "-c", PROBE, str(skeleton)],
+        input=json.dumps(BYPASSES[index]),
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    error = json.loads(done.stdout)
+    assert error.startswith("The output schema isn't a valid JSON Schema"), error
+    assert "doesn't support" in error or "300 characters" in error, error
+
+
+def test_property_names_are_names_and_validator_is_pinned():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    probe = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from app.schema import SafeValidator, check
+schema = {"properties": {"properties": {"type": "string", "pattern": "(a|aa)+$"}}}
+evolved = SafeValidator({}).evolve(schema={"$schema": sys.argv[2], "pattern": "x"})
+print(json.dumps([
+    check({"properties": "aaa"}, schema),
+    check({"properties": "a" * 5000 + "!"}, schema),
+    type(evolved) is SafeValidator,
+]))
+"""
+    skeleton = Path(__file__).parents[1] / "skeleton"
+    done = subprocess.run(
+        [sys.executable, "-c", probe, str(skeleton), D7],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    timed_out = "The reply couldn't be checked against the output shape in time."
+    assert json.loads(done.stdout) == [None, timed_out, True]
