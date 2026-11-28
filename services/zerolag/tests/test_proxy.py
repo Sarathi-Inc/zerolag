@@ -219,6 +219,29 @@ async def test_proxy_agent_rpm_limit(app, client, upstream_mock, monkeypatch, se
         assert r.status_code == 200
 
 
+async def test_preview_token_with_agent_id_is_not_rate_limited(
+    app, client, upstream_mock, monkeypatch, settings
+):
+    monkeypatch.setattr(settings, "agent_rpm_limit", 2)
+    async with app.state.sessionmaker() as s:
+        user = User(email="p@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        preview, _ = await issue_token(s, user.id, "preview", "t", "agt_1")
+        agent, _ = await issue_token(s, user.id, "agent", "t", "agt_1")
+        await s.commit()
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for _ in range(5):  # test traffic is never limited ...
+        r = await client.post(URL, json=_body(), headers={"x-api-key": preview})
+        assert r.status_code == 200
+    for _ in range(2):  # ... and doesn't use up the deployed agent's allowance
+        r = await client.post(URL, json=_body(), headers={"x-api-key": agent})
+        assert r.status_code == 200
+    r = await client.post(URL, json=_body(), headers={"x-api-key": agent})
+    assert r.status_code == 429
+    assert len(seen) == 7
+
+
 async def test_proxy_passes_upstream_error_through(app, client, upstream_mock):
     token, _, _ = await _setup(app)
     err = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}

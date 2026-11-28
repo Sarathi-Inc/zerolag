@@ -71,8 +71,11 @@ async def usage_summary(
             func.coalesce(func.sum(UsageEvent.output_tokens), 0).label("out"),
         )
         .join(ModelToken, ModelToken.id == UsageEvent.token_id)
-        .outerjoin(AgentRuntime, AgentRuntime.id == UsageEvent.agent_id)
-        .outerjoin(Project, Project.id == AgentRuntime.project_id)
+        .outerjoin(
+            AgentRuntime,
+            (AgentRuntime.id == UsageEvent.agent_id) & (AgentRuntime.owner_id == user.id),
+        )
+        .outerjoin(Project, (Project.id == AgentRuntime.project_id) & (Project.owner_id == user.id))
         .where(UsageEvent.owner_id == user.id, UsageEvent.created_at >= start)
         .group_by(day, UsageEvent.model_id, ModelToken.purpose, Project.id, Project.title)
     )
@@ -109,15 +112,17 @@ async def usage_summary(
     spent = await spent_today(db, user.id, now)
     cap = effective_cap(user, settings)
     resets = datetime(today.year, today.month, today.day, tzinfo=UTC) + timedelta(days=1)
-    if project_id is not None:
-        spent = per_day[today].cost if today in per_day else Decimal(0)
+    today_info: dict[str, Any] = {
+        "spentUsd": _num(spent),
+        "capUsd": _num(cap),
+        "resetsAt": resets.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if project_id is not None:  # this project's spend; the cap is the account's
+        today_info["spentUsd"] = _num(per_day[today].cost if today in per_day else Decimal(0))
+        today_info["accountSpentUsd"] = _num(spent)
     empty = _Sum()
     return {
-        "today": {
-            "spentUsd": _num(spent),
-            "capUsd": _num(cap),
-            "resetsAt": resets.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        },
+        "today": today_info,
         "daily": [
             {
                 "date": (d := first + timedelta(days=i)).isoformat(),

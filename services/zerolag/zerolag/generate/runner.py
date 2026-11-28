@@ -28,6 +28,7 @@ import httpx2
 import yaml
 from fastapi import FastAPI
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from zerolag.accounts.models import User
 from zerolag.builder.client import BASE_URL
@@ -77,8 +78,12 @@ async def _runtime_id(s: Any, project: Project) -> str:
     row = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
     if row is None:
         row = AgentRuntime(project_id=project.id, owner_id=project.owner_id)
-        s.add(row)
-        await s.flush()
+        try:
+            async with s.begin_nested():
+                s.add(row)
+        except IntegrityError:  # a concurrent start created it first
+            row = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+            assert row is not None
     return row.id
 
 

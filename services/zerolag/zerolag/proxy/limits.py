@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
+from zerolag.proxy.tokens import ModelToken
 
 _QUANTUM = Decimal("0.000001")
 
@@ -34,6 +35,11 @@ async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -
     count = await db.scalar(
         select(func.count())
         .select_from(UsageEvent)
-        .where(UsageEvent.agent_id == agent_id, UsageEvent.created_at > now - timedelta(seconds=60))
+        .join(ModelToken, ModelToken.id == UsageEvent.token_id)
+        .where(
+            UsageEvent.agent_id == agent_id,
+            ModelToken.purpose == "agent",  # test sessions share the id but not the limit
+            UsageEvent.created_at > now - timedelta(seconds=60),
+        )
     )
     return int(count or 0)
