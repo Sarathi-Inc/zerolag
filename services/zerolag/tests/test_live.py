@@ -392,3 +392,53 @@ async def test_live_deploy_refund_agent():
             if project_id:  # best effort: never leave the container running
                 with contextlib.suppress(Exception):
                     await api.post(f"/api/projects/{project_id}/undeploy", json={})
+
+
+@pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1")
+async def test_live_tools():
+    """The tool gateway against the Docker stack (`docker compose -p zerolag up -d --build`):
+    real SearXNG and real public pages, a dev token, no model calls, no cost."""
+    base = os.environ.get("ZEROLAG_API_URL", "http://localhost:8000")
+    email = f"live-tools-{secrets.token_hex(4)}@example.com"
+    async with httpx.AsyncClient(base_url=base, timeout=60) as api:
+        r = await api.post("/api/auth/signup", json={"email": email, "password": "correct horse"})
+        assert r.status_code == 201, r.text
+        made = (await api.post("/api/model-tokens", json={"name": "live-tools"})).json()
+        auth = {"Authorization": f"Bearer {made['token']}", "X-Zerolag-Run-Id": "live-tools"}
+        try:
+
+            async def call(name: str, body: dict) -> dict:
+                r = await api.post(f"/tools/{name}", json=body, headers=auth)
+                assert r.status_code == 200, r.text
+                return r.json()
+
+            found = await call(
+                "web_search", {"query": "open source agent builder", "num_results": 3}
+            )
+            assert found["ok"], found
+            assert found["provider"] == "searxng", found
+            assert len(found["result"]["results"]) >= 1, found
+
+            page = await call("read_page", {"url": "https://example.com"})
+            assert page["ok"], page
+            assert "Example Domain" in page["result"]["text"], page
+
+            data = await call("fetch_json", {"url": "https://api.github.com/repos/python/cpython"})
+            assert data["ok"], data
+            assert data["result"]["status"] == 200, data
+            assert "name" in data["result"]["json"], data
+
+            calc = await call("calculator", {"expression": "2+3*4"})
+            assert calc["ok"] and calc["result"]["result"] == 14, calc
+
+            assert (await call("datetime_now", {}))["ok"]
+
+            refused = await call("read_page", {"url": "http://169.254.169.254/"})
+            assert refused["ok"] is False, refused
+            assert refused["error"] == "That address isn't public, so Zerolag won't open it."
+
+            usage = (await api.get("/api/usage?days=1")).json()
+            sources = {s["source"]: s for s in usage["bySource"]}
+            assert "tools" in sources and sources["tools"]["calls"] >= 6, usage["bySource"]
+        finally:
+            await api.delete(f"/api/model-tokens/{made['id']}")
