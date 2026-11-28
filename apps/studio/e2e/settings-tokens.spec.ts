@@ -38,6 +38,7 @@ test("create a token: shown once, listed, works on the gateway; revoke → gone 
   await expect(shown.getByRole("button", { name: "Copy token" })).toBeVisible();
   await shown.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Model token" })).toHaveCount(0);
 
   const row = tokens(page).getByRole("row").filter({ hasText: "laptop" });
   await expect(row).toBeVisible();

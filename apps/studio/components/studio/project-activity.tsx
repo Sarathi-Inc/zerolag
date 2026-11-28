@@ -95,6 +95,13 @@ function Block({ text }: { text: string }) {
 function RunDetail({ projectId, run, onClose }: { projectId: string; run: ProjectRun | null; onClose: () => void }) {
   const [full, setFull] = useState<{ id: string; run: ProjectRun } | null>(null);
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
+  const [last, setLast] = useState<ProjectRun | null>(null);
+  if (run && run !== last) {
+    // A different run: drop the previous one's detail and error (and keep it for the close animation).
+    setLast(run);
+    setFull(null);
+    setError(null);
+  }
   useEffect(() => {
     if (!run) return;
     let live = true;
@@ -106,8 +113,9 @@ function RunDetail({ projectId, run, onClose }: { projectId: string; run: Projec
       live = false;
     };
   }, [projectId, run]);
-  const shown = run && full?.id === run.id ? full.run : run;
-  const failedToLoad = run && error?.id === run.id ? error.message : null;
+  const current = run ?? last;
+  const shown = current && full?.id === current.id ? full.run : current;
+  const failedToLoad = current && error?.id === current.id ? error.message : null;
   const tokens = shown ? runTokens(shown) : null;
   return (
     <Sheet open={!!run} onOpenChange={(o) => !o && onClose()}>
@@ -174,7 +182,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
   const [source, setSource] = useState<RunSource | null | undefined>(undefined);
   const [runs, setRuns] = useState<ProjectRun[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [unreadable, setUnreadable] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
@@ -190,9 +198,9 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
         setRuns(p.runs);
         setCursor(p.nextCursor);
         setUnreadable(p.error ?? null);
-        setFailed(false);
+        setFailed(null);
       },
-      () => live && setFailed(true),
+      (e) => live && setFailed(errorMessage(e, "Check your connection and try again.")),
     );
     return () => {
       live = false;
@@ -242,7 +250,7 @@ export function ProjectActivity({ projectId }: { projectId: string }) {
         <EmptyState
           icon={CloudOff}
           title="Can't load this agent's runs"
-          body="Check your connection and try again."
+          body={failed}
           action={<Button onClick={refresh}>Retry</Button>}
         />
       ) : source === undefined ? (
