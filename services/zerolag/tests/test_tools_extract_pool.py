@@ -142,3 +142,121 @@ async def test_the_module_pool_is_per_loop_and_shuts_down():
     assert all(proc.returncode is not None for proc in procs)
     assert extract_pool.get_pool() is not p
     await extract_pool.shutdown()
+
+
+# --- fix round 5: a killed worker with a big reply still in the pipe --------------------
+
+FAKE_WORKER = r"""
+import json, struct, sys, time
+out = sys.stdout.buffer
+def frame(obj):
+    data = json.dumps(obj).encode() if not isinstance(obj, bytes) else obj
+    out.write(struct.pack(">I", len(data)) + data)
+    out.flush()
+frame({"ready": True})
+inp = sys.stdin.buffer
+(n,) = struct.unpack(">I", inp.read(4))
+inp.read(n)
+mode = sys.argv[1]
+if mode == "big":  # ~6 MB reply, written as fast as the pipe allows, then hang
+    frame({"title": "t", "text": "一" * 1_000_000})
+elif mode == "deep":  # valid JSON that json.loads can't parse without RecursionError
+    frame(b"[" * 200_000 + b"]" * 200_000)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def fake_worker(tmp_path, monkeypatch):
+    def use(mode):
+        script = tmp_path / f"fake_{mode}.py"
+        script.write_text(FAKE_WORKER.replace("sys.argv[1]", repr(mode)))
+        monkeypatch.setattr(extract_pool, "WORKER", script)
+
+    return use
+
+
+async def _warm(p: ExtractPool):
+    slot = await p._free.get()
+    await p._spawn(slot)
+    p._free.put_nowait(slot)
+
+
+async def test_timeout_mid_reply_gives_the_slot_back(fake_worker, monkeypatch):
+    fake_worker("big")
+    for i in range(12):
+        p = ExtractPool(size=1)
+        await _warm(p)  # so the deadline lands in the reply transfer, not the spawn
+        monkeypatch.setattr(extract_pool, "EXTRACT_TIMEOUT_S", 0.002 + 0.002 * (i % 6))
+        await p.extract("<p>x</p>", "https://example.com/")
+        slot = await asyncio.wait_for(p._free.get(), 6)  # never leaked
+        p._free.put_nowait(slot)
+        await asyncio.wait_for(p.shutdown(), 6)
+        assert p._reapers == set()
+
+
+async def test_cancel_mid_reply_gives_the_slot_back_and_shutdown_completes(fake_worker):
+    fake_worker("big")
+    p = ExtractPool(size=1)
+    await _warm(p)
+    job = asyncio.create_task(p.extract("<p>x</p>", "https://example.com/"))
+    await asyncio.sleep(0.01)
+    job.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await job
+    slot = await asyncio.wait_for(p._free.get(), 6)
+    p._free.put_nowait(slot)
+    await asyncio.wait_for(p.shutdown(), 6)
+
+
+async def test_shutdown_is_bounded_with_a_stuck_worker(fake_worker):
+    fake_worker("big")
+    p = ExtractPool(size=1)
+    await _warm(p)
+    job = asyncio.create_task(p.extract("<p>x</p>", "https://example.com/"))
+    await asyncio.sleep(0.05)  # the reply is now buffered and the worker sleeps
+    await asyncio.wait_for(p.shutdown(), 8)
+    job.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await job
+    assert p.live_workers() == []
+
+
+async def test_a_reply_that_breaks_the_json_decoder_is_a_worker_failure(fake_worker):
+    fake_worker("deep")
+    p = ExtractPool(size=1)
+    await _warm(p)
+    assert await p.extract("<p>x</p>", "https://example.com/") is None
+    slot = await asyncio.wait_for(p._free.get(), 6)
+    assert slot.proc is None  # killed, to be respawned
+    p._free.put_nowait(slot)
+    await p.shutdown()
+
+
+def test_the_worker_disables_core_dumps():
+    import subprocess
+    import sys
+
+    code = (
+        "import resource, runpy; "
+        f"m = runpy.run_path({str(extract_pool.WORKER)!r}, run_name='not_main'); "
+        "m['_limit_memory'](); print(resource.getrlimit(resource.RLIMIT_CORE))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "(0, 0)"
+
+
+def test_kill_now_kills_and_reaps():
+    async def start():
+        p = ExtractPool(size=1)
+        await _warm(p)
+        return p, p.live_workers()[0]
+
+    loop = asyncio.new_event_loop()
+    try:
+        p, proc = loop.run_until_complete(start())
+        p.kill_now()
+        loop.run_until_complete(asyncio.wait_for(proc.wait(), 5))
+        assert proc.returncode is not None
+    finally:
+        loop.close()

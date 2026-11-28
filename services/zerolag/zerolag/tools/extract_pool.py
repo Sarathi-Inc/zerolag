@@ -12,8 +12,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -21,6 +23,7 @@ log = logging.getLogger(__name__)
 POOL_SIZE = 2
 EXTRACT_TIMEOUT_S = 8.0
 MAX_REPLY_BYTES = 16 * 1024 * 1024
+REAP_TIMEOUT_S = 2.0  # each of: draining a killed worker's output, waiting for its exit
 WORKER = Path(__file__).with_name("extract_worker.py")
 
 
@@ -76,6 +79,8 @@ class ExtractPool:
 
     async def _run(self, slot: _Slot, html: str, url: str):
         if slot.proc is None or slot.proc.returncode is not None:
+            if slot.proc is not None:  # died on its own while idle
+                _close_transport(slot.proc)
             await self._spawn(slot)
         data = json.dumps({"html": html, "url": url}).encode("utf-8")
         try:
@@ -96,7 +101,7 @@ class ExtractPool:
             result = await asyncio.wait_for(self._run(slot, html, url), EXTRACT_TIMEOUT_S)
             clean = True
             return result
-        except (TimeoutError, _WorkerDied, OSError, KeyError, TypeError):
+        except Exception:  # noqa: BLE001 — timeout, death, a bad or huge reply: fall back
             return None
         finally:
             if clean:
@@ -106,7 +111,7 @@ class ExtractPool:
 
     def _kill_then_release(self, slot: _Slot) -> None:
         proc, slot.proc = slot.proc, None
-        if proc is None or proc.returncode is not None:
+        if proc is None:
             self._free.put_nowait(slot)
             return
         with contextlib.suppress(ProcessLookupError):
@@ -118,28 +123,64 @@ class ExtractPool:
 
     async def _reap(self, proc: asyncio.subprocess.Process, slot: _Slot) -> None:
         try:
-            await proc.wait()
+            await _terminate(proc)
         finally:
             self._free.put_nowait(slot)
 
     async def shutdown(self) -> None:
+        procs = []
         for slot in self._slots:
             proc, slot.proc = slot.proc, None
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                with contextlib.suppress(Exception):
-                    await proc.wait()
+            if proc is not None:
+                procs.append(proc)
+        await asyncio.gather(*(_terminate(p) for p in procs), return_exceptions=True)
         if self._reapers:
-            await asyncio.gather(*self._reapers, return_exceptions=True)
+            _, pending = await asyncio.wait(set(self._reapers), timeout=REAP_TIMEOUT_S * 2.5)
+            for task in pending:  # _terminate is bounded, so this is belt and braces
+                task.cancel()
 
     def kill_now(self) -> None:
-        """Synchronous best-effort kill (when the pool's event loop is gone)."""
+        """Synchronous best-effort kill and reap (when the pool's event loop is gone)."""
         for slot in self._slots:
-            if slot.proc is not None and slot.proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    slot.proc.kill()
-            slot.proc = None
+            proc, slot.proc = slot.proc, None
+            if proc is None:
+                continue
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                try:
+                    pid, _ = os.waitpid(proc.pid, os.WNOHANG)
+                except ChildProcessError:  # already reaped (by asyncio's child watcher)
+                    break
+                if pid:
+                    break
+                time.sleep(0.01)
+            _close_transport(proc)
+
+
+def _close_transport(proc: asyncio.subprocess.Process) -> None:
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        with contextlib.suppress(Exception):
+            transport.close()
+
+
+async def _terminate(proc: asyncio.subprocess.Process) -> None:
+    """Kill proc and wait for it, bounded. Process.wait() only returns once every pipe
+    has disconnected, and a stdout transport paused on a large buffered reply never
+    does — so drain the output first, and force-close the transport if anything stalls."""
+    if proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+    try:
+        if proc.stdout is not None:
+            await asyncio.wait_for(proc.stdout.read(), REAP_TIMEOUT_S)  # discard; to EOF
+        await asyncio.wait_for(proc.wait(), REAP_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — timeouts or a broken pipe: close it ourselves
+        log.warning("extraction worker %s did not exit cleanly; closing it", proc.pid)
+    finally:
+        _close_transport(proc)
 
 
 _POOL: ExtractPool | None = None

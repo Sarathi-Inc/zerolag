@@ -22,6 +22,7 @@ CPU_SECONDS_PER_JOB = 10
 
 
 def _limit_memory() -> None:
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a crash leaves no page data on disk
     if sys.platform.startswith("linux"):  # macOS doesn't enforce RLIMIT_AS
         resource.setrlimit(resource.RLIMIT_AS, (ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES))
 
