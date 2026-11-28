@@ -18,13 +18,15 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.generate.models import Build
 from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
-from zerolag.runtime.target import ImageMissing
+from zerolag.runtime.target import ImageMissing, Volumes
 
 log = logging.getLogger(__name__)
 
 HEALTH_POLL_S = 0.5
 HEALTH_REQUEST_TIMEOUT_S = 2.0
 AGENT_TIMEOUT_S = 120.0
+READ_TIMEOUT_S = 15.0  # reading the agent's run history: no model call, so it is quick
+READ_MAX_BYTES = 32 * 1024 * 1024  # a reply larger than this is not read at all
 
 
 class AgentDidNotStart(Exception):
@@ -93,12 +95,13 @@ async def ensure_image(app: FastAPI, ref: str, build_id: str) -> str:
 
 
 async def run_image(
-    app: FastAPI, name: str, tag: str, env: dict[str, str], labels: dict[str, str], role: str
-) -> str:
+    app: FastAPI, name: str, tag: str, env: dict[str, str], labels: dict[str, str], role: str,
+    volumes: Volumes | None = None,
+) -> str:  # fmt: skip
     """`target.run`, forgetting the image when it has gone (removed outside Zerolag), so the
     next `ensure_image` builds it again instead of trusting this process's cache."""
     try:
-        return await app.state.target.run(name, tag, env, labels, role)
+        return await app.state.target.run(name, tag, env, labels, role, volumes=volumes)
     except ImageMissing:
         app.state.agent_images.discard(tag)
         raise
@@ -136,3 +139,30 @@ async def call_agent(
         headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
         timeout=AGENT_TIMEOUT_S,
     )
+
+
+class ReplyTooLarge(Exception):
+    """The agent's reply was over `READ_MAX_BYTES`; it was not read."""
+
+
+async def get_agent(
+    app: FastAPI,
+    name: str,
+    key: str,
+    path: str,
+    params: dict[str, str] | None = None,
+    max_bytes: int = READ_MAX_BYTES,
+) -> tuple[int, bytes]:
+    """A GET to the agent with its key as the bearer: (status, body). The body is read up
+    to `max_bytes` (else `ReplyTooLarge`). Raises httpx errors as is."""
+    url = f"{await app.state.target.url(name)}{path}"
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    async with app.state.agent_http.stream(
+        "GET", url, params=params, headers=headers, timeout=READ_TIMEOUT_S
+    ) as r:
+        body = bytearray()
+        async for chunk in r.aiter_bytes():
+            body += chunk
+            if len(body) > max_bytes:
+                raise ReplyTooLarge
+        return r.status_code, bytes(body)

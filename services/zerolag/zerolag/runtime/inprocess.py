@@ -8,17 +8,21 @@ isolation at all: never use it to run agents people can't already run on this ma
 """
 
 import logging
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx2
 
 from zerolag.generate.runner import InProcessAgent
 from zerolag.runtime.target import (
+    AGENT_DATA,
     FakeContainer,
     FakeTarget,
     ImageMissing,
+    Volumes,
     _check_role,
     _labels,
 )
@@ -36,18 +40,32 @@ class InProcessTarget(FakeTarget):
 
     # Carries the agents' model calls; None lets each agent make its own HTTP client.
     model_http: httpx2.AsyncClient | None = None
+    # Where volumes live: a directory per volume, made on first use and never removed (the
+    # in-process stand-in for `zl-data-<slug>`). Defaults to a temp dir per target.
+    volume_root: Path | None = None
+
+    def volume_dir(self, volume: str) -> Path:
+        if self.volume_root is None:
+            self.volume_root = Path(tempfile.mkdtemp(prefix="zerolag-volumes-"))
+        return self.volume_root / volume
 
     async def run(
-        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str
-    ) -> str:
+        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
+        volumes: Volumes | None = None,
+    ) -> str:  # fmt: skip
         all_labels = _labels(labels, role)
+        mounts = self._ensure_volumes(volumes, role, all_labels)
         files = self.images.get(image)
         if files is None:
             raise ImageMissing(image)
         await self._close(name)
-        agent = InProcessAgent(files, env, http_client=self.model_http)
+        # Only the data mount means anything here: the template keeps SQLite under it.
+        data_dir = next((self.volume_dir(v) for v, p in mounts.items() if p == AGENT_DATA), None)
+        agent = InProcessAgent(files, env, http_client=self.model_http, data_dir=data_dir)
         cid = f"inproc{next(self._ids)}"
-        self.containers[name] = FakeContainer(cid, image, dict(env), all_labels, role, agent)
+        self.containers[name] = FakeContainer(
+            cid, image, dict(env), all_labels, role, agent, volumes=mounts
+        )
         return cid
 
     async def stop(self, name: str) -> None:

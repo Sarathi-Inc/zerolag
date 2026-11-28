@@ -20,7 +20,7 @@ from zerolag.models_catalog.routing import load_provider_base_urls, load_provide
 from zerolag.proxy.routes import GATEWAY_PREFIX, LEGACY_PREFIX
 from zerolag.proxy.routes import router as proxy_router
 from zerolag.proxy.token_routes import router as token_router
-from zerolag.runtime import deploy, inprocess, preview
+from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
@@ -134,6 +134,7 @@ def create_app(
     app.include_router(builds_router)
     app.include_router(preview.router)
     app.include_router(deploy.router)
+    app.include_router(activity.router)
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
 
     return app

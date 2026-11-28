@@ -146,3 +146,33 @@ async def test_a_preview_chat_end_to_end(settings, upstream_mock, monkeypatch):
         await gateway.aclose()
         await app.state.agent_http.aclose()
         await app.state.engine.dispose()
+
+
+async def test_a_deployed_volume_keeps_run_history_across_replacements(upstream_mock, app):
+    """The in-process stand-in for `zl-data-<slug>`: a directory per volume that outlives
+    its container, so a redeploy still sees the runs. Previews get none."""
+    Upstream(upstream_mock)
+    gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
+    t = InProcessTarget(model_http=gateway)
+    files, _ = package()
+    await t.build("img:1", files)
+    # An unknown model token: the gateway refuses it, and the failed run is still recorded.
+    env = {**ENV, "MODEL_BASE_URL": app.state.settings.agent_gateway_url}
+    auth = {"Authorization": "Bearer k"}
+    volumes = {"zl-data-a": "/agent/data"}
+    try:
+        async with t.client() as c:
+            for name, vols in (("zl-deployed-a", volumes), ("zl-preview-a", None)):
+                await t.run(name, "img:1", env, LABELS, name.split("-")[1], volumes=vols)
+                url = f"http://{name}:8000/v1/runs"
+                r = await c.post(url, json={"input": "I want my money back"}, headers=auth)
+                assert r.status_code != 401, r.text
+                await t.run(name, "img:1", env, LABELS, name.split("-")[1], volumes=vols)
+                runs = (await c.get(url, headers=auth)).json()["runs"]
+                assert len(runs) == (1 if vols else 0), name
+            assert t.containers["zl-deployed-a"].volumes == volumes
+            assert set(t.volumes) == {"zl-data-a"}
+    finally:
+        await t.aclose()
+        await gateway.aclose()
+    assert t.volume_dir("zl-data-a").exists()  # closing agents never removes a volume

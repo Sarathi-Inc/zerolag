@@ -733,7 +733,7 @@ async def test_a_vanished_image_is_built_again(app, upstream_mock, fake_target, 
     assert tag in app.state.agent_images
     real_run = fake_target.run
 
-    async def image_gone(name, image, env, labels, role):
+    async def image_gone(name, image, env, labels, role, **_):
         raise ImageMissing(image)
 
     fake_target.run = image_gone
