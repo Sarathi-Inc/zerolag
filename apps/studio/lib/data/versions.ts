@@ -1,7 +1,8 @@
+import { api } from "../api";
 import { SAMPLE_VERSIONS } from "../sample/versions";
 import { useStudio } from "../store";
 import { clone, delay } from "./delay";
-import type { Version } from "./types";
+import type { PlanVersion, Version } from "./types";
 
 const current = (agentId: string): Version[] => useStudio.getState().versionsBy[agentId] ?? SAMPLE_VERSIONS[agentId] ?? [];
 
@@ -27,4 +28,9 @@ export async function restoreVersion(agentId: string, fromId: string): Promise<V
   };
   useStudio.getState().setVersionsOf(agentId, [next, ...all.map((v) => ({ ...v, current: false }))]);
   return clone(next);
+}
+
+/** A real agent's plan versions, newest first, each with its latest build. */
+export async function listProjectVersions(id: string): Promise<PlanVersion[]> {
+  return api<PlanVersion[]>(`/api/projects/${encodeURIComponent(id)}/versions`);
 }

@@ -1,5 +1,5 @@
 // Domain types for the studio data seam. Where the zerolag API exists the
-// shapes mirror it (ModelToken, UsageSummary, Model); the rest follow the
+// shapes mirror it (ModelToken, UsageReport, Model); the rest follow the
 // Level 1 design and may be reshaped behind the seam later.
 
 export type Status =
@@ -86,12 +86,6 @@ export interface ModelToken {
   last_used_at: string | null;
   revoked_at: string | null;
 }
-export interface UsageSummary {
-  spent_usd: string;
-  cap_usd: string;
-  remaining_usd: string;
-  resets_at: string;
-}
 export interface Model {
   id: string;
   label: string;
@@ -105,10 +99,58 @@ export interface Model {
   input_per_mtok: string;
   output_per_mtok: string;
 }
-export interface UsageBreakdown {
-  daily: { date: string; spent_usd: number }[];
-  byModel: { label: string; spent_usd: number }[];
-  byAgent: { label: string; spent_usd: number }[];
+/** Where a model call came from: the token purposes builder, preview, agent and dev. */
+export type UsageSource = "builder" | "test" | "deployed" | "api";
+
+/** GET /api/usage?days= and GET /api/projects/{id}/usage?days= (amounts in USD). */
+export interface UsageReport {
+  /** for one project, `spentUsd` is its own spend today and `accountSpentUsd` the account's (which the cap counts) */
+  today: { spentUsd: number; accountSpentUsd?: number; capUsd: number; resetsAt: string };
+  /** every UTC day in the window, oldest first, zero-filled */
+  daily: { date: string; costUsd: number; calls: number }[];
+  byModel: { modelId: string; label: string; costUsd: number; calls: number; inputTokens: number; outputTokens: number }[];
+  bySource: { source: UsageSource; costUsd: number; calls: number }[];
+  /** projectId null: building agents (or other calls with no agent) */
+  byAgent: { projectId: string | null; name: string; costUsd: number; calls: number }[];
+  totals: { costUsd: number; calls: number };
+}
+
+/** Which running copy of the agent its runs were read from. */
+export type RunSource = "deployed" | "test";
+
+/** One run from the agent's own history (GET /api/projects/{id}/runs). */
+export interface ProjectRun {
+  id: string;
+  createdAt: string;
+  status: string;
+  input: string;
+  output: string | null;
+  model: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  latencyMs: number | null;
+  error: string | null;
+  conversationId: string | null;
+  /** a field was cut short (the list keeps 4 KB of each; a single run up to 64 KB) */
+  truncated?: boolean;
+}
+
+export interface RunsPage {
+  source: RunSource | null;
+  runs: ProjectRun[];
+  nextCursor: string | null;
+  /** a plain sentence when the running agent's history couldn't be read */
+  error?: string | null;
+}
+
+/** A plan version (GET /api/projects/{id}/versions), newest first. */
+export interface PlanVersion {
+  version: number;
+  createdAt: string;
+  approvedAt: string | null;
+  /** the plan fields this version changed; empty for the first */
+  changed: string[];
+  build: { status: BuildStatus; finishedAt: string | null; casesPassed: number; casesTotal: number } | null;
 }
 
 export interface Notification {

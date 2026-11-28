@@ -1,109 +1,251 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { getUsage, getUsageBreakdown, type UsageBreakdown, type UsageSummary } from "@/lib/data";
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { BarChart3, CloudOff } from "lucide-react";
+import { getUsageReport, type UsageReport, type UsageSource } from "@/lib/data";
+import { compactTokens, formatUsd } from "@/lib/money";
 import { PageHeader } from "@/components/studio/page-header";
 import { UsageChart } from "@/components/studio/usage-chart";
+import { EmptyState } from "@/components/studio/empty-state";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
-const usd = (n: number | string) => `$${Number(n).toFixed(2)}`;
+const DAYS = 30;
 
-function Breakdown({ title, rows }: { title: string; rows: { label: string; spent_usd: number }[] }) {
-  const max = Math.max(0.01, ...rows.map((r) => r.spent_usd));
+const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
+  { source: "builder", label: "Building agents", hint: "Planning and building with Zerolag" },
+  { source: "test", label: "Test sessions", hint: "Your agents in the Test tab and their build checks" },
+  { source: "deployed", label: "Deployed agents", hint: "Calls to your live agents" },
+  { source: "api", label: "Your API tokens", hint: "Your own code, through the gateway" },
+];
+
+const calls = (n: number) => `${n.toLocaleString("en-US")} call${n === 1 ? "" : "s"}`;
+
+/** "in 5 h 12 min" until the cap resets. */
+function untilReset(iso: string, now = Date.now()): string {
+  const mins = Math.max(0, Math.round((new Date(iso).getTime() - now) / 60000));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return h ? `in ${h} h ${m} min` : `in ${m} min`;
+}
+
+interface Row {
+  key: string;
+  label: ReactNode;
+  detail?: string;
+  costUsd: number;
+  calls: number;
+}
+
+/** A ranked list: label and spend on one line, calls (and more) below, a bar for share. */
+function Breakdown({ title, rows, note }: { title: string; rows: Row[]; note?: string }) {
+  const max = Math.max(0, ...rows.map((r) => r.costUsd));
   return (
-    <section className="rounded-card border border-border bg-surface p-5">
-      <h2 className="text-xl font-semibold text-text">{title}</h2>
+    <section aria-labelledby={`${title}-h`} className="rounded-card border border-border bg-surface p-5">
+      <h2 id={`${title}-h`} className="text-xl font-semibold text-text">
+        {title}
+      </h2>
+      {note ? <p className="mt-1 text-[13px] text-muted">{note}</p> : null}
       <div role="table" aria-label={title} className="mt-3">
         <div role="row" className="sr-only">
           <span role="columnheader">Name</span>
           <span role="columnheader">Spend</span>
         </div>
-        {rows.map((r) => (
-          <div key={r.label} role="row" className="border-t border-border py-3 first:border-t-0">
-            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-              <span role="cell" className="min-w-0 truncate text-[15px] text-text">
-                {r.label}
-              </span>
-              <span role="cell" className="text-[15px] font-medium text-text tabular-nums">
-                {usd(r.spent_usd)}
-              </span>
+        {rows.length === 0 ? (
+          <p className="py-3 text-[15px] text-muted">Nothing in the last {DAYS} days.</p>
+        ) : (
+          rows.map((r) => (
+            <div key={r.key} role="row" className="border-t border-border py-3 first:border-t-0">
+              <div className="flex items-start justify-between gap-4">
+                <span role="cell" className="min-w-0">
+                  <span className="block truncate text-[15px] text-text">{r.label}</span>
+                  <span className="block text-[13px] text-muted">
+                    {calls(r.calls)}
+                    {r.detail ? ` · ${r.detail}` : ""}
+                  </span>
+                </span>
+                <span role="cell" className="shrink-0 text-[15px] font-medium text-text tabular-nums">
+                  {formatUsd(r.costUsd)}
+                </span>
+              </div>
+              <div aria-hidden="true" className="mt-2 h-1.5 rounded-full bg-surface-muted">
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${max > 0 ? (r.costUsd / max) * 100 : 0}%`,
+                    background: "color-mix(in srgb, var(--muted) 65%, var(--surface))",
+                  }}
+                />
+              </div>
             </div>
-            <div aria-hidden="true" className="mt-2 h-1.5 rounded-full bg-surface-muted">
-              <div className="h-full rounded-full" style={{ width: `${(r.spent_usd / max) * 100}%`, background: "color-mix(in srgb, var(--muted) 65%, var(--surface))" }} />
-            </div>
-          </div>
-        ))}
+          ))
+        )}
       </div>
     </section>
   );
 }
 
+const linkClass =
+  "rounded-sm text-primary-ink hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
+
+function Today({ report }: { report: UsageReport | null }) {
+  const spent = report?.today.spentUsd ?? 0;
+  const cap = report?.today.capUsd ?? 0;
+  const pct = cap > 0 ? Math.min(100, (spent / cap) * 100) : 0;
+  const left = Math.max(0, cap - spent);
+  return (
+    <section className="rounded-card border border-border bg-surface p-5" aria-labelledby="today-h">
+      <h2 id="today-h" className="text-[13px] text-muted">
+        Today
+      </h2>
+      {report ? (
+        <>
+          <p className="mt-1 text-[28px] leading-tight font-semibold text-text tabular-nums">
+            {formatUsd(spent)} <span className="text-muted">of {formatUsd(cap)}</span>
+          </p>
+          <div
+            role="progressbar"
+            aria-label="Spent today"
+            aria-valuemin={0}
+            aria-valuemax={cap}
+            aria-valuenow={spent}
+            aria-valuetext={`${formatUsd(spent)} of ${formatUsd(cap)}`}
+            className="mt-3 h-2 rounded-full bg-surface-muted"
+          >
+            <div
+              className={pct >= 100 ? "h-full rounded-full bg-danger" : "h-full rounded-full bg-primary-solid"}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-muted">
+            {pct >= 100 ? "Daily cap reached — model calls pause until it resets. " : `${formatUsd(left)} left today. `}
+            Resets at 00:00 UTC ({untilReset(report.today.resetsAt)}).
+          </p>
+        </>
+      ) : (
+        <Skeleton className="mt-2 h-20 rounded-input" />
+      )}
+    </section>
+  );
+}
+
 export default function Page() {
-  const [usage, setUsage] = useState<UsageSummary | null>(null);
-  const [data, setData] = useState<UsageBreakdown | null>(null);
+  const [report, setReport] = useState<UsageReport | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
-    getUsage().then((u) => live && setUsage(u));
-    getUsageBreakdown().then((d) => live && setData(d));
+    getUsageReport(DAYS).then(
+      (r) => live && setReport(r),
+      () => live && setFailed(true),
+    );
     return () => {
       live = false;
     };
-  }, []);
+  }, [attempt]);
 
-  const spent = usage ? Number(usage.spent_usd) : 0;
-  const cap = usage ? Number(usage.cap_usd) : 1;
-  const pct = Math.min(100, (spent / cap) * 100);
+  const empty = report && report.totals.calls === 0;
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
-      <PageHeader title="Usage" description="Model spend across your workspace." />
-      <div className="mt-6 flex flex-col gap-6">
-        <section className="rounded-card border border-border bg-surface p-5" aria-labelledby="today-h">
-          <h2 id="today-h" className="text-[13px] text-muted">
-            Today
-          </h2>
-          {usage ? (
-            <>
-              <p className="mt-1 text-[28px] leading-tight font-semibold text-text">
-                {usd(usage.spent_usd)} of {usd(usage.cap_usd)}
-              </p>
-              <div
-                role="progressbar"
-                aria-label="Spent today"
-                aria-valuemin={0}
-                aria-valuemax={cap}
-                aria-valuenow={spent}
-                aria-valuetext={`${usd(spent)} of ${usd(cap)}`}
-                className="mt-3 h-2 rounded-full bg-surface-muted"
+      <PageHeader title="Usage" description="Model spend and calls across your agents. Days are UTC." />
+      {failed ? (
+        <div className="mt-6">
+          <EmptyState
+            icon={CloudOff}
+            title="Can't load your usage"
+            body="Check your connection and try again."
+            action={
+              <Button
+                onClick={() => {
+                  setFailed(false);
+                  setAttempt((n) => n + 1);
+                }}
               >
-                <div className="h-full rounded-full bg-primary-solid" style={{ width: `${pct}%` }} />
-              </div>
-              <p className="mt-2 text-xs text-muted">
-                {usd(usage.remaining_usd)} left. Resets at 00:00 UTC.
-              </p>
-            </>
+                Retry
+              </Button>
+            }
+          />
+        </div>
+      ) : (
+        <div className="mt-6 flex flex-col gap-6">
+          <Today report={report} />
+
+          {empty ? (
+            <EmptyState
+              icon={BarChart3}
+              title="No model calls yet"
+              body="Spend shows up here as you build and test agents, as your deployed agents answer, and as your own code calls the gateway."
+              action={
+                <Link href="/home" className={buttonVariants()}>
+                  Build an agent
+                </Link>
+              }
+            />
           ) : (
-            <Skeleton className="mt-2 h-20 rounded-input" />
+            <>
+              <section className="rounded-card border border-border bg-surface p-5" aria-labelledby="days-h">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                  <h2 id="days-h" className="text-xl font-semibold text-text">
+                    Last {DAYS} days
+                  </h2>
+                  {report ? (
+                    <p className="text-[13px] text-muted tabular-nums">
+                      {formatUsd(report.totals.costUsd)} · {calls(report.totals.calls)}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="mt-3">
+                  {report ? <UsageChart daily={report.daily} /> : <Skeleton className="h-56 rounded-input" />}
+                </div>
+              </section>
+
+              {report ? (
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Breakdown
+                    title="By source"
+                    rows={SOURCES.map((s) => {
+                      const r = report.bySource.find((x) => x.source === s.source);
+                      return { key: s.source, label: s.label, detail: s.hint, costUsd: r?.costUsd ?? 0, calls: r?.calls ?? 0 };
+                    })}
+                  />
+                  <Breakdown
+                    title="By model"
+                    rows={report.byModel.map((m) => ({
+                      key: m.modelId,
+                      label: m.label,
+                      detail: `${compactTokens(m.inputTokens)} in / ${compactTokens(m.outputTokens)} out`,
+                      costUsd: m.costUsd,
+                      calls: m.calls,
+                    }))}
+                  />
+                  <div className="lg:col-span-2">
+                    <Breakdown
+                      title="By agent"
+                      rows={report.byAgent.map((a) => ({
+                        key: a.projectId ?? a.name,
+                        label: a.projectId ? (
+                          <Link href={`/agents/${a.projectId}`} className={linkClass}>
+                            {a.name}
+                          </Link>
+                        ) : (
+                          a.name
+                        ),
+                        costUsd: a.costUsd,
+                        calls: a.calls,
+                      }))}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <Skeleton className="h-48 rounded-card" />
+              )}
+            </>
           )}
-        </section>
-
-        <section className="rounded-card border border-border bg-surface p-5" aria-labelledby="week-h">
-          <h2 id="week-h" className="text-xl font-semibold text-text">
-            Last 7 days
-          </h2>
-          <div className="mt-3">{data ? <UsageChart daily={data.daily} /> : <Skeleton className="h-56 rounded-input" />}</div>
-        </section>
-
-        {data ? (
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Breakdown title="By model" rows={data.byModel} />
-            <Breakdown title="By agent" rows={data.byAgent} />
-          </div>
-        ) : (
-          <Skeleton className="h-48 rounded-card" />
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

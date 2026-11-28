@@ -126,7 +126,7 @@ export function DeployPanel({
             </TabsContent>
           ))}
         </Tabs>
-        <p className="mt-4 text-[13px] text-muted">Prototype — sample data, not connected to a live API.</p>
+        <p className="mt-4 text-[13px] text-muted">Sample agent — not connected to a live API.</p>
         <div className="mt-5 border-t border-border pt-4">
           <h3 className="text-[15px] font-semibold text-text">Authentication</h3>
           <p className="mt-1 text-[13px] text-muted">

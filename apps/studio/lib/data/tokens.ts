@@ -1,39 +1,31 @@
-import { sampleTokens } from "../sample/usage";
-import { useStudio } from "../store";
-import { clone, delay } from "./delay";
+import { api } from "../api";
 import type { ModelToken } from "./types";
 
+/** The person's own (dev) model tokens that still work, newest first. Revoked ones drop out. */
 export async function listTokens(): Promise<ModelToken[]> {
-  await delay();
-  const s = useStudio.getState();
-  const sample = sampleTokens().map((t) => ({ ...t, revoked_at: s.revokedTokens[t.id] ?? t.revoked_at }));
-  return clone([...s.tokens, ...sample]);
-}
-
-function randomString(len: number): string {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = crypto.getRandomValues(new Uint8Array(len));
-  return Array.from(bytes, (b) => chars[b % chars.length]).join("");
+  const all = await api<ModelToken[]>("/api/model-tokens");
+  return all.filter((t) => !t.revoked_at);
 }
 
 /** The plaintext is returned here once and never stored. */
 export async function createToken(name: string): Promise<{ token: ModelToken; plaintext: string }> {
-  await delay();
-  const plaintext = `zlm_${randomString(32)}`;
+  const r = await api<{ id: string; name: string; prefix: string; token: string }>("/api/model-tokens", {
+    method: "POST",
+    body: { name: name.trim() },
+  });
   const token: ModelToken = {
-    id: `tok-${randomString(8)}`,
-    name,
-    purpose: "builder",
-    prefix: plaintext.slice(0, 12),
+    id: r.id,
+    name: r.name,
+    purpose: "dev",
+    prefix: r.prefix,
     created_at: new Date().toISOString(),
     last_used_at: null,
     revoked_at: null,
   };
-  useStudio.getState().addToken(token);
-  return { token: clone(token), plaintext };
+  return { token, plaintext: r.token };
 }
 
+/** Stops the token at once: the next call with it gets 401. */
 export async function revokeToken(id: string): Promise<void> {
-  await delay();
-  useStudio.getState().revokeTokenAt(id, new Date().toISOString());
+  await api<void>(`/api/model-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

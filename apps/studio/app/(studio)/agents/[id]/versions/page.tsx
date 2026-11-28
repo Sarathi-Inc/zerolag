@@ -5,7 +5,7 @@ import { History } from "lucide-react";
 import { toast } from "sonner";
 import { listVersions, restoreVersion, type Version } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
-import { NextUpdate } from "@/components/studio/project-overview";
+import { ProjectVersions } from "@/components/studio/project-versions";
 import { EmptyState } from "@/components/studio/empty-state";
 import { VersionRow } from "@/components/studio/version-row";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,6 +47,7 @@ function SamplePage() {
 }
 
 export default function Page() {
-  // a real agent's versions arrives in the next update; sample agents keep the prototype
-  return useProject() ? <NextUpdate area="versions" /> : <SamplePage />;
+  // a real agent's plan versions come from the API; sample agents (UI kit, sweep) keep their fixtures
+  const project = useProject();
+  return project ? <ProjectVersions projectId={project.draft.id} /> : <SamplePage />;
 }

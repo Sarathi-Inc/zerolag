@@ -40,7 +40,7 @@ export interface StudioActions {
 }
 
 export const initialStudioState = (): StudioState => ({
-  workspaceName: "Aankit's workspace",
+  workspaceName: "Personal workspace",
   fullNames: {},
   sidebarCollapsed: false,
   lastTabByAgent: {},

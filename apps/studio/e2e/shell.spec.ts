@@ -46,12 +46,14 @@ test.describe("sidebar", () => {
 
   test("workspace switcher and notifications", async ({ page }) => {
     await page.goto("/home");
-    await page.getByRole("button", { name: /Aankit's workspace/ }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Aankit's workspace" })).toBeChecked();
+    await page.getByRole("button", { name: /Personal workspace/ }).click();
+    await expect(page.getByRole("menuitemcheckbox", { name: "Personal workspace" })).toBeChecked();
     await expect(page.getByRole("menuitem", { name: "Teams — coming later" })).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Notifications" }).click();
-    await expect(page.getByRole("dialog").getByRole("listitem").first()).toBeVisible();
+    // Level 1 sends no notifications: the popover says so rather than showing samples
+    await expect(page.getByRole("dialog")).toContainText("You're all caught up.");
+    await expect(page.getByRole("dialog").getByRole("listitem")).toHaveCount(0);
   });
 });
 

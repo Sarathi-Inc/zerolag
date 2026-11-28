@@ -148,7 +148,7 @@ function SamplePage() {
 }
 
 export default function Page() {
-  // a real agent talks to its own preview session; sample agents keep the prototype
+  // a real agent talks to its own preview session; sample agents keep their fixtures
   const project = useProject();
   return project ? <ProjectTest project={project} /> : <SamplePage />;
 }
