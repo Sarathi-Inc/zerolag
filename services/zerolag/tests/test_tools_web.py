@@ -262,3 +262,29 @@ async def test_web_tools_never_use_the_internal_client():
     ctx.http = internal
     r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
     assert r.ok
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [b"\x1f\x8b\x08", b"\x28\xb5\x2f\xfd", b"\x78\x9c", b"\x78\x01", b"\x78\xda", b"\x78\x5e"],
+)
+async def test_read_page_refuses_bodies_that_are_still_compressed(prefix):
+    ctx = ctx_for(reply("text/html", prefix + b"\0" * 100))
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert (r.ok, r.error) == (False, "That page used an encoding Zerolag can't read.")
+
+
+async def test_the_extractor_only_ever_gets_text_capped_at_2_mb(monkeypatch):
+    seen = []
+
+    def spy(html, url):
+        seen.append(html)
+        return ("T", "body text")
+
+    monkeypatch.setattr(web, "_trafilatura_extract", spy)
+    ctx = ctx_for(reply("text/html; charset=utf-8", b"<p>" + b"a" * (3 * 1024 * 1024)))
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert r.ok
+    assert isinstance(seen[0], str)
+    assert len(seen[0]) == web.EXTRACT_HTML_BYTES == 2 * 1024 * 1024
+    assert r.result["truncated"] is True and r.result["text"] == "body text"

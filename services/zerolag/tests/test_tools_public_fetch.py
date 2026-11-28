@@ -11,6 +11,7 @@ import pytest
 from zerolag.tools.public_fetch import (
     BAD_ENCODING,
     BAD_REDIRECT,
+    CONNECT_TIMEOUT_S,
     NOT_PUBLIC,
     FetchFailed,
     NotPublic,
@@ -637,7 +638,8 @@ def test_default_client_has_no_proxy_env_and_no_short_timeout():
     client = default_client_factory()
     assert client.trust_env is False
     assert client.follow_redirects is False
-    assert client.timeout.connect is None and client.timeout.read is None
+    assert client.timeout.connect == CONNECT_TIMEOUT_S == 5
+    assert client.timeout.read is None and client.timeout.pool is None
 
 
 @pytest.mark.parametrize("host", ["bad.cafe", "abc.de", "face.de", "0x.example.com", "a1.b2"])
@@ -701,3 +703,60 @@ async def test_error_bodies_can_be_left_unread():
     )
     assert (r.status, r.body, r.truncated) == (404, b"", False)
     assert pulled == []
+
+
+# --- fix round 2 --------------------------------------------------------------------------
+
+
+async def test_gzip_stream_without_an_end_is_truncated():
+    whole = gzip.compress(b"q" * 5000)
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(_encoded_reply(whole[: len(whole) // 2], "gzip", [])),
+    )
+    assert r.truncated is True
+    assert set(r.body) <= {ord("q")}
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: httpx.AsyncClient(trust_env=False, proxy="http://10.0.0.1:3128"),
+        lambda: httpx.AsyncClient(
+            trust_env=False,
+            mounts={"all://": httpx.AsyncHTTPTransport(proxy="http://10.0.0.1:3128")},
+        ),
+        lambda: httpx.AsyncClient(
+            trust_env=False, transport=httpx.AsyncHTTPTransport(proxy="https://10.0.0.1:3128")
+        ),
+        lambda: httpx.AsyncClient(trust_env=False, transport=httpx.AsyncBaseTransport()),
+    ],
+)
+async def test_clients_that_could_route_around_pinning_are_rejected(make):
+    with pytest.raises(RuntimeError):
+        await get("https://example.com/", fake_resolver({"example.com": [PUBLIC_V4]}), make)
+
+
+async def test_a_connect_timeout_falls_through_to_the_next_address():
+    def handler(request):
+        if request.url.host == "1.1.1.1":
+            raise httpx.ConnectTimeout("blackholed")
+        return html_ok(request)
+
+    factory = mock_factory(handler)
+    resolver = fake_resolver({"example.com": ["1.1.1.1", "8.8.8.8"]})
+    r = await get("https://example.com/", resolver, factory)
+    assert r.status == 200
+    assert [req.url.host for req in factory.seen] == ["1.1.1.1", "8.8.8.8"]
+
+
+async def test_location_errors_are_recognised_by_type_not_text():
+    resolver = fake_resolver({"example.com": [PUBLIC_V4]})
+
+    def handler(request):
+        raise httpx.RemoteProtocolError("Invalid URL in location header: spoofed text.")
+
+    with pytest.raises(FetchFailed) as e:
+        await get("http://example.com/", resolver, mock_factory(handler))
+    assert str(e.value) == "Zerolag couldn't reach that address."

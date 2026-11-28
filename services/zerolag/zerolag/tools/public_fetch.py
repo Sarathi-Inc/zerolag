@@ -24,6 +24,7 @@ import zlib
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
+import httpcore
 import httpx
 
 NOT_PUBLIC = "That address isn't public, so Zerolag won't open it."
@@ -33,6 +34,7 @@ ALLOWED_PORTS = {80, 443}
 REFUSED_SUFFIXES = (".local", ".internal", ".localhost")
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 USER_AGENT = "Zerolag/0.1 (+public fetch)"
+CONNECT_TIMEOUT_S = 5.0  # per address, so a blackholed first answer falls through
 
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -156,7 +158,29 @@ def default_client_factory() -> httpx.AsyncClient:
     """The client for public fetches. trust_env=False: an HTTP(S)_PROXY from the
     environment would bypass IP pinning. No httpx timeout: `public_get` enforces one
     overall deadline with asyncio.timeout, so httpx's 5 s default can't undercut it."""
-    return httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=None)
+    return httpx.AsyncClient(
+        trust_env=False,
+        follow_redirects=False,
+        timeout=httpx.Timeout(None, connect=CONNECT_TIMEOUT_S),
+    )
+
+
+def _check_client(client: httpx.AsyncClient) -> None:
+    """Refuse a client that could route around the IP pinning: environment proxies,
+    a configured proxy or mounts, or a transport that isn't a plain connection pool.
+    httpx.MockTransport is allowed so tests can fake the network."""
+    transport = getattr(client, "_transport", None)
+    pool = getattr(transport, "_pool", None)
+    plain = (
+        isinstance(transport, httpx.AsyncHTTPTransport)
+        and type(pool) is httpcore.AsyncConnectionPool
+    )
+    if (
+        client.trust_env
+        or getattr(client, "_mounts", None)
+        or not (plain or isinstance(transport, httpx.MockTransport))
+    ):
+        raise RuntimeError("public_get needs a plain client: trust_env=False, no proxy, no mounts")
 
 
 def _ip_literal(host: str) -> str | None:
@@ -272,11 +296,11 @@ async def _read_capped(response: httpx.Response, max_bytes: int) -> tuple[bytes,
             if decoder is not None and decoder.eof:
                 return b"".join(out), False
         if decoder is not None and not decoder.eof:
+            # The stream ended before the compressed data did: keep what decoded, but
+            # say it was cut short.
             rest = decoder.flush(max_bytes - size + 1)
-            if size + len(rest) > max_bytes:
-                out.append(rest[: max_bytes - size])
-                return b"".join(out), True
-            out.append(rest)
+            out.append(rest[: max_bytes - size])
+            return b"".join(out), True
     except zlib.error:
         raise FetchFailed(BAD_ENCODING) from None
     return b"".join(out), False
@@ -382,9 +406,11 @@ async def _try_addresses(parsed, host, ips, client_factory, *, invalid, **hop_kw
     carry another name's TLS session (SNI and certificate) over."""
     for i, ip in enumerate(ips):
         client = client_factory()
-        if client.trust_env:
+        try:
+            _check_client(client)
+        except RuntimeError:
             await client.aclose()
-            raise RuntimeError("public_get needs a client made with trust_env=False")
+            raise
         try:
             async with client:
                 return await _one_hop(parsed, host, ip, client, **hop_kw)
@@ -397,7 +423,8 @@ async def _try_addresses(parsed, host, ips, client_factory, *, invalid, **hop_kw
             # follow_redirects=False).
             raise FetchFailed(BAD_REDIRECT) from None
         except httpx.RemoteProtocolError as e:
-            if str(e).startswith("Invalid URL in location header"):
+            # httpx re-raises an unparseable Location as RemoteProtocolError while handling InvalidURL.
+            if isinstance(e.__cause__ or e.__context__, httpx.InvalidURL):
                 raise FetchFailed(BAD_REDIRECT) from None
             raise
         except (httpx.UnsupportedProtocol, UnicodeError, ValueError):

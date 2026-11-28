@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import httpx
 
 from zerolag.tools.public_fetch import (
+    BAD_ENCODING,
     FetchFailed,
     NotPublic,
     UnsupportedType,
@@ -22,6 +23,7 @@ warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
 
 PAGE_FETCH_BYTES = 5 * 1024 * 1024
 PAGE_TEXT_BYTES = 100 * 1024
+EXTRACT_HTML_BYTES = 2 * 1024 * 1024  # lxml/trafilatura cost grows fast with input size
 JSON_BYTES = 256 * 1024
 MAX_REDIRECTS = 3
 FETCH_TIMEOUT_S = 18.0  # inside the gateway's 20 s per-call limit
@@ -83,10 +85,10 @@ def _strip_tags(html: str) -> tuple[str, str]:
     return title, text
 
 
-def _trafilatura_extract(body: bytes, url: str) -> tuple[str, str] | None:
+def _trafilatura_extract(html: str, url: str) -> tuple[str, str] | None:
     import trafilatura
 
-    doc = trafilatura.bare_extraction(body, url=url, with_metadata=True, include_comments=False)
+    doc = trafilatura.bare_extraction(html, url=url, with_metadata=True, include_comments=False)
     if doc is None or not (doc.text or "").strip():
         return None
     return (doc.title or "").strip(), doc.text.strip()
@@ -106,16 +108,38 @@ def _cap(text: str, limit: int) -> tuple[str, bool]:
     return raw[:limit].decode("utf-8", errors="ignore"), True
 
 
-def _extract_page(body: bytes, content_type: str, charset: str | None, url: str) -> tuple[str, str]:
+# Compression magic at the start of a "text" body. trafilatura sniffs and inflates
+# compressed *bytes* input itself (up to 20 MB, then lxml parses it), so the extractor
+# only ever gets decoded text — and bodies that are still compressed are refused.
+_COMPRESSED_MAGIC = (
+    b"\x1f\x8b",
+    b"\x28\xb5\x2f\xfd",
+    b"\x78\x01",
+    b"\x78\x5e",
+    b"\x78\x9c",
+    b"\x78\xda",
+)
+
+
+class _StillCompressed(Exception):
+    pass
+
+
+def _extract_page(body: bytes, content_type: str, charset: str | None, url: str):
+    """Return (title, text, cut) from a page body. Always hands the extractor a str."""
+    if body.startswith(_COMPRESSED_MAGIC):
+        raise _StillCompressed
     if content_type == "text/plain":
-        return "", _decode(body, charset)
+        return "", _decode(body, charset), False
+    cut = len(body) > EXTRACT_HTML_BYTES
+    html = _decode(body[:EXTRACT_HTML_BYTES], charset)
     try:
-        extracted = _trafilatura_extract(body, url)
+        extracted = _trafilatura_extract(html, url)
     except Exception:  # noqa: BLE001 — any extractor failure falls back to the tag strip
         extracted = None
     if extracted:
-        return extracted
-    return _strip_tags(_decode(body, charset))
+        return (*extracted, cut)
+    return (*_strip_tags(html), cut)
 
 
 def _fail(e: Exception) -> ToolResult:
@@ -134,9 +158,12 @@ async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
         return _fail(e)
     if page.status >= 400:
         return ToolResult(ok=False, error=f"The page answered with HTTP {page.status}.")
-    title, text = await asyncio.to_thread(
-        _extract_page, page.body, page.content_type, page.charset, page.final_url
-    )
+    try:
+        title, text, html_cut = await asyncio.to_thread(
+            _extract_page, page.body, page.content_type, page.charset, page.final_url
+        )
+    except _StillCompressed:
+        return ToolResult(ok=False, error=BAD_ENCODING)
     text, cut = _cap(text, PAGE_TEXT_BYTES)
     return ToolResult(
         ok=True,
@@ -145,7 +172,7 @@ async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
             "final_url": page.final_url,
             "title": title,
             "text": text,
-            "truncated": page.truncated or cut,
+            "truncated": page.truncated or html_cut or cut,
         },
     )
 
