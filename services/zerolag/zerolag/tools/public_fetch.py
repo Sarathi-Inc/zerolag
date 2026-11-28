@@ -167,18 +167,19 @@ def default_client_factory() -> httpx.AsyncClient:
 
 def _check_client(client: httpx.AsyncClient) -> None:
     """Refuse a client that could route around the IP pinning: environment proxies,
-    a configured proxy or mounts, or a transport that isn't a plain connection pool.
-    httpx.MockTransport is allowed so tests can fake the network."""
+    a configured proxy or mounts, a Unix socket, or any transport other than exactly
+    httpx's own (or httpx.MockTransport, so tests can fake the network)."""
     transport = getattr(client, "_transport", None)
     pool = getattr(transport, "_pool", None)
     plain = (
-        isinstance(transport, httpx.AsyncHTTPTransport)
+        type(transport) is httpx.AsyncHTTPTransport
         and type(pool) is httpcore.AsyncConnectionPool
+        and getattr(pool, "_uds", None) is None
     )
     if (
         client.trust_env
         or getattr(client, "_mounts", None)
-        or not (plain or isinstance(transport, httpx.MockTransport))
+        or not (plain or type(transport) is httpx.MockTransport)
     ):
         raise RuntimeError("public_get needs a plain client: trust_env=False, no proxy, no mounts")
 
@@ -295,7 +296,7 @@ async def _read_capped(response: httpx.Response, max_bytes: int) -> tuple[bytes,
                 return b"".join(out), True
             if decoder is not None and decoder.eof:
                 return b"".join(out), False
-        if decoder is not None and not decoder.eof:
+        if decoder is not None and not decoder.eof and raw_size:
             # The stream ended before the compressed data did: keep what decoded, but
             # say it was cut short.
             rest = decoder.flush(max_bytes - size + 1)

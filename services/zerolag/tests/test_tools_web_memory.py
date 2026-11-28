@@ -37,6 +37,12 @@ elif mode == "zstd-magic":
 elif mode == "plain-5mb-html":
     unit = b"<p>aaaa bbbb cccc</p>"
     body, enc = unit * ((5 << 20) // len(unit)), "identity"
+elif mode == "million-attrs":  # <p a a a ...>: a tag parser would build 1M attributes
+    body, enc = gzip.compress(b"<html><body><p " + b"a " * (1 << 20) + b">x</p>", 9), "gzip"
+elif mode == "million-attr-pairs":
+    body, enc = gzip.compress(b"<html><body><p " + b"a=b " * (1 << 19) + b">x</p>", 9), "gzip"
+elif mode == "unclosed-tags":
+    body, enc = gzip.compress(b"<html><body>" + b"<p" * (1 << 20), 9), "gzip"
 else:
     raise SystemExit("unknown mode")
 
@@ -108,7 +114,13 @@ def test_still_compressed_bodies_are_refused_with_bounded_memory(mode):
     assert peak < RSS_LIMIT_MB
 
 
-def test_a_5_mb_page_is_extracted_from_at_most_2_mb():
-    # The whole 5 MB through lxml/trafilatura peaked near 670 MB; 2 MB stays well under.
-    line, _ = _run("plain-5mb-html", limit_mb=450)
+def test_a_5_mb_page_is_extracted_from_at_most_1_mb():
+    # The whole 5 MB through lxml/trafilatura peaked near 670 MB; 1 MB stays well under.
+    line, _ = _run("plain-5mb-html", limit_mb=300)
     assert line.startswith("RESULT True None True"), line
+
+
+@pytest.mark.parametrize("mode", ["million-attrs", "million-attr-pairs", "unclosed-tags"])
+def test_attribute_heavy_pages_stay_small(mode):
+    line, _ = _run(mode, limit_mb=150)
+    assert line.startswith("RESULT True None"), line

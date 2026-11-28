@@ -2,8 +2,9 @@
 
 import asyncio
 import json
+import re
 import warnings
-from html.parser import HTMLParser
+from html import unescape
 
 import httpx
 
@@ -23,7 +24,10 @@ warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
 
 PAGE_FETCH_BYTES = 5 * 1024 * 1024
 PAGE_TEXT_BYTES = 100 * 1024
-EXTRACT_HTML_BYTES = 2 * 1024 * 1024  # lxml/trafilatura cost grows fast with input size
+EXTRACT_HTML_BYTES = 1024 * 1024  # lxml/trafilatura cost grows fast with input size
+# Extraction is CPU- and memory-heavy and runs in threads that can't be cancelled, so at
+# most two run at once; other calls wait their turn inside the tool deadline.
+_EXTRACTIONS = asyncio.Semaphore(2)
 JSON_BYTES = 256 * 1024
 MAX_REDIRECTS = 3
 FETCH_TIMEOUT_S = 18.0  # inside the gateway's 20 s per-call limit
@@ -47,41 +51,45 @@ async def _get(
     )
 
 
-class _TagStrip(HTMLParser):
-    _SKIP = frozenset({"script", "style", "noscript", "template", "svg", "head"})
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.title_parts: list[str] = []
-        self._skip = 0
-        self._in_title = False
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "title":
-            self._in_title = True
-        elif tag in self._SKIP:
-            self._skip += 1
-
-    def handle_endtag(self, tag):
-        if tag == "title":
-            self._in_title = False
-        elif tag in self._SKIP and self._skip:
-            self._skip -= 1
-
-    def handle_data(self, data):
-        if self._in_title:
-            self.title_parts.append(data)
-        elif not self._skip:
-            self.parts.append(data)
+_SKIP_BLOCKS = ("script", "style", "noscript", "template", "svg", "head", "title")
+_BLOCK_START = re.compile(r"<(" + "|".join(_SKIP_BLOCKS) + r")(?=[\s/>])")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 def _strip_tags(html: str) -> tuple[str, str]:
-    parser = _TagStrip()
-    parser.feed(html)
-    parser.close()
-    title = " ".join("".join(parser.title_parts).split())
-    text = " ".join("".join(parser.parts).split())
+    """Linear tag stripper for the fallback path. Unlike HTMLParser it never builds
+    attribute lists (a tag with a million attributes is just skipped to its `>`)."""
+    html = html[:EXTRACT_HTML_BYTES]
+    lower = html.translate(_ASCII_LOWER)  # same length, so indexes line up
+    title = ""
+    t = lower.find("<title")
+    if t != -1:
+        start = lower.find(">", t)
+        end = lower.find("</title", start) if start != -1 else -1
+        if end != -1:
+            title = " ".join(unescape(html[start + 1 : end]).split())
+    parts: list[str] = []
+    pos, n = 0, len(html)
+    while pos < n:
+        lt = lower.find("<", pos)
+        if lt == -1:
+            parts.append(html[pos:])
+            break
+        parts.append(html[pos:lt])
+        if lower.startswith("<!--", lt):
+            close = lower.find("-->", lt + 4)
+            pos = n if close == -1 else close + 3
+            continue
+        block = _BLOCK_START.match(lower, lt)
+        if block:
+            close = lower.find("</" + block.group(1), lt)
+            close = lower.find(">", close) if close != -1 else -1
+            pos = n if close == -1 else close + 1
+            continue
+        gt = lower.find(">", lt)
+        pos = n if gt == -1 else gt + 1
+        parts.append(" ")
+    text = " ".join(unescape("".join(parts)).split())
     return title, text
 
 
@@ -97,7 +105,7 @@ def _trafilatura_extract(html: str, url: str) -> tuple[str, str] | None:
 def _decode(body: bytes, charset: str | None) -> str:
     try:
         return body.decode(charset or "utf-8", errors="replace")
-    except LookupError:
+    except (LookupError, UnicodeError):  # unknown charset, or a codec like idna that can't
         return body.decode("utf-8", errors="replace")
 
 
@@ -159,9 +167,10 @@ async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
     if page.status >= 400:
         return ToolResult(ok=False, error=f"The page answered with HTTP {page.status}.")
     try:
-        title, text, html_cut = await asyncio.to_thread(
-            _extract_page, page.body, page.content_type, page.charset, page.final_url
-        )
+        async with _EXTRACTIONS:
+            title, text, html_cut = await asyncio.to_thread(
+                _extract_page, page.body, page.content_type, page.charset, page.final_url
+            )
     except _StillCompressed:
         return ToolResult(ok=False, error=BAD_ENCODING)
     text, cut = _cap(text, PAGE_TEXT_BYTES)
@@ -195,7 +204,7 @@ async def fetch_json(data: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, error="The reply was larger than 256 KB.")
     try:
         parsed = json.loads(reply.body)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return ToolResult(ok=False, error="The reply wasn't valid JSON.")
     return ToolResult(ok=True, result={"status": reply.status, "json": parsed})
 

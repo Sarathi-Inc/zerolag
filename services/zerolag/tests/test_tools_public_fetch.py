@@ -719,6 +719,14 @@ async def test_gzip_stream_without_an_end_is_truncated():
     assert set(r.body) <= {ord("q")}
 
 
+class _SubclassedTransport(httpx.AsyncHTTPTransport):
+    pass
+
+
+class _SubclassedMock(httpx.MockTransport):
+    pass
+
+
 @pytest.mark.parametrize(
     "make",
     [
@@ -731,6 +739,11 @@ async def test_gzip_stream_without_an_end_is_truncated():
             trust_env=False, transport=httpx.AsyncHTTPTransport(proxy="https://10.0.0.1:3128")
         ),
         lambda: httpx.AsyncClient(trust_env=False, transport=httpx.AsyncBaseTransport()),
+        lambda: httpx.AsyncClient(trust_env=False, transport=_SubclassedTransport()),
+        lambda: httpx.AsyncClient(trust_env=False, transport=_SubclassedMock(html_ok)),
+        lambda: httpx.AsyncClient(
+            trust_env=False, transport=httpx.AsyncHTTPTransport(uds="/tmp/docker.sock")
+        ),
     ],
 )
 async def test_clients_that_could_route_around_pinning_are_rejected(make):
@@ -760,3 +773,12 @@ async def test_location_errors_are_recognised_by_type_not_text():
     with pytest.raises(FetchFailed) as e:
         await get("http://example.com/", resolver, mock_factory(handler))
     assert str(e.value) == "Zerolag couldn't reach that address."
+
+
+async def test_an_empty_gzip_body_is_not_truncated():
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(_encoded_reply(b"", "gzip", [])),
+    )
+    assert (r.body, r.truncated) == (b"", False)

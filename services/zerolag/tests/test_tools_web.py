@@ -274,7 +274,7 @@ async def test_read_page_refuses_bodies_that_are_still_compressed(prefix):
     assert (r.ok, r.error) == (False, "That page used an encoding Zerolag can't read.")
 
 
-async def test_the_extractor_only_ever_gets_text_capped_at_2_mb(monkeypatch):
+async def test_the_extractor_only_ever_gets_text_capped_at_1_mb(monkeypatch):
     seen = []
 
     def spy(html, url):
@@ -286,5 +286,77 @@ async def test_the_extractor_only_ever_gets_text_capped_at_2_mb(monkeypatch):
     r = await call("read_page", {"url": "https://example.com/"}, ctx)
     assert r.ok
     assert isinstance(seen[0], str)
-    assert len(seen[0]) == web.EXTRACT_HTML_BYTES == 2 * 1024 * 1024
+    assert len(seen[0]) == web.EXTRACT_HTML_BYTES == 1024 * 1024
     assert r.result["truncated"] is True and r.result["text"] == "body text"
+
+
+# --- fix round 3 --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("html", "title", "text"),
+    [
+        (
+            (
+                "<html><head><title>A &amp; B</title><style>x{}</style></head>"
+                "<body><p class='x'>one</p><script>var s = '<p>no</p>';</script>"
+                "<p>two &lt;3</p>"
+            ),
+            "A & B",
+            "one two <3",
+        ),
+        ("<p a a a a>x</p>", "", "x"),
+        ("<p " + "a=b " * 1000 + ">x</p>", "", "x"),
+        ("before <!-- <p>hidden</p> --> after", "", "before after"),
+        ("text <p unterminated", "", "text"),
+        ("<script>never closed", "", ""),
+        ("<header>kept</header><svg><text>gone</text></svg>", "", "kept"),
+        ("<TITLE>Up</TITLE><BODY>Case</BODY>", "Up", "Case"),
+    ],
+)
+def test_the_fallback_stripper(html, title, text):
+    assert web._strip_tags(html) == (title, text)
+
+
+def test_the_fallback_stripper_caps_its_input():
+    _, text = web._strip_tags("a" * (web.EXTRACT_HTML_BYTES + 5000))
+    assert len(text) == web.EXTRACT_HTML_BYTES
+
+
+@pytest.mark.parametrize("charset", ["idna", "punycode", "no-such-charset"])
+def test_odd_charsets_fall_back_to_utf8(charset):
+    assert web._decode("h\u00e9".encode(), charset) == "h\u00e9"
+
+
+async def test_deeply_nested_json_is_invalid_json():
+    ctx = ctx_for(reply("application/json", b"[" * (200 * 1024)))
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert (r.ok, r.error) == (False, "The reply wasn't valid JSON.")
+
+
+async def test_at_most_two_extractions_run_at_once(monkeypatch):
+    import asyncio
+    import threading
+    import time
+
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+
+    def slow_extract(body, content_type, charset, url):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.1)
+        with lock:
+            running -= 1
+        return "T", "text", False
+
+    monkeypatch.setattr(web, "_extract_page", slow_extract)
+    ctx = ctx_for(reply("text/html", b"<p>x</p>"))
+    results = await asyncio.gather(
+        *(call("read_page", {"url": "https://example.com/"}, ctx) for _ in range(6))
+    )
+    assert all(r.ok for r in results)
+    assert peak == 2
