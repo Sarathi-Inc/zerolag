@@ -131,3 +131,59 @@ async def test_tool_run_uses_defaults():
     ctx, _ = make_ctx(searx_ok)
     r = await REGISTRY["web_search"].run({"query": "q", "num_results": 5}, ctx)
     assert len(r.result["results"]) == 5
+
+
+async def test_rows_are_cleaned():
+    rows = [
+        {"title": "x", "url": "javascript:alert(1)", "content": "a"},
+        {"title": "x", "url": "file:///etc/passwd", "content": "a"},
+        {"title": "x", "url": "data:text/html,hi", "content": "a"},
+        {"title": "x", "url": "https:///nohost", "content": "a"},
+        {"title": "x", "url": "https://e.com/" + "a" * 2000, "content": "a"},
+        {"title": {"a": 1}, "url": "https://ok.com/1", "content": {"x": 1}},
+        {"title": "t\x00\x1b[31mred", "url": "https://ok.com/2", "content": "s" * 5000},
+        "junk",
+    ]
+    ctx, _ = make_ctx(lambda r: httpx.Response(200, json={"results": rows}))
+    r = await search_with_fallback("q", 10, ctx)
+    out = r.result["results"]
+    assert [x["url"] for x in out] == ["https://ok.com/1", "https://ok.com/2"]
+    assert out[0] == {"title": "", "url": "https://ok.com/1", "snippet": ""}
+    assert len(out[1]["snippet"]) == 1000
+    assert "\x00" not in out[1]["title"] and "\x1b" not in out[1]["title"]
+
+
+async def test_oversized_body_is_a_failure():
+    big = b'{"results": [], "pad": "' + b"x" * 1_100_000 + b'"}'
+    ctx, _ = make_ctx(lambda r: httpx.Response(200, content=big), tavily_ok)
+    r = await search_with_fallback("q", 5, ctx)
+    assert r.provider == "tavily"
+    ctx, _ = make_ctx(lambda r: httpx.Response(500), lambda r: httpx.Response(200, content=big))
+    r = await search_with_fallback("q", 5, ctx)
+    assert not r.ok and r.error == UNAVAILABLE
+
+
+async def test_whitespace_key_counts_as_unset():
+    ctx, calls = make_ctx(lambda r: httpx.Response(500), key="  \n")
+    r = await search_with_fallback("q", 5, ctx)
+    assert not r.ok and all(c.url.host == "searxng" for c in calls)
+
+
+async def test_one_deadline_across_providers(monkeypatch):
+    import asyncio
+
+    from zerolag.tools import search as mod
+
+    monkeypatch.setattr(mod, "TOTAL_S", 0.4)
+    monkeypatch.setattr(mod, "SEARXNG_S", 0.2)
+
+    class SlowTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            await asyncio.sleep(5)
+
+    ctx, _ = make_ctx(searx_ok)
+    ctx.http = lambda **kw: httpx.AsyncClient(transport=SlowTransport(), **kw)
+    t = asyncio.get_event_loop().time()
+    r = await search_with_fallback("q", 5, ctx)
+    assert not r.ok and r.error == UNAVAILABLE
+    assert asyncio.get_event_loop().time() - t < 1.0

@@ -1,8 +1,13 @@
 """web_search: SearXNG first (self-hosted, free), Tavily as an optional paid fallback."""
 
+import asyncio
+import json
 import logging
+import re
+import time
 from decimal import Decimal
 from typing import Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -12,36 +17,52 @@ from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 log = logging.getLogger(__name__)
 
 UNAVAILABLE = "Web search isn't available right now."
-TIMEOUT_S = 10
+TOTAL_S = 15  # one deadline for both providers, under the gateway's 20 s per call
+SEARXNG_S = 8  # SearXNG's share; Tavily gets whatever is left
+MAX_BODY = 1_000_000
 TAVILY_URL = "https://api.tavily.com/search"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
 class SearchProvider(Protocol):
     name: str
 
-    async def search(self, query: str, n: int, ctx: ToolContext) -> list[dict]: ...
+    async def search(self, query: str, n: int, ctx: ToolContext, timeout: float) -> list[dict]: ...
 
 
-def _client(ctx: ToolContext) -> httpx.AsyncClient:
+def _client(ctx: ToolContext, timeout: float) -> httpx.AsyncClient:
     if ctx.http:
-        return ctx.http(timeout=TIMEOUT_S)
-    return httpx.AsyncClient(timeout=TIMEOUT_S)
+        return ctx.http(timeout=timeout)
+    return httpx.AsyncClient(timeout=timeout)
 
 
 def _settings(ctx: ToolContext) -> Settings:
     return ctx.settings or Settings()
 
 
-def _clean(rows: list, n: int) -> list[dict]:
+def _text(value, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return _CONTROL.sub(" ", value).strip()[:limit]
+
+
+def _clean(rows: object, n: int) -> list[dict]:
+    """Keep only well-formed rows: string fields, http(s) URLs, bounded lengths."""
     out = []
-    for r in rows:
-        if not isinstance(r, dict) or not r.get("url"):
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        url = r.get("url")
+        if not isinstance(url, str) or len(url) > 2000 or _CONTROL.search(url) or " " in url:
+            continue
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
             continue
         out.append(
             {
-                "title": str(r.get("title") or ""),
-                "url": str(r["url"]),
-                "snippet": str(r.get("content") or ""),
+                "title": _text(r.get("title"), 300) or "",
+                "url": url,
+                "snippet": _text(r.get("content"), 1000) or "",
             }
         )
         if len(out) == n:
@@ -49,37 +70,57 @@ def _clean(rows: list, n: int) -> list[dict]:
     return out
 
 
+async def _json(http: httpx.AsyncClient, method: str, url: str, **kw) -> dict:
+    """Send a request and read at most MAX_BODY bytes of the reply; over the cap is an error."""
+    async with http.stream(method, url, **kw) as resp:
+        resp.raise_for_status()
+        body = b""
+        async for chunk in resp.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_BODY:
+                raise ValueError("response too large")
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise TypeError("unexpected response")
+    return data
+
+
 class SearxngProvider:
     name = "searxng"
 
-    async def search(self, query: str, n: int, ctx: ToolContext) -> list[dict]:
+    async def search(self, query: str, n: int, ctx: ToolContext, timeout: float) -> list[dict]:
         base = _settings(ctx).searxng_url.rstrip("/")
-        async with _client(ctx) as http:
-            resp = await http.get(
-                f"{base}/search", params={"q": query, "format": "json", "safesearch": "1"}
+        async with _client(ctx, timeout) as http:
+            data = await _json(
+                http,
+                "GET",
+                f"{base}/search",
+                params={"q": query, "format": "json", "safesearch": "1"},
             )
-        resp.raise_for_status()
-        return _clean(resp.json().get("results", []), n)
+        return _clean(data.get("results"), n)
 
 
 class TavilyProvider:
     name = "tavily"
 
-    async def search(self, query: str, n: int, ctx: ToolContext) -> list[dict]:
-        key = _settings(ctx).tavily_api_key.get_secret_value()
-        async with _client(ctx) as http:
-            resp = await http.post(
+    async def search(self, query: str, n: int, ctx: ToolContext, timeout: float) -> list[dict]:
+        key = _settings(ctx).tavily_api_key.get_secret_value().strip()
+        async with _client(ctx, timeout) as http:
+            data = await _json(
+                http,
+                "POST",
                 TAVILY_URL,
                 headers={"Authorization": f"Bearer {key}"},
                 json={"query": query, "max_results": n, "search_depth": "basic"},
             )
-        resp.raise_for_status()
-        return _clean(resp.json().get("results", []), n)
+        return _clean(data.get("results"), n)
 
 
-async def _try(provider: SearchProvider, query: str, n: int, ctx: ToolContext) -> list[dict]:
+async def _try(
+    provider: SearchProvider, query: str, n: int, ctx: ToolContext, timeout: float
+) -> list[dict]:
     try:
-        return await provider.search(query, n, ctx)
+        return await asyncio.wait_for(provider.search(query, n, ctx, timeout), timeout)
     except Exception as e:  # noqa: BLE001 - any failure means "try the next provider"
         # Type only: exception text could carry a URL or header we don't want in logs.
         log.warning("search provider %s failed: %s", provider.name, type(e).__name__)
@@ -88,11 +129,18 @@ async def _try(provider: SearchProvider, query: str, n: int, ctx: ToolContext) -
 
 async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResult:
     settings = _settings(ctx)
-    providers: list[tuple[SearchProvider, Decimal]] = [(SearxngProvider(), Decimal(0))]
-    if settings.tavily_api_key.get_secret_value():
-        providers.append((TavilyProvider(), settings.tavily_cost_usd))
-    for provider, cost in providers:
-        results = await _try(provider, query, n, ctx)
+    start = time.monotonic()
+    providers: list[tuple[SearchProvider, Decimal, float]] = [
+        (SearxngProvider(), Decimal(0), SEARXNG_S)
+    ]
+    if settings.tavily_api_key.get_secret_value().strip():
+        providers.append((TavilyProvider(), settings.tavily_cost_usd, TOTAL_S))
+    for provider, cost, cap in providers:
+        # Tavily gets what's left of the shared deadline.
+        timeout = min(cap, TOTAL_S - (time.monotonic() - start))
+        if timeout <= 0:
+            break
+        results = await _try(provider, query, n, ctx, timeout)
         if results:
             return ToolResult(
                 ok=True,
@@ -100,6 +148,7 @@ async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResu
                 provider=provider.name,
                 cost_usd=cost,
             )
+    # Note: a Tavily reply with 0 results is recorded at cost 0, though Tavily may bill it.
     return ToolResult(ok=False, error=UNAVAILABLE)
 
 

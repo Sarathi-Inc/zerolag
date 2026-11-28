@@ -62,9 +62,14 @@ services:
   # host port. The API calls it at http://searxng:8080.
   searxng:
     image: searxng/searxng:2026.11.26-b5605b8f2
+    # Fails closed: SEARXNG_SECRET from .env if set, otherwise a random one is generated at
+    # each start (it only signs cookies/image-proxy URLs, so a new one each start costs nothing).
+    entrypoint:
+      - sh
+      - -c
+      - 'export SEARXNG_SECRET="$${SEARXNG_SECRET:-$$(cat /proc/sys/kernel/random/uuid)$$(cat /proc/sys/kernel/random/uuid)}"; exec /usr/local/searxng/entrypoint.sh'
     environment:
-      # Only signs cookies/image-proxy URLs; nothing here is exposed. Set your own in .env.
-      SEARXNG_SECRET: ${SEARXNG_SECRET:-zerolag-local-only-change-me}
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
     volumes:
       - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
     healthcheck:
