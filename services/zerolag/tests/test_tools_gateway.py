@@ -589,3 +589,129 @@ async def test_another_owners_spend_and_calls_do_not_count(app):
 
 def test_registry_module_is_the_one_routes_use():
     assert tool_routes.REGISTRY is registry.REGISTRY
+
+
+# --- fix round 1: concurrency, body size, cancellation, shared agent ids ----------------
+
+
+def _sleepy(monkeypatch, seconds=0.2, started=None):
+    async def sleepy(data, ctx):
+        if started is not None:
+            started.set()
+        await asyncio.sleep(seconds)
+        return ToolResult(ok=True, result={"slept": True}, provider="fake")
+
+    calc = REGISTRY["calculator"]
+    monkeypatch.setitem(
+        REGISTRY, "calculator", ToolDef("calculator", "x", calc.input_schema, sleepy)
+    )
+
+
+async def test_concurrent_calls_cannot_bypass_the_run_limit(app, monkeypatch):
+    _sleepy(monkeypatch)
+    plaintext, tok = await _token(app)
+    async with _client(app) as c:
+        rs = await asyncio.gather(*(_call(c, plaintext, run_id="race") for _ in range(15)))
+    codes = sorted(r.status_code for r in rs)
+    assert codes == [200] * 10 + [429] * 5
+    assert all(r.json()["error"] == RUN_SENTENCE for r in rs if r.status_code == 429)
+    events = await _events(app, token_id=tok.id, run_id="race")
+    assert sorted(e.status for e in events) == ["ok"] * 10 + ["refused"] * 5
+    # Every call that ran has its final values, not the placeholder's.
+    assert all(e.provider == "fake" and e.latency_ms > 0 for e in events if e.status == "ok")
+
+
+async def test_concurrent_calls_cannot_bypass_the_minute_limit_across_an_agents_tokens(
+    app, monkeypatch
+):
+    _sleepy(monkeypatch)
+    made = [
+        await _token(app, "agent", tools=["calculator"], agent_id="agt_race") for _ in range(16)
+    ]
+    await _seed_tool_events(app, made[0][1], 110)
+    async with _client(app) as c:
+        # Each call on its own token: the token row locks can't serialise them.
+        rs = await asyncio.gather(*(_call(c, plaintext) for plaintext, _ in made))
+    codes = sorted(r.status_code for r in rs)
+    assert codes == [200] * 10 + [429] * 6
+    assert all(r.json()["error"] == MINUTE_SENTENCE for r in rs if r.status_code == 429)
+
+
+async def test_a_cancelled_call_still_records_its_event(app, monkeypatch):
+    started = asyncio.Event()
+    _sleepy(monkeypatch, 0.3, started)
+    plaintext, _ = await _token(app)
+    async with _client(app) as c:
+        task = asyncio.ensure_future(_call(c, plaintext, run_id="gone"))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    for _ in range(50):  # the shielded tool finishes and records after the cancel
+        [ev] = await _events(app)
+        if ev.provider == "fake":
+            break
+        await asyncio.sleep(0.05)
+    assert (ev.status, ev.provider, ev.run_id) == ("ok", "fake", "gone")
+    assert ev.latency_ms >= 300
+
+
+async def test_a_failed_final_record_still_leaves_the_call_counted(app, monkeypatch):
+    plaintext, tok = await _token(app)
+
+    def broken():
+        raise RuntimeError("db down")
+
+    async with _client(app) as c:
+        monkeypatch.setattr(tool_routes, "_finish_sessionmaker", lambda request: broken())
+        assert (await _call(c, plaintext, run_id="r")).status_code == 200
+    [ev] = await _events(app, token_id=tok.id)
+    assert (ev.status, ev.run_id) == ("ok", "r")  # the placeholder counts toward the limits
+
+
+async def test_request_body_is_capped_at_64_kb(app):
+    plaintext, _ = await _token(app)
+    big = b'{"expression": "' + b"1" * (64 * 1024) + b'"}'
+    async with _client(app) as c:
+        r = await c.post(
+            "/tools/calculator",
+            content=big,
+            headers={**_auth(plaintext), "Content-Type": "application/json"},
+        )
+        assert r.status_code == 413
+        assert r.json()["ok"] is False and r.json()["error"] == "That request is too large."
+
+        async def chunks():  # no Content-Length: the streamed body is capped too
+            for _ in range(80):
+                yield b" " * 1024
+
+        r = await c.post("/tools/calculator", content=chunks(), headers=_auth(plaintext))
+        assert r.status_code == 413
+        assert r.json()["error"] == "That request is too large."
+        ok = b'{"expression": "1"}' + b" " * (60 * 1024)
+        r = await c.post(
+            "/tools/calculator",
+            content=ok,
+            headers={**_auth(plaintext), "Content-Type": "application/json"},
+        )
+        assert r.status_code == 200
+    assert len(await _events(app)) == 1
+
+
+async def test_404_sentence_truncates_the_name(app):
+    plaintext, _ = await _token(app)
+    async with _client(app) as c:
+        r = await _call(c, plaintext, "x" * 300, {})
+    assert r.status_code == 404
+    assert r.json()["error"] == f"There's no tool called {'x' * 64}."
+
+
+async def test_two_owners_sharing_an_agent_id_do_not_share_limits(app):
+    mine, _ = await _token(app, "agent", tools=["calculator"], agent_id="agt_same")
+    _, theirs = await _token(
+        app, "agent", email="b@example.com", tools=["calculator"], agent_id="agt_same"
+    )
+    await _seed_tool_events(app, theirs, 120)
+    async with _client(app) as c:
+        r = await _call(c, mine)
+    assert r.status_code == 200 and r.json()["ok"] is True

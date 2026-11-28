@@ -17,6 +17,7 @@ from typing import Annotated, Any
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -49,10 +50,13 @@ RUN_HEADER = "x-zerolag-run-id"
 _RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 RUN_LIMIT = 10
 MINUTE_LIMIT = 120
+MAX_BODY = 64 * 1024
+MAX_NAME_SHOWN = 64
 
 UNAUTHORISED = "Invalid Zerolag model token"
 BAD_RUN_ID = "X-Zerolag-Run-Id must be 1 to 64 letters, digits, '-' or '_'."
 NOT_AN_OBJECT = "The input must be a JSON object."
+TOO_LARGE = "That request is too large."
 RUN_USED_UP = f"This run has used its {RUN_LIMIT} tool calls."
 TOO_FAST = "This agent is making too many tool calls — slow down."
 TOO_SLOW = "The tool took too long."
@@ -103,8 +107,25 @@ def _event(token: ModelToken, tool: str, run_id: str | None, **kw: Any) -> ToolE
     )
 
 
+class _TooLarge(Exception):
+    pass
+
+
+async def _read_body(request: Request) -> bytes:
+    """The body, refused past MAX_BODY whether or not Content-Length says so."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.strip().isdigit() and int(declared) > MAX_BODY:
+        raise _TooLarge
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BODY:
+            raise _TooLarge
+    return bytes(raw)
+
+
 async def _input(request: Request) -> dict:
-    raw = await request.body()
+    raw = await _read_body(request)
     if not raw.strip():
         return {}
     try:
@@ -117,7 +138,15 @@ async def _input(request: Request) -> dict:
 
 
 async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settings) -> str | None:
-    """Steps 5-7: the sentence to refuse with, or None."""
+    """Steps 5-7: the sentence to refuse with, or None.
+
+    Runs while the token's row is locked (authenticate's last_used_at update) and, for an
+    agent token, under a per-agent advisory lock: concurrent calls are counted one at a
+    time, each seeing the placeholder events of the calls admitted before it.
+    """
+    if token.purpose == "agent" and token.agent_id is not None:
+        key = f"tools:{token.owner_id}:{token.agent_id}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
     now = datetime.now(UTC)
     if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= RUN_LIMIT:
         return RUN_USED_UP
@@ -141,25 +170,23 @@ async def _run(tool: ToolDef, data: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, error=CRASHED)
 
 
+def _finish_sessionmaker(request: Request):
+    return request.app.state.sessionmaker
+
+
 async def _run_and_record(
-    request: Request,
-    token: ModelToken,
-    tool: ToolDef,
-    data: dict,
-    run_id: str | None,
-    ctx: ToolContext,
+    request: Request, event_id: str, tool: ToolDef, data: dict, ctx: ToolContext
 ) -> JSONResponse:
     started = time.monotonic()
     out = await _run(tool, data, ctx)
     latency_ms = int((time.monotonic() - started) * 1000)
     cost = Decimal(out.cost_usd or 0)
     try:
-        async with request.app.state.sessionmaker() as session:
-            session.add(
-                _event(
-                    token,
-                    tool.name,
-                    run_id,
+        async with _finish_sessionmaker(request)() as session:
+            await session.execute(
+                update(ToolEvent)
+                .where(ToolEvent.id == event_id)
+                .values(
                     provider=out.provider,
                     status="ok" if out.ok else "error",
                     cost_usd=cost,
@@ -168,6 +195,7 @@ async def _run_and_record(
             )
             await session.commit()  # before the response: a failed send can't lose it
     except Exception as exc:  # noqa: BLE001 - the caller still gets the tool's answer
+        # The placeholder stays: the call still counts toward the run and minute limits.
         log.error("failed to record tool event: %s", type(exc).__name__)
     return _reply(
         200,
@@ -191,7 +219,7 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
     # 2. tool exists
     tool = REGISTRY.get(name)
     if tool is None:
-        return _refuse(404, f"There's no tool called {name}.")
+        return _refuse(404, f"There's no tool called {name[:MAX_NAME_SHOWN]}.")
     # 3. allowed for this token
     if not token.may_use_tool(name):
         return _refuse(403, f"This agent isn't set up to use {name}.")
@@ -203,13 +231,22 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
         data = validate_input(tool, await _input(request))
     except ToolInputError as exc:
         return _refuse(422, str(exc))
+    except _TooLarge:
+        return _refuse(413, TOO_LARGE)
     # 5-7. per-run, per-minute, daily cap: refusals are recorded, at no cost
     if sentence := await _limit(db, token, run_id, settings):
         db.add(_event(token, name, run_id, status="refused", cost_usd=Decimal(0), latency_ms=0))
         await db.commit()
         return _refuse(429, sentence)
-    # Release the request transaction (and the token's last_used_at row lock) before the
-    # tool runs: same-token calls must not serialise behind a 20 s fetch.
+    # Admit the call: a placeholder event, committed in the same transaction as the checks
+    # (so before the locks are released), makes the next concurrent call count this one.
+    # The tool's outcome overwrites it; if that fails, the placeholder still counts.
+    placeholder = _event(token, name, run_id, status="ok", cost_usd=Decimal(0), latency_ms=0)
+    db.add(placeholder)
+    await db.flush()
+    event_id = placeholder.id
+    # Releasing the transaction (and the token's row lock) before the tool runs means
+    # same-token calls don't serialise behind a 20 s fetch.
     await db.commit()
 
     ctx = ToolContext(
@@ -218,4 +255,4 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
         resolver=request.app.state.tools_resolver,
     )
     # Shielded: a cancelled request can't skip recording a call a provider may bill.
-    return await run_to_completion(lambda: _run_and_record(request, token, tool, data, run_id, ctx))
+    return await run_to_completion(lambda: _run_and_record(request, event_id, tool, data, ctx))
