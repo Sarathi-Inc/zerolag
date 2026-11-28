@@ -376,11 +376,11 @@ metered and counts toward the same daily cap as model calls.
 | `datetime_now` | optional `timezone` (IANA name), or `convert` (`time`, `from`, `to`) | `now`, `timezone` or `converted`, `timezone` |
 
 Limits: 10 tool calls per run (a run is the `X-Zerolag-Run-Id` header, 1–64 characters of
-`A-Za-z0-9_-`; without it each call is its own run), 120 calls per minute per agent, 20 seconds
-per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
+`A-Za-z0-9_-`; without it each call is its own run), 120 calls per minute (per agent for agent tokens, per token for dev and
+preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
 accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,
-and when the daily cap is reached it says "You've reached today's spend limit of $X. It resets
-at 00:00 UTC."
+and when the daily cap is reached it says "Daily spend limit of $X reached. It resets at
+00:00 UTC."
 
 Safety rules, in plain words:
 
@@ -395,7 +395,7 @@ Safety rules, in plain words:
 
 A tool failure is a normal reply: HTTP 200 with `ok: false` and a plain `error` sentence. HTTP
 errors are only for auth (401), an unknown tool (404), a tool the token may not use (403), bad
-input (422) and limits (429). A `dev` token (from Settings) may call every tool.
+input (422), a request body over 64 KB (413, "That request is too large.") and limits (429). A `dev` token (from Settings) may call every tool.
 
 **Search.** `web_search` uses SearXNG, which runs in the compose stack (internal only, no key,
 free). Tavily is an optional paid fallback: set `TAVILY_API_KEY` in `.env`, then
@@ -420,3 +420,5 @@ Tavily fallback search has a cost. Tool calls appear on the Usage page as the **
 ### Known limits
 
 Every in-flight call passes the daily-cap and agent-RPM checks before any of them is recorded. N parallel calls can therefore overshoot the cap by up to N calls' cost, and the RPM limit is not enforced within a parallel burst. A per-owner reservation is planned for a later level.
+
+Tool calls: the per-minute and per-run limits hold under bursts (each admitted call is counted before the next is checked). The daily cap can still be overshot by the cost of Tavily searches that are in flight when it is reached. A Tavily reply with 0 usable results is recorded at $0, though Tavily may bill it.
