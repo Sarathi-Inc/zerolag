@@ -61,6 +61,7 @@ RUN_USED_UP = f"This run has used its {RUN_LIMIT} tool calls."
 TOO_FAST = "This agent is making too many tool calls — slow down."
 TOO_SLOW = "The tool took too long."
 CRASHED = "The tool didn't work."
+UNREADABLE = "The tool's reply couldn't be read."
 
 
 def tool_http(**kw: Any) -> httpx.AsyncClient:
@@ -179,6 +180,13 @@ async def _run_and_record(
 ) -> JSONResponse:
     started = time.monotonic()
     out = await _run(tool, data, ctx)
+    if out.ok:
+        try:  # a result JSON can't carry (NaN, lone surrogates) is an error, not a 500
+            json.dumps(out.result, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except (ValueError, TypeError, RecursionError):
+            out = ToolResult(
+                ok=False, error=UNREADABLE, provider=out.provider, cost_usd=out.cost_usd
+            )
     latency_ms = int((time.monotonic() - started) * 1000)
     cost = Decimal(out.cost_usd or 0)
     try:

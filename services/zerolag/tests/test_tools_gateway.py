@@ -715,3 +715,42 @@ async def test_two_owners_sharing_an_agent_id_do_not_share_limits(app):
     async with _client(app) as c:
         r = await _call(c, mine)
     assert r.status_code == 200 and r.json()["ok"] is True
+
+
+@pytest.mark.parametrize("payload", [{"x": float("nan")}, {"x": "\ud800"}, {"x": [float("inf")]}])
+async def test_unserialisable_result_is_a_plain_error_recorded_as_error(app, monkeypatch, payload):
+    plaintext, _ = await _token(app)
+
+    async def odd(data, ctx):
+        return ToolResult(ok=True, result=payload)
+
+    tool = REGISTRY["fetch_json"]
+    monkeypatch.setitem(REGISTRY, "fetch_json", ToolDef("fetch_json", "x", tool.input_schema, odd))
+    async with _client(app) as c:
+        r = await _call(c, plaintext, "fetch_json", {"url": "https://example.com"})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["ok"] is False and j["error"] == "The tool's reply couldn't be read."
+    assert "result" not in j
+    [ev] = await _events(app)
+    assert ev.status == "error"
+
+
+async def test_web_search_with_a_lone_surrogate_title_answers_ok(app):
+    plaintext, _ = await _token(app)
+
+    def handler(request):
+        raw = (
+            '{"results": [{"title": "a\\ud800b", "url": "https://e.com/", "content": "s\\u2028"}]}'
+        )
+        return httpx.Response(200, content=raw.encode())
+
+    app.state.tools_http = lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), **kw
+    )
+    async with _client(app) as c:
+        r = await _call(c, plaintext, "web_search", {"query": "q"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert r.json()["result"]["results"][0]["title"] == "ab"
+    [ev] = await _events(app)
+    assert ev.status == "ok"
