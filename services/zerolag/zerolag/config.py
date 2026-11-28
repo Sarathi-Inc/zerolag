@@ -20,6 +20,13 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "ZEROLAG_ANTHROPIC_API_KEY"),
     )
+    tavily_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("TAVILY_API_KEY", "ZEROLAG_TAVILY_API_KEY"),
+    )
+    # Tavily pay-as-you-go: 1 credit per basic search at $0.008 per credit (docs.tavily.com, 2026-11-28).
+    tavily_cost_usd: Decimal = Decimal("0.008")
+    searxng_url: str = "http://searxng:8080"
     models_config: Path = REPO_ROOT / "config" / "models.yaml"
     default_daily_cap_usd: Decimal = Decimal("5.00")
     agent_rpm_limit: int = 60

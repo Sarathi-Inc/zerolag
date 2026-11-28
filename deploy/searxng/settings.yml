@@ -1,0 +1,29 @@
+# SearXNG for Zerolag agents' web_search tool. Internal only: no host port, no limiter.
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - bing
+      - startpage
+
+# wikipedia is left out: SearXNG needs general.contact_url (a real contact) to start it.
+general:
+  instance_name: "zerolag-search"
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  formats:
+    - html
+    - json
+
+server:
+  # Reachable only on the compose default network, so the bot limiter is off.
+  limiter: false
+  image_proxy: false
+  # Read from the SEARXNG_SECRET environment variable (see docker-compose.yml).
+  secret_key: "overridden-by-SEARXNG_SECRET"
+
+outgoing:
+  request_timeout: 6

@@ -58,6 +58,22 @@ services:
       timeout: 3s
       retries: 5
 
+  # Web search for agents (the web_search tool). Internal only: the default network, no
+  # host port. The API calls it at http://searxng:8080.
+  searxng:
+    image: searxng/searxng:2026.11.26-b5605b8f2
+    environment:
+      # Only signs cookies/image-proxy URLs; nothing here is exposed. Set your own in .env.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-zerolag-local-only-change-me}
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+
   studio:
     build:
       context: apps/studio
