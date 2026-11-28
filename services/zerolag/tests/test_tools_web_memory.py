@@ -43,6 +43,15 @@ elif mode == "million-attr-pairs":
     body, enc = gzip.compress(b"<html><body><p " + b"a=b " * (1 << 19) + b">x</p>", 9), "gzip"
 elif mode == "unclosed-tags":
     body, enc = gzip.compress(b"<html><body>" + b"<p" * (1 << 20), 9), "gzip"
+elif mode in ("wide-table", "semleak"):  # trafilatura is quadratic on one wide row
+    body, enc = gzip.compress(b"<html><body><table><tr>" + b"<td>x" * 209710), "gzip"
+elif mode == "unique-attrs":
+    attrs = "".join(f"a{i}=b " for i in range(100_000)).encode()
+    body, enc = gzip.compress(b"<html><body><p " + attrs + b">x</p></body></html>"), "gzip"
+elif mode == "br-flood":
+    body, enc = gzip.compress(b"<html><body><p>" + b"x<br>" * ((1 << 20) // 5)), "gzip"
+elif mode == "huge-entity":
+    body, enc = gzip.compress(b"<html><body><p>&#" + b"9" * (1 << 20) + b";</p>"), "gzip"
 else:
     raise SystemExit("unknown mode")
 
@@ -59,17 +68,58 @@ def factory():
 async def res(h):
     return ["93.184.215.14"]
 
-r = asyncio.run(web.read_page({"url": "https://www.example.com/"},
-                              ToolContext(public_http=factory, resolver=res)))
-print("RESULT", r.ok, r.error, (r.result or {}).get("truncated"), len((r.result or {}).get("text", "")))
+from zerolag.tools import extract_pool
+
+def ctx():
+    return ToolContext(public_http=factory, resolver=res)
+
+async def semleak():
+    # Waves of two calls, each cancelled after 2 s while its extraction is still running.
+    async def one():
+        try:
+            return await asyncio.wait_for(web.read_page({"url": "https://www.example.com/"}, ctx()), 2)
+        except TimeoutError:
+            return "cancelled"
+    peak_workers = 0
+    for _ in range(4):
+        await asyncio.gather(one(), one())
+        peak_workers = max(peak_workers, len(extract_pool.get_pool().live_workers()))
+    pool = extract_pool.get_pool()
+    for _ in range(100):
+        if pool.free_slots() == 2:
+            break
+        await asyncio.sleep(0.05)
+    print("RESULT semleak", peak_workers, pool.free_slots(), pool.spawned)
+    await extract_pool.shutdown()
+
+async def main():
+    if mode == "semleak":
+        return await semleak()
+    r = await web.read_page({"url": "https://www.example.com/"}, ctx())
+    print("RESULT", r.ok, r.error, (r.result or {}).get("truncated"), len((r.result or {}).get("text", "")))
+    await extract_pool.shutdown()
+
+asyncio.run(main())
 """
 
 
 def _rss_mb(pid: int) -> float:
+    """RSS of pid plus all its descendants (the extraction workers), in MB."""
     out = subprocess.run(
-        ["ps", "-o", "rss=", "-p", str(pid)], check=False, capture_output=True, text=True
+        ["ps", "-A", "-o", "pid=,ppid=,rss="], check=False, capture_output=True, text=True
     )
-    return int(out.stdout.strip() or 0) / 1024  # ps reports KiB on macOS and Linux
+    rows = [line.split() for line in out.stdout.splitlines() if line.strip()]
+    children: dict[int, list[tuple[int, int]]] = {}
+    for p, pp, rss in rows:
+        children.setdefault(int(pp), []).append((int(p), int(rss)))
+    total, todo = 0, [pid]
+    own = {int(p): int(rss) for p, _, rss in rows}
+    total += own.get(pid, 0)
+    while todo:
+        for child, rss in children.get(todo.pop(), []):
+            total += rss
+            todo.append(child)
+    return total / 1024  # ps reports KiB on macOS and Linux
 
 
 def _run(mode: str, limit_mb: float = RSS_LIMIT_MB) -> tuple[str, float]:
@@ -124,3 +174,19 @@ def test_a_5_mb_page_is_extracted_from_at_most_1_mb():
 def test_attribute_heavy_pages_stay_small(mode):
     line, _ = _run(mode, limit_mb=150)
     assert line.startswith("RESULT True None"), line
+
+
+@pytest.mark.parametrize("mode", ["wide-table", "unique-attrs", "br-flood", "huge-entity"])
+def test_hostile_pages_fall_back_within_the_extraction_deadline(mode):
+    start = time.monotonic()
+    line, _ = _run(mode, limit_mb=700)
+    assert line.startswith("RESULT True None"), line
+    assert time.monotonic() - start < 25  # 8 s extraction deadline + worker start + slack
+
+
+def test_cancelled_calls_never_leak_extractions():
+    line, _ = _run("semleak", limit_mb=900)
+    _, _, peak_workers, free, spawned = line.split()
+    assert int(peak_workers) <= 2
+    assert int(free) == 2
+    assert int(spawned) >= 2  # killed workers were respawned for later waves

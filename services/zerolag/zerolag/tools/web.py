@@ -1,13 +1,12 @@
 """read_page and fetch_json: public web reads through `public_get`."""
 
-import asyncio
 import json
 import re
-import warnings
 from html import unescape
 
 import httpx
 
+from zerolag.tools import extract_pool
 from zerolag.tools.public_fetch import (
     BAD_ENCODING,
     FetchFailed,
@@ -18,19 +17,14 @@ from zerolag.tools.public_fetch import (
 )
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 
-# trafilatura (imported lazily) pulls in urllib3's optional SOCKS module, which warns
-# when PySocks is absent; we never use it.
-warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
-
 PAGE_FETCH_BYTES = 5 * 1024 * 1024
 PAGE_TEXT_BYTES = 100 * 1024
 EXTRACT_HTML_BYTES = 1024 * 1024  # lxml/trafilatura cost grows fast with input size
-# Extraction is CPU- and memory-heavy and runs in threads that can't be cancelled, so at
-# most two run at once; other calls wait their turn inside the tool deadline.
-_EXTRACTIONS = asyncio.Semaphore(2)
 JSON_BYTES = 256 * 1024
 MAX_REDIRECTS = 3
-FETCH_TIMEOUT_S = 18.0  # inside the gateway's 20 s per-call limit
+# Fetch (10 s) + extraction in a worker (extract_pool.EXTRACT_TIMEOUT_S, 8 s) stays
+# inside the gateway's 20 s per-call limit.
+FETCH_TIMEOUT_S = 10.0
 
 PAGE_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 JSON_TYPES = ("application/json", "+json")
@@ -67,7 +61,7 @@ def _strip_tags(html: str) -> tuple[str, str]:
         start = lower.find(">", t)
         end = lower.find("</title", start) if start != -1 else -1
         if end != -1:
-            title = " ".join(unescape(html[start + 1 : end]).split())
+            title = " ".join(_safe_unescape(html[start + 1 : end]).split())
     parts: list[str] = []
     pos, n = 0, len(html)
     while pos < n:
@@ -89,17 +83,26 @@ def _strip_tags(html: str) -> tuple[str, str]:
         gt = lower.find(">", lt)
         pos = n if gt == -1 else gt + 1
         parts.append(" ")
-    text = " ".join(unescape("".join(parts)).split())
+    text = " ".join(_safe_unescape("".join(parts)).split())
     return title, text
 
 
-def _trafilatura_extract(html: str, url: str) -> tuple[str, str] | None:
-    import trafilatura
+# html.unescape raises ValueError on numeric entities with thousands of digits (Python's
+# int-from-str digit limit), so absurdly long ones become U+FFFD first.
+_HUGE_NUMERIC_ENTITY = re.compile(r"&#(?:[xX][0-9a-fA-F]{9,}|[0-9]{9,});?")
 
-    doc = trafilatura.bare_extraction(html, url=url, with_metadata=True, include_comments=False)
-    if doc is None or not (doc.text or "").strip():
-        return None
-    return (doc.title or "").strip(), doc.text.strip()
+
+def _safe_unescape(text: str) -> str:
+    text = _HUGE_NUMERIC_ENTITY.sub("\ufffd", text)
+    try:
+        return unescape(text)
+    except (ValueError, OverflowError):
+        return text
+
+
+async def _trafilatura_extract(html: str, url: str) -> tuple[str, str] | None:
+    """trafilatura in a killable worker process; None means use the tag stripper."""
+    return await extract_pool.get_pool().extract(html, url)
 
 
 def _decode(body: bytes, charset: str | None) -> str:
@@ -133,21 +136,36 @@ class _StillCompressed(Exception):
     pass
 
 
-def _extract_page(body: bytes, content_type: str, charset: str | None, url: str):
-    """Return (title, text, cut) from a page body. Always hands the extractor a str."""
-    if body.startswith(_COMPRESSED_MAGIC):
+_LEADING_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
+
+
+def _looks_compressed(body: bytes) -> bool:
+    """Compression magic at the start, after any whitespace, BOM or XML declaration
+    within the first 1 KB."""
+    head = body[:1024].lstrip()
+    for bom in _LEADING_BOMS:
+        if head.startswith(bom):
+            head = head[len(bom) :].lstrip()
+            break
+    if head.startswith(b"<?xml"):
+        end = head.find(b"?>")
+        if end != -1:
+            head = head[end + 2 :].lstrip()
+    return head.startswith(_COMPRESSED_MAGIC)
+
+
+async def _extract_page(body: bytes, content_type: str, charset: str | None, url: str):
+    """Return (title, text, cut) from a page body. The extractor only ever gets a str."""
+    if _looks_compressed(body):
         raise _StillCompressed
     if content_type == "text/plain":
         return "", _decode(body, charset), False
     cut = len(body) > EXTRACT_HTML_BYTES
     html = _decode(body[:EXTRACT_HTML_BYTES], charset)
-    try:
-        extracted = _trafilatura_extract(html, url)
-    except Exception:  # noqa: BLE001 — any extractor failure falls back to the tag strip
-        extracted = None
+    extracted = await _trafilatura_extract(html, url)
     if extracted:
         return (*extracted, cut)
-    return (*_strip_tags(html), cut)
+    return (*_strip_tags(html), cut)  # linear in the input, so it runs inline
 
 
 def _fail(e: Exception) -> ToolResult:
@@ -167,10 +185,9 @@ async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
     if page.status >= 400:
         return ToolResult(ok=False, error=f"The page answered with HTTP {page.status}.")
     try:
-        async with _EXTRACTIONS:
-            title, text, html_cut = await asyncio.to_thread(
-                _extract_page, page.body, page.content_type, page.charset, page.final_url
-            )
+        title, text, html_cut = await _extract_page(
+            page.body, page.content_type, page.charset, page.final_url
+        )
     except _StillCompressed:
         return ToolResult(ok=False, error=BAD_ENCODING)
     text, cut = _cap(text, PAGE_TEXT_BYTES)

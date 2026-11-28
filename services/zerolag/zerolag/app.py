@@ -24,6 +24,7 @@ from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
+from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
@@ -51,7 +52,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             try:
                 await stop_builds()
             finally:
-                await _close_owned(app)
+                try:
+                    await extract_pool.shutdown()  # read_page's extraction workers
+                finally:
+                    await _close_owned(app)
 
 
 async def _close_owned(app: FastAPI) -> None:

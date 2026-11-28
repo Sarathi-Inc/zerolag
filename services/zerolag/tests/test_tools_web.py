@@ -1,5 +1,6 @@
 """read_page and fetch_json through the registry, with fake DNS and a mock transport."""
 
+import gzip
 import json
 
 import httpx
@@ -39,6 +40,10 @@ def as_network(response: httpx.Response) -> httpx.Response:
             response.status_code, headers=response.headers, stream=_NetworkStream(raw)
         )
     return response
+
+
+async def _no_extraction(html, url):
+    return None
 
 
 def ctx_for(handler, table=None):
@@ -93,7 +98,7 @@ async def test_read_page_returns_title_and_text():
 
 
 async def test_read_page_falls_back_to_a_tag_strip(monkeypatch):
-    monkeypatch.setattr(web, "_trafilatura_extract", lambda body, url: None)
+    monkeypatch.setattr(web, "_trafilatura_extract", _no_extraction)
     ctx = ctx_for(
         reply(
             "text/html",
@@ -115,7 +120,7 @@ async def test_read_page_plain_text():
 
 
 async def test_read_page_caps_text_at_100_kb(monkeypatch):
-    monkeypatch.setattr(web, "_trafilatura_extract", lambda body, url: None)
+    monkeypatch.setattr(web, "_trafilatura_extract", _no_extraction)
     ctx = ctx_for(reply("text/plain", b"word " * 50_000))
     r = await call("read_page", {"url": "https://example.com/big.txt"}, ctx)
     assert r.ok
@@ -277,7 +282,7 @@ async def test_read_page_refuses_bodies_that_are_still_compressed(prefix):
 async def test_the_extractor_only_ever_gets_text_capped_at_1_mb(monkeypatch):
     seen = []
 
-    def spy(html, url):
+    async def spy(html, url):
         seen.append(html)
         return ("T", "body text")
 
@@ -334,29 +339,35 @@ async def test_deeply_nested_json_is_invalid_json():
     assert (r.ok, r.error) == (False, "The reply wasn't valid JSON.")
 
 
-async def test_at_most_two_extractions_run_at_once(monkeypatch):
-    import asyncio
-    import threading
-    import time
+def test_odd_bodies_are_recognised_as_compressed_behind_whitespace_bom_or_xml_decl():
+    gz = gzip.compress(b"<p>x</p>")
+    for body in [
+        gz,
+        b"  \r\n\t" + gz,
+        b"\xef\xbb\xbf" + gz,
+        b"\xff\xfe" + gz,
+        b'<?xml version="1.0"?>\n' + gz,
+        b'\xef\xbb\xbf <?xml version="1.0" encoding="utf-8"?> ' + gz,
+    ]:
+        assert web._looks_compressed(body), body[:30]
+    assert not web._looks_compressed(b'<?xml version="1.0"?><html>x</html>')
+    assert not web._looks_compressed(b"  <!doctype html>")
 
-    lock = threading.Lock()
-    running = 0
-    peak = 0
 
-    def slow_extract(body, content_type, charset, url):
-        nonlocal running, peak
-        with lock:
-            running += 1
-            peak = max(peak, running)
-        time.sleep(0.1)
-        with lock:
-            running -= 1
-        return "T", "text", False
+async def test_wrapped_compressed_body_is_refused_by_read_page():
+    ctx = ctx_for(reply("text/html", b'\xef\xbb\xbf<?xml version="1.0"?>' + gzip.compress(b"x")))
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert (r.ok, r.error) == (False, "That page used an encoding Zerolag can't read.")
 
-    monkeypatch.setattr(web, "_extract_page", slow_extract)
-    ctx = ctx_for(reply("text/html", b"<p>x</p>"))
-    results = await asyncio.gather(
-        *(call("read_page", {"url": "https://example.com/"}, ctx) for _ in range(6))
-    )
-    assert all(r.ok for r in results)
-    assert peak == 2
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "&#" + "9" * 100_000 + ";",
+        "&#x" + "f" * 100_000 + ";",
+        "<title>&#" + "1" * 5000 + "</title><p>a &#" + "9" * 5000 + " b &amp; c</p>",
+    ],
+)
+def test_huge_numeric_entities_do_not_crash_the_stripper(html):
+    title, text = web._strip_tags(html)
+    assert "\ufffd" in title + text
