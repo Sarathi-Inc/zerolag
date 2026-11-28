@@ -69,3 +69,12 @@ async def test_calculator_and_clock_run_through_registry():
     assert not r.ok and r.error == "That number is too large."
     r = await REGISTRY["datetime_now"].run({"timezone": "Nope/Zone"}, ToolContext())
     assert not r.ok and r.error
+
+
+def test_error_messages_do_not_echo_long_values():
+    with pytest.raises(ToolInputError) as e:
+        validate_input(REGISTRY["calculator"], {"expression": "1" * 5000})
+    assert len(e.value.args[0]) < 200 and "111" not in e.value.args[0]
+    with pytest.raises(ToolInputError) as e:
+        validate_input(REGISTRY["datetime_now"], {"timezone": 5, "x" * 5000: 1})
+    assert len(e.value.args[0]) <= 210

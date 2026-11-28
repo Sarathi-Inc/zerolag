@@ -38,3 +38,14 @@ def test_plain_errors(arg):
     with pytest.raises(ClockError) as exc:
         datetime_now(arg)
     assert str(exc.value).endswith(".")
+
+
+@pytest.mark.parametrize(
+    "conv",
+    [{"time": "0001-01-01T00:00", "from": "Asia/Kolkata", "to": "UTC"},
+     {"time": "9999-12-31T23:59", "from": "America/New_York", "to": "Asia/Kolkata"}],
+)
+def test_out_of_range(conv):
+    with pytest.raises(ClockError) as exc:
+        datetime_now({"convert": conv})
+    assert str(exc.value) == "That time is out of range."

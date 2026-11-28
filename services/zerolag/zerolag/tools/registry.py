@@ -56,7 +56,14 @@ def validate_input(tool: ToolDef, data: dict) -> dict:
     first = next(iter(sorted(error, key=lambda e: list(e.path))), None)
     if first:
         where = ".".join(str(p) for p in first.path)
-        msg = first.message.rstrip(".")
+        if first.validator == "maxLength":
+            msg = "is too long"
+        elif first.validator == "minLength":
+            msg = "is too short"
+        else:
+            msg = first.message.rstrip(".")
+        if len(msg) > 200:
+            msg = msg[:197] + "..."
         raise ToolInputError(f"{where}: {msg}." if where else f"{msg}.")
     out = dict(data)
     for key, spec in tool.input_schema.get("properties", {}).items():
@@ -87,20 +94,6 @@ _URL = {"type": "string", "minLength": 1, "maxLength": 2000}
 _IANA = {"type": "string", "minLength": 1, "maxLength": 64}
 
 for _tool in [
-    ToolDef(
-        "web_search",
-        "Search the web. Returns titles, URLs and snippets.",
-        {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "minLength": 1, "maxLength": 400},
-                "num_results": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
-            },
-            "required": ["query"],
-            "additionalProperties": False,
-        },
-        _not_built,
-    ),
     ToolDef(
         "read_page",
         "Fetch a public web page and return its readable text.",
@@ -138,7 +131,8 @@ for _tool in [
     ),
     ToolDef(
         "datetime_now",
-        "Get the current date and time in a time zone, or convert a time between zones.",
+        "Get the current date and time in a time zone, or convert a time between zones. "
+        "If convert is given it wins over timezone; a time with its own offset ignores from.",
         {
             "type": "object",
             "properties": {

@@ -17,6 +17,11 @@ def _zone(name: str) -> ZoneInfo:
 
 
 def datetime_now(data: dict, now: Callable[[], datetime] | None = None) -> dict:
+    """Current time in `timezone` (default UTC), or a conversion.
+
+    `convert` wins over `timezone` when both are given. In `convert`, a `time` that
+    carries its own offset (aware) ignores `from`; a naive one is read in `from`.
+    """
     current = (now or (lambda: datetime.now(UTC)))()
     convert = data.get("convert")
     if convert:
@@ -25,7 +30,10 @@ def datetime_now(data: dict, now: Callable[[], datetime] | None = None) -> dict:
             moment = datetime.fromisoformat(convert["time"])
         except ValueError:
             raise ClockError("That time isn't a valid ISO 8601 date and time.") from None
-        moment = moment.replace(tzinfo=src) if moment.tzinfo is None else moment
-        return {"converted": moment.astimezone(dst).isoformat(), "timezone": convert["to"]}
+        try:
+            moment = moment.replace(tzinfo=src) if moment.tzinfo is None else moment
+            return {"converted": moment.astimezone(dst).isoformat(), "timezone": convert["to"]}
+        except (OverflowError, ValueError):
+            raise ClockError("That time is out of range.") from None
     name = data.get("timezone") or "UTC"
     return {"now": current.astimezone(_zone(name)).isoformat(), "timezone": name}

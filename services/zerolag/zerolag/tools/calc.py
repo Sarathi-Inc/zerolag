@@ -111,9 +111,13 @@ def evaluate(expr: str) -> float | int:
         raise _bad()
     try:
         tree = ast.parse(expr.strip(), mode="eval")
-        if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
+        # MAX_NODES counts expression nodes (operands, operators applied, calls, names),
+        # not operator tokens or load contexts.
+        if sum(isinstance(n, ast.expr) for n in ast.walk(tree)) > MAX_NODES:
             raise _bad()
-        return _eval(tree.body)
+        value = _eval(tree.body)
+        # Integers beyond 2**53 lose precision in JSON clients; hand back a float.
+        return float(value) if isinstance(value, int) and abs(value) > 2**53 else value
     except CalcError:
         raise
     except OverflowError:

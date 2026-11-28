@@ -38,16 +38,36 @@ def test_magnitude_limit():
     assert str(exc.value) == LARGE
 
 
-@pytest.mark.parametrize(
-    "expr",
-    ["__import__('os')", "().__class__", "'a'", "True", "x + 1", "1 +", "", "1/0", "sqrt(-1)",
-     "sqrt(x=4)", "abs.__call__(1)", "[1][0]", "1 if 1 else 2", "lambda: 1", "max()", "1 < 2",
-     "2 ** 1001", "(" * 150 + "1" + ")" * 150, "1" * 201, "+".join(["1"] * 120)],
-)
+CASES = [
+    "__import__('os')", "().__class__", "'a'", "True", "x + 1", "1 +", "", "1/0", "sqrt(-1)",
+    "sqrt(x=4)", "abs.__call__(1)", "[1][0]", "1 if 1 else 2", "lambda: 1", "max()", "1 < 2",
+    "(" * 150 + "1" + ")" * 150, "1" * 201, "+".join(["1"] * 120),
+]
+
+
+@pytest.mark.parametrize("expr", CASES)
 def test_unsupported(expr):
     with pytest.raises(CalcError) as exc:
         evaluate(expr)
-    assert str(exc.value) in (UNSUPPORTED, LARGE)
+    assert str(exc.value) == UNSUPPORTED
+
+
+@pytest.mark.parametrize("expr", ["2 ** 1001", "10**400", "9**9**9", "1e308 * 10"])
+def test_too_large(expr):
+    with pytest.raises(CalcError) as exc:
+        evaluate(expr)
+    assert str(exc.value) == LARGE
+
+
+def test_node_limit_counts_expressions_only():
+    assert evaluate("+".join(["1"] * 99)) == 99  # 99 operands + 98 operators = 197 nodes
+    with pytest.raises(CalcError):
+        evaluate("+".join(["1"] * 101))
+
+
+def test_big_ints_become_floats():
+    assert evaluate("2**53") == 2**53 and isinstance(evaluate("2**53"), int)
+    assert isinstance(evaluate("2**60"), float)
 
 
 def test_unsupported_sentences():
