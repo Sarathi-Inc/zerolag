@@ -41,9 +41,10 @@ interface Row {
 /** A ranked list: label and spend on one line, calls (and more) below, a bar for share. */
 function Breakdown({ title, rows, note }: { title: string; rows: Row[]; note?: string }) {
   const max = Math.max(0, ...rows.map((r) => r.costUsd));
+  const hid = `${title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-")}-h`;
   return (
-    <section aria-labelledby={`${title}-h`} className="rounded-card border border-border bg-surface p-5">
-      <h2 id={`${title}-h`} className="text-xl font-semibold text-text">
+    <section aria-labelledby={hid} className="rounded-card border border-border bg-surface p-5">
+      <h2 id={hid} className="text-xl font-semibold text-text">
         {title}
       </h2>
       {note ? <p className="mt-1 text-[13px] text-muted">{note}</p> : null}

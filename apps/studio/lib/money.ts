@@ -4,7 +4,8 @@ export function formatUsd(n: number): string {
   if (v === 0) return "$0.00";
   const abs = Math.abs(v);
   if (abs < 0.00005) return "<$0.0001";
-  return `${v < 0 ? "-" : ""}$${abs.toFixed(abs < 0.01 ? 4 : 2)}`;
+  const fine = Number(abs.toFixed(2)) < 0.01;
+  return `${v < 0 ? "-" : ""}$${abs.toFixed(fine ? 4 : 2)}`;
 }
 
 /** 950 → "950", 12 400 → "12.4k", 3 200 000 → "3.2M". */

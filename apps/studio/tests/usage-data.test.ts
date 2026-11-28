@@ -18,8 +18,10 @@ describe("formatUsd", () => {
     expect(formatUsd(0.42)).toBe("$0.42");
     expect(formatUsd(12.345)).toBe("$12.35");
     expect(formatUsd(0.0001)).toBe("$0.0001");
-    expect(formatUsd(0.00987)).toBe("$0.0099");
+    expect(formatUsd(0.00487)).toBe("$0.0049");
     expect(formatUsd(0.01)).toBe("$0.01");
+    expect(formatUsd(0.00995)).toBe("$0.01");
+    expect(formatUsd(0.00999)).toBe("$0.01");
     expect(formatUsd(0.00001)).toBe("<$0.0001");
   });
   it("never prints NaN", () => {
