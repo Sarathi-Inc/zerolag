@@ -260,7 +260,7 @@ async def test_malformed_run_lists_are_an_error_not_a_500(
         "error": activity.UNREADABLE_MESSAGE,
     }
     one = await c.get(f"/api/projects/{pid}/runs/run_1")
-    assert one.status_code in (404, 502), one.text
+    assert one.status_code == 502, one.text
     await c.aclose()
 
 

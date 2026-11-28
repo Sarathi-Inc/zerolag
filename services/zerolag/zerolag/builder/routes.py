@@ -185,12 +185,16 @@ async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
             .order_by(PrdVersion.version.desc())
         )
     ).all()
-    # The newest build of each plan version.
-    builds: dict[int, Build] = {}
-    for b in await db.scalars(
-        select(Build).where(Build.project_id == project_id).order_by(Build.created_at.asc())
-    ):
-        builds[b.prd_version] = b
+    # The newest build of each plan version: one row per version, only the columns used.
+    builds = {
+        row.prd_version: row
+        for row in await db.execute(
+            select(Build.prd_version, Build.status, Build.finished_at, Build.cases)
+            .where(Build.project_id == project_id)
+            .distinct(Build.prd_version)
+            .order_by(Build.prd_version, Build.created_at.desc())
+        )
+    }
     out: list[dict[str, Any]] = []
     for v in versions:
         b = builds.get(v.version)

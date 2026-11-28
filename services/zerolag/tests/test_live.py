@@ -373,6 +373,15 @@ async def test_live_deploy_refund_agent():
             )
             assert r.status_code == 200 and "result" in r.json(), r.text
 
+            # The agent's own history shows the REST call, from the deployed copy.
+            hist = await api.get(f"/api/projects/{project_id}/runs")
+            assert hist.status_code == 200, hist.text
+            assert hist.json()["source"] == "deployed", hist.json()
+            assert any(
+                "Can I return an unused item?" in (run.get("input") or "")
+                for run in hist.json()["runs"]
+            ), hist.json()
+
             r = await api.post(f"/api/projects/{project_id}/undeploy", json={})
             assert r.status_code == 200 and r.json()["status"] != "running", r.text
             assert (

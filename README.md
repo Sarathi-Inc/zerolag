@@ -105,11 +105,13 @@ server), so browser code on another site can't call them.
 
 Deployed containers keep running when the API restarts. On start, Zerolag removes deployed
 containers that no record knows of (for example after the database was wiped). So before
-`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). To remove every
-container Zerolag made, by hand:
+`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). A wipe also leaves each agent's
+history volume behind, and a leftover volume blocks redeploying the same agent slug. To remove every
+container and volume Zerolag made, by hand:
 
 ```bash
 docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
+docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)
 ```
 
 ### Usage and costs
@@ -119,7 +121,7 @@ USD, by UTC day, model, agent and source. A source says who made the calls:
 
 | Source | Meaning |
 | --- | --- |
-| Builder | the builder's own turns and builds while you create an agent |
+| Builder | the builder's own turns and builds while you create an agent (a build's test cases count as Test) |
 | Test | calls made by an agent's throwaway test session |
 | Deployed | calls made by a deployed agent |
 | API | calls you make yourself with a model token (next section) |
@@ -141,7 +143,7 @@ calls are metered and capped like everything else.
 
 ### Activity
 
-An agent's **Activity** tab lists its real runs (input, output, model, tokens, cost, latency,
+An agent's **Activity** tab lists its real runs (input, output, model, tokens, latency,
 status), read live from the agent itself. It shows the **deployed** agent's history when it is
 running, otherwise the live **test session**'s; with neither, it says "Deploy or start a test
 session to see runs." Test-session runs disappear when the session ends. A deployed agent's

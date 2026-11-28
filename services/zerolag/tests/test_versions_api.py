@@ -89,3 +89,31 @@ async def test_versions_of_another_users_project_is_404(app):
         pid = p.id
     assert (await b.get(f"/api/projects/{pid}/versions")).status_code == 404
     assert (await a.get(f"/api/projects/{pid}/versions")).json() == []
+
+
+async def test_versions_use_the_newest_build_of_each_version(app):
+    c, uid = await _signup(app, "newest@example.com")
+    t = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=uid, title="Bot", prompt="x", status="ready")
+        s.add(p)
+        await s.flush()
+        s.add(PrdVersion(project_id=p.id, owner_id=uid, version=1, data={"version": 1}))
+        for i, (status, cases) in enumerate(
+            (("build_failed", [{"passed": False}]), ("ready", [{"passed": True}, {"passed": True}]))
+        ):
+            s.add(
+                Build(
+                    project_id=p.id,
+                    owner_id=uid,
+                    prd_version=1,
+                    status=status,
+                    cases=cases,
+                    created_at=t.replace(minute=i),
+                )
+            )
+        await s.commit()
+        pid = p.id
+    (v,) = (await c.get(f"/api/projects/{pid}/versions")).json()
+    assert v["build"]["status"] == "ready"
+    assert (v["build"]["casesPassed"], v["build"]["casesTotal"]) == (2, 2)
