@@ -443,3 +443,41 @@ async def test_standalone_mode_is_not_implemented_yet(make_agent):
     async with make_agent(tools=TOOLS, settings={"zerolag_tools_url": None}) as agent:
         with pytest.raises(NotImplementedError):
             await agent.app.state.runner.tools.call("web_search", {"query": "a"}, "run_x")
+
+
+async def test_each_tool_call_records_the_source_urls_it_found(make_agent):
+    tools = [*TOOLS, {**TOOLS[1], "name": "fetch_json"}, {**TOOLS[1], "name": "calculator"}]
+    many = {
+        "results": [{"title": str(i), "url": f"https://r{i % 25}.example/"} for i in range(30)]
+        + [{"url": "ftp://not.web/"}, {"url": "https://long.example/" + "x" * 2000}, {"x": 1}]
+    }
+    gateway = FakeGateway(
+        replies={
+            "web_search": [many, (200, {"ok": False, "error": "Web search isn't available."})],
+            "read_page": [
+                {"url": "http://a.example", "final_url": "https://a.example/final", "text": "t"}
+            ],
+            "fetch_json": [{"status": 200, "json": {"link": "https://ignored.example"}}],
+            "calculator": [{"result": "https://not-a-source.example"}],
+        }
+    )
+    replies = [
+        wants(
+            tool_use("web_search", {"query": "a"}),
+            tool_use("web_search", {"query": "b"}),
+            tool_use("read_page", {"url": "http://a.example"}),
+            tool_use("fetch_json", {"url": "https://api.example/v1?q=1"}),
+            tool_use("calculator", {"expression": "1+1"}),
+        ),
+        "Done.",
+    ]
+    async with make_agent(replies=replies, tools=tools, gateway=gateway) as agent:
+        out = await post_run(agent)
+        run = await get_run(agent, out["run_id"])
+    search, failed, read, fetched, calc = run["tool_calls"]
+    assert search["urls"] == [f"https://r{i}.example/" for i in range(20)]  # unique, max 20
+    assert failed["urls"] == []
+    assert read["urls"] == ["https://a.example/final"]
+    assert fetched["urls"] == ["https://api.example/v1?q=1"]
+    assert calc["urls"] == []
+    assert out["tool_calls"] == run["tool_calls"]
