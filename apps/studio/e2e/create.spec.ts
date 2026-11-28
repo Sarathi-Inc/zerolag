@@ -530,10 +530,12 @@ test.describe("the build", () => {
 
     await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Test", exact: true }).click();
     await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
-    for (const tab of ["Activity", "Deploy"]) {
-      await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: tab, exact: true }).click();
-      await expect(page.getByText("Arrives in the next update")).toBeVisible();
-    }
+    const sections = page.getByRole("navigation", { name: "Agent sections" });
+    await sections.getByRole("link", { name: "Activity", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Deploy or start a test session to see runs." })).toBeVisible();
+    await sections.getByRole("link", { name: "Deploy", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Deploy your agent" })).toBeVisible();
+    await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
     await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Knowledge" }).click();
     await expect(page.getByRole("region", { name: "Documents and knowledge are coming in Level 4" })).toBeVisible();
   });

@@ -27,7 +27,7 @@ describe("session store", () => {
     await s2.persist.rehydrate();
     expect(s2.getState().fullNames.u1).toBe("Ada Lovelace");
     expect(s2.getState().lastTabByAgent.a1).toBe("knowledge");
-    expect(s2.getState().workspaceName).toBe("Aankit's workspace");
+    expect(s2.getState().workspaceName).toBe("Personal workspace");
   });
 
   it("sidebarCollapsed goes to localStorage, not sessionStorage", async () => {

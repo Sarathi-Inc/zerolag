@@ -43,7 +43,7 @@ export function AppPreview() {
             <span className="text-[15px] font-semibold tracking-tight text-text">Zerolag Agent Studio</span>
           </div>
           <div className="mb-2 flex h-10 items-center justify-between rounded-button border border-border px-3 text-[13px] text-text">
-            Aankit&apos;s workspace <ChevronDown className="size-4 text-muted" />
+            Acme workspace <ChevronDown className="size-4 text-muted" />
           </div>
           <Item icon={Plus} label="New agent" active />
           <Item icon={Bot} label="Agents" />
@@ -55,7 +55,7 @@ export function AppPreview() {
           <div className="mt-auto flex h-12 items-center justify-between rounded-button px-2 text-[13px] text-text">
             <span className="flex items-center gap-2">
               <span className="flex size-7 items-center justify-center rounded-full bg-primary-soft text-xs font-semibold text-primary-ink">A</span>
-              Aankit Roy
+              Alex Kim
             </span>
             <ChevronDown className="size-4 text-muted" />
           </div>

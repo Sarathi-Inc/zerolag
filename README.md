@@ -105,15 +105,59 @@ server), so browser code on another site can't call them.
 
 Deployed containers keep running when the API restarts. On start, Zerolag removes deployed
 containers that no record knows of (for example after the database was wiped). So before
-`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). To remove every
-container Zerolag made, by hand:
+`docker compose -p zerolag down -v`, stop your deployed agents (Deploy → Stop). A wipe also leaves each agent's
+history volume behind, and a leftover volume blocks redeploying the same agent slug. To remove every
+container and volume Zerolag made, by hand:
 
 ```bash
 docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
+docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)
 ```
 
-The agent's run history is kept inside its container and is lost when it is replaced
-(the history page arrives in the next update).
+### Usage and costs
+
+The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in
+USD, by UTC day, model, agent and source. A source says who made the calls:
+
+| Source | Meaning |
+| --- | --- |
+| Builder | the builder's own turns and builds while you create an agent (a build's test cases count as Test) |
+| Test | calls made by an agent's throwaway test session |
+| Deployed | calls made by a deployed agent |
+| API | calls you make yourself with a model token (next section) |
+
+Every model call is metered at the catalog price and counts toward one **daily cap, $5 by
+default** (`GET /api/usage/today` shows spent, cap and remaining). Days are UTC: the cap resets
+at 00:00 UTC. Past the cap, calls are refused until then. An agent's page shows its own spend.
+Amounts show 2 decimals (4 under $0.01).
+
+### Model tokens
+
+In **Settings**, create a model token to call Zerolag's gateway from your own code (see "Using
+the gateway with the Anthropic SDK" below): give it a name of 1–60 characters. The `zlm_…` token is shown
+once, so copy it then. Use it as the API key with base URL `http://localhost:8000/gateway`. You
+can have at most 10 active tokens (an 11th is refused with "You have 10 tokens — revoke one
+first."). **Revoke** stops a token at once and frees its slot. Only tokens you create are
+listed; the tokens Zerolag makes for the builder, tests and deployed agents are not. Their
+calls are metered and capped like everything else.
+
+### Activity
+
+An agent's **Activity** tab lists its real runs (input, output, model, tokens, latency,
+status), read live from the agent itself. It shows the **deployed** agent's history when it is
+running, otherwise the live **test session**'s; with neither, it says "Deploy or start a test
+session to see runs." Test-session runs disappear when the session ends. A deployed agent's
+history is kept on a Docker volume named `zl-data-<slug>` (mounted at `/agent/data`), so it
+survives redeploys, Stop and Undeploy. Level 1 never deletes these volumes. To remove them by
+hand, stop the agent first, then:
+
+```bash
+docker volume ls --filter label=zerolag.managed=true
+docker volume rm zl-data-<slug>             # one agent's history
+docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)   # all of them
+```
+
+The **Versions** tab lists an agent's plan versions (`GET /api/projects/{id}/versions`).
 
 ### How a build works
 
@@ -175,6 +219,18 @@ Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and t
 
 Every call, whichever surface, is recorded as a run (input, output, model, tokens, latency, status).
 
+### Level 1 is complete
+
+What Zerolag can build today (the same text as `GET /api/capabilities`):
+
+- Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules.
+- Every agent is tested against example cases from its plan before it's marked ready.
+- Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key.
+- Every run is recorded with its cost.
+
+**Level 2 adds tools and web search**: agents that can call tools and search the web. The rest
+of the roadmap is in the table below.
+
 ### What Level 1 covers, and what's beyond it
 
 Level 1 builds chat agents and one-shot input → output agents, each driven by one prompt and a
@@ -195,9 +251,8 @@ is the source of truth. Not yet:
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,
-and Integrations) show a "coming in a later level" panel. The overview of a built agent shows its real build and case results; for a real project the
-other agent pages (test, activity, versions, deploy) say "Arrives in the next update"
-(the sample agents keep their sample data).
+and Integrations) show a "coming in a later level" panel. Test, Deploy, Activity, Versions,
+Usage and Settings all show real data, or an honest empty state.
 
 ### Develop and test the app
 

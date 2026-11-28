@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from zerolag.http import require_json
 from zerolag.proxy import tokens
@@ -13,9 +14,11 @@ router = APIRouter(prefix="/api/model-tokens")
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
+MAX_ACTIVE = 10
+
 
 class NewToken(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=60)
 
 
 @router.get("")
@@ -42,6 +45,17 @@ async def list_tokens(scope: Scope) -> list[dict]:
 async def create_token(
     scope: Scope, _json: Annotated[None, Depends(require_json)], body: NewToken
 ) -> dict:
+    active = await scope.db.scalar(
+        select(func.count())
+        .select_from(ModelToken)
+        .where(
+            ModelToken.owner_id == scope.owner_id,
+            ModelToken.purpose == "dev",
+            ModelToken.revoked_at.is_(None),
+        )
+    )
+    if (active or 0) >= MAX_ACTIVE:
+        raise HTTPException(status_code=409, detail="You have 10 tokens — revoke one first.")
     plaintext, row = await tokens.issue_token(scope.db, scope.owner_id, "dev", body.name)
     return {"id": row.id, "name": row.name, "prefix": row.prefix, "token": plaintext}
 

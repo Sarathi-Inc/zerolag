@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Hourglass } from "lucide-react";
 import type { AgentTemplate, ProjectAgent } from "@/lib/data";
 import { CaseList } from "./build-progress";
 import { TIER_LABEL, tierReason } from "./prd-panel";
@@ -133,32 +132,5 @@ export function ProjectOverview({ project }: { project: ProjectAgent }) {
         </div>
       </Section>
     </div>
-  );
-}
-
-const NEXT: Record<"test" | "activity" | "deploy" | "versions", { title: string; body: string }> = {
-  test: { title: "Test", body: "Soon you'll talk to your agent here, before you deploy it." },
-  activity: { title: "Activity", body: "Every run your agent makes will be listed here, with its input and reply." },
-  deploy: { title: "Deploy", body: "Deploying your agent, with its API, MCP and A2A endpoints, comes next." },
-  versions: { title: "Versions", body: "Each change to the plan will be saved as a version you can go back to." },
-};
-
-/** A real agent's tab whose feature lands in the next update of Zerolag. */
-export function NextUpdate({ area }: { area: keyof typeof NEXT }) {
-  const { title, body } = NEXT[area];
-  return (
-    <section
-      aria-labelledby="next-h"
-      className="mx-auto flex w-full max-w-2xl flex-col items-center rounded-card border border-border bg-surface px-6 py-12 text-center"
-    >
-      <span className="flex size-12 items-center justify-center rounded-card bg-primary-soft text-primary">
-        <Hourglass className="size-6" aria-hidden="true" />
-      </span>
-      <p className="mt-4 text-[13px] font-medium tracking-wide text-muted uppercase">{title}</p>
-      <h2 id="next-h" className="mt-1 text-xl font-semibold text-text">
-        Arrives in the next update
-      </h2>
-      <p className="mt-1 max-w-sm text-[15px] text-muted">{body}</p>
-    </section>
   );
 }

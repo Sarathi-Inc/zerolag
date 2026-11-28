@@ -1,12 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDraft,
-  createToken,
   getDeployment,
   getDraft,
-  getUsage,
   listAgents,
-  listTokens,
   listTemplates,
   advanceDraft,
   approvePrd,
@@ -60,24 +57,6 @@ describe("sample data", () => {
       "Meeting-notes summarizer",
     ]);
     expect(templates.every((t) => t.prompt.startsWith("Build a"))).toBe(true);
-  });
-
-  it("usage is $0.42 of $5.00 as the API returns it", async () => {
-    const u = await getUsage();
-    expect(u.spent_usd).toBe("0.420000");
-    expect(u.cap_usd).toBe("5.00");
-  });
-});
-
-describe("tokens", () => {
-  it("createToken returns plaintext once; listTokens never has it", async () => {
-    const { token, plaintext } = await createToken("CI");
-    expect(plaintext.startsWith("zlm_")).toBe(true);
-    expect(token.prefix).toBe(plaintext.slice(0, 12));
-    const list = await listTokens();
-    expect(list.some((t) => t.id === token.id)).toBe(true);
-    expect(JSON.stringify(list)).not.toContain(plaintext);
-    expect(list.every((t) => !("plaintext" in t) && !("token" in t))).toBe(true);
   });
 });
 

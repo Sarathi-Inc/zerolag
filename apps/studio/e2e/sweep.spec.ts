@@ -5,9 +5,11 @@ type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
 /** Stands in for the real project's id in route names; filled in once beforeAll has made it. */
 const PROJECT = "/agents/new/<project>";
-/** A real agent built by the mock (its overview and a next-update tab). */
+/** A real agent built by the mock (its overview and real tabs). */
 const BUILT = "/agents/<built>";
 const BUILT_TEST = "/agents/<built>/test";
+const BUILT_ACTIVITY = "/agents/<built>/activity";
+const BUILT_VERSIONS = "/agents/<built>/versions";
 
 const TABS = [
   "",
@@ -39,7 +41,9 @@ const ROUTES: string[] = [
   PROJECT,
   BUILT,
   BUILT_TEST,
-  // Sample agent pages stay until Plans 3-5 (nothing lists them); one agent covers every tab.
+  BUILT_ACTIVITY,
+  BUILT_VERSIONS,
+  // Sample agent pages stay for the UI kit (nothing links to them); one agent covers every tab.
   ...TABS.map((t) => `/agents/customer-support-agent${t}`),
 ];
 

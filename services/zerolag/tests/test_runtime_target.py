@@ -225,11 +225,38 @@ class StubNetworks:
         self.existing.append(StubNetwork(name, kw.get("labels")))
 
 
+class StubVolume:
+    def __init__(self, name: str, labels: dict[str, str] | None) -> None:
+        self.name = name
+        self.attrs = {"Name": name, "Labels": labels}
+        self.removed = False
+
+    def remove(self, **kw: Any) -> None:  # never called: Level 1 never removes volumes
+        self.removed = True
+
+
+class StubVolumes:
+    def __init__(self) -> None:
+        self.items: dict[str, StubVolume] = {}
+        self.created: list[tuple[str, dict[str, Any]]] = []
+
+    def get(self, name: str) -> StubVolume:
+        if name not in self.items:
+            raise docker.errors.NotFound(f"volume {name} not found")
+        return self.items[name]
+
+    def create(self, name: str, **kw: Any) -> StubVolume:
+        self.created.append((name, kw))
+        # Like the daemon: creating a name that exists returns the existing volume.
+        return self.items.setdefault(name, StubVolume(name, kw.get("labels")))
+
+
 class StubClient:
     def __init__(self, networks: list[str] | None = None) -> None:
         self.containers = StubContainers()
         self.images = StubImages()
         self.networks = StubNetworks(["zerolag_agents"] if networks is None else networks)
+        self.volumes = StubVolumes()
 
 
 def local(client: StubClient) -> LocalDocker:
@@ -274,6 +301,91 @@ async def test_local_run_applies_labels_and_limits(role: str, restart: str) -> N
     assert kw["restart_policy"] == {"Name": restart}
     assert "ports" not in kw and "publish_all_ports" not in kw
     assert kw.get("network_mode") is None
+
+
+DATA = {"zl-data-a": "/agent/data"}
+VOLUME_LABELS = {"zerolag.managed": "true", "zerolag.owner": "usr_1", "zerolag.project": "prj_1"}
+
+
+async def test_local_run_without_volumes_mounts_nothing() -> None:
+    client = StubClient()
+    await local(client).run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert not client.containers.run_kwargs.get("volumes")
+    assert client.volumes.created == []
+
+
+async def test_local_deployed_run_creates_and_mounts_the_data_volume() -> None:
+    client = StubClient()
+    await local(client).run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    assert client.volumes.created == [("zl-data-a", {"labels": VOLUME_LABELS})]
+    assert client.containers.run_kwargs["volumes"] == {
+        "zl-data-a": {"bind": "/agent/data", "mode": "rw"}
+    }
+
+
+async def test_local_reuses_its_own_volume_on_redeploy() -> None:
+    client = StubClient()
+    docker_target = local(client)
+    await docker_target.run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    await docker_target.run("zl-deployed-a", "img2", {}, LABELS, "deployed", volumes=DATA)
+    assert [name for name, _ in client.volumes.created] == ["zl-data-a"]  # made once
+    assert client.containers.run_kwargs["volumes"] == {
+        "zl-data-a": {"bind": "/agent/data", "mode": "rw"}
+    }
+    assert not client.volumes.items["zl-data-a"].removed
+
+
+@pytest.mark.parametrize("labels", [None, {}, {"com.docker.compose.project": "other"}])
+async def test_local_refuses_a_volume_it_did_not_make(labels: dict[str, str] | None) -> None:
+    client = StubClient()
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", labels)
+    with pytest.raises(RunFailed, match="A volume that Zerolag didn't create already uses"):
+        await local(client).run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    assert client.containers.run_kwargs == {}
+    assert client.volumes.created == []
+
+
+async def test_local_refuses_another_agents_volume() -> None:
+    client = StubClient()
+    other = {**VOLUME_LABELS, "zerolag.project": "prj_other"}
+    client.volumes.items["zl-data-a"] = StubVolume("zl-data-a", other)
+    with pytest.raises(RunFailed, match="another agent"):
+        await local(client).run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    assert client.containers.run_kwargs == {}
+
+
+@pytest.mark.parametrize(
+    ("role", "volumes"),
+    [
+        ("preview", DATA),  # previews keep no history across sessions
+        ("deployed", {"other-vol": "/agent/data"}),
+        ("deployed", {"zl-data-a": "relative/path"}),
+    ],
+)
+async def test_run_refuses_volumes_it_does_not_manage(role: str, volumes: dict) -> None:
+    client = StubClient()
+    with pytest.raises(ValueError):
+        await local(client).run(f"zl-{role}-a", "img", {}, LABELS, role, volumes=volumes)
+    with pytest.raises(ValueError):
+        await FakeTarget().run(f"zl-{role}-a", "img", {}, LABELS, role, volumes=volumes)
+    assert client.volumes.created == [] and client.containers.run_kwargs == {}
+
+
+async def test_fake_target_records_volumes() -> None:
+    fake = FakeTarget(app=agent_app())
+    await fake.run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    await fake.run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)
+    await fake.run("zl-preview-a", "img", {}, LABELS, "preview")
+    assert fake.containers["zl-deployed-a"].volumes == DATA
+    assert fake.containers["zl-preview-a"].volumes == {}
+    assert fake.volumes == {"zl-data-a": VOLUME_LABELS}
+    await fake.remove("zl-deployed-a")
+    assert "zl-data-a" in fake.volumes  # kept: never removed in Level 1
+
+
+def test_volume_name() -> None:
+    assert target.volume_name("refund-helper") == "zl-data-refund-helper"
+    assert target.AGENT_DATA == "/agent/data"
 
 
 async def test_local_run_rejects_bad_role_and_label_override() -> None:

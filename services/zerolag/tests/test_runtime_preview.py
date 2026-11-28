@@ -129,6 +129,7 @@ async def test_start_then_run_injects_the_key_server_side(app, upstream_mock, fa
     assert "DATABASE_URL" not in container.env
     [token] = await _tokens(app, owner)
     assert token.revoked_at is None
+    assert token.agent_id == (await _runtime(app, pid)).id  # spend counts toward the project
 
     r = await c.post(f"/api/projects/{pid}/preview/runs", json={"input": "I want my money back"})
     assert r.status_code == 200, r.text

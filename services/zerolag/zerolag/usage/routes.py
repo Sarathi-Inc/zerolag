@@ -1,14 +1,27 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.usage.summary import usage_summary
 
 router = APIRouter(prefix="/api/usage")
+
+
+Days = Annotated[int, Query(ge=1, le=90)]
+
+
+@router.get("")
+async def usage(
+    request: Request, db: Db, user: Annotated[User, Depends(current_user)], days: Days = 30
+) -> dict[str, Any]:
+    return await usage_summary(
+        db, user, request.app.state.catalog, request.app.state.settings, days
+    )
 
 
 @router.get("/today")

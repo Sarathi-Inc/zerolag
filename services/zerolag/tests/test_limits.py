@@ -72,6 +72,22 @@ async def test_requests_last_minute(app):
         assert await requests_last_minute(s, "agt_1", now) == 2
 
 
+async def test_requests_last_minute_counts_only_agent_purpose_tokens(app):
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        user, agent_token = await _setup(s)
+        _, preview = await tokens.issue_token(s, user.id, "preview", "t", agent_id="agt_1")
+        s.add_all(
+            [
+                _event(user.id, agent_token.id, now - timedelta(seconds=10), agent_id="agt_1"),
+                _event(user.id, preview.id, now - timedelta(seconds=10), agent_id="agt_1"),
+                _event(user.id, preview.id, now - timedelta(seconds=11), agent_id="agt_1"),
+            ]
+        )
+        await s.commit()
+        assert await requests_last_minute(s, "agt_1", now) == 1
+
+
 def test_effective_cap(settings: Settings):
     assert effective_cap(
         User(email="a", password_hash="x", daily_cap_usd=Decimal("1.50")), settings

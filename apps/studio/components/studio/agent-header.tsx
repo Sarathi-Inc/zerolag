@@ -69,8 +69,8 @@ function AgentTitle({ name, chip, description }: { name: string; chip: ReactNode
 }
 
 /**
- * The header of an agent Zerolag built from a real project. No prototype actions: testing
- * and deploying arrive in the next update, so the one action is back to its conversation.
+ * The header of an agent Zerolag built from a real project. Its Test and Deploy tabs are real;
+ * the header's one action is back to its conversation.
  */
 export function ProjectAgentHeader({ agent, project }: { agent: Agent; project: ProjectAgent }) {
   return (
@@ -134,7 +134,7 @@ export function AgentHeader({ agent }: { agent: Agent }) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => toast("Duplicate is a prototype action. Nothing was copied.")}>
+              <DropdownMenuItem onSelect={() => toast("Sample agents can't be duplicated. Nothing was copied.")}>
                 <Copy aria-hidden="true" /> Duplicate
               </DropdownMenuItem>
               {canToggle ? (
@@ -172,7 +172,7 @@ export function AgentHeader({ agent }: { agent: Agent }) {
           <DialogHeader>
             <DialogTitle className="text-xl font-semibold">Delete this agent?</DialogTitle>
             <DialogDescription className="break-words">
-              {agent.name} and its test history would be removed. This prototype keeps your data, so nothing is deleted
+              {agent.name} and its test history would be removed. Sample agents can&apos;t be deleted, so nothing is removed
               here.
             </DialogDescription>
           </DialogHeader>
@@ -184,7 +184,7 @@ export function AgentHeader({ agent }: { agent: Agent }) {
               variant="destructive"
               onClick={() => {
                 setConfirmDelete(false);
-                toast("Delete is a prototype action. Nothing was removed.");
+                toast("Sample agents can't be deleted. Nothing was removed.");
               }}
             >
               Delete agent

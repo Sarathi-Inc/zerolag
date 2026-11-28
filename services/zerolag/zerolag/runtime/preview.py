@@ -138,7 +138,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
             raise _NotReady
         runtime = await agents.runtime_for(s, project)
         ref = runtime.slug or project.id
-        owner_id, build_id = project.owner_id, build.id
+        owner_id, build_id, runtime_id = project.owner_id, build.id, runtime.id
         model = await agents.model_of(s, build)
         await s.commit()  # no connection held from here while the agent starts
 
@@ -156,7 +156,9 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     tag = await agents.ensure_image(app, ref, build_id)
     async with app.state.sessionmaker() as s:
         # Issued after the image build, so the session gets the token's full lifetime.
-        plaintext, token = await issue_token(s, owner_id, "preview", TOKEN_NAME)
+        plaintext, token = await issue_token(
+            s, owner_id, "preview", TOKEN_NAME, agent_id=runtime_id
+        )
         await s.commit()
     started = token.created_at
     session = PreviewSession(

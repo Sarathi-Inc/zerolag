@@ -35,7 +35,7 @@ export function Notifications() {
             </li>
           ))}
         </ul>
-        {items.length === 0 ? <p className="px-2 py-3 text-[13px] text-muted">You are all caught up.</p> : null}
+        {items.length === 0 ? <p className="px-2 py-3 text-[13px] text-muted">You&apos;re all caught up.</p> : null}
       </PopoverContent>
     </Popover>
   );

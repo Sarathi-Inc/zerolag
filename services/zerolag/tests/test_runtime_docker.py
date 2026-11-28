@@ -2,7 +2,9 @@
 own network (`zerolag_agents`, created by LocalDocker if missing) through LocalDocker. Run with `ZEROLAG_DOCKER=1 ... pytest -m docker`.
 
 Only the container, image and (if this test created it) network the test makes are
-removed, and only if they carry the `zerolag.managed=true` label."""
+removed, and only if they carry the `zerolag.managed=true` label. Data volumes are never
+removed (Level 1 never removes one): the deployed test leaves its `zl-data-refund-test-*`
+volume behind, labelled, for a person to remove."""
 
 import asyncio
 import os
@@ -13,7 +15,7 @@ import pytest
 from zerolag.builder.prd import PrdView
 from zerolag.generate.templates import render
 from zerolag.runtime import images
-from zerolag.runtime.target import MANAGED, LocalDocker, container_name
+from zerolag.runtime.target import AGENT_DATA, MANAGED, LocalDocker, container_name, volume_name
 
 pytestmark = [
     pytest.mark.docker,
@@ -141,6 +143,62 @@ async def test_build_and_run_refund_agent_on_the_network() -> None:
         assert await target.status(name) == "exited"
         await target.remove(name)
         assert await target.status(name) == "missing"
+    finally:
+        await asyncio.to_thread(_cleanup, client, name, tag, network_created)
+        client.close()
+
+
+async def test_a_deployed_agent_keeps_its_runs_on_its_data_volume() -> None:
+    import docker
+
+    client = docker.from_env()
+    network_created = not client.networks.list(names=[NETWORK])
+    if network_created:
+        client.networks.create(NETWORK, driver="bridge", labels={MANAGED: "true"})
+
+    suffix = secrets.token_hex(4)
+    slug = f"refund-test-{suffix}"
+    name = container_name("deployed", slug)
+    volume = volume_name(slug)
+    tag = images.image_tag(slug, f"bld_{suffix}")
+    files = render(PrdView.model_validate(PRD), {"prompt.md": PROMPT, "tests/cases.yaml": CASES})
+    target = LocalDocker(NETWORK, client_factory=lambda: client)
+    labels = {"zerolag.owner": "usr_test", "zerolag.project": "prj_test"}
+    env = {
+        "MODEL": PRD["modelTier"]["modelId"],
+        "MODEL_BASE_URL": "http://api:8000/gateway",
+        "MODEL_API_KEY": "zlm_not_a_real_token",
+        "AGENT_API_KEY": secrets.token_urlsafe(32),
+    }
+
+    async def healthy(container) -> None:
+        for _ in range(60):
+            container.reload()
+            if container.status == "exited":
+                pytest.fail(container.logs(tail=50).decode(errors="replace"))
+            if container.exec_run(["python", "-c", HEALTH]).exit_code == 0:
+                return
+            await asyncio.sleep(1)
+        pytest.fail("the agent never answered /health")
+
+    try:
+        await target.build(tag, files)
+        cid = await target.run(name, tag, env, labels, "deployed", volumes={volume: AGENT_DATA})
+        vol = client.volumes.get(volume)
+        assert vol.attrs["Labels"] == {MANAGED: "true", **labels}
+        container = client.containers.get(cid)
+        [mount] = container.attrs["Mounts"]
+        assert mount["Type"] == "volume" and mount["Name"] == volume
+        assert mount["Destination"] == AGENT_DATA and mount["RW"] is True
+        await healthy(container)
+        # The agent (uid 10001) can write its history there; a marker outlives a redeploy.
+        mark = container.exec_run(["sh", "-c", f"ls {AGENT_DATA}/runs.db && touch {AGENT_DATA}/m"])
+        assert mark.exit_code == 0, mark.output
+
+        cid = await target.run(name, tag, env, labels, "deployed", volumes={volume: AGENT_DATA})
+        container = client.containers.get(cid)
+        await healthy(container)
+        assert container.exec_run(["ls", f"{AGENT_DATA}/m"]).exit_code == 0
     finally:
         await asyncio.to_thread(_cleanup, client, name, tag, network_created)
         client.close()

@@ -520,7 +520,9 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         await _save(app, state)
 
     try:
-        results = await run_cases(app, state.owner_id, files, cases, on_case, on_started)
+        results = await run_cases(
+            app, state.owner_id, files, cases, on_case, on_started, project_id=state.project_id
+        )
     except StartFailed as e:
         state.set(START, "failed")
         state.checks = [str(e)]  # already a plain sentence

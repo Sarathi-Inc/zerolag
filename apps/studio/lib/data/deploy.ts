@@ -43,7 +43,7 @@ export async function deployAgent(agentId: string): Promise<Deployment> {
   return clone(d);
 }
 
-/** Prototype action: republishes the agent's current version. */
+/** Sample agents only: republishes the agent's current version. */
 export async function updateDeployment(agentId: string): Promise<Deployment | null> {
   await delay();
   const d = current(agentId);
@@ -54,7 +54,7 @@ export async function updateDeployment(agentId: string): Promise<Deployment | nu
   return clone(next);
 }
 
-/** Prototype action: points the deployment at the previous version. */
+/** Sample agents only: points the deployment at the previous version. */
 export async function rollbackDeployment(agentId: string): Promise<Deployment | null> {
   await delay();
   const d = current(agentId);

@@ -492,3 +492,22 @@ async def test_two_builds_at_once_do_not_share_modules(app, upstream_mock):
     assert sum("Prompt B" in s for s in systems) == 3
     assert not any("Prompt A" in s and "Prompt B" in s for s in systems)
     assert not [m for m in sys.modules if m.startswith("zl_agent_")]
+
+
+async def test_build_preview_token_is_attributed_to_the_project(app, upstream_mock):
+    from zerolag.builder.models import Project
+    from zerolag.runtime.models import AgentRuntime
+
+    owner = await _owner(app)
+    Upstream(upstream_mock)
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner, title="Bot", prompt="x")
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    files, cases = package()
+    await run_cases(app, owner, files, cases, lambda r: None, project_id=pid)
+    async with app.state.sessionmaker() as s:
+        rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
+        [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
+    assert rt is not None and token.agent_id == rt.id

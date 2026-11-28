@@ -10,7 +10,7 @@ import asyncio
 import io
 import itertools
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -50,6 +50,16 @@ BUILD_TIMEOUT_S = 300
 CAP_DROP = ["ALL"]
 SECURITY_OPT = ["no-new-privileges"]
 REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
+# A deployed agent's run history lives on a named volume of its own, kept across redeploys
+# and undeploys (Level 1 never removes one). Previews get none: their history is ephemeral.
+AGENT_DATA = "/agent/data"
+VOLUME_PREFIX = "zl-data-"
+VOLUME_UNMANAGED_MESSAGE = "A volume that Zerolag didn't create already uses the name {name}."
+VOLUME_OTHER_AGENT_MESSAGE = (
+    "The volume {name} holds another agent's run history, so Zerolag won't attach it."
+)
+
+Volumes = Mapping[str, str]  # volume name -> absolute path in the container
 
 
 class RuntimeUnavailable(Exception):
@@ -82,6 +92,10 @@ def container_name(role: str, slug: str) -> str:
     return f"zl-{role}-{slug}"
 
 
+def volume_name(slug: str) -> str:
+    return f"{VOLUME_PREFIX}{slug}"
+
+
 def _check_role(role: str) -> None:
     if role not in ROLES:
         raise ValueError(f"unknown container role: {role!r}")
@@ -97,12 +111,34 @@ def _labels(labels: dict[str, str], role: str) -> dict[str, str]:
     return {**labels, MANAGED: "true", "zerolag.role": role}
 
 
+def _volumes(volumes: Volumes | None, role: str) -> dict[str, str]:
+    """Only deployed containers get volumes, only Zerolag's `zl-data-*` ones, at absolute
+    paths."""
+    out = dict(volumes or {})
+    if out and role != "deployed":
+        raise ValueError("only deployed agents get a data volume")
+    for name, path in out.items():
+        if not name.startswith(VOLUME_PREFIX) or len(name) == len(VOLUME_PREFIX):
+            raise ValueError(f"volume names start with {VOLUME_PREFIX!r}: {name!r}")
+        if not path.startswith("/"):
+            raise ValueError(f"volumes mount at absolute paths: {path!r}")
+    return out
+
+
+def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
+    return {MANAGED: "true", **{k: labels[k] for k in REQUIRED_LABELS}}
+
+
 class DeployTarget(Protocol):
     async def build(self, tag: str, files: dict[str, str]) -> str: ...
 
     async def run(
-        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str
-    ) -> str: ...
+        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
+        volumes: Volumes | None = None,
+    ) -> str:  # fmt: skip
+        """Start `name` (replacing a managed container of that name). `volumes` (deployed
+        only) are created, labelled, on first use and reused after; never removed."""
+        ...
 
     async def stop(self, name: str) -> None: ...
 
@@ -132,8 +168,9 @@ class Unavailable:
         raise RuntimeUnavailable
 
     async def run(
-        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str
-    ) -> str:
+        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
+        volumes: Volumes | None = None,
+    ) -> str:  # fmt: skip
         raise RuntimeUnavailable
 
     async def stop(self, name: str) -> None:
@@ -240,14 +277,36 @@ class LocalDocker:
             raise BuildFailed(tail[-2000:].strip() or str(e)) from e
         return image.id
 
+    @staticmethod
+    def _ensure_volume(client: Any, name: str, labels: dict[str, str]) -> None:
+        """Create the volume with the managed labels if missing; reuse it only when it is
+        Zerolag's and this agent's. Volumes are never removed here."""
+        try:
+            volume = client.volumes.get(name)
+        except docker.errors.NotFound:
+            # Created concurrently by someone else? Docker returns the existing one: the
+            # label check below still applies.
+            volume = client.volumes.create(name=name, labels=labels)
+        have = (volume.attrs or {}).get("Labels") or {}
+        if have.get(MANAGED) != "true":
+            raise RunFailed(VOLUME_UNMANAGED_MESSAGE.format(name=name))
+        if any(have.get(k) != labels[k] for k in REQUIRED_LABELS):
+            raise RunFailed(VOLUME_OTHER_AGENT_MESSAGE.format(name=name))
+
     def _run(
         self, client: Any, name: str, image: str, env: dict[str, str], labels: dict[str, str],
-        role: str,
+        role: str, volumes: Volumes | None = None,
     ) -> str:  # fmt: skip
         all_labels = _labels(labels, role)
+        mounts = _volumes(volumes, role)
         self._ensure_network(client)
+        for volume in mounts:
+            self._ensure_volume(client, volume, _volume_labels(all_labels))
         if (old := self._get(client, name)) is not None:
             _ignore_missing(old.remove, force=True)
+        extra: dict[str, Any] = {}
+        if mounts:
+            extra["volumes"] = {v: {"bind": path, "mode": "rw"} for v, path in mounts.items()}
         try:
             container = client.containers.run(
                 image,
@@ -262,6 +321,7 @@ class LocalDocker:
                 restart_policy={"Name": RESTART[role]},
                 cap_drop=CAP_DROP,
                 security_opt=SECURITY_OPT,
+                **extra,
             )
         except docker.errors.ImageNotFound as e:
             raise ImageMissing(image) from e
@@ -309,10 +369,12 @@ class LocalDocker:
         return await self._call(self._build, tag, files)
 
     async def run(
-        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str
-    ) -> str:
+        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
+        volumes: Volumes | None = None,
+    ) -> str:  # fmt: skip
         _labels(labels, role)  # validate before touching the daemon
-        return await self._call(self._run, name, image, env, labels, role)
+        _volumes(volumes, role)
+        return await self._call(self._run, name, image, env, labels, role, volumes)
 
     async def stop(self, name: str) -> None:
         await self._call(self._stop, name)
@@ -357,6 +419,7 @@ class FakeContainer:
     role: str
     app: Any
     status: Status = "running"
+    volumes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -368,6 +431,7 @@ class FakeTarget:
     app_factory: Callable[[dict[str, str]], Any] | None = None
     images: dict[str, dict[str, str]] = field(default_factory=dict)
     containers: dict[str, FakeContainer] = field(default_factory=dict)
+    volumes: dict[str, dict[str, str]] = field(default_factory=dict)  # name -> labels; kept
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -376,13 +440,29 @@ class FakeTarget:
         return f"sha256:fake{next(self._ids)}"
 
     async def run(
-        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str
-    ) -> str:
+        self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
+        volumes: Volumes | None = None,
+    ) -> str:  # fmt: skip
         all_labels = _labels(labels, role)
+        mounts = self._ensure_volumes(volumes, role, all_labels)
         app = self.app_factory(dict(env)) if self.app_factory else self.app
         cid = f"fake{next(self._ids)}"
-        self.containers[name] = FakeContainer(cid, image, dict(env), all_labels, role, app)
+        self.containers[name] = FakeContainer(
+            cid, image, dict(env), all_labels, role, app, volumes=mounts
+        )
         return cid
+
+    def _ensure_volumes(
+        self, volumes: Volumes | None, role: str, all_labels: dict[str, str]
+    ) -> dict[str, str]:
+        """Validate and record `volumes` like LocalDocker (made once, never removed)."""
+        mounts = _volumes(volumes, role)
+        want = _volume_labels(all_labels)
+        for volume in mounts:
+            have = self.volumes.setdefault(volume, want)
+            if any(have.get(k) != want[k] for k in REQUIRED_LABELS):
+                raise RunFailed(VOLUME_OTHER_AGENT_MESSAGE.format(name=volume))
+        return mounts
 
     async def stop(self, name: str) -> None:
         if (c := self.containers.get(name)) is not None:

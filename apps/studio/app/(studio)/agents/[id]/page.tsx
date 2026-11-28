@@ -6,6 +6,7 @@ import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } 
 import { getAgent, listActivity, listVersions, type Agent, type Run, type Version } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
 import { ProjectOverview } from "@/components/studio/project-overview";
+import { ProjectGlance } from "@/components/studio/project-glance";
 import { CapabilityCard } from "@/components/studio/capability-card";
 import { relativeTime } from "@/components/studio/agent-row";
 import { StatusChip } from "@/components/studio/status-chip";
@@ -155,6 +156,7 @@ export default function Page() {
   return (
     <div className="flex flex-col gap-10">
       <ProjectOverview project={project} />
+      <ProjectGlance projectId={project.draft.id} />
       <Capabilities agentId={project.draft.id} />
     </div>
   );

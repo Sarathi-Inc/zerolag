@@ -120,7 +120,8 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         )
 
     if (
-        token.agent_id is not None
+        token.purpose == "agent"
+        and token.agent_id is not None
         and await requests_last_minute(db, token.agent_id, now) >= settings.agent_rpm_limit
     ):
         return anthropic_error(

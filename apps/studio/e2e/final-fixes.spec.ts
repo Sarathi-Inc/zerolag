@@ -9,11 +9,11 @@ test("a draft agent cannot be paused", async ({ page }) => {
   await expect(page.getByRole("menuitem")).toHaveText(["Duplicate", "Delete"]);
 });
 
-test("duplicate is honest about being a prototype action", async ({ page }) => {
+test("duplicate is honest on a sample agent", async ({ page }) => {
   await page.goto(SUPPORT);
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Duplicate" }).click();
-  await expect(page.getByText("Duplicate is a prototype action")).toBeVisible();
+  await expect(page.getByText("Sample agents can't be duplicated")).toBeVisible();
 });
 
 for (const theme of ["light", "dark"] as const) {
@@ -43,12 +43,7 @@ test("deploy update uses the current version; first version cannot roll back", a
   await dep.getByRole("button", { name: "Update deployment" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Update deployment" }).click();
   await expect(page.getByText("Deployment updated to v4")).toBeVisible();
-  await expect(page.getByRole("main")).toContainText("Prototype — sample data, not connected to a live API.");
-});
-
-test("settings tokens carry the prototype note", async ({ page }) => {
-  await page.goto("/settings");
-  await expect(page.getByText("Prototype — sample data, not connected to a live API.")).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("Sample agent — not connected to a live API.");
 });
 
 test("a double Enter on home creates one draft", async ({ page }) => {

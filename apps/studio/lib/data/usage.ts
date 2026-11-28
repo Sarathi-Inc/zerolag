@@ -1,20 +1,17 @@
-import { SAMPLE_MODELS, sampleBreakdown, sampleNotifications, sampleUsage } from "../sample/usage";
-import { clone, delay } from "./delay";
-import type { Model, Notification, UsageBreakdown, UsageSummary } from "./types";
+import { api } from "../api";
+import type { Notification, UsageReport } from "./types";
 
-export async function getUsage(): Promise<UsageSummary> {
-  await delay();
-  return sampleUsage();
+/** Spend and calls over the last `days` UTC days (1–90), from the gateway's metering. */
+export async function getUsageReport(days = 30): Promise<UsageReport> {
+  return api<UsageReport>(`/api/usage?days=${days}`);
 }
-export async function getUsageBreakdown(): Promise<UsageBreakdown> {
-  await delay();
-  return sampleBreakdown();
+
+/** The same report, limited to one agent's calls. */
+export async function getProjectUsage(id: string, days = 30): Promise<UsageReport> {
+  return api<UsageReport>(`/api/projects/${encodeURIComponent(id)}/usage?days=${days}`);
 }
-export async function listModels(): Promise<Model[]> {
-  await delay();
-  return clone(SAMPLE_MODELS);
-}
+
+/** Level 1 sends no notifications yet: the bell is honest and empty. */
 export async function listNotifications(): Promise<Notification[]> {
-  await delay();
-  return sampleNotifications();
+  return [];
 }

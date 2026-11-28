@@ -89,7 +89,7 @@ function SamplePage() {
 }
 
 export default function Page() {
-  // a real agent deploys for real; sample agents keep the prototype
+  // a real agent deploys for real; sample agents keep their fixtures
   const project = useProject();
   return project ? <ProjectDeploy project={project} /> : <SamplePage />;
 }

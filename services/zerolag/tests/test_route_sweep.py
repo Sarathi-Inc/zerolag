@@ -73,6 +73,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/projects/{project_id}/messages"): _create_project,
     ("POST", "/api/projects/{project_id}/approve"): _create_project,
     ("GET", "/api/projects/{project_id}/build"): _create_project,
+    ("GET", "/api/projects/{project_id}/usage"): _create_project,
+    ("GET", "/api/projects/{project_id}/versions"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild"): _create_project,
     ("POST", "/api/projects/{project_id}/preview"): _create_project,
     ("GET", "/api/projects/{project_id}/preview"): _create_project,
@@ -88,6 +90,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/deployment"): _create_project,
     ("POST", "/api/projects/{project_id}/undeploy"): _create_project,
     ("GET", "/api/projects/{project_id}/package.zip"): _create_project,
+    ("GET", "/api/projects/{project_id}/runs"): _create_project,
+    ("GET", "/api/projects/{project_id}/runs/{run_id}"): _create_project,
 }
 
 

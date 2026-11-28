@@ -38,10 +38,12 @@ from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
 from zerolag.runtime import agents, images, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
 from zerolag.runtime.target import (
+    AGENT_DATA,
     BuildFailed,
     RunFailed,
     RuntimeUnavailable,
     container_name,
+    volume_name,
 )
 from zerolag.scoped import OwnerScope, owner_scope
 
@@ -258,8 +260,10 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
             public_url=app.state.settings.agent_public_url(plan.slug),
         )
         # Same name: the target removes the previous container first (its image is kept).
+        # The data volume is the same on every deploy, so run history survives redeploys.
         labels = agents.labels(plan.owner_id, plan.project_id)
-        await agents.run_image(app, name, tag, env, labels, "deployed")
+        volumes = {volume_name(plan.slug): AGENT_DATA}
+        await agents.run_image(app, name, tag, env, labels, "deployed", volumes)
         await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
     except BaseException as e:
         log.warning("deploy of %s failed: %r", plan.project_id, e)
