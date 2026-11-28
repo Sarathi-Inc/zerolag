@@ -1,0 +1,206 @@
+"""read_page and fetch_json through the registry, with fake DNS and a mock transport."""
+
+import json
+
+import httpx
+import pytest
+
+from zerolag.tools import web
+from zerolag.tools.registry import REGISTRY, ToolContext, validate_input
+
+PUBLIC = "93.184.215.14"
+NOT_PUBLIC = "That address isn't public, so Zerolag won't open it."
+
+ARTICLE = (
+    b"<!doctype html><html><head><title>Lighthouse keepers</title>"
+    b"<script>var tracking = 'SHOULD NOT APPEAR';</script></head><body>"
+    b"<nav>Home | About</nav><article><h1>Lighthouse keepers</h1>"
+    + b"<p>The keeper climbed the spiral stairs every evening to light the lamp. </p>" * 12
+    + b"</article></body></html>"
+)
+
+
+def ctx_for(handler, table=None):
+    seen = []
+
+    def wrapped(request):
+        seen.append(request)
+        return handler(request)
+
+    async def resolver(host):
+        return (table or {"example.com": [PUBLIC]}).get(host, [])
+
+    ctx = ToolContext(
+        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(wrapped)), resolver=resolver
+    )
+    ctx.seen = seen
+    return ctx
+
+
+def reply(content_type, body, status=200):
+    return lambda request: httpx.Response(
+        status, headers={"content-type": content_type}, content=body
+    )
+
+
+async def call(name, data, ctx):
+    tool = REGISTRY[name]
+    return await tool.run(validate_input(tool, data), ctx)
+
+
+def test_registry_entries_are_the_real_tools():
+    assert REGISTRY["read_page"].run is web.read_page
+    assert REGISTRY["fetch_json"].run is web.fetch_json
+
+
+async def test_read_page_returns_title_and_text():
+    ctx = ctx_for(reply("text/html; charset=utf-8", ARTICLE))
+    r = await call("read_page", {"url": "https://example.com/keepers"}, ctx)
+    assert r.ok, r.error
+    assert set(r.result) == {"url", "final_url", "title", "text", "truncated"}
+    assert r.result["url"] == "https://example.com/keepers"
+    assert r.result["final_url"] == "https://example.com/keepers"
+    assert r.result["title"] == "Lighthouse keepers"
+    assert "spiral stairs" in r.result["text"]
+    assert "SHOULD NOT APPEAR" not in r.result["text"]
+    assert r.result["truncated"] is False
+    assert r.cost_usd == 0
+    assert ctx.seen[0].url.host == PUBLIC
+
+
+async def test_read_page_falls_back_to_a_tag_strip(monkeypatch):
+    monkeypatch.setattr(web, "_trafilatura_extract", lambda body, url: None)
+    ctx = ctx_for(
+        reply(
+            "text/html",
+            b"<html><head><title>T</title><style>.x{}</style></head><body>a <b>b</b></body>",
+        )
+    )
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert r.ok
+    assert r.result["title"] == "T"
+    assert r.result["text"] == "a b"
+
+
+async def test_read_page_plain_text():
+    ctx = ctx_for(reply("text/plain; charset=utf-8", "héllo\nworld".encode()))
+    r = await call("read_page", {"url": "https://example.com/a.txt"}, ctx)
+    assert r.ok
+    assert r.result["text"] == "héllo\nworld"
+    assert r.result["title"] == ""
+
+
+async def test_read_page_caps_text_at_100_kb(monkeypatch):
+    monkeypatch.setattr(web, "_trafilatura_extract", lambda body, url: None)
+    ctx = ctx_for(reply("text/plain", b"word " * 50_000))
+    r = await call("read_page", {"url": "https://example.com/big.txt"}, ctx)
+    assert r.ok
+    assert len(r.result["text"].encode()) <= 100 * 1024
+    assert r.result["truncated"] is True
+
+
+async def test_read_page_refuses_other_types():
+    ctx = ctx_for(reply("application/pdf", b"%PDF"))
+    r = await call("read_page", {"url": "https://example.com/a.pdf"}, ctx)
+    assert not r.ok
+    assert r.error.endswith(".")
+
+
+async def test_read_page_refuses_private_addresses():
+    ctx = ctx_for(reply("text/html", ARTICLE), table={"example.com": ["10.0.0.1"]})
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert (r.ok, r.error) == (False, NOT_PUBLIC)
+    assert ctx.seen == []
+    r = await call("read_page", {"url": "http://localhost:8000/"}, ctx)
+    assert (r.ok, r.error) == (False, NOT_PUBLIC)
+
+
+async def test_read_page_reports_http_errors():
+    ctx = ctx_for(reply("text/html", b"<p>nope</p>", status=404))
+    r = await call("read_page", {"url": "https://example.com/missing"}, ctx)
+    assert not r.ok
+    assert "404" in r.error
+
+
+async def test_read_page_uses_a_5_mb_fetch(monkeypatch):
+    captured = {}
+    real = web.public_get
+
+    async def spy(url, **kw):
+        captured.update(kw)
+        return await real(url, **kw)
+
+    monkeypatch.setattr(web, "public_get", spy)
+    await call("read_page", {"url": "https://example.com/"}, ctx_for(reply("text/html", ARTICLE)))
+    assert captured["max_bytes"] == 5 * 1024 * 1024
+    assert captured["max_redirects"] == 3
+
+
+async def test_fetch_json_ok():
+    ctx = ctx_for(reply("application/json", json.dumps({"temp": 21.5, "ok": True}).encode()))
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert r.ok, r.error
+    assert r.result == {"status": 200, "json": {"temp": 21.5, "ok": True}}
+    assert r.cost_usd == 0
+
+
+async def test_fetch_json_accepts_plus_json_and_keeps_error_status():
+    ctx = ctx_for(
+        reply("application/problem+json; charset=utf-8", b'{"title":"Not found"}', status=404)
+    )
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert r.ok
+    assert r.result == {"status": 404, "json": {"title": "Not found"}}
+
+
+async def test_fetch_json_encodes_query_params_safely():
+    ctx = ctx_for(reply("application/json", b"[]"))
+    query = {"q": "a&b=c d", "n": 3, "x": 1.5, "flag": True, "évé": "ü/?#"}
+    r = await call("fetch_json", {"url": "https://example.com/api?keep=1", "query": query}, ctx)
+    assert r.ok
+    params = ctx.seen[0].url.params
+    assert params["keep"] == "1"
+    assert params["q"] == "a&b=c d"
+    assert params["n"] == "3"
+    assert params["x"] == "1.5"
+    assert params["flag"] == "true"
+    assert params["évé"] == "ü/?#"
+    assert ctx.seen[0].url.path == "/api"
+    assert ctx.seen[0].headers["host"] == "example.com"
+
+
+async def test_fetch_json_refuses_html():
+    ctx = ctx_for(reply("text/html", b"<html></html>"))
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert (r.ok, r.error) == (False, "That address didn't return JSON.")
+
+
+async def test_fetch_json_invalid_json():
+    ctx = ctx_for(reply("application/json", b"{not json"))
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert (r.ok, r.error) == (False, "The reply wasn't valid JSON.")
+
+
+async def test_fetch_json_over_256_kb():
+    big = json.dumps({"x": "a" * (300 * 1024)}).encode()
+    ctx = ctx_for(reply("application/json", big))
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert not r.ok
+    assert "256 KB" in r.error
+
+
+async def test_fetch_json_refuses_private_addresses():
+    ctx = ctx_for(reply("application/json", b"{}"), table={"example.com": ["::ffff:127.0.0.1"]})
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert (r.ok, r.error) == (False, NOT_PUBLIC)
+    r = await call("fetch_json", {"url": "http://169.254.169.254/latest/meta-data/"}, ctx)
+    assert (r.ok, r.error) == (False, NOT_PUBLIC)
+    assert ctx.seen == []
+
+
+@pytest.mark.parametrize("name", ["read_page", "fetch_json"])
+async def test_bad_urls_are_plain_errors(name):
+    ctx = ctx_for(reply("text/html", b""))
+    r = await call(name, {"url": "not a url at all"}, ctx)
+    assert not r.ok
+    assert r.error.endswith(".")

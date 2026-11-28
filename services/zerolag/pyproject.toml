@@ -24,6 +24,7 @@ dependencies = [
   "aiosqlite>=0.20",
   "docker>=7.1",
   "requests>=2.32",  # imported directly (docker-py's transport errors)
+  "trafilatura>=2.4.0",
 ]
 
 [dependency-groups]

@@ -1,0 +1,204 @@
+"""read_page and fetch_json: public web reads through `public_get`."""
+
+import asyncio
+import json
+import warnings
+from html.parser import HTMLParser
+
+import httpx
+
+from zerolag.tools.public_fetch import (
+    FetchFailed,
+    NotPublic,
+    UnsupportedType,
+    default_client_factory,
+    public_get,
+    system_resolver,
+)
+from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
+
+PAGE_FETCH_BYTES = 5 * 1024 * 1024
+PAGE_TEXT_BYTES = 100 * 1024
+JSON_BYTES = 256 * 1024
+MAX_REDIRECTS = 3
+FETCH_TIMEOUT_S = 18.0  # inside the gateway's 20 s per-call limit
+
+PAGE_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
+JSON_TYPES = ("application/json", "+json")
+
+
+async def _get(url: str, ctx: ToolContext, *, max_bytes: int, accept: tuple[str, ...]):
+    return await public_get(
+        url,
+        resolver=ctx.resolver or system_resolver,
+        client_factory=ctx.http or default_client_factory,
+        max_bytes=max_bytes,
+        timeout_s=FETCH_TIMEOUT_S,
+        max_redirects=MAX_REDIRECTS,
+        accept=accept,
+    )
+
+
+class _TagStrip(HTMLParser):
+    _SKIP = frozenset({"script", "style", "noscript", "template", "svg", "head"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title_parts: list[str] = []
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self._in_title = True
+        elif tag in self._SKIP:
+            self._skip += 1
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        elif tag in self._SKIP and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title_parts.append(data)
+        elif not self._skip:
+            self.parts.append(data)
+
+
+def _strip_tags(html: str) -> tuple[str, str]:
+    parser = _TagStrip()
+    parser.feed(html)
+    parser.close()
+    title = " ".join("".join(parser.title_parts).split())
+    text = " ".join("".join(parser.parts).split())
+    return title, text
+
+
+def _trafilatura_extract(body: bytes, url: str) -> tuple[str, str] | None:
+    # Heavy import, deferred to first use. trafilatura pulls in urllib3's optional SOCKS
+    # module, which warns when PySocks is absent; we never use it.
+    warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
+    import trafilatura
+
+    doc = trafilatura.bare_extraction(body, url=url, with_metadata=True, include_comments=False)
+    if doc is None or not (doc.text or "").strip():
+        return None
+    return (doc.title or "").strip(), doc.text.strip()
+
+
+def _decode(body: bytes, charset: str | None) -> str:
+    try:
+        return body.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
+
+
+def _cap(text: str, limit: int) -> tuple[str, bool]:
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text, False
+    return raw[:limit].decode("utf-8", errors="ignore"), True
+
+
+def _extract_page(body: bytes, content_type: str, charset: str | None, url: str) -> tuple[str, str]:
+    if content_type == "text/plain":
+        return "", _decode(body, charset)
+    try:
+        extracted = _trafilatura_extract(body, url)
+    except Exception:  # noqa: BLE001 — any extractor failure falls back to the tag strip
+        extracted = None
+    if extracted:
+        return extracted
+    return _strip_tags(_decode(body, charset))
+
+
+def _fail(e: Exception) -> ToolResult:
+    return ToolResult(ok=False, error=str(e))
+
+
+async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
+    url = data["url"]
+    try:
+        page = await _get(url, ctx, max_bytes=PAGE_FETCH_BYTES, accept=PAGE_TYPES)
+    except UnsupportedType:
+        return ToolResult(ok=False, error="That address isn't a web page or plain text.")
+    except (NotPublic, FetchFailed) as e:
+        return _fail(e)
+    if page.status >= 400:
+        return ToolResult(ok=False, error=f"The page answered with HTTP {page.status}.")
+    title, text = await asyncio.to_thread(
+        _extract_page, page.body, page.content_type, page.charset, page.final_url
+    )
+    text, cut = _cap(text, PAGE_TEXT_BYTES)
+    return ToolResult(
+        ok=True,
+        result={
+            "url": url,
+            "final_url": page.final_url,
+            "title": title,
+            "text": text,
+            "truncated": page.truncated or cut,
+        },
+    )
+
+
+async def fetch_json(data: dict, ctx: ToolContext) -> ToolResult:
+    url = data["url"]
+    query = data.get("query")
+    if query:
+        try:
+            url = str(httpx.URL(url).copy_merge_params(query))
+        except (httpx.InvalidURL, UnicodeError, TypeError, ValueError):
+            return ToolResult(ok=False, error="That isn't a valid web address.")
+    try:
+        reply = await _get(url, ctx, max_bytes=JSON_BYTES, accept=JSON_TYPES)
+    except UnsupportedType:
+        return ToolResult(ok=False, error="That address didn't return JSON.")
+    except (NotPublic, FetchFailed) as e:
+        return _fail(e)
+    if reply.truncated:
+        return ToolResult(ok=False, error="The reply was larger than 256 KB.")
+    try:
+        parsed = json.loads(reply.body)
+    except (ValueError, UnicodeDecodeError):
+        return ToolResult(ok=False, error="The reply wasn't valid JSON.")
+    return ToolResult(ok=True, result={"status": reply.status, "json": parsed})
+
+
+_URL = {"type": "string", "minLength": 1, "maxLength": 2000}
+
+register(
+    ToolDef(
+        "read_page",
+        "Fetch a public web page and return its readable text.",
+        {
+            "type": "object",
+            "properties": {"url": _URL},
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+        read_page,
+    )
+)
+register(
+    ToolDef(
+        "fetch_json",
+        "GET a public JSON API and return the parsed response.",
+        {
+            "type": "object",
+            "properties": {
+                "url": _URL,
+                "query": {
+                    "type": "object",
+                    "additionalProperties": {"type": ["string", "integer", "number", "boolean"]},
+                },
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+        fetch_json,
+    )
+)

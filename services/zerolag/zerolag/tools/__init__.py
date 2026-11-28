@@ -1,3 +1,3 @@
 """Tool gateway: registry and the tools themselves."""
 
-from zerolag.tools import search  # noqa: F401  (registers web_search)
+from zerolag.tools import search, web  # noqa: F401  (importing registers the tools)

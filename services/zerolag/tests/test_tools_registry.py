@@ -44,11 +44,6 @@ def test_validate_returns_data_with_defaults():
     assert validate_input(REGISTRY["fetch_json"], {"url": "https://a.b/c", "query": {"a": 1, "b": True}})
 
 
-async def test_unimplemented_stub_raises():
-    with pytest.raises(NotImplementedError):
-        await REGISTRY["read_page"].run({}, ToolContext())
-
-
 def test_register_replaces_by_name():
     old = REGISTRY["read_page"]
 
