@@ -421,7 +421,8 @@ async def test_live_tools():
 
             page = await call("read_page", {"url": "https://example.com"})
             assert page["ok"], page
-            assert "Example Domain" in page["result"]["text"], page
+            assert page["result"]["title"] == "Example Domain", page
+            assert "documentation examples" in page["result"]["text"], page
 
             data = await call("fetch_json", {"url": "https://api.github.com/repos/python/cpython"})
             assert data["ok"], data
