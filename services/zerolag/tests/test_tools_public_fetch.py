@@ -1,21 +1,48 @@
 """Safe public fetch: only ever public addresses, pinned to the checked IP. No network."""
 
 import asyncio
+import gzip
+import tracemalloc
+import zlib
 
 import httpx
 import pytest
 
 from zerolag.tools.public_fetch import (
+    BAD_ENCODING,
+    BAD_REDIRECT,
     NOT_PUBLIC,
     FetchFailed,
     NotPublic,
     UnsupportedType,
+    default_client_factory,
     is_public_ip,
     public_get,
 )
 
 PUBLIC_V4 = "93.184.215.14"
 PUBLIC_V6 = "2606:2800:21f:cb07:6820:80da:af6b:8b2c"
+
+
+class _NetworkStream(httpx.AsyncByteStream):
+    """A body that hasn't been read yet, as from a real socket."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    async def __aiter__(self):
+        yield self.data
+
+
+def as_network(response: httpx.Response) -> httpx.Response:
+    """httpx pre-reads `content=bytes` responses; real transports stream. public_get reads
+    raw bytes itself, so give it an unread stream like the network would."""
+    if isinstance(response.stream, httpx.ByteStream):
+        raw = b"".join(response.stream)
+        return httpx.Response(
+            response.status_code, headers=response.headers, stream=_NetworkStream(raw)
+        )
+    return response
 
 
 def fake_resolver(table: dict[str, list[str]]):
@@ -34,10 +61,11 @@ def mock_factory(handler):
 
     async def wrapped(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return await handler(request) if asyncio.iscoroutinefunction(handler) else handler(request)
+        out = handler(request)
+        return as_network(await out if asyncio.iscoroutine(out) else out)
 
     def factory() -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(wrapped))
+        return httpx.AsyncClient(transport=httpx.MockTransport(wrapped), trust_env=False)
 
     factory.seen = seen
     return factory
@@ -397,3 +425,279 @@ async def test_credentials_in_the_url_are_not_forwarded():
     (req,) = factory.seen
     assert "authorization" not in req.headers
     assert "secret" not in str(req.url)
+
+
+# --- fix round 1: bounded decompression -------------------------------------------------
+
+
+def _gzip_zeros(n: int) -> bytes:
+    c = zlib.compressobj(9, zlib.DEFLATED, 31)
+    block = b"\0" * (1 << 20)
+    return b"".join([c.compress(block) for _ in range(n >> 20)] + [c.flush()])
+
+
+def _encoded_reply(body: bytes, encoding: str, pulled: list[int]):
+    async def chunks():
+        for i in range(0, len(body), 65536):
+            pulled.append(i)
+            yield body[i : i + 65536]
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain", "content-encoding": encoding},
+            content=chunks(),
+        )
+
+    return handler
+
+
+async def test_we_ask_for_identity_encoding():
+    factory = mock_factory(html_ok)
+    await get("https://example.com/", fake_resolver({"example.com": [PUBLIC_V4]}), factory)
+    assert factory.seen[0].headers["accept-encoding"] == "identity"
+
+
+async def test_stacked_gzip_bomb_is_refused_before_reading():
+    inner = _gzip_zeros(256 << 20)  # 256 MiB of zeros
+    body = gzip.compress(inner, 9)  # a second layer: ~1-2 KB on the wire
+    pulled: list[int] = []
+    resolver = fake_resolver({"example.com": [PUBLIC_V4]})
+    tracemalloc.start()
+    try:
+        with pytest.raises(FetchFailed) as e:
+            await get(
+                "https://example.com/",
+                resolver,
+                mock_factory(_encoded_reply(body, "gzip, gzip", pulled)),
+                max_bytes=256 * 1024,
+            )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert str(e.value) == BAD_ENCODING == "That page used an encoding Zerolag can't read."
+    assert pulled == []
+    assert peak < 16 << 20
+
+
+@pytest.mark.parametrize("encoding", ["br", "zstd", "compress", "gzip, deflate", "foo"])
+async def test_other_encodings_are_refused(encoding):
+    with pytest.raises(FetchFailed) as e:
+        await get(
+            "https://example.com/",
+            fake_resolver({"example.com": [PUBLIC_V4]}),
+            mock_factory(_encoded_reply(b"xxxx", encoding, [])),
+        )
+    assert str(e.value) == BAD_ENCODING
+
+
+async def test_single_gzip_bomb_stops_at_the_cap():
+    body = _gzip_zeros(256 << 20)  # ~256 KB on the wire, 256 MiB decoded
+    pulled: list[int] = []
+    tracemalloc.start()
+    try:
+        r = await get(
+            "https://example.com/",
+            fake_resolver({"example.com": [PUBLIC_V4]}),
+            mock_factory(_encoded_reply(body, "gzip", pulled)),
+            max_bytes=256 * 1024,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert r.truncated is True
+    assert r.body == b"\0" * (256 * 1024)
+    assert len(pulled) == 1  # the first 64 KB chunk already decodes past the cap
+    assert peak < 16 << 20
+
+
+@pytest.mark.parametrize(
+    ("encoding", "encode"),
+    [
+        ("gzip", lambda b: gzip.compress(b)),
+        ("x-gzip", lambda b: gzip.compress(b)),
+        ("deflate", lambda b: zlib.compress(b)),
+        ("identity", lambda b: b),
+        ("", lambda b: b),
+    ],
+)
+async def test_one_layer_is_decoded(encoding, encode):
+    text = b"hello world " * 1000
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(_encoded_reply(encode(text), encoding, [])),
+    )
+    assert r.body == text and r.truncated is False
+
+
+async def test_gzip_body_exactly_at_cap_is_not_truncated():
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(_encoded_reply(gzip.compress(b"y" * 1000), "gzip", [])),
+        max_bytes=1000,
+    )
+    assert r.body == b"y" * 1000 and r.truncated is False
+
+
+async def test_identity_body_over_the_cap_reads_only_raw_bytes():
+    pulled: list[int] = []
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(_encoded_reply(b"z" * (1 << 20), "identity", pulled)),
+        max_bytes=100_000,
+    )
+    assert r.truncated is True and len(r.body) == 100_000
+    assert len(pulled) == 2
+
+
+async def test_corrupt_gzip_is_a_plain_sentence():
+    with pytest.raises(FetchFailed) as e:
+        await get(
+            "https://example.com/",
+            fake_resolver({"example.com": [PUBLIC_V4]}),
+            mock_factory(_encoded_reply(b"\x1f\x8bnot really gzip", "gzip", [])),
+        )
+    assert str(e.value) == BAD_ENCODING
+
+
+# --- fix round 1: odd redirects ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "data:text/html,hi",
+        "https:127.0.0.1",
+        "http:\\\\127.0.0.1\\",
+        "http:/127.0.0.1/",
+        "//127.0.0.1/x",
+        "/\\127.0.0.1/",
+        "\\\\127.0.0.1/",
+        "http://example.com/\r\nX: y",
+        "http://[::1",
+        "http://exa mple.com/",
+        "",
+    ],
+)
+async def test_odd_redirect_locations_never_escape(location):
+    resolver = fake_resolver({"example.com": [PUBLIC_V4]})
+
+    def handler(request):
+        if len(factory.seen) == 1:
+            return httpx.Response(302, headers={"location": location})
+        return html_ok(request)
+
+    factory = mock_factory(handler)
+    try:
+        r = await get("http://example.com/a/b", resolver, factory)
+    except NotPublic:
+        pass
+    except FetchFailed as e:
+        assert str(e) in (BAD_REDIRECT, "That address redirected too many times.")
+    else:
+        assert r.status == 200
+    assert all(is_public_ip(req.url.host) for req in factory.seen)
+
+
+async def test_invalid_url_raised_during_send_is_a_bad_redirect(monkeypatch):
+    resolver = fake_resolver({"example.com": [PUBLIC_V4]})
+
+    def handler(request):
+        if len(factory.seen) == 1:
+            return httpx.Response(302, headers={"location": "/next"})
+        raise httpx.InvalidURL("bad")
+
+    factory = mock_factory(handler)
+    with pytest.raises(FetchFailed) as e:
+        await get("http://example.com/", resolver, factory)
+    assert str(e.value) == BAD_REDIRECT
+
+
+async def test_invalid_start_url_is_a_bad_address():
+    with pytest.raises(FetchFailed) as e:
+        await get("http://[::1", fake_resolver({}), mock_factory(html_ok))
+    assert str(e.value) == "That isn't a valid web address."
+
+
+# --- fix round 1: client, hostnames, addresses, error bodies ----------------------------
+
+
+async def test_a_client_that_trusts_the_environment_is_rejected():
+    def factory():
+        return httpx.AsyncClient(transport=httpx.MockTransport(html_ok), trust_env=True)
+
+    with pytest.raises(RuntimeError):
+        await get("https://example.com/", fake_resolver({"example.com": [PUBLIC_V4]}), factory)
+
+
+def test_default_client_has_no_proxy_env_and_no_short_timeout():
+    client = default_client_factory()
+    assert client.trust_env is False
+    assert client.follow_redirects is False
+    assert client.timeout.connect is None and client.timeout.read is None
+
+
+@pytest.mark.parametrize("host", ["bad.cafe", "abc.de", "face.de", "0x.example.com", "a1.b2"])
+async def test_hex_looking_names_are_allowed(host):
+    factory = mock_factory(html_ok)
+    await get(f"https://{host}/", fake_resolver({host: [PUBLIC_V4]}), factory)
+    assert factory.seen[0].headers["host"] == host
+
+
+@pytest.mark.parametrize("host", ["1.2.3.0x4", "foo.0x", "foo.0x1f", "example.123", "127.0.1"])
+async def test_names_ending_in_a_number_are_refused(host):
+    resolver = fake_resolver({host: [PUBLIC_V4]})
+    with pytest.raises(NotPublic):
+        await get(f"https://{host}/", resolver, mock_factory(html_ok))
+    assert resolver.calls == []
+
+
+async def test_each_checked_address_is_tried_in_turn():
+    def handler(request):
+        if request.url.host == "1.1.1.1":
+            raise httpx.ConnectError("refused")
+        return html_ok(request)
+
+    factory = mock_factory(handler)
+    r = await get(
+        "https://example.com/", fake_resolver({"example.com": ["1.1.1.1", "8.8.8.8"]}), factory
+    )
+    assert r.status == 200
+    assert [req.url.host for req in factory.seen] == ["1.1.1.1", "8.8.8.8"]
+
+
+async def test_all_addresses_failing_is_a_plain_sentence():
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    factory = mock_factory(handler)
+    with pytest.raises(FetchFailed) as e:
+        await get(
+            "https://example.com/", fake_resolver({"example.com": ["1.1.1.1", "8.8.8.8"]}), factory
+        )
+    assert str(e.value) == "Zerolag couldn't reach that address."
+    assert len(factory.seen) == 2
+
+
+async def test_error_bodies_can_be_left_unread():
+    pulled: list[int] = []
+
+    async def endless():
+        while True:
+            pulled.append(1)
+            yield b"x" * 1024
+
+    def handler(request):
+        return httpx.Response(404, headers={"content-type": "image/png"}, content=endless())
+
+    r = await get(
+        "https://example.com/",
+        fake_resolver({"example.com": [PUBLIC_V4]}),
+        mock_factory(handler),
+        read_error_body=False,
+    )
+    assert (r.status, r.body, r.truncated) == (404, b"", False)
+    assert pulled == []

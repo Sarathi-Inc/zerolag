@@ -11,11 +11,14 @@ from zerolag.tools.public_fetch import (
     FetchFailed,
     NotPublic,
     UnsupportedType,
-    default_client_factory,
     public_get,
     system_resolver,
 )
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
+
+# trafilatura (imported lazily) pulls in urllib3's optional SOCKS module, which warns
+# when PySocks is absent; we never use it.
+warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
 
 PAGE_FETCH_BYTES = 5 * 1024 * 1024
 PAGE_TEXT_BYTES = 100 * 1024
@@ -27,15 +30,18 @@ PAGE_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 JSON_TYPES = ("application/json", "+json")
 
 
-async def _get(url: str, ctx: ToolContext, *, max_bytes: int, accept: tuple[str, ...]):
+async def _get(
+    url: str, ctx: ToolContext, *, max_bytes: int, accept: tuple[str, ...], read_error_body=True
+):
     return await public_get(
         url,
         resolver=ctx.resolver or system_resolver,
-        client_factory=ctx.http or default_client_factory,
+        client_factory=ctx.public_http,
         max_bytes=max_bytes,
         timeout_s=FETCH_TIMEOUT_S,
         max_redirects=MAX_REDIRECTS,
         accept=accept,
+        read_error_body=read_error_body,
     )
 
 
@@ -78,9 +84,6 @@ def _strip_tags(html: str) -> tuple[str, str]:
 
 
 def _trafilatura_extract(body: bytes, url: str) -> tuple[str, str] | None:
-    # Heavy import, deferred to first use. trafilatura pulls in urllib3's optional SOCKS
-    # module, which warns when PySocks is absent; we never use it.
-    warnings.filterwarnings("ignore", message="SOCKS support in urllib3")
     import trafilatura
 
     doc = trafilatura.bare_extraction(body, url=url, with_metadata=True, include_comments=False)
@@ -122,7 +125,9 @@ def _fail(e: Exception) -> ToolResult:
 async def read_page(data: dict, ctx: ToolContext) -> ToolResult:
     url = data["url"]
     try:
-        page = await _get(url, ctx, max_bytes=PAGE_FETCH_BYTES, accept=PAGE_TYPES)
+        page = await _get(
+            url, ctx, max_bytes=PAGE_FETCH_BYTES, accept=PAGE_TYPES, read_error_body=False
+        )
     except UnsupportedType:
         return ToolResult(ok=False, error="That address isn't a web page or plain text.")
     except (NotPublic, FetchFailed) as e:

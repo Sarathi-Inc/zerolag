@@ -20,6 +20,7 @@ import inspect
 import ipaddress
 import re
 import socket
+import zlib
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 
@@ -43,7 +44,9 @@ _METADATA = {
     ipaddress.ip_address("fd00:ec2::254"),  # AWS IPv6
 }
 _HOST_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
-_NUMERICISH = re.compile(r"^[0-9a-fx.]+$")  # 127.1, 0x7f.1, 2130706433 ...
+# WHATWG URL "ends in a number": a host whose last label is all digits or 0x-hex is
+# parsed as IPv4 (127.1, 0x7f.1, 1.2.3.0x4); we refuse those forms outright.
+_ENDS_IN_NUMBER = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 
 
 class NotPublic(Exception):
@@ -55,6 +58,11 @@ class NotPublic(Exception):
 
 class FetchFailed(Exception):
     """The fetch could not complete; the message is a plain sentence."""
+
+
+BAD_ENCODING = "That page used an encoding Zerolag can't read."
+BAD_REDIRECT = "That address redirected somewhere invalid."
+BAD_URL = "That isn't a valid web address."
 
 
 class UnsupportedType(FetchFailed):
@@ -145,8 +153,10 @@ async def system_resolver(host: str) -> list[str]:
 
 
 def default_client_factory() -> httpx.AsyncClient:
-    # trust_env=False: an HTTP(S)_PROXY from the environment would bypass IP pinning.
-    return httpx.AsyncClient(trust_env=False, follow_redirects=False)
+    """The client for public fetches. trust_env=False: an HTTP(S)_PROXY from the
+    environment would bypass IP pinning. No httpx timeout: `public_get` enforces one
+    overall deadline with asyncio.timeout, so httpx's 5 s default can't undercut it."""
+    return httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=None)
 
 
 def _ip_literal(host: str) -> str | None:
@@ -163,14 +173,14 @@ def _check_url(raw: str | httpx.URL) -> tuple[httpx.URL, str, str | None]:
         url = url.copy_with(username=None, password=None)  # never forward credentials
         raw_host = url.raw_host.decode("ascii")
     except (httpx.InvalidURL, UnicodeError, TypeError, ValueError):
-        raise FetchFailed("That isn't a valid web address.") from None
+        raise FetchFailed(BAD_URL) from None
     if not url.scheme:
-        raise FetchFailed("That isn't a valid web address.")
+        raise FetchFailed(BAD_URL)
     if url.scheme not in ALLOWED_SCHEMES:
         raise NotPublic()
     host = raw_host.lower().rstrip(".")
     if not host:
-        raise FetchFailed("That isn't a valid web address.")
+        raise FetchFailed(BAD_URL)
     port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
     if port not in ALLOWED_PORTS:
         raise NotPublic()
@@ -179,12 +189,13 @@ def _check_url(raw: str | httpx.URL) -> tuple[httpx.URL, str, str | None]:
         if not is_public_ip(literal):
             raise NotPublic()
         return url, literal, literal
+    labels = host.split(".")
     if (
-        "." not in host
+        len(labels) < 2
         or host == "localhost"
         or host.endswith(REFUSED_SUFFIXES)
-        or _NUMERICISH.match(host)
-        or not all(_HOST_LABEL.match(label) for label in host.split("."))
+        or _ENDS_IN_NUMBER.match(labels[-1])
+        or not all(_HOST_LABEL.match(label) for label in labels)
     ):
         raise NotPublic()
     return url, host, None
@@ -214,6 +225,63 @@ def _type_matches(content_type: str, accept: tuple[str, ...]) -> bool:
     return False
 
 
+def _decoder(content_encoding: str):
+    """A zlib decompressor for one gzip/deflate layer, None for identity; else refuse.
+    Stacked encodings (`gzip, gzip`) are refused: each layer multiplies a bomb."""
+    layers = [e.strip().lower() for e in content_encoding.split(",") if e.strip()]
+    layers = [e for e in layers if e != "identity"]
+    if not layers:
+        return None
+    if len(layers) == 1 and layers[0] in ("gzip", "x-gzip"):
+        return zlib.decompressobj(16 + zlib.MAX_WBITS)
+    if len(layers) == 1 and layers[0] == "deflate":
+        return zlib.decompressobj(32 + zlib.MAX_WBITS)  # zlib-wrapped (auto header)
+    raise FetchFailed(BAD_ENCODING)
+
+
+async def _read_capped(response: httpx.Response, max_bytes: int) -> tuple[bytes, bool]:
+    """Read RAW bytes (no httpx decoding) up to max_bytes; decode at most one
+    gzip/deflate layer ourselves, never producing more than max_bytes."""
+    decoder = _decoder(response.headers.get("content-encoding", ""))
+    out: list[bytes] = []
+    size = 0  # decoded bytes kept
+    raw_size = 0
+    try:
+        async for chunk in response.aiter_raw():
+            raw_size += len(chunk)
+            if raw_size > max_bytes:
+                chunk = chunk[: len(chunk) - (raw_size - max_bytes)]
+            if decoder is None:
+                data = chunk
+            else:
+                data = b""
+                pending = chunk
+                while pending and size + len(data) <= max_bytes and not decoder.eof:
+                    piece = decoder.decompress(pending, max_bytes - size - len(data) + 1)
+                    if not piece and len(decoder.unconsumed_tail) == len(pending):
+                        break  # no progress
+                    data += piece
+                    pending = decoder.unconsumed_tail
+            if size + len(data) > max_bytes:
+                out.append(data[: max_bytes - size])
+                return b"".join(out), True
+            out.append(data)
+            size += len(data)
+            if raw_size > max_bytes:
+                return b"".join(out), True
+            if decoder is not None and decoder.eof:
+                return b"".join(out), False
+        if decoder is not None and not decoder.eof:
+            rest = decoder.flush(max_bytes - size + 1)
+            if size + len(rest) > max_bytes:
+                out.append(rest[: max_bytes - size])
+                return b"".join(out), True
+            out.append(rest)
+    except zlib.error:
+        raise FetchFailed(BAD_ENCODING) from None
+    return b"".join(out), False
+
+
 async def _one_hop(
     url: httpx.URL,
     host: str,
@@ -222,6 +290,7 @@ async def _one_hop(
     *,
     max_bytes: int,
     accept: tuple[str, ...],
+    read_error_body: bool = True,
 ) -> tuple[FetchResult | None, str | None]:
     """Fetch one hop pinned to `ip`. Returns (result, None) or (None, redirect_location)."""
     pinned = url.copy_with(host=ip)
@@ -237,7 +306,7 @@ async def _one_hop(
             "Host": host_header,
             "User-Agent": USER_AGENT,
             "Accept": accept_header,
-            "Accept-Encoding": "gzip, deflate",
+            "Accept-Encoding": "identity",
         },
         extensions=extensions,
     )
@@ -247,27 +316,13 @@ async def _one_hop(
             return None, response.headers["location"]
         header = response.headers.get("content-type", "")
         content_type = header.split(";", 1)[0].strip().lower()
+        status = response.status_code
+        if status >= 400 and not read_error_body:
+            return FetchResult(str(url), status, content_type, b"", False, _charset(header)), None
         if not _type_matches(content_type, accept):
             raise UnsupportedType(content_type)
-        chunks: list[bytes] = []
-        size = 0
-        truncated = False
-        async for chunk in response.aiter_bytes():
-            if size + len(chunk) > max_bytes:
-                chunks.append(chunk[: max_bytes - size])
-                size = max_bytes
-                truncated = True
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-        return FetchResult(
-            str(url),
-            response.status_code,
-            content_type,
-            b"".join(chunks),
-            truncated,
-            _charset(header),
-        ), None
+        body, truncated = await _read_capped(response, max_bytes)
+        return FetchResult(str(url), status, content_type, body, truncated, _charset(header)), None
     finally:
         await response.aclose()
 
@@ -281,26 +336,37 @@ async def public_get(
     timeout_s: float,
     max_redirects: int = 3,
     accept: tuple[str, ...],
+    read_error_body: bool = True,
 ) -> FetchResult:
-    """GET a public URL. Raises NotPublic on refusal and FetchFailed on failure."""
+    """GET a public URL. Raises NotPublic on refusal and FetchFailed on failure.
+
+    With read_error_body=False, a 4xx/5xx reply comes back with an empty body unread."""
     try:
         async with asyncio.timeout(timeout_s):
             current: str | httpx.URL = url
-            for _hop in range(max_redirects + 1):
-                parsed, host, literal = _check_url(current)
-                ip = literal or (await _resolve(resolver, host))[0]
-                # A fresh client per hop: pooled connections are keyed by IP, so reusing
-                # one would carry another name's TLS session (SNI and certificate) over.
-                async with client_factory() as client:
-                    result, location = await _one_hop(
-                        parsed, host, ip, client, max_bytes=max_bytes, accept=accept
-                    )
+            for hop in range(max_redirects + 1):
+                invalid = BAD_REDIRECT if hop else BAD_URL
+                try:
+                    parsed, host, literal = _check_url(current)
+                except FetchFailed:
+                    raise FetchFailed(invalid) from None
+                ips = [literal] if literal else await _resolve(resolver, host)
+                result, location = await _try_addresses(
+                    parsed,
+                    host,
+                    ips,
+                    client_factory,
+                    invalid=invalid,
+                    max_bytes=max_bytes,
+                    accept=accept,
+                    read_error_body=read_error_body,
+                )
                 if result is not None:
                     return result
                 try:
                     current = parsed.join(location)
-                except (httpx.InvalidURL, UnicodeError, ValueError):
-                    raise FetchFailed("That address redirected somewhere invalid.") from None
+                except (httpx.InvalidURL, UnicodeError, TypeError, ValueError):
+                    raise FetchFailed(BAD_REDIRECT) from None
             raise FetchFailed("That address redirected too many times.")
     except TimeoutError:
         raise FetchFailed("That address took too long to answer.") from None
@@ -308,3 +374,34 @@ async def public_get(
         raise FetchFailed("That address took too long to answer.") from None
     except httpx.HTTPError:
         raise FetchFailed("Zerolag couldn't reach that address.") from None
+
+
+async def _try_addresses(parsed, host, ips, client_factory, *, invalid, **hop_kw):
+    """Connect to each checked (public) address in turn until one accepts the connection.
+    A fresh client per attempt: pooled connections are keyed by IP, so reusing one would
+    carry another name's TLS session (SNI and certificate) over."""
+    for i, ip in enumerate(ips):
+        client = client_factory()
+        if client.trust_env:
+            await client.aclose()
+            raise RuntimeError("public_get needs a client made with trust_env=False")
+        try:
+            async with client:
+                return await _one_hop(parsed, host, ip, client, **hop_kw)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if i == len(ips) - 1:
+                raise
+        except httpx.InvalidURL:
+            # Our pinned URL is already validated; httpx raises this from send() when it
+            # pre-builds `next_request` from an unparseable Location (even with
+            # follow_redirects=False).
+            raise FetchFailed(BAD_REDIRECT) from None
+        except httpx.RemoteProtocolError as e:
+            if str(e).startswith("Invalid URL in location header"):
+                raise FetchFailed(BAD_REDIRECT) from None
+            raise
+        except (httpx.UnsupportedProtocol, UnicodeError, ValueError):
+            raise FetchFailed(invalid) from None
+        except httpx.StreamError:  # e.g. a transport that pre-read the body
+            raise FetchFailed("Zerolag couldn't reach that address.") from None
+    raise FetchFailed("That address couldn't be found.")

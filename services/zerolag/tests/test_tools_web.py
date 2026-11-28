@@ -20,18 +20,42 @@ ARTICLE = (
 )
 
 
+class _NetworkStream(httpx.AsyncByteStream):
+    """A body that hasn't been read yet, as from a real socket."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    async def __aiter__(self):
+        yield self.data
+
+
+def as_network(response: httpx.Response) -> httpx.Response:
+    """httpx pre-reads `content=bytes` responses; real transports stream. public_get reads
+    raw bytes itself, so give it an unread stream like the network would."""
+    if isinstance(response.stream, httpx.ByteStream):
+        raw = b"".join(response.stream)
+        return httpx.Response(
+            response.status_code, headers=response.headers, stream=_NetworkStream(raw)
+        )
+    return response
+
+
 def ctx_for(handler, table=None):
     seen = []
 
     def wrapped(request):
         seen.append(request)
-        return handler(request)
+        return as_network(handler(request))
 
     async def resolver(host):
         return (table or {"example.com": [PUBLIC]}).get(host, [])
 
     ctx = ToolContext(
-        http=lambda: httpx.AsyncClient(transport=httpx.MockTransport(wrapped)), resolver=resolver
+        public_http=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(wrapped), trust_env=False
+        ),
+        resolver=resolver,
     )
     ctx.seen = seen
     return ctx
@@ -204,3 +228,37 @@ async def test_bad_urls_are_plain_errors(name):
     r = await call(name, {"url": "not a url at all"}, ctx)
     assert not r.ok
     assert r.error.endswith(".")
+
+
+async def test_read_page_checks_the_status_before_reading_the_body():
+    pulled = []
+
+    async def endless():
+        while True:
+            pulled.append(1)
+            yield b"<p>" + b"x" * 1024
+
+    ctx = ctx_for(
+        lambda request: httpx.Response(
+            500, headers={"content-type": "text/html"}, content=endless()
+        )
+    )
+    r = await call("read_page", {"url": "https://example.com/"}, ctx)
+    assert (r.ok, r.error) == (False, "The page answered with HTTP 500.")
+    assert pulled == []
+
+
+def test_public_fetches_have_their_own_client_factory():
+    from zerolag.tools.public_fetch import default_client_factory
+
+    assert ToolContext().public_http is default_client_factory
+
+
+async def test_web_tools_never_use_the_internal_client():
+    def internal(**kw):
+        raise AssertionError("ctx.http is for internal services only")
+
+    ctx = ctx_for(reply("application/json", b"{}"))
+    ctx.http = internal
+    r = await call("fetch_json", {"url": "https://example.com/api"}, ctx)
+    assert r.ok

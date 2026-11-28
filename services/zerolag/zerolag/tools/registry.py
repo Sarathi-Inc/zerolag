@@ -8,7 +8,7 @@ from typing import Any
 
 import jsonschema
 
-from zerolag.tools import calc, clock
+from zerolag.tools import calc, clock, public_fetch
 
 
 class ToolInputError(Exception):
@@ -26,7 +26,9 @@ class ToolResult:
 
 @dataclass
 class ToolContext:
-    http: Callable[..., Any] | None = None  # httpx client factory
+    http: Callable[..., Any] | None = None  # httpx client factory for internal services
+    # Client factory for public fetches (read_page, fetch_json); must use trust_env=False.
+    public_http: Callable[[], Any] = public_fetch.default_client_factory
     settings: Any = None
     resolver: Callable[..., Any] | None = None  # DNS lookup, injectable
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
