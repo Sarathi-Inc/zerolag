@@ -8,7 +8,20 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Connection, DateTime, Integer, String, Text, inspect, select, text
+from sqlalchemy import (
+    JSON,
+    Column,
+    Connection,
+    DateTime,
+    Integer,
+    String,
+    Table,
+    Text,
+    inspect,
+    select,
+    text,
+)
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -151,8 +164,23 @@ def _add_missing_columns(conn: Connection) -> None:
         have = {c["name"] for c in inspect(conn).get_columns(table.name)}
         for column in table.columns:
             if column.name not in have:
-                kind = column.type.compile(dialect=conn.dialect)
-                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}'))
+                _add_column(conn, table, column)
+
+
+def _add_column(conn: Connection, table: Table, column: Column[Any]) -> None:
+    """Add one column; another replica adding it at the same moment is fine."""
+    kind = column.type.compile(dialect=conn.dialect)
+    if conn.dialect.name == "postgresql":
+        conn.execute(
+            text(f'ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS "{column.name}" {kind}')
+        )
+        return
+    try:
+        with conn.begin_nested():
+            conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}'))
+    except OperationalError as e:
+        if "duplicate column" not in str(e).lower():
+            raise
 
 
 def log_line(run: Run, truncated: bool) -> str:

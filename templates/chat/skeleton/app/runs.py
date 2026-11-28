@@ -15,7 +15,7 @@ from sqlalchemy import DateTime, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
-from .model import Model, ModelError, Usage
+from .model import Model, ModelError
 from .settings import Settings
 from .store import (
     MAX_ID_CHARS,
@@ -28,7 +28,7 @@ from .store import (
     log_line,
     new_run_id,
 )
-from .tools import SYSTEM_SUFFIX, ToolAdapter, run_loop
+from .tools import SYSTEM_SUFFIX, RunState, ToolAdapter, run_loop
 
 log = logging.getLogger("agent.runs")
 
@@ -86,19 +86,17 @@ class Runner(Store):
         messages.append({"role": "user", "content": input})
         started = time.monotonic()
         run_id = new_run_id()
-        trace: list[dict[str, Any]] = []
+        state = RunState()
         text: str | None = None
-        usage = Usage()
         error: str | None = None
         try:
-            text, usage = await run_loop(
-                self.model, self.system, messages, self.tools, run_id, trace
-            )
+            text = await run_loop(self.model, self.system, messages, self.tools, run_id, state)
         except ModelError as e:
             error = str(e)
         except Exception:
             log.exception("A run failed unexpectedly")
             error = UNEXPECTED
+        usage = state.usage
         run = await self.record(
             model=self.model.model,
             input=input,
@@ -108,7 +106,7 @@ class Runner(Store):
             conversation_id=conversation_id,
             latency_ms=int((time.monotonic() - started) * 1000),
             run_id=run_id,
-            tool_calls=trace,
+            tool_calls=state.calls,
         )
         log.info(log_line(run, usage.truncated))
         return run

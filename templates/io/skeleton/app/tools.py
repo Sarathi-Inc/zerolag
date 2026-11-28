@@ -10,9 +10,10 @@ The adapter has two modes:
 - standalone (downloaded, no `ZEROLAG_TOOLS_URL`) it runs the tools in the agent itself.
 """
 
+import asyncio
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx2
@@ -21,6 +22,7 @@ from .model import Model, ModelError, Usage, text_of
 
 MAX_TOOL_CALLS = 10  # per run
 RUN_DEADLINE_S = 120  # after this, no more tools: the model answers with what it has
+FINAL_TURN_S = 20  # the final answer's own time limit, once the deadline has passed
 MAX_TURNS = MAX_TOOL_CALLS + 1  # model calls per run
 MAX_RESULT_CHARS = 20_000  # of one tool result, as the model sees it
 TRUNCATED = "…(truncated)"
@@ -36,6 +38,8 @@ UNTRUSTED = (
 )
 SYSTEM_SUFFIX = "\n\n## Tool results\n\n" + UNTRUSTED
 UNREACHABLE = "The tool couldn't be reached."
+TOO_SLOW = "The tool took too long."
+FINAL_TOO_SLOW = "The model didn't answer in time."
 NOT_AN_OBJECT = "The input must be a JSON object."
 CALLS_USED_UP = f"This run has used its {MAX_TOOL_CALLS} tool calls."
 OUT_OF_TIME = "This run ran out of time for tools."
@@ -58,6 +62,17 @@ class Outcome:
     result: Any = None
     error: str | None = None
     provider: str | None = None
+    called: bool = True  # False: refused before any tool ran (doesn't count toward the limit)
+
+
+@dataclass
+class RunState:
+    """What a run has done so far, kept up to date as it goes, so a run that fails part way
+    still records its earlier tool calls and tokens."""
+
+    calls: list[dict[str, Any]] = field(default_factory=list)  # the trace, refusals included
+    usage: Usage = field(default_factory=Usage)
+    made: int = 0  # tool calls that actually ran
 
 
 class ToolAdapter:
@@ -95,9 +110,11 @@ class ToolAdapter:
 
     async def invoke(self, name: str, input: Any, run_id: str) -> Outcome:
         if name not in self._names:
-            return Outcome(ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.")
+            return Outcome(
+                ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.", called=False
+            )
         if not isinstance(input, dict):
-            return Outcome(ok=False, error=NOT_AN_OBJECT)
+            return Outcome(ok=False, error=NOT_AN_OBJECT, called=False)
         if self._url is None:
             raise NotImplementedError("Running tools without Zerolag isn't available yet.")
         return await self._gateway(name, input, run_id)
@@ -105,13 +122,19 @@ class ToolAdapter:
     async def _gateway(self, name: str, input: dict[str, Any], run_id: str) -> Outcome:
         assert self._http is not None
         try:
-            r = await self._http.post(
-                f"{self._url}/tools/{name}",
-                json=input,
-                headers={"Authorization": f"Bearer {self._api_key}", "X-Zerolag-Run-Id": run_id},
-                timeout=GATEWAY_TIMEOUT_S,
-            )
-            body = r.json()
+            async with asyncio.timeout(GATEWAY_TIMEOUT_S):  # the whole call, not each phase
+                r = await self._http.post(
+                    f"{self._url}/tools/{name}",
+                    json=input,
+                    headers={
+                        "Authorization": f"Bearer {self._api_key}",
+                        "X-Zerolag-Run-Id": run_id,
+                    },
+                    timeout=GATEWAY_TIMEOUT_S,
+                )
+                body = r.json()
+        except TimeoutError:
+            return Outcome(ok=False, error=TOO_SLOW)
         except (httpx2.HTTPError, ValueError):
             return Outcome(ok=False, error=UNREACHABLE)
         if not isinstance(body, dict):
@@ -141,39 +164,70 @@ async def run_loop(
     messages: list[dict[str, Any]],
     tools: ToolAdapter | None,
     run_id: str,
-    trace: list[dict[str, Any]],
-) -> tuple[str, Usage]:
-    """Run the model, and the tools it asks for, until it answers in text. Each tool call is
-    appended to `trace` as it finishes, so a failed run still records the calls it made.
-    Raises ModelError."""
+    state: RunState,
+) -> str:
+    """Run the model, and the tools it asks for, until it answers in text. `state` is kept
+    up to date as the run goes (tool calls, tokens). Raises ModelError.
+
+    The deadline is wall time: a model call still running when it passes is abandoned and
+    the model is asked for its final answer, which has FINAL_TURN_S of its own."""
     offered = tools.offered if tools else []
     if not offered:  # no tools: one plain call, exactly as an agent without tools has always run
-        blocks, usage, stop = await model.complete(system, messages)
-        return text_of(blocks, stop), usage
+        blocks, used, stop = await model.complete(system, messages)
+        state.usage = state.usage + used
+        return text_of(blocks, stop)
     assert tools is not None
     deadline = time.monotonic() + RUN_DEADLINE_S
     messages = list(messages)
-    usage = Usage()
     for turn in range(MAX_TURNS):
-        note = _final_note(len(trace), deadline, turn)
-        if note and turn > 0:
-            messages[-1]["content"].append({"type": "text", "text": note})
-        blocks, used, stop = await model.complete(
-            system, messages, tools=offered, tool_choice={"type": "none"} if note else None
-        )
-        usage = usage + used
+        note = _final_note(state.made, deadline, turn)
+        if note:
+            return await _final(model, system, messages, offered, note, state)
+        try:
+            async with asyncio.timeout(max(deadline - time.monotonic(), 0)):
+                blocks, used, stop = await model.complete(system, messages, tools=offered)
+        except TimeoutError:
+            return await _final(model, system, messages, offered, NOTE_TIME, state)
+        state.usage = state.usage + used
         uses = [b for b in blocks if b["type"] == "tool_use"]
-        if note or stop != "tool_use" or not uses:
-            return text_of(blocks, stop), usage
+        if stop != "tool_use" or not uses:
+            return text_of(blocks, stop)
         messages.append({"role": "assistant", "content": blocks})
-        results = [await _use(tools, b, run_id, trace, deadline) for b in uses]
+        results = [await _use(tools, b, run_id, state, deadline) for b in uses]
         messages.append({"role": "user", "content": results})
     raise ModelError("The model didn't finish its answer.")  # unreachable: the last turn is final
 
 
-def _final_note(calls: int, deadline: float, turn: int) -> str | None:
+async def _final(
+    model: Model,
+    system: str,
+    messages: list[dict[str, Any]],
+    offered: list[dict[str, Any]],
+    note: str,
+    state: RunState,
+) -> str:
+    """The last turn: tools stay defined (the history may hold tool_use blocks) but may not
+    be called, and the note says why."""
+    last = dict(messages[-1])
+    content = last["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    last["content"] = [*content, {"type": "text", "text": note}]
+    messages = [*messages[:-1], last]
+    try:
+        async with asyncio.timeout(FINAL_TURN_S):
+            blocks, used, stop = await model.complete(
+                system, messages, tools=offered, tool_choice={"type": "none"}
+            )
+    except TimeoutError:
+        raise ModelError(FINAL_TOO_SLOW) from None
+    state.usage = state.usage + used
+    return text_of(blocks, stop)
+
+
+def _final_note(made: int, deadline: float, turn: int) -> str | None:
     """Why this turn may not call tools, or None when it may."""
-    if calls >= MAX_TOOL_CALLS:
+    if made >= MAX_TOOL_CALLS:
         return NOTE_CALLS
     if time.monotonic() >= deadline:
         return NOTE_TIME
@@ -186,18 +240,21 @@ async def _use(
     tools: ToolAdapter,
     block: dict[str, Any],
     run_id: str,
-    trace: list[dict[str, Any]],
+    state: RunState,
     deadline: float,
 ) -> dict[str, Any]:
-    """Run one tool_use block (within the run's limits) and return its tool_result block."""
-    if len(trace) >= MAX_TOOL_CALLS:
-        out = Outcome(ok=False, error=CALLS_USED_UP)
-    elif time.monotonic() >= deadline:
-        out = Outcome(ok=False, error=OUT_OF_TIME)
+    """Run one tool_use block (within the run's limits), trace it, and return its
+    tool_result block. Refusals are traced too; only calls that ran count toward the limit."""
+    started = time.monotonic()
+    if state.made >= MAX_TOOL_CALLS:
+        out = Outcome(ok=False, error=CALLS_USED_UP, called=False)
+    elif started >= deadline:
+        out = Outcome(ok=False, error=OUT_OF_TIME, called=False)
     else:
-        started = time.monotonic()
         out = await tools.invoke(block["name"], block["input"], run_id)
-        trace.append(_traced(block, out, int((time.monotonic() - started) * 1000)))
+    if out.called:
+        state.made += 1
+    state.calls.append(_traced(block, out, int((time.monotonic() - started) * 1000)))
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
     if len(content) > MAX_RESULT_CHARS:
         content = content[:MAX_RESULT_CHARS] + TRUNCATED
@@ -212,7 +269,7 @@ def _traced(block: dict[str, Any], out: Outcome, latency_ms: int) -> dict[str, A
     latency_ms}`. The input is kept as is up to MAX_TRACE_INPUT characters of JSON, else as
     that much of its JSON text. `urls` are the sources the call found (`source_urls`)."""
     entry: dict[str, Any] = {
-        "name": block["name"],
+        "name": str(block["name"])[:MAX_NAME_SHOWN],
         "input": short_input(block["input"], MAX_TRACE_INPUT),
         "ok": out.ok,
     }

@@ -179,17 +179,22 @@ def wants(*blocks: dict[str, Any], text: str | None = None) -> dict[str, Any]:
 class FakeModel:
     """Answers each Messages call with the next scripted reply: a text, `(status, message)`
     for an upstream error, `{"text": …, "stop_reason": …}`, or `{"content": [blocks…],
-    "stop_reason": …}`. Records every request."""
+    "stop_reason": …}`; a dict reply may add `"delay": seconds` to answer late. Records
+    every request."""
 
     replies: list[Reply] = field(default_factory=list)
     default: str = "Hello from the fake model."
     requests: list[dict[str, Any]] = field(default_factory=list)
 
-    def handler(self, request: httpx2.Request) -> httpx2.Response:
+    async def handler(self, request: httpx2.Request) -> httpx2.Response:
+        import asyncio
+
         assert request.url.path.endswith("/v1/messages"), request.url
         body = json.loads(request.content)
         self.requests.append({"body": body, "headers": dict(request.headers)})
         reply = self.replies.pop(0) if self.replies else self.default
+        if isinstance(reply, dict) and reply.get("delay"):
+            await asyncio.sleep(reply["delay"])
         if isinstance(reply, tuple):
             status, message = reply
             return httpx2.Response(

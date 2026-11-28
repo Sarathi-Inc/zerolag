@@ -257,6 +257,10 @@ async def test_eleven_tool_requests_in_one_turn_run_only_ten(make_agent):
     assert [r["tool_use_id"] for r in results] == [f"t{i}" for i in range(11)]  # all answered
     assert json.loads(results[10]["content"]) == {"error": "This run has used its 10 tool calls."}
     assert agent.model.requests[1]["body"]["tool_choice"] == {"type": "none"}
+    calls = out["tool_calls"]  # the refusal is traced too, though it isn't a call
+    assert len(calls) == 11
+    assert (calls[10]["ok"], calls[10]["error"]) == (False, "This run has used its 10 tool calls.")
+    assert all(c["ok"] for c in calls[:10])
 
 
 async def test_the_deadline_stops_tools_and_asks_for_the_final_answer(make_agent, monkeypatch):
@@ -275,6 +279,10 @@ async def test_the_deadline_stops_tools_and_asks_for_the_final_answer(make_agent
     assert len(agent.model.requests) == 2  # the turn after the deadline is the final one
     assert agent.gateway.names() == ["web_search"]  # the second call wasn't started
     assert json.loads(results[1]["content"]) == {"error": "This run ran out of time for tools."}
+    assert [(c["ok"], c.get("error")) for c in out["tool_calls"]] == [
+        (True, None),
+        (False, "This run ran out of time for tools."),
+    ]
     assert second["tool_choice"] == {"type": "none"}
     note = second["messages"][-1]["content"][-1]
     assert note["type"] == "text" and "time" in note["text"]
@@ -481,3 +489,72 @@ async def test_each_tool_call_records_the_source_urls_it_found(make_agent):
     assert fetched["urls"] == ["https://api.example/v1?q=1"]
     assert calc["urls"] == []
     assert out["tool_calls"] == run["tool_calls"]
+
+
+# ---- hard deadlines, usage and refusals ----
+
+
+async def test_a_model_call_that_runs_past_the_deadline_is_cut_off(make_agent, monkeypatch):
+    replies = [{"text": "too slow", "stop_reason": "end_turn", "delay": 2}, "Final answer."]
+    async with make_agent(replies=replies, tools=TOOLS) as agent:
+        monkeypatch.setattr(tools_module(agent), "RUN_DEADLINE_S", 0.2)
+        out = await post_run(agent)
+    final = agent.model.requests[1]["body"]
+    assert out["status"] == "succeeded"
+    assert out["output"] == "Final answer."
+    assert final["tool_choice"] == {"type": "none"}
+    question, note = final["messages"][-1]["content"]
+    assert question == {"type": "text", "text": "What is the refund policy?"}
+    assert note["type"] == "text" and "time" in note["text"]
+
+
+async def test_the_final_call_has_its_own_timeout(make_agent, monkeypatch):
+    slow = {"text": "too slow", "stop_reason": "end_turn", "delay": 2}
+    async with make_agent(replies=[slow, dict(slow)], tools=TOOLS) as agent:
+        monkeypatch.setattr(tools_module(agent), "RUN_DEADLINE_S", 0.1)
+        monkeypatch.setattr(tools_module(agent), "FINAL_TURN_S", 0.1)
+        out = await post_run(agent)
+    assert out["status"] == "failed"
+    assert out["error"] == "The model didn't answer in time."
+
+
+async def test_a_slow_gateway_call_is_cut_off_as_a_whole(make_agent, monkeypatch):
+    gateway = FakeGateway(delay=2)
+    replies = [wants(tool_use("web_search", {"query": "a"})), "No luck."]
+    async with make_agent(replies=replies, tools=TOOLS, gateway=gateway) as agent:
+        monkeypatch.setattr(tools_module(agent), "GATEWAY_TIMEOUT_S", 0.1)
+        out = await post_run(agent)
+    (result,) = tool_results(agent.model.requests[1])
+    assert out["output"] == "No luck."
+    assert json.loads(result["content"]) == {"error": "The tool took too long."}
+
+
+async def test_a_failed_run_keeps_the_tokens_of_earlier_turns(make_agent):
+    replies = [wants(tool_use("web_search", {"query": "a"})), (500, "upstream broke")]
+    async with make_agent(replies=replies, tools=TOOLS) as agent:
+        out = await post_run(agent)
+        run = await get_run(agent, out["run_id"])
+    assert run["status"] == "failed"
+    assert (run["input_tokens"], run["output_tokens"]) == (11, 7)
+
+
+async def test_refusals_are_traced_with_a_short_name_and_dont_use_up_calls(make_agent):
+    odd = "x" * 300
+    uses = [tool_use(odd, {})] * 3 + [tool_use("web_search", {"query": f"q{i}"}) for i in range(10)]
+    async with make_agent(replies=[wants(*uses), "Done."], tools=TOOLS) as agent:
+        out = await post_run(agent)
+    calls = out["tool_calls"]
+    assert len(agent.gateway.requests) == 10  # unknown tools don't count toward the 10
+    assert [len(c["name"]) for c in calls[:3]] == [64, 64, 64]
+    assert all(c["ok"] is False for c in calls[:3])
+    assert all(c["ok"] for c in calls[3:])
+
+
+async def test_adding_a_column_another_replica_just_added_is_fine(make_agent):
+    async with make_agent() as agent:
+        store = sys.modules[agent.app.state.runner.__module__.rsplit(".", 1)[0] + ".store"]
+        column = store.Run.__table__.columns["tool_calls"]
+        async with agent.app.state.runner.engine.begin() as conn:  # it exists already
+            await conn.run_sync(store._add_column, store.Run.__table__, column)
+        out = await post_run(agent)
+    assert out["status"] == "succeeded"

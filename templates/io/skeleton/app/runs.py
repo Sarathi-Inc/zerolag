@@ -8,13 +8,12 @@ import json
 import logging
 import re
 import time
-from typing import Any
 
-from .model import Model, ModelError, Usage
+from .model import Model, ModelError
 from .schema import check as check_schema
 from .settings import Settings
 from .store import UNEXPECTED, Run, Store, check_input, log_line, new_run_id
-from .tools import SYSTEM_SUFFIX, ToolAdapter, run_loop
+from .tools import SYSTEM_SUFFIX, RunState, ToolAdapter, run_loop
 
 log = logging.getLogger("agent.runs")
 
@@ -45,26 +44,26 @@ class Runner(Store):
         check_input(input)
         started = time.monotonic()
         run_id = new_run_id()
-        trace: list[dict[str, Any]] = []
+        state = RunState()
         text: str | None = None
-        usage = Usage()
         error: str | None = None
         try:
-            text, usage = await run_loop(
+            text = await run_loop(
                 self.model,
                 self.system,
                 [{"role": "user", "content": input}],
                 self.tools,
                 run_id,
-                trace,
+                state,
             )
             if self.output_format == "json":
-                text, error = self._check_json(text, usage.truncated)
+                text, error = self._check_json(text, state.usage.truncated)
         except ModelError as e:
             error = str(e)
         except Exception:
             log.exception("A run failed unexpectedly")
             error = UNEXPECTED
+        usage = state.usage
         run = await self.record(
             model=self.model.model,
             input=input,
@@ -74,7 +73,7 @@ class Runner(Store):
             conversation_id=conversation_id,
             latency_ms=int((time.monotonic() - started) * 1000),
             run_id=run_id,
-            tool_calls=trace,
+            tool_calls=state.calls,
         )
         log.info(log_line(run, usage.truncated))
         return run
