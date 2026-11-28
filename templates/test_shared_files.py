@@ -13,6 +13,7 @@ SHARED = [
     "app/store.py",
     "app/settings.py",
     "app/model.py",
+    "app/tools.py",
     "app/auth.py",
     "Dockerfile",
     ".dockerignore",
@@ -23,3 +24,11 @@ SHARED = [
 @pytest.mark.parametrize("path", SHARED)
 def test_shared_file_is_the_same_in_both_templates(path):
     assert (ROOT / "chat/skeleton" / path).read_text() == (ROOT / "io/skeleton" / path).read_text()
+
+
+SHARED_TESTS = ["tests/test_tools_loop.py"]
+
+
+@pytest.mark.parametrize("path", SHARED_TESTS)
+def test_shared_test_is_the_same_in_both_templates(path):
+    assert (ROOT / "chat" / path).read_text() == (ROOT / "io" / path).read_text()

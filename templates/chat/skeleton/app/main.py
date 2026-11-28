@@ -14,20 +14,31 @@ from .mcp_server import build_mcp
 from .model import Model
 from .runs import Runner
 from .settings import Settings
+from .tools import ToolAdapter
 
 __all__ = ["Settings", "create_app"]
 
 
 def create_app(
-    settings: Settings | None = None, *, http_client: httpx2.AsyncClient | None = None
+    settings: Settings | None = None,
+    *,
+    http_client: httpx2.AsyncClient | None = None,
+    tools_http: httpx2.AsyncClient | None = None,
 ) -> FastAPI:
     """`http_client` is handed to the Anthropic SDK (tests and embedders route model calls
-    with it). Run the app's lifespan before serving: it creates the run tables and starts
-    the MCP session manager."""
+    with it); `tools_http` carries the tool gateway calls (default: `http_client`, else a
+    client of the agent's own). Run the app's lifespan before serving: it creates the run
+    tables and starts the MCP session manager."""
     settings = settings or Settings.from_env()
     _log_runs()
     model = Model(settings.model, settings.model_api_key, settings.model_base_url, http_client)
-    runner = Runner(settings, model)
+    tools = ToolAdapter(
+        settings.tools,
+        tools_url=settings.zerolag_tools_url,
+        api_key=settings.model_api_key,
+        http=tools_http or http_client,
+    )
+    runner = Runner(settings, model, tools)
 
     spec = settings.spec
     mcp, mcp_routes = build_mcp(runner, spec["name"], spec["job"])
@@ -41,6 +52,7 @@ def create_app(
         finally:
             await runner.stop()
             await model.close()
+            await tools.close()
 
     app = FastAPI(
         title=spec["name"],

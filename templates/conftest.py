@@ -2,7 +2,8 @@
 
 Each test renders its template's skeleton into a temp dir with a fixture PRD, imports the
 rendered `app` package under a unique module name, and drives it in-process. The model is
-faked with an `httpx2.MockTransport` that answers in the Anthropic Messages format.
+faked with an `httpx2.MockTransport` that answers in the Anthropic Messages format; the
+Zerolag tool gateway (for agents with tools) with another that answers like `/tools/{name}`.
 """
 
 import copy
@@ -66,9 +67,17 @@ CASES = """\
 """
 
 
-def render(template: str, prd: dict[str, Any], slots: dict[str, str], dest: Path) -> Path:
+def render(
+    template: str,
+    prd: dict[str, Any],
+    slots: dict[str, str],
+    dest: Path,
+    tools: list[dict[str, Any]] | None = None,
+) -> Path:
     """Render `templates/<template>/skeleton` into `dest`: `*.j2` files through Jinja
-    (StrictUndefined, suffix dropped), everything else copied as is, then the slots."""
+    (StrictUndefined, suffix dropped), everything else copied as is, then the slots.
+    `tools` (the agent's tool specs) is left out of the context when None, as Zerolag's
+    renderer did before tools existed."""
     manifest = yaml.safe_load((TEMPLATES / template / "template.yaml").read_text())
     skeleton = TEMPLATES / template / "skeleton"
     env = jinja2.Environment(
@@ -83,6 +92,8 @@ def render(template: str, prd: dict[str, Any], slots: dict[str, str], dest: Path
         "output_format": prd.get("outputFormat", "text"),
         "output_schema": prd.get("outputSchema"),
     }
+    if tools is not None:
+        context["tools"] = tools
     for src in sorted(skeleton.rglob("*")):
         if src.is_dir() or "__pycache__" in src.parts:
             continue
@@ -117,13 +128,58 @@ def import_main(package_dir: Path) -> Any:
     return importlib.import_module(f"{name}.main")
 
 
-Reply = str | tuple[int, str] | dict[str, str]
+# Tool specs as Zerolag's registry renders them into agent.yaml (name, description, schema).
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "web_search",
+        "description": "Search the web. Returns titles, URLs and snippets.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 400},
+                "num_results": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "read_page",
+        "description": "Read a public web page <and> return its main text & title.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "maxLength": 2048}},
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    },
+]
+TOOLS_URL = "http://zerolag.test"
+
+Reply = str | tuple[int, str] | dict[str, Any]
+
+
+def tool_use(name: str, input: dict[str, Any], id: str | None = None) -> dict[str, Any]:
+    """A `tool_use` content block, as the model sends it."""
+    return {
+        "type": "tool_use",
+        "id": id or f"toolu_{uuid.uuid4().hex[:8]}",
+        "name": name,
+        "input": input,
+    }
+
+
+def wants(*blocks: dict[str, Any], text: str | None = None) -> dict[str, Any]:
+    """A model reply asking for the given tool calls (optionally after some text)."""
+    content = ([{"type": "text", "text": text}] if text else []) + list(blocks)
+    return {"content": content, "stop_reason": "tool_use"}
 
 
 @dataclass
 class FakeModel:
     """Answers each Messages call with the next scripted reply: a text, `(status, message)`
-    for an upstream error, or `{"text": …, "stop_reason": …}`. Records every request."""
+    for an upstream error, `{"text": …, "stop_reason": …}`, or `{"content": [blocks…],
+    "stop_reason": …}`. Records every request."""
 
     replies: list[Reply] = field(default_factory=list)
     default: str = "Hello from the fake model."
@@ -141,10 +197,13 @@ class FakeModel:
                 headers={"x-should-retry": "false"},  # keep the SDK from retrying in tests
                 json={"type": "error", "error": {"type": "api_error", "message": message}},
             )
-        if isinstance(reply, dict):
-            text, stop_reason = reply["text"], reply["stop_reason"]
+        if isinstance(reply, dict) and "content" in reply:
+            content, stop_reason = reply["content"], reply["stop_reason"]
+        elif isinstance(reply, dict):
+            content = [{"type": "text", "text": reply["text"]}]
+            stop_reason = reply["stop_reason"]
         else:
-            text, stop_reason = reply, "end_turn"
+            content, stop_reason = [{"type": "text", "text": reply}], "end_turn"
         return httpx2.Response(
             200,
             json={
@@ -152,12 +211,63 @@ class FakeModel:
                 "type": "message",
                 "role": "assistant",
                 "model": body["model"],
-                "content": [{"type": "text", "text": text}],
+                "content": content,
                 "stop_reason": stop_reason,
                 "stop_sequence": None,
                 "usage": {"input_tokens": 11, "output_tokens": 7},
             },
         )
+
+
+GatewayReply = dict[str, Any] | tuple[int, dict[str, Any]] | Exception
+
+
+@dataclass
+class FakeGateway:
+    """Zerolag's tool gateway: answers each `POST /tools/{name}` with the next scripted reply
+    for that tool (a result dict, `(status, body)`, or an exception to raise), else a default
+    result. Records every request. `delay` sleeps before answering."""
+
+    replies: dict[str, list[GatewayReply]] = field(default_factory=dict)
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    delay: float = 0.0
+
+    async def handler(self, request: httpx2.Request) -> httpx2.Response:
+        import asyncio
+
+        assert request.url.path.startswith("/tools/"), request.url
+        name = request.url.path.removeprefix("/tools/")
+        self.requests.append(
+            {
+                "name": name,
+                "url": str(request.url),
+                "body": json.loads(request.content or b"{}"),
+                "headers": dict(request.headers),
+                "timeout": request.extensions.get("timeout"),
+            }
+        )
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        queue = self.replies.get(name) or []
+        reply = queue.pop(0) if queue else {"echo": name}
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, tuple):
+            status, body = reply
+            return httpx2.Response(status, json=body)
+        return httpx2.Response(
+            200,
+            json={
+                "ok": True,
+                "result": reply,
+                "provider": "searxng" if name == "web_search" else None,
+                "cost_usd": 0.0,
+                "latency_ms": 3,
+            },
+        )
+
+    def names(self) -> list[str]:
+        return [r["name"] for r in self.requests]
 
 
 def a2a_message(text: str, context_id: str | None = None) -> dict[str, Any]:
@@ -178,6 +288,7 @@ class Agent:
     client: httpx2.AsyncClient
     model: FakeModel
     package: Path
+    gateway: FakeGateway = field(default_factory=FakeGateway)
     auth: dict[str, str] = field(default_factory=lambda: {"Authorization": f"Bearer {AGENT_KEY}"})
 
     @asynccontextmanager
@@ -226,7 +337,11 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         replies: list[Reply] | None = None,
         prd: dict[str, Any] | None = None,
         settings: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        gateway: FakeGateway | None = None,
     ) -> AsyncIterator[Agent]:
+        """`tools` renders the agent with those tool specs and points it at a fake gateway
+        (`ZEROLAG_TOOLS_URL` set); without it the agent is a Level 1 agent."""
         data = copy.deepcopy(PRD)
         data["template"] = template_name
         data.update(prd or {})
@@ -235,26 +350,34 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
             data,
             {"prompt.md": PROMPT, "tests/cases.yaml": CASES},
             tmp_path / f"pkg_{uuid.uuid4().hex[:6]}",
+            tools=tools,
         )
         main = import_main(package)
         fake = FakeModel(replies=list(replies or []))
+        gw = gateway or FakeGateway()
+        extra: dict[str, Any] = {"zerolag_tools_url": TOOLS_URL} if tools else {}
         config = main.Settings(
-            model=data["modelTier"]["modelId"],
-            model_api_key="test-model-key",
-            model_base_url="http://gateway.test/gateway",
-            agent_api_key=AGENT_KEY,
-            database_url=f"sqlite+aiosqlite:///{package / 'runs.db'}",
-            **(settings or {}),
+            **{
+                "model": data["modelTier"]["modelId"],
+                "model_api_key": "test-model-key",
+                "model_base_url": "http://gateway.test/gateway",
+                "agent_api_key": AGENT_KEY,
+                "database_url": f"sqlite+aiosqlite:///{package / 'runs.db'}",
+                **extra,
+                **(settings or {}),
+            }
         )
         model_http = httpx2.AsyncClient(transport=httpx2.MockTransport(fake.handler))
-        app = main.create_app(config, http_client=model_http)
+        tools_http = httpx2.AsyncClient(transport=httpx2.MockTransport(gw.handler))
+        app = main.create_app(config, http_client=model_http, tools_http=tools_http)
         async with (
             model_http,
+            tools_http,
             app.router.lifespan_context(app),
             httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app), base_url="http://agent.test"
             ) as client,
         ):
-            yield Agent(app=app, client=client, model=fake, package=package)
+            yield Agent(app=app, client=client, model=fake, package=package, gateway=gw)
 
     return _make

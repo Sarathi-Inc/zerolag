@@ -8,14 +8,16 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Integer, String, Text, select
+from sqlalchemy import JSON, Connection, DateTime, Integer, String, Text, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .model import Usage
+from .tools import short_input
 
 MAX_INPUT_CHARS = 100_000
 MAX_ID_CHARS = 200
+MAX_LISTED_INPUT = 512  # characters of a tool call's input in the run list
 UNEXPECTED = "Something went wrong running the agent."
 
 
@@ -53,8 +55,14 @@ class Run(Base):
     conversation_id: Mapped[str | None] = mapped_column(
         String(MAX_ID_CHARS), nullable=True, index=True
     )
+    # [{name, input, ok, error?, provider?, latency_ms}], in call order
+    tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, listed: bool = False) -> dict[str, Any]:
+        """The run as the API returns it; `listed` (the run list) shortens tool inputs."""
+        calls = list(self.tool_calls or [])
+        if listed:
+            calls = [{**c, "input": short_input(c.get("input"), MAX_LISTED_INPUT)} for c in calls]
         return {
             "id": self.id,
             "created_at": self.created_at.isoformat(),
@@ -67,6 +75,7 @@ class Run(Base):
             "latency_ms": self.latency_ms,
             "error": self.error,
             "conversation_id": self.conversation_id,
+            "tool_calls": calls,
         }
 
 
@@ -78,6 +87,7 @@ class Store:
     async def start(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_missing_columns)
 
     async def stop(self) -> None:
         await self.engine.dispose()
@@ -107,9 +117,11 @@ class Store:
         error: str | None,
         conversation_id: str | None,
         latency_ms: int,
+        run_id: str | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
     ) -> Run:
         run = Run(
-            id=f"run_{uuid.uuid4().hex}",
+            id=run_id or new_run_id(),
             created_at=datetime.now(UTC),
             status="failed" if error else "succeeded",
             input=input,
@@ -120,11 +132,27 @@ class Store:
             latency_ms=latency_ms,
             error=error,
             conversation_id=conversation_id,
+            tool_calls=tool_calls or [],
         )
         async with self.sessions() as s:
             s.add(run)
             await s.commit()
         return run
+
+
+def new_run_id() -> str:
+    return f"run_{uuid.uuid4().hex}"
+
+
+def _add_missing_columns(conn: Connection) -> None:
+    """Tables made by an older version of the agent get the columns added since (no
+    migrations: a new column is always nullable)."""
+    for table in Base.metadata.sorted_tables:
+        have = {c["name"] for c in inspect(conn).get_columns(table.name)}
+        for column in table.columns:
+            if column.name not in have:
+                kind = column.type.compile(dialect=conn.dialect)
+                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}'))
 
 
 def log_line(run: Run, truncated: bool) -> str:
@@ -140,6 +168,7 @@ def log_line(run: Run, truncated: bool) -> str:
             "gen_ai.usage.output_tokens": run.output_tokens,
             "duration_ms": run.latency_ms,
             "conversation.id": run.conversation_id,
+            "run.tool_calls": len(run.tool_calls or []),
             "error.message": run.error,
         }
     )

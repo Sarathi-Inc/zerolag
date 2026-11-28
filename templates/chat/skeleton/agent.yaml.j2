@@ -12,4 +12,6 @@ output:
 rules: {{ prd.rules | tojson }}
 out_of_scope: {{ prd.outOfScope | tojson }}
 tone: {{ prd.tone | tojson }}
+# The tools the model is offered, verbatim from Zerolag's tool registry.
+tools: {{ tools | default([]) | tojson }}
 plan_version: {{ prd.version }}

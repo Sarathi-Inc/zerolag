@@ -1,7 +1,8 @@
 """The one `run()` every surface (REST, MCP, A2A) calls: one message → one reply.
 
 Each message is one run. In a conversation, the earlier turns that succeeded are sent along
-with it. Every run is recorded, whatever happens; a bad input is refused before anything runs.
+with it. A run may call the agent's tools (see `tools.run_loop`). Every run is recorded,
+with its tool calls, whatever happens; a bad input is refused before anything runs.
 """
 
 import logging
@@ -16,7 +17,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .model import Model, ModelError, Usage
 from .settings import Settings
-from .store import MAX_ID_CHARS, UNEXPECTED, Base, InvalidInput, Run, Store, check_input, log_line
+from .store import (
+    MAX_ID_CHARS,
+    UNEXPECTED,
+    Base,
+    InvalidInput,
+    Run,
+    Store,
+    check_input,
+    log_line,
+    new_run_id,
+)
+from .tools import SYSTEM_SUFFIX, ToolAdapter, run_loop
 
 log = logging.getLogger("agent.runs")
 
@@ -35,12 +47,14 @@ class Conversation(Base):
 
 
 class Runner(Store):
-    """Owns the run history, the conversations and the model; `run()` is the agent."""
+    """Owns the run history, the conversations, the model and the tools; `run()` is the
+    agent."""
 
-    def __init__(self, settings: Settings, model: Model) -> None:
+    def __init__(self, settings: Settings, model: Model, tools: ToolAdapter | None = None) -> None:
         super().__init__(settings.database_url)
         self.model = model
-        self.system = settings.prompt
+        self.tools = tools or ToolAdapter([])
+        self.system = settings.prompt + (SYSTEM_SUFFIX if self.tools.specs else "")
 
     async def new_conversation(self, conversation_id: str | None = None) -> Conversation:
         conv = Conversation(
@@ -71,11 +85,15 @@ class Runner(Store):
         messages = await self._history(conversation_id) if conversation_id else []
         messages.append({"role": "user", "content": input})
         started = time.monotonic()
+        run_id = new_run_id()
+        trace: list[dict[str, Any]] = []
         text: str | None = None
         usage = Usage()
         error: str | None = None
         try:
-            text, usage = await self.model.complete(self.system, messages)
+            text, usage = await run_loop(
+                self.model, self.system, messages, self.tools, run_id, trace
+            )
         except ModelError as e:
             error = str(e)
         except Exception:
@@ -89,6 +107,8 @@ class Runner(Store):
             error=error,
             conversation_id=conversation_id,
             latency_ms=int((time.monotonic() - started) * 1000),
+            run_id=run_id,
+            tool_calls=trace,
         )
         log.info(log_line(run, usage.truncated))
         return run

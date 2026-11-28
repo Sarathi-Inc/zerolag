@@ -18,6 +18,8 @@ class Settings:
     model_base_url: str | None = None
     database_url: str = ""
     public_url: str | None = None  # the agent card's base URL; else the request's
+    # Zerolag's tool gateway (set by Zerolag). Unset: the tools run in the agent itself.
+    zerolag_tools_url: str | None = None
     root: Path = ROOT
     spec: dict[str, Any] = field(default_factory=dict)
 
@@ -42,7 +44,13 @@ class Settings:
             model_base_url=os.environ.get("MODEL_BASE_URL") or None,
             database_url=os.environ.get("DATABASE_URL", ""),
             public_url=os.environ.get("PUBLIC_URL") or None,
+            zerolag_tools_url=os.environ.get("ZEROLAG_TOOLS_URL") or None,
         )
+
+    @property
+    def tools(self) -> list[dict[str, Any]]:
+        """The tools the model is offered, from agent.yaml: `{name, description, input_schema}`."""
+        return list(self.spec.get("tools") or [])
 
     @property
     def prompt(self) -> str:

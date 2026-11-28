@@ -37,6 +37,7 @@ def _result(run: Run) -> dict[str, Any]:
         "output": run.output,
         "error": run.error,
         "conversation_id": run.conversation_id,
+        "tool_calls": run.tool_calls or [],
     }
 
 
@@ -88,6 +89,6 @@ async def list_runs(
         raise HTTPException(400, "That cursor isn't valid; use next_cursor from the last page.")
     runs, next_seq = await _runner(request).page(limit, int(cursor) if cursor else None)
     return {
-        "runs": [r.to_dict() for r in runs],
+        "runs": [r.to_dict(listed=True) for r in runs],
         "next_cursor": str(next_seq) if next_seq is not None else None,
     }
