@@ -187,3 +187,24 @@ async def test_one_deadline_across_providers(monkeypatch):
     r = await search_with_fallback("q", 5, ctx)
     assert not r.ok and r.error == UNAVAILABLE
     assert asyncio.get_event_loop().time() - t < 1.0
+
+
+async def test_text_fields_lose_surrogates_separators_and_bidi_controls():
+    def searx(request):
+        raw = (
+            '{"results": [{"title": "a\\ud800b\\u202ec", "url": "https://e.com/", '
+            '"content": "x\\u2028y\\u2029z\\u2066w"}]}'
+        )
+        return httpx.Response(200, content=raw.encode())
+
+    ctx, _ = make_ctx(searx)
+    r = await search_with_fallback("q", 5, ctx)
+    assert r.result["results"][0] == {"title": "abc", "url": "https://e.com/", "snippet": "xyzw"}
+
+
+async def test_web_search_casts_num_results_to_int():
+    from zerolag.tools.search import _web_search
+
+    ctx, _ = make_ctx(searx_ok)
+    r = await _web_search({"query": "q", "num_results": 2.0}, ctx)
+    assert len(r.result["results"]) == 2

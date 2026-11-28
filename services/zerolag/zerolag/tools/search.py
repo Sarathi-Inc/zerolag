@@ -22,6 +22,8 @@ SEARXNG_S = 8  # SearXNG's share; Tavily gets whatever is left
 MAX_BODY = 1_000_000
 TAVILY_URL = "https://api.tavily.com/search"
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+# Lone surrogates, line/paragraph separators and bidi controls: unsafe to pass on as text.
+_UNSAFE = re.compile("[\ud800-\udfff\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 class SearchProvider(Protocol):
@@ -43,7 +45,7 @@ def _settings(ctx: ToolContext) -> Settings:
 def _text(value, limit: int) -> str | None:
     if not isinstance(value, str):
         return None
-    return _CONTROL.sub(" ", value).strip()[:limit]
+    return _CONTROL.sub(" ", _UNSAFE.sub("", value)).strip()[:limit]
 
 
 def _clean(rows: object, n: int) -> list[dict]:
@@ -153,7 +155,7 @@ async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResu
 
 
 async def _web_search(data: dict, ctx: ToolContext) -> ToolResult:
-    return await search_with_fallback(data["query"], data.get("num_results", 5), ctx)
+    return await search_with_fallback(data["query"], int(data.get("num_results", 5)), ctx)
 
 
 register(
