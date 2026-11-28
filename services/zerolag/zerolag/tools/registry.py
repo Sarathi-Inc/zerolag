@@ -74,10 +74,6 @@ def validate_input(tool: ToolDef, data: dict) -> dict:
     return out
 
 
-async def _not_built(data: dict, ctx: ToolContext) -> ToolResult:
-    raise NotImplementedError
-
-
 async def _calculator(data: dict, ctx: ToolContext) -> ToolResult:
     try:
         return ToolResult(ok=True, result={"result": calc.evaluate(data["expression"])})
@@ -92,33 +88,9 @@ async def _datetime_now(data: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, error=str(e))
 
 
-_URL = {"type": "string", "minLength": 1, "maxLength": 2000}
 _IANA = {"type": "string", "minLength": 1, "maxLength": 64}
 
 for _tool in [
-    ToolDef(
-        "read_page",
-        "Fetch a public web page and return its readable text.",
-        {"type": "object", "properties": {"url": _URL}, "required": ["url"], "additionalProperties": False},
-        _not_built,
-    ),
-    ToolDef(
-        "fetch_json",
-        "GET a public JSON API and return the parsed response.",
-        {
-            "type": "object",
-            "properties": {
-                "url": _URL,
-                "query": {
-                    "type": "object",
-                    "additionalProperties": {"type": ["string", "integer", "number", "boolean"]},
-                },
-            },
-            "required": ["url"],
-            "additionalProperties": False,
-        },
-        _not_built,
-    ),
     ToolDef(
         "calculator",
         "Evaluate an arithmetic expression (+ - * / // % **, parentheses, pi, e, "

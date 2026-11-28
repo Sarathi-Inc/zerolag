@@ -40,8 +40,13 @@ def test_schema_rejects_missing_and_wrong_types():
 
 
 def test_validate_returns_data_with_defaults():
-    assert validate_input(REGISTRY["web_search"], {"query": "x"}) == {"query": "x", "num_results": 5}
-    assert validate_input(REGISTRY["fetch_json"], {"url": "https://a.b/c", "query": {"a": 1, "b": True}})
+    assert validate_input(REGISTRY["web_search"], {"query": "x"}) == {
+        "query": "x",
+        "num_results": 5,
+    }
+    assert validate_input(
+        REGISTRY["fetch_json"], {"url": "https://a.b/c", "query": {"a": 1, "b": True}}
+    )
 
 
 def test_register_replaces_by_name():
@@ -51,7 +56,14 @@ def test_register_replaces_by_name():
         return ToolResult(ok=True, result={})
 
     try:
-        register(ToolDef(name="read_page", description=old.description, input_schema=old.input_schema, run=run))
+        register(
+            ToolDef(
+                name="read_page",
+                description=old.description,
+                input_schema=old.input_schema,
+                run=run,
+            )
+        )
         assert REGISTRY["read_page"].run is run
     finally:
         REGISTRY["read_page"] = old
@@ -73,3 +85,12 @@ def test_error_messages_do_not_echo_long_values():
     with pytest.raises(ToolInputError) as e:
         validate_input(REGISTRY["datetime_now"], {"timezone": 5, "x" * 5000: 1})
     assert len(e.value.args[0]) <= 210
+
+
+def test_importing_the_package_registers_all_five_real_tools():
+    import zerolag.tools  # noqa: F401
+    from zerolag.tools import web
+
+    assert set(REGISTRY) == NAMES
+    assert REGISTRY["read_page"].run is web.read_page
+    assert REGISTRY["fetch_json"].run is web.fetch_json
