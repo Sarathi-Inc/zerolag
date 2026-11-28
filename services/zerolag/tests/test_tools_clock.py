@@ -23,16 +23,21 @@ def test_real_now_is_utc_iso():
 
 
 def test_convert():
-    out = datetime_now({"convert": {"time": "2026-11-28T10:00", "from": "Asia/Kolkata", "to": "America/New_York"}})
+    out = datetime_now(
+        {"convert": {"time": "2026-11-28T10:00", "from": "Asia/Kolkata", "to": "America/New_York"}}
+    )
     assert out == {"converted": "2026-11-27T23:30:00-05:00", "timezone": "America/New_York"}
 
 
 @pytest.mark.parametrize(
     "arg",
-    [{"timezone": "Mars/Base"}, {"timezone": "../etc/passwd"},
-     {"convert": {"time": "2026-11-28T10:00", "from": "Nope", "to": "UTC"}},
-     {"convert": {"time": "2026-11-28T10:00", "from": "UTC", "to": "Nope"}},
-     {"convert": {"time": "not a time", "from": "UTC", "to": "UTC"}}],
+    [
+        {"timezone": "Mars/Base"},
+        {"timezone": "../etc/passwd"},
+        {"convert": {"time": "2026-11-28T10:00", "from": "Nope", "to": "UTC"}},
+        {"convert": {"time": "2026-11-28T10:00", "from": "UTC", "to": "Nope"}},
+        {"convert": {"time": "not a time", "from": "UTC", "to": "UTC"}},
+    ],
 )
 def test_plain_errors(arg):
     with pytest.raises(ClockError) as exc:
@@ -42,8 +47,10 @@ def test_plain_errors(arg):
 
 @pytest.mark.parametrize(
     "conv",
-    [{"time": "0001-01-01T00:00", "from": "Asia/Kolkata", "to": "UTC"},
-     {"time": "9999-12-31T23:59", "from": "America/New_York", "to": "Asia/Kolkata"}],
+    [
+        {"time": "0001-01-01T00:00", "from": "Asia/Kolkata", "to": "UTC"},
+        {"time": "9999-12-31T23:59", "from": "America/New_York", "to": "Asia/Kolkata"},
+    ],
 )
 def test_out_of_range(conv):
     with pytest.raises(ClockError) as exc:

@@ -13,7 +13,9 @@ def _zone(name: str) -> ZoneInfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
-        raise ClockError(f"'{name}' isn't a time zone I know. Use a name like Asia/Kolkata.") from None
+        raise ClockError(
+            f"'{name}' isn't a time zone I know. Use a name like Asia/Kolkata."
+        ) from None
 
 
 def datetime_now(data: dict, now: Callable[[], datetime] | None = None) -> dict:
