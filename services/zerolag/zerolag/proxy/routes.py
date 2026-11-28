@@ -13,7 +13,7 @@ from zerolag.db import get_session
 from zerolag.http import anthropic_error
 from zerolag.models_catalog.routing import effective_route, resolve_model_name
 from zerolag.proxy import upstream
-from zerolag.proxy.limits import effective_cap, requests_last_minute, spent_today
+from zerolag.proxy.limits import cap_sentence, effective_cap, requests_last_minute, spent_today
 from zerolag.proxy.metered import (
     UNREACHABLE,
     UPSTREAM_BOUND_S,
@@ -115,7 +115,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
         return anthropic_error(
             429,
             "rate_limit_error",
-            f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC.",
+            cap_sentence(cap),
             headers={"x-should-retry": "false"},
         )
 

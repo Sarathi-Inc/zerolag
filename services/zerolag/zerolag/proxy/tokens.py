@@ -3,7 +3,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, select
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,16 +47,32 @@ class ModelToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Built-in tools a preview/agent token may call (null: none). Dev tokens may call every
+    # tool and builder tokens none, whatever this holds; see may_use_tool.
+    tools: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+
+    def may_use_tool(self, name: str) -> bool:
+        if self.purpose == "dev":
+            return True
+        if self.purpose in ("preview", "agent"):
+            return isinstance(self.tools, list) and name in self.tools
+        return False
 
 
 async def issue_token(
-    db: AsyncSession, owner_id: str, purpose: str, name: str, agent_id: str | None = None
+    db: AsyncSession,
+    owner_id: str,
+    purpose: str,
+    name: str,
+    agent_id: str | None = None,
+    tools: list[str] | None = None,
 ) -> tuple[str, ModelToken]:
     plaintext = PREFIX + secrets.token_urlsafe(32)
     row = ModelToken(
         owner_id=owner_id,
         agent_id=agent_id,
         purpose=purpose,
+        tools=list(tools) if tools is not None else None,
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],

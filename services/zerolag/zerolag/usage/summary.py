@@ -1,7 +1,9 @@
-"""Usage summary: spend per day, model, source and agent over a window of UTC days.
+"""Usage summary: spend per day, model, source, agent and tool over a window of UTC days.
 
-One grouped SQL query (day x model x token purpose x project) does the aggregation; the
-few resulting rows are folded into the response shapes and the days are zero-filled here.
+Two grouped SQL queries (model calls: day x model x token purpose x project; tool calls:
+day x tool x project) do the aggregation; the few resulting rows are folded into the
+response shapes and the days are zero-filled here. Tool calls are their own source,
+"tools", whichever token made them; refused tool calls cost nothing and aren't counted.
 """
 
 from collections import defaultdict
@@ -20,8 +22,10 @@ from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
 from zerolag.runtime.models import AgentRuntime
+from zerolag.tools.models import ToolEvent
 
 SOURCES = {"builder": "builder", "preview": "test", "agent": "deployed", "dev": "api"}
+TOOLS = "tools"
 BUILDING = "Building agents"
 OTHER = "Other API use"
 
@@ -102,6 +106,40 @@ async def usage_summary(
         per_agent[key].add(*args)
         total.add(*args)
 
+    tday = func.date_trunc("day", func.timezone("UTC", ToolEvent.created_at)).label("day")
+    tool_stmt = (
+        select(
+            tday,
+            ToolEvent.tool,
+            Project.id.label("project_id"),
+            Project.title,
+            func.coalesce(func.sum(ToolEvent.cost_usd), 0).label("cost"),
+            func.count().label("calls"),
+        )
+        .outerjoin(
+            AgentRuntime,
+            (AgentRuntime.id == ToolEvent.agent_id) & (AgentRuntime.owner_id == user.id),
+        )
+        .outerjoin(Project, (Project.id == AgentRuntime.project_id) & (Project.owner_id == user.id))
+        .where(
+            ToolEvent.owner_id == user.id,
+            ToolEvent.created_at >= start,
+            ToolEvent.status != "refused",
+        )
+        .group_by(tday, ToolEvent.tool, Project.id, Project.title)
+    )
+    if project_id is not None:
+        tool_stmt = tool_stmt.where(AgentRuntime.project_id == project_id)
+    per_tool: dict[str, _Sum] = defaultdict(_Sum)
+    for r in (await db.execute(tool_stmt)).all():
+        args = (Decimal(r.cost), r.calls, 0, 0)
+        per_day[r.day.date()].add(*args)
+        per_tool[r.tool].add(*args)
+        per_source[TOOLS].add(*args)
+        key = (r.project_id, r.title) if r.project_id is not None else (None, OTHER)
+        per_agent[key].add(*args)
+        total.add(*args)
+
     def label(model_id: str) -> str:
         info = catalog.get(model_id)
         return info.label if info else model_id
@@ -148,6 +186,9 @@ async def usage_summary(
         "byAgent": [
             {"projectId": pid, "name": name, "costUsd": _num(v.cost), "calls": v.calls}
             for (pid, name), v in ranked(per_agent)
+        ],
+        "byTool": [
+            {"tool": t, "calls": v.calls, "costUsd": _num(v.cost)} for t, v in ranked(per_tool)
         ],
         "totals": {"costUsd": _num(total.cost), "calls": total.calls},
     }

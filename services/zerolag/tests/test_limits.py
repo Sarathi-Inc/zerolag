@@ -93,3 +93,35 @@ def test_effective_cap(settings: Settings):
         User(email="a", password_hash="x", daily_cap_usd=Decimal("1.50")), settings
     ) == Decimal("1.50")
     assert effective_cap(User(email="a", password_hash="x"), settings) == Decimal("5.00")
+
+
+async def test_spent_today_sums_model_and_tool_spend(app):
+    from zerolag.tools.models import ToolEvent
+
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        user, token = await _setup(s)
+        other, other_token = await _setup(s, "o@example.com")
+        s.add(_event(user.id, token.id, now, "0.5"))
+
+        def tool(owner, tok, cost, at=now, status="ok"):
+            return ToolEvent(
+                owner_id=owner,
+                token_id=tok,
+                tool="web_search",
+                status=status,
+                cost_usd=Decimal(cost),
+                latency_ms=1,
+                created_at=at,
+            )
+
+        s.add_all(
+            [
+                tool(user.id, token.id, "0.008"),
+                tool(user.id, token.id, "0.008"),
+                tool(user.id, token.id, "7", at=now - timedelta(days=1)),  # yesterday
+                tool(other.id, other_token.id, "9"),  # someone else's
+            ]
+        )
+        await s.commit()
+        assert await spent_today(s, user.id, now) == Decimal("0.516000")

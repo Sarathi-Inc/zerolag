@@ -144,3 +144,23 @@ async def test_route_sweep_body_routes_require_json(app):
                 assert r.status_code == 415, f"{method} {path} {headers} -> {r.status_code}"
     finally:
         await c.aclose()
+
+
+async def test_route_sweep_tools_require_a_model_token(app):
+    """POST /tools/{name} is outside /api: it takes a zlm_ token, never a login cookie."""
+    tool_routes = [
+        (m, p)
+        for r in _walk(app.routes)
+        for p in [getattr(r, "path", "")]
+        if p.startswith("/tools/")
+        for m in sorted((getattr(r, "methods", None) or set()) - {"HEAD"})
+    ]
+    assert tool_routes == [("POST", "/tools/{name}")]
+    c = await _user_client(app, "a@example.com")  # a logged-in session is not enough
+    try:
+        for name in ("calculator", "web_search", "no_such_tool"):
+            for headers in ({}, {"Authorization": "Bearer zlm_nope"}, {"X-Api-Key": "x"}):
+                r = await c.post(f"/tools/{name}", json={"expression": "1"}, headers=headers)
+                assert r.status_code == 401, (name, headers, r.status_code)
+    finally:
+        await c.aclose()

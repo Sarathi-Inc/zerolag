@@ -18,6 +18,7 @@ const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
   { source: "test", label: "Test sessions", hint: "Your agents in the Test tab and their build checks" },
   { source: "deployed", label: "Deployed agents", hint: "Calls to your live agents" },
   { source: "api", label: "Your API tokens", hint: "Your own code, through the gateway" },
+  { source: "tools", label: "Tools", hint: "Web search, page reads and other built-in tools" },
 ];
 
 const calls = (n: number) => `${n.toLocaleString("en-US")} call${n === 1 ? "" : "s"}`;

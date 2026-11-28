@@ -1,0 +1,221 @@
+"""POST /tools/{name}: agents (and dev tokens) call Zerolag's built-in tools here.
+
+Authenticated with the same `zlm_` model tokens as the model gateway. Every call is checked
+in a fixed order, limited, metered against the owner's daily cap together with model spend,
+and recorded as a ToolEvent that is committed before the response goes out.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Annotated, Any
+
+import httpx
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.models import User
+from zerolag.db import get_session
+from zerolag.proxy.limits import (
+    cap_sentence,
+    effective_cap,
+    spent_today,
+    tool_calls_in_run,
+    tool_calls_last_minute,
+)
+from zerolag.proxy.metered import run_to_completion
+from zerolag.proxy.routes import _plaintext_token
+from zerolag.proxy.tokens import ModelToken, authenticate
+from zerolag.tools.models import ToolEvent
+from zerolag.tools.registry import (
+    REGISTRY,
+    ToolContext,
+    ToolDef,
+    ToolInputError,
+    ToolResult,
+    validate_input,
+)
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+Db = Annotated[AsyncSession, Depends(get_session)]
+
+RUN_HEADER = "x-zerolag-run-id"
+_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+RUN_LIMIT = 10
+MINUTE_LIMIT = 120
+
+UNAUTHORISED = "Invalid Zerolag model token"
+BAD_RUN_ID = "X-Zerolag-Run-Id must be 1 to 64 letters, digits, '-' or '_'."
+NOT_AN_OBJECT = "The input must be a JSON object."
+RUN_USED_UP = f"This run has used its {RUN_LIMIT} tool calls."
+TOO_FAST = "This agent is making too many tool calls — slow down."
+TOO_SLOW = "The tool took too long."
+CRASHED = "The tool didn't work."
+
+
+def tool_http(**kw: Any) -> httpx.AsyncClient:
+    """Clients for the tools' internal calls (SearXNG, Tavily). trust_env=False: an
+    HTTP(S)_PROXY from the environment is never honoured. Public pages go through
+    ToolContext.public_http (public_fetch's IP-pinned client), not this."""
+    return httpx.AsyncClient(trust_env=False, follow_redirects=False, **kw)
+
+
+def _reply(
+    status: int,
+    *,
+    ok: bool,
+    result: dict | None = None,
+    error: str | None = None,
+    provider: str | None = None,
+    cost: Decimal = Decimal(0),
+    latency_ms: int = 0,
+) -> JSONResponse:
+    body: dict[str, Any] = {"ok": ok}
+    if result is not None:
+        body["result"] = result
+    if error is not None:
+        body["error"] = error
+    if provider is not None:
+        body["provider"] = provider
+    body["cost_usd"] = float(cost)
+    body["latency_ms"] = latency_ms
+    return JSONResponse(status_code=status, content=body)
+
+
+def _refuse(status: int, sentence: str) -> JSONResponse:
+    return _reply(status, ok=False, error=sentence)
+
+
+def _event(token: ModelToken, tool: str, run_id: str | None, **kw: Any) -> ToolEvent:
+    return ToolEvent(
+        owner_id=token.owner_id,
+        agent_id=token.agent_id,
+        token_id=token.id,
+        tool=tool,
+        run_id=run_id,
+        **kw,
+    )
+
+
+async def _input(request: Request) -> dict:
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ToolInputError(NOT_AN_OBJECT) from None
+    if not isinstance(data, dict):
+        raise ToolInputError(NOT_AN_OBJECT)
+    return data
+
+
+async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settings) -> str | None:
+    """Steps 5-7: the sentence to refuse with, or None."""
+    now = datetime.now(UTC)
+    if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= RUN_LIMIT:
+        return RUN_USED_UP
+    if await tool_calls_last_minute(db, token, now) >= MINUTE_LIMIT:
+        return TOO_FAST
+    user = await db.get(User, token.owner_id)
+    cap = effective_cap(user, settings)
+    if await spent_today(db, token.owner_id, now) >= cap:
+        return cap_sentence(cap)
+    return None
+
+
+async def _run(tool: ToolDef, data: dict, ctx: ToolContext) -> ToolResult:
+    try:
+        return await asyncio.wait_for(tool.run(data, ctx), tool.timeout_s)
+    except TimeoutError:
+        return ToolResult(ok=False, error=TOO_SLOW)
+    except Exception as exc:  # noqa: BLE001 - a tool bug is a plain error, never a 500
+        # Type only: the text could carry a URL, header or key.
+        log.error("tool %s failed: %s", tool.name, type(exc).__name__)
+        return ToolResult(ok=False, error=CRASHED)
+
+
+async def _run_and_record(
+    request: Request,
+    token: ModelToken,
+    tool: ToolDef,
+    data: dict,
+    run_id: str | None,
+    ctx: ToolContext,
+) -> JSONResponse:
+    started = time.monotonic()
+    out = await _run(tool, data, ctx)
+    latency_ms = int((time.monotonic() - started) * 1000)
+    cost = Decimal(out.cost_usd or 0)
+    try:
+        async with request.app.state.sessionmaker() as session:
+            session.add(
+                _event(
+                    token,
+                    tool.name,
+                    run_id,
+                    provider=out.provider,
+                    status="ok" if out.ok else "error",
+                    cost_usd=cost,
+                    latency_ms=latency_ms,
+                )
+            )
+            await session.commit()  # before the response: a failed send can't lose it
+    except Exception as exc:  # noqa: BLE001 - the caller still gets the tool's answer
+        log.error("failed to record tool event: %s", type(exc).__name__)
+    return _reply(
+        200,
+        ok=out.ok,
+        result=out.result if out.ok else None,
+        error=None if out.ok else (out.error or CRASHED),
+        provider=out.provider,
+        cost=cost,
+        latency_ms=latency_ms,
+    )
+
+
+@router.post("/tools/{name}")
+async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
+    settings = request.app.state.settings
+    # 1. token
+    plaintext = _plaintext_token(request)
+    token = await authenticate(db, plaintext) if plaintext else None
+    if token is None:
+        return _refuse(401, UNAUTHORISED)
+    # 2. tool exists
+    tool = REGISTRY.get(name)
+    if tool is None:
+        return _refuse(404, f"There's no tool called {name}.")
+    # 3. allowed for this token
+    if not token.may_use_tool(name):
+        return _refuse(403, f"This agent isn't set up to use {name}.")
+    # 4. input (the run id header included)
+    run_id = request.headers.get(RUN_HEADER)
+    if run_id is not None and not _RUN_ID.fullmatch(run_id):
+        return _refuse(422, BAD_RUN_ID)
+    try:
+        data = validate_input(tool, await _input(request))
+    except ToolInputError as exc:
+        return _refuse(422, str(exc))
+    # 5-7. per-run, per-minute, daily cap: refusals are recorded, at no cost
+    if sentence := await _limit(db, token, run_id, settings):
+        db.add(_event(token, name, run_id, status="refused", cost_usd=Decimal(0), latency_ms=0))
+        await db.commit()
+        return _refuse(429, sentence)
+    # Release the request transaction (and the token's last_used_at row lock) before the
+    # tool runs: same-token calls must not serialise behind a 20 s fetch.
+    await db.commit()
+
+    ctx = ToolContext(
+        http=request.app.state.tools_http,
+        settings=settings,
+        resolver=request.app.state.tools_resolver,
+    )
+    # Shielded: a cancelled request can't skip recording a call a provider may bill.
+    return await run_to_completion(lambda: _run_and_record(request, token, tool, data, run_id, ctx))
