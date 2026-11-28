@@ -103,3 +103,37 @@ async def test_preview_tokens_expire_like_builder_tokens(app):
         assert tokens.PREVIEW_TOKEN_TTL == tokens.BUILDER_TOKEN_TTL
         assert (await tokens.authenticate(s, fresh)) is not None
         assert (await tokens.authenticate(s, old)) is None
+
+
+async def test_token_name_length_limits(app):
+    a = await _signed_up_client(app, "len@example.com")
+    try:
+        assert (await a.post("/api/model-tokens", json={"name": ""})).status_code == 422
+        assert (await a.post("/api/model-tokens", json={"name": "x" * 61})).status_code == 422
+        assert (await a.post("/api/model-tokens", json={"name": "x" * 60})).status_code == 201
+        assert (await a.post("/api/model-tokens", json={"name": "y"})).status_code == 201
+    finally:
+        await a.aclose()
+
+
+async def test_at_most_ten_active_dev_tokens(app):
+    a = await _signed_up_client(app, "ten@example.com")
+    b = await _signed_up_client(app, "other@example.com")
+    try:
+        ids = []
+        for i in range(10):
+            r = await a.post("/api/model-tokens", json={"name": f"t{i}"})
+            assert r.status_code == 201
+            ids.append(r.json()["id"])
+        r = await a.post("/api/model-tokens", json={"name": "eleventh"})
+        assert r.status_code == 409
+        assert r.json()["detail"] == "You have 10 tokens — revoke one first."
+        # Another user's tokens don't count against this one, nor the reverse.
+        assert (await b.post("/api/model-tokens", json={"name": "mine"})).status_code == 201
+        # A revoked token frees a slot.
+        assert (await a.delete(f"/api/model-tokens/{ids[0]}")).status_code == 204
+        assert (await a.post("/api/model-tokens", json={"name": "again"})).status_code == 201
+        assert (await a.post("/api/model-tokens", json={"name": "over"})).status_code == 409
+    finally:
+        await a.aclose()
+        await b.aclose()
