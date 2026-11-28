@@ -8,6 +8,7 @@ from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
+from zerolag.tools.models import ToolEvent
 
 _QUANTUM = Decimal("0.000001")
 
@@ -18,17 +19,27 @@ def effective_cap(user: User, settings: Settings) -> Decimal:
     return settings.default_daily_cap_usd
 
 
+def cap_sentence(cap: Decimal) -> str:
+    """The daily-cap refusal, the same for the model and the tool gateway."""
+    return f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC."
+
+
 async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
+    """Model plus tool spend since 00:00 UTC; both count toward the one daily cap."""
     now = now.astimezone(UTC)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    total = await db.scalar(
-        select(func.coalesce(func.sum(UsageEvent.cost_usd), 0)).where(
-            UsageEvent.owner_id == owner_id,
-            UsageEvent.created_at >= start,
-            UsageEvent.created_at < start + timedelta(days=1),
+    end = start + timedelta(days=1)
+    total = Decimal(0)
+    for table in (UsageEvent, ToolEvent):
+        part = await db.scalar(
+            select(func.coalesce(func.sum(table.cost_usd), 0)).where(
+                table.owner_id == owner_id,
+                table.created_at >= start,
+                table.created_at < end,
+            )
         )
-    )
-    return Decimal(total).quantize(_QUANTUM)
+        total += Decimal(part)
+    return total.quantize(_QUANTUM)
 
 
 async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -> int:
@@ -43,3 +54,39 @@ async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -
         )
     )
     return int(count or 0)
+
+
+async def tool_calls_in_run(db: AsyncSession, token_id: str, run_id: str) -> int:
+    """Tool calls that ran (refusals aside) for this token and run id."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(ToolEvent)
+        .where(
+            ToolEvent.token_id == token_id,
+            ToolEvent.run_id == run_id,
+            ToolEvent.status != "refused",
+        )
+    )
+    return int(count or 0)
+
+
+async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datetime) -> int:
+    """Tool calls that ran in the last 60 s: per agent for agent tokens (across all of that
+    agent's tokens), per token otherwise. Refusals don't count, so a refused caller isn't
+    locked out for longer than the window."""
+    stmt = (
+        select(func.count())
+        .select_from(ToolEvent)
+        .where(
+            ToolEvent.owner_id == token.owner_id,
+            ToolEvent.status != "refused",
+            ToolEvent.created_at > now - timedelta(seconds=60),
+        )
+    )
+    if token.purpose == "agent" and token.agent_id is not None:
+        stmt = stmt.join(ModelToken, ModelToken.id == ToolEvent.token_id).where(
+            ToolEvent.agent_id == token.agent_id, ModelToken.purpose == "agent"
+        )
+    else:
+        stmt = stmt.where(ToolEvent.token_id == token.id)
+    return int(await db.scalar(stmt) or 0)

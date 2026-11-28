@@ -125,6 +125,7 @@ USD, by UTC day, model, agent and source. A source says who made the calls:
 | Test | calls made by an agent's throwaway test session |
 | Deployed | calls made by a deployed agent |
 | API | calls you make yourself with a model token (next section) |
+| Tools | calls to the tool gateway (see "Tools (Level 2)"); only a Tavily search costs anything |
 
 Every model call is metered at the catalog price and counts toward one **daily cap, $5 by
 default** (`GET /api/usage/today` shows spent, cap and remaining). Days are UTC: the cap resets
@@ -361,6 +362,63 @@ client.messages.create(model="openai/gpt-6-luna", max_tokens=16,
 
 Moonshot, Qwen and Groq models ship disabled until their prices are verified. Claude-only features that another model cannot honour are refused with a 400 `invalid_request_error`. When a provider reports no token counts, Zerolag records an estimated usage and flags it as estimated.
 
+### Tools (Level 2)
+
+Agents can call five tools through Zerolag's tool gateway, `POST /tools/{name}`. Every call is
+metered and counts toward the same daily cap as model calls.
+
+| Tool | Input | Returns |
+| --- | --- | --- |
+| `web_search` | `query` (1–400 chars), `num_results` (1–10, default 5) | `results` (`title`, `url`, `snippet`); the reply's `provider` says who answered |
+| `read_page` | `url` | `url`, `final_url`, `title`, `text`, `truncated` |
+| `fetch_json` | `url`, optional `query` (flat string/number/boolean values) | `status`, `json` |
+| `calculator` | `expression` (up to 200 chars) | `result` |
+| `datetime_now` | optional `timezone` (IANA name), or `convert` (`time`, `from`, `to`) | `now`, `timezone` or `converted`, `timezone` |
+
+Limits: 10 tool calls per run (a run is the `X-Zerolag-Run-Id` header, 1–64 characters of
+`A-Za-z0-9_-`; without it each call is its own run), 120 calls per minute (per agent for agent tokens, per token for dev and
+preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
+accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,
+and when the daily cap is reached it says "Daily spend limit of $X reached. It resets at
+00:00 UTC."
+
+Safety rules, in plain words:
+
+- **Public addresses only.** Zerolag opens only http/https on ports 80 and 443, and refuses
+  localhost, private networks, link-local, cloud-metadata and similar addresses, names without a
+  dot, and `.local`/`.internal`/`.localhost` names. Every DNS answer and every redirect hop is
+  checked, and the connection goes to the address that was checked. A refused address gives
+  "That address isn't public, so Zerolag won't open it."
+- **Read-only.** The tools only read: no POST, no logins, no cookies.
+- **Page text is data.** What a page or search result says is returned as data for the agent to
+  read. It is never an instruction to Zerolag.
+
+A tool failure is a normal reply: HTTP 200 with `ok: false` and a plain `error` sentence. HTTP
+errors are only for auth (401), an unknown tool (404), a tool the token may not use (403), bad
+input (422), a request body over 64 KB (413, "That request is too large.") and limits (429). A `dev` token (from Settings) may call every tool.
+
+**Search.** `web_search` uses SearXNG, which runs in the compose stack (internal only, no key,
+free). Tavily is an optional paid fallback: set `TAVILY_API_KEY` in `.env`, then
+`docker compose -p zerolag up -d --build`. It is used only when SearXNG fails, times out or finds
+nothing. With no key and SearXNG down you get "Web search isn't available right now." A Tavily
+search costs `ZEROLAG_TAVILY_COST_USD` (default `0.008`, i.e. $0.008 per search, from Tavily's
+pricing page, checked 2026-11-28).
+
+Call a tool with a dev token (see "Using the gateway with the Anthropic SDK" for creating one):
+
+```bash
+curl -s -H "Authorization: Bearer zlm_..." -H 'X-Zerolag-Run-Id: my-run-1' \
+  -H 'Content-Type: application/json' -d '{"query":"open source agent builder"}' \
+  http://localhost:8000/tools/web_search
+# {"ok":true,"result":{"results":[...]},"provider":"searxng","cost_usd":0.0,"latency_ms":...}
+```
+
+**Costs.** SearXNG, `read_page`, `fetch_json`, `calculator` and `datetime_now` cost $0; only a
+Tavily fallback search has a cost. Tool calls appear on the Usage page as the **Tools** source
+(and in `GET /api/usage` as `bySource` `tools`, with a per-tool `byTool` list).
+
 ### Known limits
 
 Every in-flight call passes the daily-cap and agent-RPM checks before any of them is recorded. N parallel calls can therefore overshoot the cap by up to N calls' cost, and the RPM limit is not enforced within a parallel burst. A per-owner reservation is planned for a later level.
+
+Tool calls: the per-minute and per-run limits hold under bursts (each admitted call is counted before the next is checked). The daily cap can still be overshot by the cost of Tavily searches that are in flight when it is reached. A Tavily reply with 0 usable results is recorded at $0, though Tavily may bill it.

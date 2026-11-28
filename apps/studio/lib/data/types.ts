@@ -99,8 +99,8 @@ export interface Model {
   input_per_mtok: string;
   output_per_mtok: string;
 }
-/** Where a model call came from: the token purposes builder, preview, agent and dev. */
-export type UsageSource = "builder" | "test" | "deployed" | "api";
+/** Where spend came from: model calls by token purpose (builder, preview, agent, dev), and built-in tool calls. */
+export type UsageSource = "builder" | "test" | "deployed" | "api" | "tools";
 
 /** GET /api/usage?days= and GET /api/projects/{id}/usage?days= (amounts in USD). */
 export interface UsageReport {
@@ -112,6 +112,8 @@ export interface UsageReport {
   bySource: { source: UsageSource; costUsd: number; calls: number }[];
   /** projectId null: building agents (or other calls with no agent) */
   byAgent: { projectId: string | null; name: string; costUsd: number; calls: number }[];
+  /** built-in tool calls (web search, page reads, ...), biggest cost first */
+  byTool?: { tool: string; calls: number; costUsd: number }[];
   totals: { costUsd: number; calls: number };
 }
 

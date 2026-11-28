@@ -24,6 +24,9 @@ from zerolag.runtime import activity, deploy, inprocess, preview
 from zerolag.runtime import proxy as agent_proxy
 from zerolag.runtime.agents import AGENT_TIMEOUT_S
 from zerolag.runtime.target import DeployTarget, default_target
+from zerolag.tools import extract_pool
+from zerolag.tools.routes import router as tools_router
+from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
 
 log = logging.getLogger(__name__)
@@ -49,7 +52,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             try:
                 await stop_builds()
             finally:
-                await _close_owned(app)
+                try:
+                    await extract_pool.shutdown()  # read_page's extraction workers
+                finally:
+                    await _close_owned(app)
 
 
 async def _close_owned(app: FastAPI) -> None:
@@ -118,6 +124,10 @@ def create_app(
     app.state.agent_images = set()  # image tags built by this process
     preview.init_state(app)
     deploy.init_state(app)
+    # The tool gateway's client factory for internal calls (never honours env proxies) and
+    # DNS resolver for public fetches (None: the system resolver). Tests replace both.
+    app.state.tools_http = tool_http
+    app.state.tools_resolver = None
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -135,6 +145,7 @@ def create_app(
     app.include_router(preview.router)
     app.include_router(deploy.router)
     app.include_router(activity.router)
+    app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
 
     return app

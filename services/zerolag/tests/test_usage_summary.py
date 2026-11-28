@@ -151,3 +151,59 @@ async def test_other_users_project_usage_is_404_and_data_not_mixed(app):
     assert (await b.get(f"/api/projects/{pa}/usage")).status_code == 404
     assert (await b.get("/api/usage")).json()["totals"] == {"costUsd": 0, "calls": 0}
     assert (await a.get("/api/usage")).json()["totals"]["calls"] == 1
+
+
+async def _tool_event(app, owner, purpose, cost, *, tool="web_search", agent_id=None, status="ok"):
+    from zerolag.tools.models import ToolEvent
+
+    async with app.state.sessionmaker() as s:
+        _, tok = await issue_token(s, owner, purpose, "t", agent_id=agent_id)
+        s.add(
+            ToolEvent(
+                owner_id=owner,
+                agent_id=agent_id,
+                token_id=tok.id,
+                tool=tool,
+                provider="tavily" if Decimal(cost) else None,
+                status=status,
+                cost_usd=Decimal(cost),
+                latency_ms=1,
+            )
+        )
+        await s.commit()
+
+
+async def test_tools_source_and_by_tool(app):
+    c, uid = await _signup(app, "a@example.com")
+    p1, r1 = await _project(app, uid, "Refund bot")
+    await _event(app, uid, "agent", "0.03", agent_id=r1)
+    await _tool_event(app, uid, "agent", "0.008", agent_id=r1)
+    await _tool_event(app, uid, "agent", "0", tool="calculator", agent_id=r1)
+    await _tool_event(app, uid, "dev", "0.008")
+    await _tool_event(app, uid, "agent", "0", agent_id=r1, status="refused")
+
+    j = (await c.get("/api/usage?days=7")).json()
+    src = {s["source"]: s for s in j["bySource"]}
+    # refusals aren't calls
+    assert src["tools"] == {"source": "tools", "costUsd": 0.016, "calls": 3}
+    assert src["deployed"] == {"source": "deployed", "costUsd": 0.03, "calls": 1}
+    assert j["byTool"] == [
+        {"tool": "web_search", "calls": 2, "costUsd": 0.016},
+        {"tool": "calculator", "calls": 1, "costUsd": 0},
+    ]
+    agents = {a["name"]: a for a in j["byAgent"]}
+    assert agents["Refund bot"]["costUsd"] == 0.038 and agents["Refund bot"]["calls"] == 3
+    assert agents["Other API use"]["costUsd"] == 0.008
+    assert j["totals"] == {"costUsd": 0.046, "calls": 4}
+    assert j["daily"][-1]["costUsd"] == 0.046
+    assert j["today"]["spentUsd"] == 0.046
+    assert [m["modelId"] for m in j["byModel"]] == [HAIKU]  # tools aren't models
+
+    proj = (await c.get(f"/api/projects/{p1}/usage?days=7")).json()
+    assert proj["totals"] == {"costUsd": 0.038, "calls": 3}
+    assert proj["today"]["spentUsd"] == 0.038 and proj["today"]["accountSpentUsd"] == 0.046
+    assert [t["tool"] for t in proj["byTool"]] == ["web_search", "calculator"]
+    assert proj["byTool"][0]["costUsd"] == 0.008
+
+    empty, _ = await _signup(app, "e@example.com")
+    assert (await empty.get("/api/usage")).json()["byTool"] == []
