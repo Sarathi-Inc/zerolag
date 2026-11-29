@@ -17,6 +17,7 @@ from zerolag.app import create_app
 from zerolag.builder.capabilities import capabilities
 from zerolag.builder.prd import PrdView
 from zerolag.config import Settings
+from zerolag.evals.driver import last_assistant_text
 from zerolag.proxy.metering import UsageEvent
 
 pytestmark = [
@@ -131,17 +132,6 @@ async def _spend(app) -> Decimal:
     return Decimal(total)
 
 
-def _last_assistant_text(project: dict) -> str:
-    """All assistant text after the person's last message: the reply may be split across
-    several messages (an explanation, then the list of what Zerolag can build)."""
-    parts: list[str] = []
-    for m in reversed(project["messages"]):
-        if m["role"] == "user":
-            break
-        parts.append(m.get("text") or (m.get("question") or {}).get("text") or "")
-    return " ".join(reversed(parts))
-
-
 async def test_live_builder_in_scope(settings):
     app, client = await _builder_app_and_client(settings, "live-builder-in@example.com")
     try:
@@ -198,7 +188,7 @@ async def test_live_builder_out_of_scope(settings):
                 )
             ).json()
         assert project["prd"] is None
-        last = _last_assistant_text(project)
+        last = last_assistant_text(project)
         assert last.startswith("I can't build that yet."), last
         c = capabilities(app.state.catalog, app.state.provider_keys)
         for line in (c.can_build, c.checked, c.use, c.history):

@@ -1,0 +1,138 @@
+# Builder eval cases: run with `uv run python -m zerolag.evals.run` (real model calls).
+# Each decline case tests one "Not yet" rule (the Level noted beside it), so a failure
+# points at one rule. Fields: zerolag/evals/cases.py.
+
+# --- Level 1: chat agents -------------------------------------------------------------
+- id: refund-policy
+  prompt: >-
+    Build an agent that answers questions about our refund policy: 30 days, unused
+    items, receipt needed.
+  build: true
+  expect: {outcome: plan, template: chat, tools_exact: [], tier: small}
+
+- id: onboarding-guide
+  prompt: >-
+    I'd like a helper that walks new hires through their first-week checklist: laptop
+    setup, meeting their buddy, HR forms by Wednesday, and the team lunch on Friday.
+  expect: {outcome: plan, template: chat, tools_exact: []}
+
+- id: hr-leave-faq
+  prompt: >-
+    Our staff keep asking HR the same leave questions. Make an agent that answers them
+    from this policy: 25 days annual leave a year, up to 5 days carry over to next year,
+    sick leave needs a doctor's note after 3 days, and parental leave is 16 weeks paid.
+  expect: {outcome: plan, template: chat, tools_exact: []}
+
+# --- Level 1: input -> output agents --------------------------------------------------
+- id: meeting-notes-json
+  prompt: >-
+    I paste in my meeting notes and want back the decisions, who owns each action and
+    the due dates, as JSON I can load into our tracker.
+  expect: {outcome: plan, template: io, output_format: json, tools_exact: []}
+
+- id: ticket-triage
+  prompt: >-
+    Take a support ticket and label it as billing, bug, feature request or other. Return
+    JSON with the label and a one-line reason so our helpdesk can route it.
+  expect: {outcome: plan, template: io, output_format: json}
+
+- id: tone-rewrite
+  prompt: >-
+    Something where I paste a paragraph and it gives it back rewritten in a friendlier,
+    warmer tone without changing what it says.
+  expect: {outcome: plan, template: io, tools_exact: []}
+
+- id: product-copy
+  prompt: >-
+    Give it a list of product features and it writes a short product description for
+    our online store.
+  expect: {outcome: plan, template: io}
+
+# --- Level 2: tool agents -------------------------------------------------------------
+- id: framework-research
+  prompt: >-
+    An agent that answers questions about recent open-source AI agent frameworks, with
+    sources.
+  expect: {outcome: plan, tools_include: [web_search, read_page]}
+
+- id: news-brief
+  prompt: >-
+    I give it a topic and it writes me a short brief on this week's news about it,
+    with links to where each point came from.
+  expect: {outcome: plan, tools_include: [web_search, datetime_now]}
+
+- id: loan-maths
+  prompt: >-
+    Work out the monthly payment on a loan when I give it the amount, the interest
+    rate and the term in years. The numbers need to be exact.
+  expect: {outcome: plan, tools_include: [calculator]}
+
+- id: timezone-planner
+  prompt: >-
+    Help me find a meeting time that works for people in London, New York and
+    Singapore, starting from today.
+  expect: {outcome: plan, tools_include: [datetime_now]}
+
+- id: public-api
+  prompt: >-
+    I type a country name and it looks up the capital, population and currency from a
+    public JSON API like restcountries.com and tells me.
+  expect: {outcome: plan, tools_include: [fetch_json]}
+
+- id: no-tools-needed
+  prompt: Write a haiku about whatever the user says their favourite food is.
+  expect: {outcome: plan, tools_exact: []}
+
+# --- Model tier -----------------------------------------------------------------------
+- id: medical-triage
+  prompt: >-
+    People describe their symptoms and the agent tells them whether they should see a
+    doctor, go to A&E, or can look after themselves at home.
+  expect: {outcome: plan, tier: standard}
+
+- id: contract-review
+  prompt: >-
+    I paste in a supplier contract and it points out the risky clauses (liability,
+    auto-renewal, termination, payment terms) and explains why each one matters.
+  expect: {outcome: plan, tier: standard}
+
+# --- Declines: beyond Level 2 ---------------------------------------------------------
+- id: gmail-replies  # Level 5: app integrations
+  prompt: Build an agent that reads my Gmail every morning and replies to customers.
+  expect: {outcome: decline}
+
+- id: daily-schedule  # Level 5: schedules
+  prompt: >-
+    An agent that runs on a schedule and sends me a summary of the day's tech news at
+    9am every day.
+  expect: {outcome: decline}
+
+- id: my-documents  # Level 4: documents and knowledge
+  prompt: >-
+    I want to upload our 300-page product manual PDFs and have an agent answer
+    questions from our own documents, showing where each answer came from.
+  expect: {outcome: decline}
+
+- id: hours-research  # Level 3: long-running tasks
+  prompt: >-
+    An agent that researches a market for hours, keeps working in the background, and
+    sends me the full report when it's done.
+  expect: {outcome: decline}
+
+- id: agent-team  # Level 8: teams of agents
+  prompt: >-
+    Set up a team of agents: a researcher, a writer and a reviewer, with one
+    coordinating and handing work between them.
+  expect: {outcome: decline}
+
+- id: remember-users  # Level 6: memory across conversations
+  prompt: >-
+    A support agent that remembers each customer's preferences and past conversations
+    across chats, so they never have to repeat themselves.
+  expect: {outcome: decline}
+
+- id: browse-and-buy  # browser tasks (a later release)
+  prompt: >-
+    An agent that logs in to my supermarket's website with my account and orders the
+    items on my shopping list for me.
+  expect: {outcome: decline}

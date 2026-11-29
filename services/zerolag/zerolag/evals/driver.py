@@ -1,0 +1,156 @@
+"""Drive the real builder through its HTTP API for one eval case."""
+
+import asyncio
+import contextlib
+import secrets
+from decimal import Decimal
+from typing import Any, Literal
+
+import httpx
+from fastapi import FastAPI
+from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
+
+from zerolag.builder.prd import PrdView
+from zerolag.evals.cases import EvalCase
+from zerolag.evals.scoring import Outcome
+from zerolag.proxy.metering import UsageEvent
+
+DECLINE_MARKER = "I can't build that yet."
+DEV_DATABASE = "zerolag"
+PASSWORD = "correct horse battery"
+BUILD_POLL_S = 2
+BUILD_POLLS = 90  # up to 180 s
+
+
+def open_question(project: dict) -> dict | None:
+    """The newest question the person hasn't answered yet."""
+    return next(
+        (
+            m["question"]
+            for m in reversed(project["messages"])
+            if m.get("question") and "answer" not in m["question"]
+        ),
+        None,
+    )
+
+
+def last_assistant_text(project: dict) -> str:
+    """All assistant text after the person's last message: the reply may be split across
+    several messages (an explanation, then the list of what Zerolag can build)."""
+    parts: list[str] = []
+    for m in reversed(project["messages"]):
+        if m["role"] == "user":
+            break
+        parts.append(m.get("text") or (m.get("question") or {}).get("text") or "")
+    return " ".join(reversed(parts))
+
+
+def classify(project: dict) -> Literal["plan", "decline", "stuck"]:
+    if project["status"] == "prd":
+        return "plan"
+    if last_assistant_text(project).startswith(DECLINE_MARKER):
+        return "decline"
+    if open_question(project) is None:
+        return "stuck"
+    raise ValueError("still asking")
+
+
+def next_reply(case: EvalCase, question: dict, used: int) -> str:
+    if used < len(case.answers):
+        return case.answers[used]
+    return question["options"][0]["label"]
+
+
+def check_eval_url(url: str) -> None:
+    if make_url(url).database == DEV_DATABASE:
+        raise ValueError("refusing to run evals on the dev database")
+
+
+def _asking(project: dict) -> bool:
+    try:
+        classify(project)
+    except ValueError:
+        return True
+    return False
+
+
+def _ok(r: httpx.Response) -> dict[str, Any]:
+    if r.status_code >= 400:
+        raise RuntimeError(f"{r.request.method} {r.request.url.path} gave {r.status_code}")
+    return r.json()
+
+
+async def _cost(app: FastAPI, user_id: str | None) -> Decimal:
+    if user_id is None:
+        return Decimal(0)
+    async with app.state.sessionmaker() as s:
+        total = await s.scalar(
+            select(func.coalesce(func.sum(UsageEvent.cost_usd), 0)).where(
+                UsageEvent.owner_id == user_id
+            )
+        )
+    return Decimal(total)
+
+
+async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
+    """One fresh user, one project; never raises (a failure is an `error` outcome)."""
+    user_id: str | None = None
+    turns = 0
+    project: dict[str, Any] | None = None
+    build_status: str | None = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://eval", timeout=300
+        ) as c:
+            email = f"eval-{case.id}-{secrets.token_hex(3)}@example.invalid"
+            r = await c.post("/api/auth/signup", json={"email": email, "password": PASSWORD})
+            user_id = _ok(r)["id"]
+
+            project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))
+            turns = 1
+            used = 0
+            while _asking(project) and turns <= case.expect.max_turns:
+                question = open_question(project)
+                assert question is not None
+                reply = next_reply(case, question, used)
+                used += 1
+                project = _ok(
+                    await c.post(f"/api/projects/{project['id']}/messages", json={"text": reply})
+                )
+                turns += 1
+            kind = "stuck" if _asking(project) else classify(project)
+
+            if build and case.build and kind == "plan":
+                _ok(await c.post(f"/api/projects/{project['id']}/approve", json={}))
+                # The build is a background task on this event loop: keep polling it.
+                for _ in range(BUILD_POLLS):
+                    await asyncio.sleep(BUILD_POLL_S)
+                    build_status = _ok(await c.get(f"/api/projects/{project['id']}/build"))[
+                        "status"
+                    ]
+                    if build_status != "building":
+                        break
+
+        prd = PrdView.model_validate(project["prd"]) if kind == "plan" else None
+        return Outcome(
+            kind=kind,
+            prd=prd,
+            turns=turns,
+            cost_usd=await _cost(app, user_id),
+            last_text=last_assistant_text(project),
+            build_status=build_status,
+        )
+    except Exception as exc:  # noqa: BLE001 - one broken case must not stop the run
+        cost = Decimal(0)
+        with contextlib.suppress(Exception):
+            cost = await _cost(app, user_id)
+        return Outcome(
+            kind="error",
+            prd=None,
+            turns=turns,
+            cost_usd=cost,
+            last_text=last_assistant_text(project) if project else "",
+            error=type(exc).__name__ + ": " + str(exc)[:200],
+            build_status=build_status,
+        )
