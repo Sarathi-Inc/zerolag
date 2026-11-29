@@ -161,6 +161,9 @@ def parse_cases(text: str, tools: Sequence[str] = ()) -> list[Case]:
     return cases
 
 
+SOURCE_TOOLS = ("web_search", "read_page", "fetch_json")
+
+
 def _vet_tool_checks(i: int, case: Case, tools: Sequence[str]) -> None:
     for check in case.checks:
         if not isinstance(check, TOOL_KINDS):
@@ -169,6 +172,11 @@ def _vet_tool_checks(i: int, case: Case, tools: Sequence[str]) -> None:
             raise ValueError(f"Test case {i} checks tool use, but this agent has no tools.")
         if isinstance(check, UsedTool) and check.tool not in tools:
             raise ValueError(f"Test case {i} checks {check.tool}, which this agent can't use.")
+        if isinstance(check, CitesUrl) and not set(SOURCE_TOOLS) & set(tools):
+            raise ValueError(
+                f"Test case {i} checks that the reply cites a source, but this agent has no "
+                "tool that finds one (web_search, read_page or fetch_json)."
+            )
 
 
 class _NoAliasLoader(yaml.SafeLoader):

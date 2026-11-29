@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 HEALTH_POLL_S = 0.5
 HEALTH_REQUEST_TIMEOUT_S = 2.0
-AGENT_TIMEOUT_S = 120.0
+AGENT_TIMEOUT_S = 150.0
 READ_TIMEOUT_S = 15.0  # reading the agent's run history: no model call, so it is quick
 READ_MAX_BYTES = 32 * 1024 * 1024  # a reply larger than this is not read at all
 

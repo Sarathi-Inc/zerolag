@@ -603,12 +603,15 @@ def stub_package(script: dict[str, dict], template: str = "io") -> dict[str, str
 FOUND = "https://found.example/news"
 
 
-def search_http(status: int = 200):
-    """The gateway's client for SearXNG: answers `status`, with one result on a 200."""
+def search_http(status: int = 200, empty: bool = False, statuses: list[int] | None = None):
+    """The gateway's client for SearXNG: answers `status` (or `statuses` in turn, the last
+    repeating), with one result on a 200 unless `empty`."""
+    queue = list(statuses or [])
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if status != 200:
-            return httpx.Response(status, json={"results": []})
+        code = (queue.pop(0) if len(queue) > 1 else queue[0]) if queue else status
+        if code != 200 or empty:
+            return httpx.Response(code, json={"results": []})
         return httpx.Response(
             200, json={"results": [{"title": "News", "url": FOUND, "content": "snippet"}]}
         )
@@ -772,6 +775,39 @@ async def test_search_unavailable_raises_instead_of_failing_cases(app, upstream_
     async with app.state.sessionmaker() as s:
         [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
     assert token.revoked_at is not None
+
+
+async def test_empty_search_is_not_an_outage(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http(empty=True)  # SearXNG answers 200 with no results
+    files = stub_package(
+        {"news": {"calls": [["web_search", {"query": "zzz"}]], "output": "Nothing found."}}
+    )
+    cases = tool_cases(
+        "- {example: 0, input: news, checks: [{kind: contains, value: Nothing}]}\n",
+        ["web_search"],
+    )
+    [result] = await run_cases(app, owner, files, cases, lambda r: None, tools=["web_search"])
+    assert result.passed
+
+
+async def test_search_recovered_later_in_the_case_is_not_an_outage(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http(statuses=[500, 200])  # down once, then fine
+    files = stub_package(
+        {
+            "news": {
+                "calls": [["web_search", {"query": "a"}], ["web_search", {"query": "b"}]],
+                "output": "Found it.",
+            }
+        }
+    )
+    cases = tool_cases(
+        "- {example: 0, input: news, checks: [{kind: contains, value: Found}]}\n",
+        ["web_search"],
+    )
+    [result] = await run_cases(app, owner, files, cases, lambda r: None, tools=["web_search"])
+    assert result.passed
 
 
 def test_attempt_timeout_allows_a_full_tool_run():

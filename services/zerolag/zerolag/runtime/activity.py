@@ -40,13 +40,13 @@ PAGE_DEFAULT = 20
 LIST_FIELD_MAX = 4 * 1024  # bytes (UTF-8) per text field in the list
 DETAIL_FIELD_MAX = 64 * 1024  # bytes per text field for one run
 ID_MAX = 200
-CURSOR_PATTERN = r"^[0-9]{1,18}$"
+CURSOR_PATTERN = r"^[0-9]{1,18}$"  # the templates' cursor: the last run's sequence number
 # A run's tool calls: at most this many are passed on, each input cut like the template's
 # own list (512) and detail (2 KB); short fields have their own caps.
 TOOL_CALLS_MAX = 20
 LIST_TOOL_INPUT_MAX = 512
 DETAIL_TOOL_INPUT_MAX = 2 * 1024
-TOOL_ERROR_MAX = 1024  # the templates' cursor: the last run's sequence number
+TOOL_ERROR_MAX = 1024
 
 UNREADABLE_MESSAGE = "The agent's run history couldn't be read."
 NO_SOURCE_MESSAGE = "Deploy or start a test session to see runs."
@@ -173,9 +173,10 @@ def _count(value: Any) -> int | None:
     return value
 
 
-def clean_run(raw: Any, max_bytes: int) -> dict[str, Any] | None:
+def clean_run(raw: Any, max_bytes: int, detail: bool = False) -> dict[str, Any] | None:
     """One run in Zerolag's shape, or None when it has no usable id. Wrong types become
-    null; text fields are cut to `max_bytes` (and `truncated` says so)."""
+    null; text fields are cut to `max_bytes` (and `truncated` says so). `detail` picks the
+    longer tool-input cut used on a single run's page."""
     if not isinstance(raw, dict):
         return None
     run_id = raw.get("id")
@@ -195,7 +196,6 @@ def clean_run(raw: Any, max_bytes: int) -> dict[str, Any] | None:
         out[name] = text
     for name, key in _COUNTS.items():
         out[name] = _count(raw.get(key))
-    detail = max_bytes > LIST_FIELD_MAX
     out["toolCalls"], cut = _tool_calls(
         raw.get("tool_calls"), DETAIL_TOOL_INPUT_MAX if detail else LIST_TOOL_INPUT_MAX
     )
@@ -303,7 +303,9 @@ async def list_runs(
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("runs"), list):
         log.warning("agent %s sent an unreadable run list (%s)", src.container, status)
         return _page(src.kind, [], None, UNREADABLE_MESSAGE)
-    runs = [r for raw in data["runs"][:limit] if (r := clean_run(raw, LIST_FIELD_MAX))]
+    runs = [
+        r for raw in data["runs"][:limit] if (r := clean_run(raw, LIST_FIELD_MAX, detail=False))
+    ]
     page = _page(src.kind, runs, _cursor(data.get("next_cursor")))
     if _leaks(src, page):
         return _page(src.kind, [], None, UNREADABLE_MESSAGE)
@@ -321,7 +323,7 @@ async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, 
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
     if status == 404:
         raise HTTPException(status_code=404, detail=NO_RUN_MESSAGE)
-    run = clean_run(data, DETAIL_FIELD_MAX) if status == 200 else None
+    run = clean_run(data, DETAIL_FIELD_MAX, detail=True) if status == 200 else None
     if run is None or run["id"] != run_id or _leaks(src, run):
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE)
     return run

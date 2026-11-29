@@ -288,3 +288,10 @@ async def test_rendered_calculator_agent_calling_web_search_completes_with_a_too
         for a in made:
             await a.aclose()
         await gateway.aclose()
+
+
+def test_agent_call_timeout_covers_a_full_tool_run():
+    from zerolag.generate import runner as runner_mod
+    from zerolag.runtime.agents import AGENT_TIMEOUT_S
+
+    assert AGENT_TIMEOUT_S == 150 == runner_mod.ATTEMPT_TIMEOUT_S

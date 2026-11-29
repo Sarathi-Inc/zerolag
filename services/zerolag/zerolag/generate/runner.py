@@ -484,7 +484,7 @@ async def _attempt(
         if failure:
             return [failure]
         called += tool_trace(result)
-    if any(c["name"] == "web_search" and c["error"] == SEARCH_DOWN for c in called):
+    if _search_down(called):
         raise SearchUnavailable()
     if result["status"] != "succeeded":
         error = result.get("error") or "The agent's run failed."
@@ -494,6 +494,19 @@ async def _attempt(
     # CPU-bound (regex, JSON Schema): off the event loop.
     last = tool_trace(result)
     return await asyncio.to_thread(evaluate, case, result.get("output") or "", last)
+
+
+def _search_down(called: list[dict[str, Any]]) -> bool:
+    """A web_search hit the outage error and no later web_search worked (else it recovered)."""
+    down = False
+    for c in called:
+        if c["name"] != "web_search":
+            continue
+        if c["error"] == SEARCH_DOWN:
+            down = True
+        elif c["ok"]:
+            down = False
+    return down
 
 
 async def _post(

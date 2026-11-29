@@ -120,13 +120,14 @@ class TavilyProvider:
 
 async def _try(
     provider: SearchProvider, query: str, n: int, ctx: ToolContext, timeout: float
-) -> list[dict]:
+) -> list[dict] | None:
+    """The provider's rows (possibly none), or None when it failed or timed out."""
     try:
         return await asyncio.wait_for(provider.search(query, n, ctx, timeout), timeout)
     except Exception as e:  # noqa: BLE001 - any failure means "try the next provider"
         # Type only: exception text could carry a URL or header we don't want in logs.
         log.warning("search provider %s failed: %s", provider.name, type(e).__name__)
-        return []
+        return None
 
 
 async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResult:
@@ -137,12 +138,16 @@ async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResu
     ]
     if settings.tavily_api_key.get_secret_value().strip():
         providers.append((TavilyProvider(), settings.tavily_cost_usd, TOTAL_S))
+    answered: tuple[str, Decimal] | None = None  # the last provider that replied, even empty
     for provider, cost, cap in providers:
         # Tavily gets what's left of the shared deadline.
         timeout = min(cap, TOTAL_S - (time.monotonic() - start))
         if timeout <= 0:
             break
         results = await _try(provider, query, n, ctx, timeout)
+        if results is None:
+            continue
+        answered = (provider.name, cost)  # the last to reply, so a paid empty answer is costed
         if results:
             return ToolResult(
                 ok=True,
@@ -150,7 +155,13 @@ async def search_with_fallback(query: str, n: int, ctx: ToolContext) -> ToolResu
                 provider=provider.name,
                 cost_usd=cost,
             )
-    # Note: a Tavily reply with 0 results is recorded at cost 0, though Tavily may bill it.
+    if answered:
+        # A provider replied but found nothing: that's an answer, not an outage.
+        # (A Tavily reply with 0 results is recorded at cost 0, though Tavily may bill it.)
+        name, cost = answered
+        return ToolResult(
+            ok=True, result={"results": [], "provider": name}, provider=name, cost_usd=cost
+        )
     return ToolResult(ok=False, error=UNAVAILABLE)
 
 

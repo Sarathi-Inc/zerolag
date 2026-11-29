@@ -90,6 +90,28 @@ async def test_searxng_zero_results_falls_back():
     assert r.provider == "tavily"
 
 
+async def test_empty_results_with_no_fallback_is_ok_not_unavailable():
+    ctx, _ = make_ctx(lambda r: httpx.Response(200, json={"results": []}), key="")
+    r = await search_with_fallback("q", 5, ctx)
+    assert r.ok and r.error is None and r.cost_usd == 0
+    assert r.result == {"results": [], "provider": "searxng"}
+
+
+async def test_both_providers_answering_empty_is_ok_and_empty():
+    empty = lambda r: httpx.Response(200, json={"results": []})
+    ctx, _ = make_ctx(empty, empty)
+    r = await search_with_fallback("q", 5, ctx)
+    assert r.ok and r.result == {"results": [], "provider": "tavily"}
+
+
+async def test_searxng_empty_then_tavily_error_is_still_ok_empty():
+    ctx, _ = make_ctx(
+        lambda r: httpx.Response(200, json={"results": []}), lambda r: httpx.Response(500)
+    )
+    r = await search_with_fallback("q", 5, ctx)
+    assert r.ok and r.result == {"results": [], "provider": "searxng"}
+
+
 async def test_searxng_timeout_falls_back():
     def boom(request):
         raise httpx.ReadTimeout("slow")

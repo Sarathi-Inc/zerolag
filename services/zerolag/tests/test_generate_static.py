@@ -791,8 +791,8 @@ TOOL_CASES = """\
 """
 
 
-def trace(name: str, ok: bool = True, error: str | None = None, urls=()) -> dict:
-    return {"name": name, "ok": ok, "error": error, "result_urls": list(urls)}
+def trace(name: str, ok: bool = True, error: str | None = None, urls=(), input=None) -> dict:
+    return {"name": name, "ok": ok, "error": error, "result_urls": list(urls), "input": input}
 
 
 def tool_fails(check: Check, output: str, calls: list[dict]) -> list[str]:
@@ -849,6 +849,18 @@ def test_tool_kinds_are_refused_for_an_agent_without_tools() -> None:
     # With the plan's tools, the same file is fine.
     p = prd(tools=["web_search", "calculator"])
     assert checks.static(p, package(p, **{"tests/cases.yaml": TOOL_CASES}))[2].passed
+
+
+def test_cites_url_needs_a_tool_that_returns_sources() -> None:
+    text = "- {example: 0, input: hi, checks: [{kind: cites_url}]}\n"
+    with pytest.raises(ValueError) as e:
+        cases.parse_cases(text, tools=["calculator"])
+    assert str(e.value) == (
+        "Test case 1 checks that the reply cites a source, but this agent has no tool "
+        "that finds one (web_search, read_page or fetch_json)."
+    )
+    for tool in ("web_search", "read_page", "fetch_json"):
+        cases.parse_cases(text, tools=[tool])
 
 
 def test_used_tool_must_name_one_of_the_agents_tools() -> None:
@@ -908,7 +920,8 @@ def test_cites_url_counts_only_urls_from_tool_results() -> None:
     assert tool_fails(c, "See https://a.example/post/evil", found) == nope
     assert tool_fails(c, "No links here.", found) == nope
     # The URL was in the input to a tool, not in its result.
-    assert tool_fails(c, "See https://a.example/post", [trace("read_page")]) == nope
+    in_input = trace("read_page", input={"url": "https://a.example/post"})
+    assert tool_fails(c, "See https://a.example/post", [in_input]) == nope
     assert (
         tool_fails(c, "ftp://a.example/post", [trace("x", urls=["ftp://a.example/post"])]) == nope
     )
