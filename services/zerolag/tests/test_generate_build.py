@@ -797,3 +797,28 @@ async def test_the_build_runs_its_cases_with_the_plans_tools(app, upstream_mock,
     assert b["status"] == "ready", b
     assert seen == [["calculator"]]
     await c.aclose()
+
+
+async def test_a_tool_agent_can_write_cases_that_check_its_tools(app, upstream_mock, monkeypatch):
+    """write_slot validates cases.yaml against the plan's tools, not as a tool-less agent."""
+
+    async def record(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(build_mod, "run_cases", record)
+    tool_cases = CASES.replace(
+        "value: order number}]", "value: order number}, {kind: used_tool, tool: calculator}]"
+    )
+    assert "used_tool" in tool_cases
+    up = Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", tool_cases), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner, tools=["calculator"])
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "ready", (b, up.builder_bodies[-1]["messages"][-1])
+    assert (await _files(app, pid))["tests/cases.yaml"] == tool_cases
+    await c.aclose()

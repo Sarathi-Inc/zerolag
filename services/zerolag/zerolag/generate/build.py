@@ -469,7 +469,8 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
         await _save(app, state)
         return "Saved prompt.md.", False
     try:
-        await asyncio.to_thread(parse_cases, slot.content)  # CPU-bound: off the event loop
+        # CPU-bound: off the event loop. The plan's tools decide which tool checks are allowed.
+        await asyncio.to_thread(parse_cases, slot.content, tools=state.prd.tools)
     except ValueError as e:
         return f"{e}. Fix it and write tests/cases.yaml again.", True
     state.slots["tests/cases.yaml"] = slot.content
