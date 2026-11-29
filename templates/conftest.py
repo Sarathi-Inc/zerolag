@@ -180,7 +180,7 @@ TOOLS: list[dict[str, Any]] = [
 ]
 TOOLS_URL = "http://zerolag.test"
 
-Reply = str | tuple[int, str] | dict[str, Any]
+Reply = str | tuple[int, str] | tuple[int, str, dict[str, str]] | dict[str, Any]
 
 
 def tool_use(name: str, input: dict[str, Any], id: str | None = None) -> dict[str, Any]:
@@ -202,7 +202,7 @@ def wants(*blocks: dict[str, Any], text: str | None = None) -> dict[str, Any]:
 @dataclass
 class FakeModel:
     """Answers each Messages call with the next scripted reply: a text, `(status, message)`
-    for an upstream error, `{"text": …, "stop_reason": …}`, or `{"content": [blocks…],
+    for an upstream error (a third element sets its response headers), `{"text": …, "stop_reason": …}`, or `{"content": [blocks…],
     "stop_reason": …}`; a dict reply may add `"delay": seconds` to answer late. Records
     every request."""
 
@@ -220,10 +220,11 @@ class FakeModel:
         if isinstance(reply, dict) and reply.get("delay"):
             await asyncio.sleep(reply["delay"])
         if isinstance(reply, tuple):
-            status, message = reply
+            status, message, *rest = reply
             return httpx2.Response(
                 status,
-                headers={"x-should-retry": "false"},  # keep the SDK from retrying in tests
+                # a 3rd element sets the headers exactly; else keep the SDK from retrying
+                headers=rest[0] if rest else {"x-should-retry": "false"},
                 json={"type": "error", "error": {"type": "api_error", "message": message}},
             )
         if isinstance(reply, dict) and "content" in reply:
@@ -235,6 +236,7 @@ class FakeModel:
             content, stop_reason = [{"type": "text", "text": reply}], "end_turn"
         return httpx2.Response(
             200,
+            headers=reply.get("headers", {}) if isinstance(reply, dict) else {},
             json={
                 "id": f"msg_{uuid.uuid4().hex[:8]}",
                 "type": "message",
