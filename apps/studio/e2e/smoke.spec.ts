@@ -2,7 +2,7 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 
 test("home renders with the product name", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText("Zerolag Agent Studio").first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Zerolag Agent Studio home" })).toBeVisible();
 });
 
 test("body uses the light tokens", async ({ page }) => {

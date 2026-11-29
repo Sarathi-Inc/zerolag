@@ -51,7 +51,7 @@ export function SidebarBody({
         <Link
           href="/home"
           onClick={onNavigate}
-          aria-label={collapsed ? "Zerolag Agent Studio" : undefined}
+          aria-label={collapsed ? "Zerolag" : undefined}
           className="rounded-button p-1 outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           {collapsed ? <LogoMark /> : <Logo stacked />}

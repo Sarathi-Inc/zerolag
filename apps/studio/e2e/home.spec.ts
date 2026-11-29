@@ -8,7 +8,7 @@ test("home matches the board copy", async ({ page }) => {
   await page.goto("/home");
   await expect(page.getByText("AGENT BUILDER", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("heading", { level: 1, name: "Build intelligent agents for your business" }),
+    page.getByRole("heading", { level: 1, name: "Build intelligent employees for your business" }),
   ).toBeVisible();
   await expect(
     page.getByText(

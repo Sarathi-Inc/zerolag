@@ -79,7 +79,7 @@ function HomeContent() {
         <div className="relative max-w-[760px]">
           <p className="text-xs font-medium tracking-[0.14em] text-muted">AGENT BUILDER</p>
           <h1 className="mt-4 text-[32px] leading-[1.1] font-semibold tracking-tight text-text md:text-4xl lg:text-[44px] text-balance max-w-[640px]">
-            <span data-testid="h1-first">Build</span> intelligent agents <span data-testid="h1-for">for</span> your
+            <span data-testid="h1-first">Build</span> intelligent employees <span data-testid="h1-for">for</span> your
             business
           </h1>
           <p className="mt-4 max-w-[560px] text-[15px] text-muted">

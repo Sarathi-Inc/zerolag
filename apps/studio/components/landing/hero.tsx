@@ -13,10 +13,10 @@ export function Hero() {
           Build • Automate • Deploy
         </span>
         <h1 className="text-[40px] leading-[1.08] font-semibold tracking-tight text-text md:text-5xl xl:text-[56px]">
-          Build, customize and deploy <span className="text-primary-solid">AI agents</span> in minutes
+          Build, customize and deploy <span className="text-primary-solid">AI employees</span> in minutes
         </h1>
         <p className="max-w-[540px] text-lg leading-7 text-muted">
-          A conversational platform to create intelligent agents with knowledge, tools, browser use, memory and scheduling.
+          A conversational platform to create intelligent employees with knowledge, tools, browser use, memory and scheduling.
         </p>
         <div className="flex flex-wrap gap-3">
           <Button size="lg" asChild>

@@ -2,7 +2,7 @@
 
 Starting fresh.
 
-The previous system (a declarative-spec agent platform: gateway, engine, workers, chat builder, connectors, UI, Helm chart; phases 1–18) is archived at the tag [`v1-spec-platform`](https://github.com/Sarathi-Inc/agent-builder/tree/v1-spec-platform), with its full history.
+The previous system (a declarative-spec agent platform: gateway, engine, workers, chat builder, connectors, UI, Helm chart; phases 1–18) is archived at the tag [`v1-spec-platform`](https://github.com/Sarathi-Inc/zerolag/tree/v1-spec-platform), with its full history.
 
 ## Run locally with Docker
 
@@ -415,8 +415,9 @@ client = anthropic.Anthropic(
     base_url="http://localhost:8000/gateway",
     api_key="zlm_...",
 )
-client.messages.create(model="claude-haiku-5-5", max_tokens=16,
-                       messages=[{"role": "user", "content": "Say ok"}])
+client.messages.create(
+    model="claude-haiku-5-5", max_tokens=16, messages=[{"role": "user", "content": "Say ok"}]
+)
 ```
 
 The gateway lives at `/gateway/v1/messages` (SDK `base_url`: `http://localhost:8000/gateway`). The path names the API format, not a provider — the `model` field picks the provider. The older `/proxy/anthropic` path still works as an alias.
@@ -428,8 +429,9 @@ Haiku and Sonnet only for Claude; Opus is restricted and refused. Today's spend:
 Model ids are `provider/name` (for example `openai/gpt-6-luna`); bare Claude names such as `claude-haiku-5-5` still work. `GET /api/models` shows which models are available. To add OpenAI, or another provider, put its key (`OPENAI_API_KEY`) in `.env`, then run `docker compose -p zerolag up -d --build`.
 
 ```python
-client.messages.create(model="openai/gpt-6-luna", max_tokens=16,
-                       messages=[{"role": "user", "content": "Say ok"}])
+client.messages.create(
+    model="openai/gpt-6-luna", max_tokens=16, messages=[{"role": "user", "content": "Say ok"}]
+)
 ```
 
 Moonshot, Qwen and Groq models ship disabled until their prices are verified. Claude-only features that another model cannot honour are refused with a 400 `invalid_request_error`. When a provider reports no token counts, Zerolag records an estimated usage and flags it as estimated.

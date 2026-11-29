@@ -30,10 +30,10 @@ export function Logo({
     <span className={cn("inline-flex items-center gap-2.5", className)}>
       <LogoMark />
       {collapsed ? (
-        <span className="sr-only">Zerolag Agent Studio</span>
+        <span className="sr-only">Zerolag</span>
       ) : (
         <span className={cn("text-[15px] font-semibold tracking-tight whitespace-nowrap text-text", stacked && "leading-none")}>
-          Zerolag Agent Studio
+          Zerolag
         </span>
       )}
     </span>
