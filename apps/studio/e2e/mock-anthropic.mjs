@@ -75,8 +75,11 @@ const DECLINE = {
 };
 
 // --- A tool agent: the research plan, its build and its runs -------------------------------
-// A first message about research gets this plan at once; it gives the agent web_search.
+// The tool-agent spec's first message gets this plan at once; it gives the agent web_search.
 const RESEARCH_NAME = "Agent Framework Scout";
+/** The first message that gets the research plan, exactly as e2e/tool-agent.spec.ts types it. */
+const RESEARCH_PROMPT =
+  "Build a research agent that answers questions about recent open-source AI agent frameworks, with sources.";
 
 /** A valid `submit_prd` input for the research agent (one tool: web_search). */
 function researchPrd(mark = "") {
@@ -309,7 +312,8 @@ export const SCRIPTS = [
   },
   {
     name: "research-start",
-    when: (_last, body) => body.messages.length === 1 && /research/i.test(firstUserText(body)),
+    // only the tool-agent spec's prompt (e2e/tool-agent.spec.ts): other specs type "research" too
+    when: (_last, body) => body.messages.length === 1 && firstUserText(body).startsWith(RESEARCH_PROMPT),
     reply: (_last, body) => [
       ...text("A research agent that searches the web and cites what it finds. Here's the plan."),
       tool("submit_prd", researchPrd(marker(firstUserText(body))?.raw)),

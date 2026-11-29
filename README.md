@@ -211,7 +211,8 @@ A test case is an input plus deterministic checks on the reply: `contains`, `not
 `json_path_equals`. A tool agent's cases may also check the run's tool trace:
 `{kind: used_tool, tool: <name>}`, `{kind: did_not_use_tool, tool: <name>}`, `{kind: cites_url}`
 (the reply contains a URL that one of this turn's tools returned) and
-`{kind: max_tool_calls, n: 1–10}`. An agent with no tools can't use these kinds. A failed case is re-run once; passing on the re-run counts as passed but is
+`{kind: max_tool_calls, n: 1–10}`. An agent with no tools can't use these kinds.
+A failed case is re-run once; passing on the re-run counts as passed but is
 marked flaky. If anything fails, the model gets the plain list of failures and may fix the files,
 up to 3 fix rounds. Then the build ends as **Ready** (every case passed) or **Needs attention**
 (with the failing cases and why), where **Try again** starts a new build
