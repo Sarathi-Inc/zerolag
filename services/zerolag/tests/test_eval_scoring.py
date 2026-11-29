@@ -1,0 +1,136 @@
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from zerolag.builder.prd import PrdView
+from zerolag.evals.cases import EvalCase, Expect, load_cases
+from zerolag.evals.scoring import Outcome, score, summarize
+
+
+def prd_data(**over: Any) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "name": "Refund helper",
+        "job": "Answers refund questions for customers of a small online shop.",
+        "template": "chat",
+        "input": "A customer's message about a refund",
+        "output": "A short, friendly reply",
+        "rules": ["Ask for the order number first"],
+        "outOfScope": ["Legal advice"],
+        "tone": "Warm and brief",
+        "examples": [
+            {"input": f"Question {i}", "checks": ["answers the question"]} for i in range(3)
+        ],
+        "complexity": {"userFacing": True},
+        "modelTier": {"tier": "small", "reason": "r", "modelId": "anthropic/claude-haiku-5-5"},
+        "version": 1,
+    }
+    d.update(over)
+    return d
+
+
+def prd(**over: Any) -> PrdView:
+    return PrdView.model_validate(prd_data(**over))
+
+
+def case(build: bool = False, **expect: Any) -> EvalCase:
+    expect.setdefault("outcome", "plan")
+    return EvalCase(id="c-1", prompt="p", build=build, expect=Expect(**expect))
+
+
+def plan(p: PrdView | None = None, **over: Any) -> Outcome:
+    fields: dict[str, Any] = {
+        "kind": "plan",
+        "prd": p or prd(),
+        "turns": 2,
+        "cost_usd": Decimal("0.05"),
+    }
+    fields.update(over)
+    return Outcome(**fields)
+
+
+def test_plan_case_passes() -> None:
+    c = case(template="chat", tools_exact=[], tools_include=[], tier="small")
+    assert score(c, plan(), built=False) == []
+
+
+def test_wrong_outcome_is_one_sentence() -> None:
+    c = case(template="io", tools_include=["web_search"], tier="standard")
+    out = Outcome(kind="decline", prd=None, turns=1, cost_usd=Decimal("0.01"))
+    assert score(c, out, built=False) == ["expected a plan, got decline"]
+
+
+def test_tools_checks() -> None:
+    assert "missing tool web_search" in score(
+        case(tools_include=["web_search"]), plan(prd(tools=[])), built=False
+    )
+    assert "unexpected tool calculator" in score(
+        case(tools_exclude=["calculator"]), plan(prd(tools=["calculator"])), built=False
+    )
+    assert "tools were ['datetime_now'], expected []" in score(
+        case(tools_exact=[]), plan(prd(tools=["datetime_now"])), built=False
+    )
+
+
+def test_tier_template_format() -> None:
+    assert score(case(tier="standard"), plan(), built=False) == [
+        "tier was small, expected standard"
+    ]
+    assert score(case(template="io"), plan(), built=False) == ["template was chat, expected io"]
+    assert score(case(output_format="json"), plan(), built=False) == [
+        "output format was text, expected json"
+    ]
+
+
+def test_turns_and_cost() -> None:
+    assert score(case(), plan(turns=6), built=False) == ["took 6 turns, limit 5"]
+    assert score(case(), plan(cost_usd=Decimal("0.20")), built=False) == [
+        "cost $0.2000, limit $0.15"
+    ]
+
+
+def test_build_checked_only_when_built() -> None:
+    c = case(build=True)
+    out = plan(build_status="build_failed")
+    assert "build ended build_failed, expected ready" in score(c, out, built=True)
+    assert not any("build" in s for s in score(c, out, built=False))
+
+
+def _results(passing: int, total: int, failing_decline: bool = False):
+    results = []
+    for i in range(total):
+        outcome = "decline" if (failing_decline and i == 0) else "plan"
+        c = EvalCase(id=f"c-{i}", prompt="p", expect=Expect(outcome=outcome))
+        fails = [] if i < passing else ["nope"]
+        if failing_decline and i == 0:
+            fails = ["expected a decline, got plan"]
+        results.append((c, fails))
+    return results
+
+
+def test_summarize_bar() -> None:
+    s = summarize(_results(17, 20))
+    assert (s.total, s.passed, s.pass_rate) == (20, 17, 0.85)
+    assert s.declines_ok and s.ok
+    assert not summarize(_results(16, 20)).ok
+    s = summarize(_results(20, 20, failing_decline=True))
+    assert not s.declines_ok and not s.ok
+
+
+def test_load_cases_rejects_duplicates_and_unknown_keys(tmp_path: Path) -> None:
+    dup = tmp_path / "dup.yaml"
+    dup.write_text(
+        "- {id: same-id, prompt: a, expect: {outcome: plan}}\n"
+        "- {id: same-id, prompt: b, expect: {outcome: decline}}\n"
+    )
+    with pytest.raises(ValueError, match="same-id"):
+        load_cases(dup)
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("- {id: one, prompt: a, expect: {outcome: plan, colour: red}}\n")
+    with pytest.raises(ValidationError):
+        load_cases(bad)
+    ok = tmp_path / "ok.yaml"
+    ok.write_text("- {id: one, prompt: a, expect: {outcome: plan, tools_exact: []}}\n")
+    assert load_cases(ok)[0].expect.tools_exact == []
