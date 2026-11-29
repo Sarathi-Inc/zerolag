@@ -2,6 +2,9 @@
 
 Real model calls (about $1 a run). It uses its own database (ZEROLAG_EVAL_DATABASE_URL,
 default `zerolag_eval`), drops and recreates its tables, and refuses the dev database.
+
+Exit codes: 0 the run met the pass bar, 1 it didn't, 2 it stopped before running any case
+(unknown or restricted model, unknown case id, or the dev database).
 """
 
 import argparse
@@ -38,7 +41,9 @@ DEFAULT_EVAL_URL = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="python -m zerolag.evals.run",
-        description="Run the builder eval cases against a real model (costs money).",
+        description="Run the builder eval cases against a real model (costs money). "
+        "Exit codes: 0 passed the bar, 1 below the bar, 2 stopped before any case ran "
+        "(unknown or restricted model, unknown case id, or the dev database).",
     )
     p.add_argument("--cases", type=Path, default=DEFAULT_CASES, help="case file (YAML)")
     p.add_argument("--only", default="", help="comma-separated case ids to run")
@@ -58,13 +63,17 @@ def model_refusal(catalog: Catalog, name: str) -> str | None:
     return None
 
 
+class SetupError(Exception):
+    """A refusal before any case runs (exit code 2)."""
+
+
 def select_cases(cases: list[EvalCase], only: str) -> list[EvalCase]:
     wanted = [i.strip() for i in only.split(",") if i.strip()]
     if not wanted:
         return cases
     unknown = sorted(set(wanted) - {c.id for c in cases})
     if unknown:
-        raise SystemExit(f"unknown case id: {', '.join(unknown)}")
+        raise SetupError(f"unknown case id: {', '.join(unknown)}")
     return [c for c in cases if c.id in wanted]
 
 
@@ -114,7 +123,11 @@ async def run(args: argparse.Namespace) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 2
-    cases = select_cases(load_cases(args.cases), args.only)
+    try:
+        cases = select_cases(load_cases(args.cases), args.only)
+    except SetupError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     url = os.environ.get("ZEROLAG_EVAL_DATABASE_URL", DEFAULT_EVAL_URL)
     try:
         check_eval_url(url)

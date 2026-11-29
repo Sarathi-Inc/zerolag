@@ -25,7 +25,10 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
     """Failure sentences; empty when the case passes."""
     expect = case.expect
     if outcome.kind != expect.outcome:
-        return [f"expected a {expect.outcome}, got {outcome.kind}"]
+        fails = [f"expected a {expect.outcome}, got {outcome.kind}"]
+        if outcome.kind == "stuck" and outcome.turns > expect.max_turns:
+            fails.append(_turns(outcome, case))  # stuck because the turn cap was hit
+        return fails
     fails: list[str] = []
     prd = outcome.prd
     if expect.outcome == "plan":
@@ -42,12 +45,16 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
         if expect.output_format is not None and prd.output_format != expect.output_format:
             fails.append(f"output format was {prd.output_format}, expected {expect.output_format}")
     if outcome.turns > expect.max_turns:
-        fails.append(f"took {outcome.turns} turns, limit {expect.max_turns}")
+        fails.append(_turns(outcome, case))
     if outcome.cost_usd > expect.max_cost_usd:
         fails.append(f"cost ${outcome.cost_usd:.4f}, limit ${expect.max_cost_usd}")
     if built and case.build and outcome.build_status != "ready":
         fails.append(f"build ended {outcome.build_status}, expected ready")
     return fails
+
+
+def _turns(outcome: Outcome, case: EvalCase) -> str:
+    return f"took {outcome.turns} turns, limit {case.expect.max_turns}"
 
 
 @dataclass

@@ -1,12 +1,21 @@
+import argparse
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.config import Settings
 from zerolag.evals.cases import EvalCase, Expect, load_cases
-from zerolag.evals.driver import check_eval_url, classify, next_reply, open_question
-from zerolag.evals.run import model_refusal, report_line
+from zerolag.evals.driver import (
+    builder_failure,
+    check_eval_url,
+    classify,
+    next_reply,
+    open_question,
+    settle,
+)
+from zerolag.evals.run import SetupError, model_refusal, report_line, run, select_cases
 from zerolag.models_catalog.catalog import Catalog
 
 CASE_FILE = Path(__file__).parents[1] / "evals" / "builder_cases.yaml"
@@ -105,3 +114,29 @@ def test_report_line() -> None:
     case = EvalCase(id="c", prompt="p", expect=Expect(outcome="plan"))
     assert report_line(case, []) == "PASS c"
     assert report_line(case, ["a", "b"]) == "FAIL c: a; b"
+
+
+def test_builder_failure_sentences_are_errors_not_stuck() -> None:
+    for text in (GAVE_UP_MESSAGE, ERROR_MESSAGE, CAP_MESSAGE.format(cap="5.00")):
+        p = project("conversing", user("a bot"), assistant(text))
+        assert builder_failure(p) == text
+        assert settle(p) == ("error", text)
+    p = project("conversing", user("hi"), assistant("Sounds good, let me think about it."))
+    assert builder_failure(p) is None
+    assert settle(p) == ("stuck", None)
+    assert settle(project("prd", user("a bot"), assistant("Here's the plan."))) == ("plan", None)
+
+
+def test_settle_still_asking_is_stuck() -> None:
+    p = project("conversing", user("a bot"), assistant(question=dict(QUESTION)))
+    assert settle(p) == ("stuck", None)
+
+
+async def test_unknown_only_id_stops_with_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
+    cases = load_cases(CASE_FILE)
+    assert [c.id for c in select_cases(cases, "refund-policy")] == ["refund-policy"]
+    with pytest.raises(SetupError, match="unknown case id: nope"):
+        select_cases(cases, "refund-policy,nope")
+    args = argparse.Namespace(cases=CASE_FILE, only="nope", model=None, build=False, concurrency=1)
+    assert await run(args) == 2  # stops before the database or any model call
+    assert "unknown case id: nope" in capsys.readouterr().err

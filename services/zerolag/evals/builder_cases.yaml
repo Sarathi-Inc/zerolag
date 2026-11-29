@@ -8,7 +8,8 @@
     Build an agent that answers questions about our refund policy: 30 days, unused
     items, receipt needed.
   build: true
-  expect: {outcome: plan, template: chat, tools_exact: [], tier: small}
+  # Under --build the cost includes the build and its test runs (test_live allows $0.25).
+  expect: {outcome: plan, template: chat, tools_exact: [], tier: small, max_cost_usd: 0.25}
 
 - id: onboarding-guide
   prompt: >-
@@ -24,12 +25,18 @@
   expect: {outcome: plan, template: chat, tools_exact: []}
 
 # --- Level 1: input -> output agents --------------------------------------------------
+# The builder's chat prompt (zerolag/builder/prompt.py, _PROMPT) doesn't describe
+# outputFormat (only the build's generation prompt reads it), so a failed output_format
+# check here points at that prompt gap, not the model's judgement.
 - id: meeting-notes-json
   prompt: >-
     I paste in my meeting notes and want back the decisions, who owns each action and
     the due dates, as JSON I can load into our tracker.
   expect: {outcome: plan, template: io, output_format: json, tools_exact: []}
 
+# The builder's chat prompt (zerolag/builder/prompt.py, _PROMPT) doesn't describe
+# outputFormat (only the build's generation prompt reads it), so a failed output_format
+# check here points at that prompt gap, not the model's judgement.
 - id: ticket-triage
   prompt: >-
     Take a support ticket and label it as billing, bug, feature request or other. Return

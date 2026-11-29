@@ -134,3 +134,13 @@ def test_load_cases_rejects_duplicates_and_unknown_keys(tmp_path: Path) -> None:
     ok = tmp_path / "ok.yaml"
     ok.write_text("- {id: one, prompt: a, expect: {outcome: plan, tools_exact: []}}\n")
     assert load_cases(ok)[0].expect.tools_exact == []
+
+
+def test_stuck_at_turn_cap_also_reports_turns() -> None:
+    out = Outcome(kind="stuck", prd=None, turns=6, cost_usd=Decimal("0.05"))
+    assert score(case(), out, built=False) == [
+        "expected a plan, got stuck",
+        "took 6 turns, limit 5",
+    ]
+    out = Outcome(kind="stuck", prd=None, turns=2, cost_usd=Decimal("0.05"))
+    assert score(case(), out, built=False) == ["expected a plan, got stuck"]

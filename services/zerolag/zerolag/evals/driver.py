@@ -11,12 +11,16 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
+from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.builder.prd import PrdView
 from zerolag.evals.cases import EvalCase
 from zerolag.evals.scoring import Outcome
 from zerolag.proxy.metering import UsageEvent
 
 DECLINE_MARKER = "I can't build that yet."
+# The builder's fixed failure sentences: the cap one carries the amount, so match its start.
+_FAILURES = (GAVE_UP_MESSAGE, ERROR_MESSAGE)
+_CAP_PREFIX = CAP_MESSAGE.split("${cap}")[0]
 DEV_DATABASE = "zerolag"
 PASSWORD = "correct horse battery"
 BUILD_POLL_S = 2
@@ -65,6 +69,23 @@ def next_reply(case: EvalCase, question: dict, used: int) -> str:
 def check_eval_url(url: str) -> None:
     if make_url(url).database == DEV_DATABASE:
         raise ValueError("refusing to run evals on the dev database")
+
+
+def builder_failure(project: dict) -> str | None:
+    """The builder's own failure sentence (gave up, error, daily cap), if that's its last text."""
+    last = last_assistant_text(project).strip()
+    if last in _FAILURES or last.startswith(_CAP_PREFIX):
+        return last
+    return None
+
+
+def settle(project: dict) -> tuple[Literal["plan", "decline", "stuck", "error"], str | None]:
+    """The outcome kind once the conversation stops, and the builder's failure sentence."""
+    if project["status"] != "prd" and (failure := builder_failure(project)):
+        return "error", failure
+    if _asking(project):
+        return "stuck", None  # still asking when the turn cap was hit
+    return classify(project), None
 
 
 def _asking(project: dict) -> bool:
@@ -119,7 +140,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
                     await c.post(f"/api/projects/{project['id']}/messages", json={"text": reply})
                 )
                 turns += 1
-            kind = "stuck" if _asking(project) else classify(project)
+            kind, failure = settle(project)
 
             if build and case.build and kind == "plan":
                 _ok(await c.post(f"/api/projects/{project['id']}/approve", json={}))
@@ -139,6 +160,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             turns=turns,
             cost_usd=await _cost(app, user_id),
             last_text=last_assistant_text(project),
+            error=failure,
             build_status=build_status,
         )
     except Exception as exc:  # noqa: BLE001 - one broken case must not stop the run
