@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() {
+  local name="$1"
+  shift
+  echo "==> $name"
+  if ! "$@"; then
+    echo "check failed at: $name"
+    exit 1
+  fi
+}
+
+service_tests() { (cd services/zerolag && uv run pytest -q); }
+studio() { (cd apps/studio && npm run -s "$1"); }
+
+py() {
+  step "ruff check" uv run ruff check services templates
+  step "ruff format" uv run ruff format --check services templates
+  if command -v pg_isready >/dev/null 2>&1 && ! pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
+    echo "Postgres isn't running: docker compose -p zerolag up -d postgres"
+    exit 1
+  fi
+  step "service tests" service_tests
+  step "template tests" uv run pytest templates -q
+}
+
+ui() {
+  step "studio lint" studio lint
+  step "studio typecheck" studio typecheck
+  step "studio tests" studio test
+}
+
+case "${1:-all}" in
+  all) py; ui ;;
+  py) py ;;
+  ui) ui ;;
+  *) echo "usage: scripts/check [all|py|ui]" >&2; exit 2 ;;
+esac
+
+echo "check passed"
