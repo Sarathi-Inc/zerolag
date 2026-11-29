@@ -4,8 +4,18 @@ from decimal import Decimal
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy import tokens
-from zerolag.proxy.limits import effective_cap, requests_last_minute, spent_today
+from zerolag.proxy.limits import (
+    agent_cap,
+    agent_cap_sentence,
+    agent_spent_today,
+    cap_sentence,
+    effective_cap,
+    requests_last_minute,
+    spend_refusal,
+    spent_today,
+)
 from zerolag.proxy.metering import UsageEvent
+from zerolag.tools.models import ToolEvent
 
 
 def _event(owner_id, token_id, created_at, cost="1", agent_id=None):
@@ -22,11 +32,11 @@ def _event(owner_id, token_id, created_at, cost="1", agent_id=None):
     )
 
 
-async def _setup(s, email="l@example.com"):
+async def _setup(s, email="l@example.com", purpose="agent"):
     user = User(email=email, password_hash="x")
     s.add(user)
     await s.flush()
-    _, token = await tokens.issue_token(s, user.id, "agent", "t", agent_id="agt_1")
+    _, token = await tokens.issue_token(s, user.id, purpose, "t", agent_id="agt_1")
     return user, token
 
 
@@ -125,3 +135,62 @@ async def test_spent_today_sums_model_and_tool_spend(app):
         )
         await s.commit()
         assert await spent_today(s, user.id, now) == Decimal("0.516000")
+
+
+def test_agent_cap_rounds_to_cents():
+    assert agent_cap(Decimal("5.00"), Settings(_env_file=None)) == Decimal("3.00")
+    s = Settings(_env_file=None, agent_share_of_cap=Decimal("0.333"))
+    assert agent_cap(Decimal("1.00"), s) == Decimal("0.33")
+
+
+def test_agent_cap_sentence_text():
+    assert agent_cap_sentence(Decimal(3)) == (
+        "Today's spend limit for deployed agents ($3.00) is reached. It resets at 00:00 UTC."
+    )
+
+
+async def test_agent_spent_today_counts_only_agent_tokens(app):
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    async with app.state.sessionmaker() as s:
+        user, agent_token = await _setup(s)
+        _, preview = await tokens.issue_token(s, user.id, "preview", "t", agent_id="agt_1")
+        _, builder = await tokens.issue_token(s, user.id, "builder", "t")
+        s.add_all(
+            [
+                _event(user.id, agent_token.id, now, "1", agent_id="agt_1"),
+                _event(user.id, preview.id, now, "2", agent_id="agt_1"),
+                _event(user.id, builder.id, now, "4"),
+                ToolEvent(
+                    owner_id=user.id,
+                    agent_id="agt_1",
+                    token_id=agent_token.id,
+                    tool="web_search",
+                    status="ok",
+                    cost_usd=Decimal("0.5"),
+                    latency_ms=1,
+                    created_at=now,
+                ),
+            ]
+        )
+        await s.commit()
+        assert await agent_spent_today(s, user.id, now) == Decimal("1.500000")
+        assert await spent_today(s, user.id, now) == Decimal("7.500000")
+
+
+async def test_spend_refusal_order(app):
+    now = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    settings = Settings(_env_file=None, default_daily_cap_usd=Decimal("5.00"))
+    async with app.state.sessionmaker() as s:
+        user, agent_token = await _setup(s)
+        _, builder = await tokens.issue_token(s, user.id, "builder", "t")
+        s.add(_event(user.id, agent_token.id, now, "3", agent_id="agt_1"))
+        await s.commit()
+        assert await spend_refusal(s, agent_token, user, settings, now) == agent_cap_sentence(
+            Decimal("3.00")
+        )
+        assert await spend_refusal(s, builder, user, settings, now) is None
+        s.add(_event(user.id, builder.id, now, "2"))
+        await s.commit()
+        total = cap_sentence(Decimal("5.00"))
+        assert await spend_refusal(s, agent_token, user, settings, now) == total
+        assert await spend_refusal(s, builder, user, settings, now) == total

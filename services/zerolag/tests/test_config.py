@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from zerolag.config import Settings
 
@@ -16,3 +17,11 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_settings_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ZEROLAG_AGENT_RPM_LIMIT", "7")
     assert Settings(_env_file=None).agent_rpm_limit == 7
+
+
+def test_agent_share_default_and_bounds() -> None:
+    assert Settings(_env_file=None).agent_share_of_cap == Decimal("0.60")
+    for bad in ("0", "1.01"):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, agent_share_of_cap=Decimal(bad))
+    assert Settings(_env_file=None, agent_share_of_cap=Decimal(1)).agent_share_of_cap == 1

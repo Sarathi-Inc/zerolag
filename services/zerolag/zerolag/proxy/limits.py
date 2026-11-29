@@ -24,6 +24,17 @@ def cap_sentence(cap: Decimal) -> str:
     return f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC."
 
 
+def agent_cap(cap: Decimal, settings: Settings) -> Decimal:
+    """The part of the daily cap deployed agents may use."""
+    return (cap * settings.agent_share_of_cap).quantize(Decimal("0.01"))
+
+
+def agent_cap_sentence(cap: Decimal) -> str:
+    return (
+        f"Today's spend limit for deployed agents (${cap:.2f}) is reached. It resets at 00:00 UTC."
+    )
+
+
 async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
     """Model plus tool spend since 00:00 UTC; both count toward the one daily cap."""
     now = now.astimezone(UTC)
@@ -40,6 +51,43 @@ async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal
         )
         total += Decimal(part)
     return total.quantize(_QUANTUM)
+
+
+async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
+    """Model plus tool spend since 00:00 UTC from deployed-agent tokens only."""
+    now = now.astimezone(UTC)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=1)
+    total = Decimal(0)
+    for table in (UsageEvent, ToolEvent):
+        part = await db.scalar(
+            select(func.coalesce(func.sum(table.cost_usd), 0))
+            .select_from(table)
+            .join(ModelToken, ModelToken.id == table.token_id)
+            .where(
+                table.owner_id == owner_id,
+                ModelToken.purpose == "agent",
+                table.created_at >= start,
+                table.created_at < end,
+            )
+        )
+        total += Decimal(part)
+    return total.quantize(_QUANTUM)
+
+
+async def spend_refusal(
+    db: AsyncSession, token: ModelToken, user: User, settings: Settings, now: datetime
+) -> str | None:
+    """The refusal sentence if this token may not spend more today, else None.
+    The total cap is checked first, then the agent share for agent tokens."""
+    cap = effective_cap(user, settings)
+    if await spent_today(db, token.owner_id, now) >= cap:
+        return cap_sentence(cap)
+    if token.purpose == "agent":
+        share = agent_cap(cap, settings)
+        if await agent_spent_today(db, token.owner_id, now) >= share:
+            return agent_cap_sentence(share)
+    return None
 
 
 async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -> int:
