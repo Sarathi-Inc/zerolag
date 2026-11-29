@@ -60,6 +60,19 @@ PRD: dict[str, Any] = {
     "changed": [],
 }
 
+TASK_PRD: dict[str, Any] = {
+    **PRD,
+    "template": "task",
+    "task": {
+        "shape": "research",
+        "output": "text",
+        "limits": {"timeMinutes": 30, "toolCalls": 150, "costUsd": 2.0},
+        "concurrency": 3,
+        "itemConcurrency": 4,
+        "summary": False,
+    },
+}
+
 PROMPT = "You help customers of a small online shop with refund questions.\n"
 CASES = """\
 - example: 0
@@ -75,10 +88,11 @@ def render(
     slots: dict[str, str],
     dest: Path,
     tools: list[dict[str, Any]] | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> Path:
     """Render `templates/<template>/skeleton` into `dest`: `*.j2` files through Jinja
     (StrictUndefined, suffix dropped), everything else copied as is, then the slots.
-    `tools` (the agent's tool specs) is left out of the context when None, as Zerolag's
+    `extra` adds template variables (`build`, `model_prices`). `tools` (the agent's tool specs) is left out of the context when None, as Zerolag's
     renderer did before tools existed."""
     manifest = yaml.safe_load((TEMPLATES / template / "template.yaml").read_text())
     skeleton = TEMPLATES / template / "skeleton"
@@ -96,6 +110,7 @@ def render(
     }
     if tools is not None:
         context["tools"] = tools
+    context.update(extra or {})  # e.g. `build`, `model_prices` (the task template)
     for shared, into in SHARED_DIRS.items():  # as Zerolag's renderer does
         shutil.copytree(
             TEMPLATES / "_shared" / shared,

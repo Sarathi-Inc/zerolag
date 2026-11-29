@@ -1,0 +1,32 @@
+# Rendered by Zerolag from the approved plan. prompt.md holds the agent's instructions.
+name: {{ prd.name | tojson }}
+template: {{ template.name }}@{{ template.version }}
+model: {{ prd.modelTier.modelId | tojson }}
+job: {{ prd.job | tojson }}
+input:
+  description: {{ prd.input | tojson }}
+  format: text
+output:
+  description: {{ prd.output | tojson }}
+  format: {{ prd.task.output }}
+{%- if output_schema %}
+  schema: {{ output_schema | tojson }}
+{%- endif %}
+rules: {{ prd.rules | tojson }}
+out_of_scope: {{ prd.outOfScope | tojson }}
+tone: {{ prd.tone | tojson }}
+# The tools the model is offered, verbatim from Zerolag's tool registry.
+tools: {{ tools | default([]) | tojson }}
+task:
+  shape: {{ prd.task.shape }}
+  output: {{ prd.task.output }}
+  limits:
+    time_minutes: {{ prd.task.limits.timeMinutes }}
+    tool_calls: {{ prd.task.limits.toolCalls }}
+    cost_usd: {{ prd.task.limits.costUsd }}
+  concurrency: {{ prd.task.concurrency }}
+  item_concurrency: {{ prd.task.itemConcurrency }}
+  summary: {{ prd.task.summary | tojson }}
+build: {{ build | default("local") }}
+prices: {{ model_prices | default(none) | tojson }}
+plan_version: {{ prd.version }}

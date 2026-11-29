@@ -1,0 +1,6 @@
+name: task
+version: "1.0"
+fits: "A task agent: a long-running job (research, or a batch of items) that runs in the background, survives restarts, and reports back when done — e.g. research a topic for 20 minutes, or check 200 companies."
+slots: [prompt.md, tests/cases.yaml]
+test_screen: task
+api: v1
