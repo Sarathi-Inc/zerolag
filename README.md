@@ -308,7 +308,7 @@ is the source of truth. Not yet:
 | Browser tasks | a later release |
 | Voice agents | a later release |
 
-In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,
+In the app, those areas (an agent's Knowledge, Browser, Skills, Memory and Schedule tabs,
 and Integrations) show a "coming in a later level" panel. Test, Deploy, Activity, Versions,
 Usage and Settings all show real data, or an honest empty state.
 
