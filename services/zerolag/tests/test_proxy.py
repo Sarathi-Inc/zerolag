@@ -200,13 +200,13 @@ async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
 
 
 async def _agent_and_builder(app):
-    """One owner with an agent token and a builder (dev) token."""
+    """One owner with an agent token and a builder token."""
     async with app.state.sessionmaker() as s:
         user = User(email="share@example.com", password_hash="x")
         s.add(user)
         await s.flush()
         agent, agent_row = await issue_token(s, user.id, "agent", "t", "agt_1")
-        builder, _ = await issue_token(s, user.id, "dev", "t")
+        builder, _ = await issue_token(s, user.id, "builder", "t")
         await s.commit()
         return agent, builder, user.id, agent_row.id
 

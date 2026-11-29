@@ -161,6 +161,14 @@ default** (`GET /api/usage/today` shows spent, cap and remaining). Days are UTC:
 at 00:00 UTC. Past the cap, calls are refused until then. An agent's page shows its own spend.
 Amounts show 2 decimals (4 under $0.01).
 
+Deployed agents may spend at most their share of the cap: **60% by default** (`$3.00` of
+`$5`; set `ZEROLAG_AGENT_SHARE_OF_CAP`, where `1` restores one shared cap), so building keeps
+the rest. Builder, Test-tab and dev spend never counts toward the share. A deployed agent's call
+over its share is refused with "Today's spend limit for deployed agents ($3.00) is reached. It
+resets at 00:00 UTC." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
+`/api/usage` adds `agentSpentUsd` and `agentCapUsd` to today. Studio's Usage page shows
+"Deployed agents: $X of $Y today."
+
 ### Model tokens
 
 In **Settings**, create a model token to call Zerolag's gateway from your own code (see "Using
@@ -444,7 +452,8 @@ Limits: 10 tool calls per run (a run is the `X-Zerolag-Run-Id` header, 1–64 ch
 preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
 accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,
 and when the daily cap is reached it says "Daily spend limit of $X reached. It resets at
-00:00 UTC."
+00:00 UTC." (a deployed agent over its share gets "Today's spend limit for deployed agents
+($X) is reached. It resets at 00:00 UTC." instead).
 
 Safety rules, in plain words:
 

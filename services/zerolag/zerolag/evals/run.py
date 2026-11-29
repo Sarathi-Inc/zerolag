@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import logging
 import os
 import re
 import sys
@@ -29,6 +30,7 @@ from zerolag.db import Base, import_all_models
 from zerolag.evals.cases import EvalCase, load_cases
 from zerolag.evals.driver import check_eval_url, run_case
 from zerolag.evals.scoring import Outcome, score, summarize
+from zerolag.generate.build import stop_builds
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routing import resolve_model_name
 
@@ -146,6 +148,7 @@ async def run(args: argparse.Namespace) -> int:
     try:
         outcomes = await asyncio.gather(*(one(c) for c in cases))
     finally:
+        await stop_builds()
         await app.state.engine.dispose()
         await app.state.upstream.aclose()
 
@@ -185,7 +188,15 @@ async def run(args: argparse.Namespace) -> int:
     return 0 if summary.ok else 1
 
 
+def quiet_logs() -> None:
+    """Keep the CLI output to the PASS/FAIL lines: httpx logs every request at INFO and a
+    built agent's `agent*` loggers print one JSON line per run. Only this CLI is quieted."""
+    for name in ("httpx", "httpcore", "agent"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def main(argv: list[str] | None = None) -> int:
+    quiet_logs()
     return asyncio.run(run(parse_args(argv)))
 
 
