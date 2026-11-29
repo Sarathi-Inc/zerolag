@@ -16,7 +16,7 @@ test("home matches the board copy", async ({ page }) => {
     ),
   ).toBeVisible();
   await expect(page.getByPlaceholder("What would you like to build?")).toBeVisible();
-  for (const chip of ["Attach", "Knowledge", "Tools", "Browser", "Skills", "Schedule"]) {
+  for (const chip of ["Attach", "Knowledge", "Browser", "Skills", "Schedule"]) {
     await expect(page.getByRole("button", { name: chip, exact: true })).toBeVisible();
   }
   await expect(page.getByRole("heading", { name: "Get started with a template" })).toBeVisible();

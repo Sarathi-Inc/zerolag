@@ -40,8 +40,16 @@ test("a research agent: the plan shows its tools, the build passes tool checks, 
   await expect(cases).toHaveCount(3);
   for (let i = 0; i < 3; i++) await expect(cases.nth(i)).toContainText("Passed");
 
-  // the built agent searches, then answers with the page it found
+  // the overview's Tools card and the Tools tab list the plan's tools in plain words
   const id = page.url().split("/").at(-1)!;
+  await page.goto(`/agents/${id}`);
+  const toolsCard = page.getByRole("region", { name: "Agent capabilities" }).getByRole("link", { name: /^Tools/ });
+  await expect(toolsCard).toContainText("Search the web");
+  await expect(toolsCard).not.toContainText("Later level");
+  await page.goto(`/agents/${id}/tools`);
+  await expect(page.getByRole("list", { name: "Agent tools" }).getByRole("listitem")).toHaveText(["Search the web"]);
+
+  // the built agent searches, then answers with the page it found
   await page.goto(`/agents/${id}/test`);
   await page.getByRole("button", { name: "Start a test session" }).click();
   const chatBox = page.getByRole("textbox", { name: `Message ${NAME}…` });

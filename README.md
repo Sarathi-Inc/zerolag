@@ -305,6 +305,7 @@ is the source of truth. Not yet:
 | Learning from feedback | Level 7 |
 | Teams of agents | Level 8 |
 | Finding new skills on its own | Level 9 |
+| Browser tasks | a later release |
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Knowledge, Tools, Browser, Skills, Memory and Schedule tabs,

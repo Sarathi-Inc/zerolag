@@ -24,7 +24,9 @@ test("overview content", async ({ page }) => {
   await expect(page.getByText("Answers questions, checks orders, and escalates issues.")).toBeVisible();
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(6);
-  for (const link of await caps.getByRole("link").all()) await expect(link).toContainText("Later level");
+  // Tools is live (the plan's tools); the other five are later levels
+  await expect(caps.getByRole("link").filter({ hasText: "Later level" })).toHaveCount(5);
+  await expect(caps.getByRole("link", { name: /^Tools/ })).not.toContainText("Later level");
   await expect(page.getByRole("list", { name: "Recent activity" }).getByRole("listitem")).toHaveCount(5);
   const ver = page.getByRole("region", { name: "Version" });
   await expect(ver.getByText("v3", { exact: true })).toBeVisible();

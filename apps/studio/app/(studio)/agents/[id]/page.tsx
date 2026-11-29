@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
-import { getAgent, listActivity, listVersions, type Agent, type Run, type Version } from "@/lib/data";
+import { getAgent, listActivity, listVersions, toolWords, type Agent, type Prd, type Run, type Version } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
 import { ProjectOverview } from "@/components/studio/project-overview";
 import { ProjectGlance } from "@/components/studio/project-glance";
@@ -13,7 +13,8 @@ import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-const CARDS: { key: Exclude<LaterArea, "integrations">; name: string; icon: LucideIcon }[] = [
+type CardKey = Exclude<LaterArea, "integrations"> | "tools";
+const CARDS: { key: CardKey; name: string; icon: LucideIcon }[] = [
   { key: "knowledge", name: "Knowledge", icon: BookOpen },
   { key: "tools", name: "Tools", icon: Plug },
   { key: "browser", name: "Browser use", icon: Globe },
@@ -132,7 +133,13 @@ function SampleOverview() {
   );
 }
 
-function Capabilities({ agentId }: { agentId: string }) {
+/** The Tools card is live: the plan's tools in plain words. */
+function toolsSummary(tools: Prd["tools"] | undefined): string {
+  const words = toolWords(tools);
+  return words.length ? words.join(", ") : "No tools";
+}
+
+function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"] }) {
   return (
     <Section id="cap-h" title="Agent capabilities">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -142,7 +149,8 @@ function Capabilities({ agentId }: { agentId: string }) {
             href={`/agents/${agentId}/${c.key}`}
             icon={c.icon}
             name={c.name}
-            summary={`Arrives in ${LATER_LEVELS[c.key].level}`}
+            summary={c.key === "tools" ? toolsSummary(tools) : `Arrives in ${LATER_LEVELS[c.key].level}`}
+            later={c.key !== "tools"}
           />
         ))}
       </div>
@@ -157,7 +165,7 @@ export default function Page() {
     <div className="flex flex-col gap-10">
       <ProjectOverview project={project} />
       <ProjectGlance projectId={project.draft.id} />
-      <Capabilities agentId={project.draft.id} />
+      <Capabilities agentId={project.draft.id} tools={project.draft.prd?.tools} />
     </div>
   );
 }

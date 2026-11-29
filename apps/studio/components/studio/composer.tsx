@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plug, Plus, type LucideIcon } from "lucide-react";
+import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plus, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { LATER_LEVELS } from "@/lib/later-levels";
@@ -19,7 +19,6 @@ const MAX_LINES = 8;
 const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
   { label: "Attach", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: Paperclip },
   { label: "Knowledge", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: BookOpen },
-  { label: "Tools", tip: `Tools arrive in ${LATER_LEVELS.tools.level}`, icon: Plug },
   { label: "Browser", tip: `Browsing arrives in ${LATER_LEVELS.browser.level}`, icon: Globe },
   { label: "Skills", tip: `Skills arrive in ${LATER_LEVELS.skills.level}`, icon: Layers },
   { label: "Schedule", tip: `Schedules arrive in ${LATER_LEVELS.schedule.level}`, icon: CalendarClock },

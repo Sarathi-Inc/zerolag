@@ -5,8 +5,7 @@ const SUPPORT = "/agents/customer-support-agent";
 
 const PANELS = [
   { path: `${SUPPORT}/knowledge`, feature: "Documents and knowledge", level: "Level 4" },
-  { path: `${SUPPORT}/tools`, feature: "Tools and web search", level: "Level 2" },
-  { path: `${SUPPORT}/browser`, feature: "Browser tasks", level: "Level 2" },
+  { path: `${SUPPORT}/browser`, feature: "Browser tasks", level: "a later release" },
   { path: `${SUPPORT}/skills`, feature: "Skills", level: "Level 9" },
   { path: `${SUPPORT}/memory`, feature: "Saved memories", level: "Level 6" },
   { path: `${SUPPORT}/schedule`, feature: "Schedules", level: "Level 5" },
@@ -20,7 +19,7 @@ for (const p of PANELS) {
     const panel = page.getByRole("region", { name: `${p.feature} are coming in ${p.level}` });
     await expect(panel).toBeVisible();
     await expect(panel).toContainText("Right now Zerolag can build:");
-    for (const line of [caps.can_build, caps.checked, caps.use, caps.history]) {
+    for (const line of [caps.can_build, caps.tools, caps.checked, caps.use, caps.history]) {
       await expect(panel).toContainText(line);
     }
     await expect(panel).toContainText(caps.models[0]);
@@ -51,8 +50,7 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
   const tips: Record<string, string> = {
     Attach: "Documents arrive in Level 4",
     Knowledge: "Documents arrive in Level 4",
-    Tools: "Tools arrive in Level 2",
-    Browser: "Browsing arrives in Level 2",
+    Browser: "Browsing arrives in a later release",
     Skills: "Skills arrive in Level 9",
     Schedule: "Schedules arrive in Level 5",
   };
@@ -64,15 +62,27 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
     await chip.click({ force: true });
     await expect(box).toHaveValue("");
   }
+  await expect(page.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0); // tools are live
   await box.fill("A research helper");
   await expect(box).toHaveValue("A research helper");
 });
 
-test("overview cards say later level", async ({ page }) => {
+test("overview cards say later level, except Tools", async ({ page }) => {
   await page.goto(SUPPORT);
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(6);
-  for (const link of await caps.getByRole("link").all()) await expect(link).toContainText("Later level");
+  for (const link of await caps.getByRole("link").all()) {
+    if ((await link.textContent())?.startsWith("Tools")) await expect(link).not.toContainText("Later level");
+    else await expect(link).toContainText("Later level");
+  }
+  await expect(caps.getByRole("link", { name: /^Tools/ })).toContainText("No tools");
+});
+
+test("the Tools tab of an agent without tools says so", async ({ page }) => {
+  await page.goto(`${SUPPORT}/tools`);
+  await expect(page.getByRole("heading", { level: 2, name: "Tools" })).toBeVisible();
+  await expect(page.getByText("This agent doesn't use any tools.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
 });
 
 test("levels on panels, overview cards and composer chips match /api/capabilities", async ({ page, request }) => {
@@ -91,7 +101,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   const cards = page.getByRole("region", { name: "Agent capabilities" });
   for (const [name, area] of [
     ["Knowledge", "knowledge"],
-    ["Tools", "tools"],
     ["Browser use", "browser"],
     ["Skills", "skills"],
     ["Memory", "memory"],
@@ -104,7 +113,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   // and what the pages render agrees with the API
   const PAGES: Record<string, string> = {
     knowledge: `${SUPPORT}/knowledge`,
-    tools: `${SUPPORT}/tools`,
     browser: `${SUPPORT}/browser`,
     skills: `${SUPPORT}/skills`,
     memory: `${SUPPORT}/memory`,
@@ -122,7 +130,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   for (const [chip, area] of [
     ["Attach", "knowledge"],
     ["Knowledge", "knowledge"],
-    ["Tools", "tools"],
     ["Browser", "browser"],
     ["Skills", "skills"],
     ["Schedule", "schedule"],

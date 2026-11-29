@@ -83,6 +83,19 @@ function Bullets({ items }: { items: string[] }) {
   );
 }
 
+/** The plan's tools in plain words, as the plan panel lists them; null when it has none. */
+export function ToolList({ tools, label }: { tools: Prd["tools"] | undefined; label?: string }) {
+  const words = toolWords(tools);
+  if (!words.length) return null;
+  return (
+    <ul aria-label={label} className="flex list-disc flex-col gap-1 pl-5 marker:text-muted">
+      {words.map((w) => (
+        <li key={w}>{w}</li>
+      ))}
+    </ul>
+  );
+}
+
 /** Small ↔ standard switch on the plan's model line. */
 function TierSwitch({ value, onChange }: { value: ModelTierName; onChange: (t: ModelTierName) => void }) {
   return (
@@ -141,7 +154,7 @@ function PrdFields({
             "tools",
             "Tools",
             tools.length ? (
-              <Bullets items={tools} />
+              <ToolList tools={prd.tools} />
             ) : (
               <span className="text-muted">None — it answers from its instructions.</span>
             ),

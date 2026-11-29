@@ -1,17 +1,19 @@
 import Link from "next/link";
 import type { LucideIcon } from "lucide-react";
 
-/** One capability on the agent Overview. Beyond Level 1 for now; the card opens its tab, which says so. */
+/** One capability on the agent Overview; the card opens its tab. `later` marks one that isn't available yet. */
 export function CapabilityCard({
   href,
   icon: Icon,
   name,
   summary,
+  later = true,
 }: {
   href: string;
   icon: LucideIcon;
   name: string;
   summary: string;
+  later?: boolean;
 }) {
   return (
     <Link
@@ -23,9 +25,11 @@ export function CapabilityCard({
         <span className="block text-[15px] font-semibold text-text">{name}</span>
         <span className="mt-0.5 block text-[13px] text-muted">{summary}</span>
       </span>
-      <span className="self-start rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium text-muted">
-        Later level
-      </span>
+      {later ? (
+        <span className="self-start rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium text-muted">
+          Later level
+        </span>
+      ) : null}
     </Link>
   );
 }
