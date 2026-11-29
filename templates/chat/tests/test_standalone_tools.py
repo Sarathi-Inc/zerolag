@@ -152,6 +152,7 @@ async def test_tavily_is_the_fallback_when_searxng_is_down(make_agent):
     ) as agent:
         _, run = await go(agent)
     assert [r.url.host for r in calls] == ["searxng", "api.tavily.com"]
+    assert "authorization" not in calls[0].headers  # the Tavily key never goes to SearXNG
     assert calls[1].headers["authorization"] == "Bearer tvly-test"
     assert run["tool_calls"][0]["provider"] == "tavily"
 
@@ -221,6 +222,44 @@ def test_an_unknown_search_provider_is_refused_at_startup(tmp_path, template_nam
     main = _c.import_main(package)
     with pytest.raises(ValueError, match="SEARCH_PROVIDER"):
         main.Settings(agent_api_key="k", model_api_key="m", search_provider="bing")
+
+
+async def test_standalone_clients_ignore_proxies_and_redirects(make_agent):
+    async with make_agent(tools=SPECS, standalone=True) as agent:
+        pkg = agent.app.state.runner.__module__.rsplit(".", 1)[0]
+        ctx = sys.modules[f"{pkg}.tools"].standalone_context()
+        client = ctx.http(timeout=1)
+        try:
+            assert client.trust_env is False and client.follow_redirects is False
+        finally:
+            await client.aclose()
+        # Public pages use Zerolag's own IP-pinned client factory.
+        assert ctx.public_http is zltools(agent, "public_fetch").default_client_factory
+
+
+def test_blank_search_settings_fall_back_to_the_defaults(tmp_path, template_name, monkeypatch):
+    package = _c.render(
+        template_name,
+        {**_c.PRD, "template": template_name},
+        {"prompt.md": _c.PROMPT, "tests/cases.yaml": _c.CASES},
+        tmp_path / "pkg",
+        tools=SPECS,
+    )
+    main = _c.import_main(package)
+    for key, value in {
+        "AGENT_API_KEY": "k",
+        "MODEL_API_KEY": "m",
+        "SEARCH_PROVIDER": "   ",
+        "SEARXNG_URL": "  ",
+        "TAVILY_API_KEY": " ",
+    }.items():
+        monkeypatch.setenv(key, value)
+    settings = main.Settings.from_env()
+    assert settings.search_provider == "searxng"
+    assert settings.searxng_url == "http://searxng:8080"
+    assert settings.tavily_api_key == ""
+    monkeypatch.setenv("SEARCH_PROVIDER", " Tavily ")
+    assert main.Settings.from_env().search_provider == "tavily"
 
 
 async def test_calculator_runs_locally(make_agent):

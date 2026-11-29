@@ -51,8 +51,8 @@ class Settings:
             database_url=os.environ.get("DATABASE_URL", ""),
             public_url=os.environ.get("PUBLIC_URL") or None,
             zerolag_tools_url=os.environ.get("ZEROLAG_TOOLS_URL") or None,
-            search_provider=(os.environ.get("SEARCH_PROVIDER") or "searxng").strip().lower(),
-            searxng_url=os.environ.get("SEARXNG_URL") or "http://searxng:8080",
+            search_provider=os.environ.get("SEARCH_PROVIDER", "").strip().lower() or "searxng",
+            searxng_url=os.environ.get("SEARXNG_URL", "").strip() or "http://searxng:8080",
             tavily_api_key=os.environ.get("TAVILY_API_KEY", "").strip(),
         )
 

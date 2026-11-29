@@ -4,8 +4,10 @@ package as `app/zltools/`) are copies of Zerolag's own. These tests keep them id
 
 The drift test compares, per vendored module, the AST of every function and class and of
 every other module-level statement against `services/zerolag/zerolag/tools/<same>.py`,
-ignoring import statements and the module docstring. The expected names are listed here,
-so a function added on either side fails until it is copied and listed.
+ignoring only the module docstring. Imports are compared too, in order, after normalising
+Zerolag's absolute ones to the copy's relative ones (`zerolag.tools.<m>` -> `.<m>`,
+`zerolag.tools.web` -> `.web_safe`, `zerolag.config` -> `.config`). The expected names are
+listed here, so a function added on either side fails until it is copied and listed.
 """
 
 import ast
@@ -91,6 +93,33 @@ def _body(path: Path) -> list[ast.stmt]:
     return out
 
 
+# Zerolag module -> the vendored module it becomes (relative to the package).
+_RENAMED = {"web": "web_safe"}
+
+
+def _relative(node: ast.ImportFrom) -> ast.ImportFrom:
+    """A Zerolag `from zerolag.tools[.m] import …` / `from zerolag.config import …` as the
+    copy writes it (`from .[m] import …`); any other import unchanged."""
+    module = node.module or ""
+    if node.level == 0 and (module == "zerolag.tools" or module.startswith("zerolag.tools.")):
+        rest = module.removeprefix("zerolag.tools").lstrip(".")
+        return ast.ImportFrom(module=_RENAMED.get(rest, rest) or None, names=node.names, level=1)
+    if node.level == 0 and module == "zerolag.config":
+        return ast.ImportFrom(module="config", names=node.names, level=1)
+    return node
+
+
+def imports(path: Path) -> list[str]:
+    """The module-level imports, in order, normalised to the copy's relative form."""
+    out = []
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.ImportFrom):
+            out.append(ast.dump(_relative(node)))
+        elif isinstance(node, ast.Import):
+            out.append(ast.dump(node))
+    return out
+
+
 def definitions(path: Path) -> dict[str, str]:
     return {n.name: ast.dump(n) for n in _body(path) if isinstance(n, _DEFS)}
 
@@ -113,6 +142,8 @@ def drift(vendored: Path, original: Path, expected: set[str]) -> list[str]:
             problems.append(f"{name} differs from Zerolag's")
     if module_statements(vendored) != module_statements(original):
         problems.append("module-level statements (constants, registrations) differ")
+    if imports(vendored) != imports(original):
+        problems.append("imports differ")
     return problems
 
 
@@ -181,12 +212,41 @@ def test_drift_catches_a_function_added_on_either_side(tmp_path: Path) -> None:
     ]
 
 
-def test_imports_and_docstrings_are_ignored(tmp_path: Path) -> None:
+def _without_docstring(text: str) -> str:
+    return text[text.index('"""', 3) + 3 :]
+
+
+def test_the_module_docstring_is_ignored(tmp_path: Path) -> None:
+    copy = tmp_path / "clock.py"
+    copy.write_text(
+        '"""Another docstring."""' + _without_docstring((VENDORED / "clock.py").read_text())
+    )
+    assert drift(copy, ZEROLAG_TOOLS / "clock.py", EXPECTED["clock.py"]) == []
+
+
+def test_normalised_imports_match() -> None:
+    assert imports(ZEROLAG_TOOLS / "web.py") == imports(VENDORED / "web_safe.py")
+    assert "from .config import Settings" in (VENDORED / "search.py").read_text()
+
+
+def test_drift_catches_a_changed_import(tmp_path: Path) -> None:
+    copy = tmp_path / "web_safe.py"
+    text = (VENDORED / "web_safe.py").read_text()
+    old = "from .public_fetch import (\n    BAD_ENCODING,\n"
+    assert old in text
+    # Same names, but from somewhere else: the bodies still match, the imports don't.
+    copy.write_text(
+        text.replace(old, "from .elsewhere import BAD_ENCODING\nfrom .public_fetch import (\n", 1)
+    )
+    assert drift(copy, ZEROLAG_TOOLS / "web.py", EXPECTED["web_safe.py"]) == ["imports differ"]
+
+
+def test_drift_catches_a_stray_import(tmp_path: Path) -> None:
     copy = tmp_path / "clock.py"
     text = (VENDORED / "clock.py").read_text()
-    rest = text[text.index('"""', 3) + 3 :]  # after the module docstring
-    copy.write_text('"""Another docstring."""\n\nimport os  # noqa: F401\n' + rest)
-    assert drift(copy, ZEROLAG_TOOLS / "clock.py", EXPECTED["clock.py"]) == []
+    rest = _without_docstring(text)
+    copy.write_text(text[: len(text) - len(rest)] + "\nimport os  # noqa: F401\n" + rest)
+    assert drift(copy, ZEROLAG_TOOLS / "clock.py", EXPECTED["clock.py"]) == ["imports differ"]
 
 
 # ---- Zerolag's own public_get fixtures, against the vendored copy ----
@@ -363,6 +423,7 @@ def test_rendered_package_has_the_tools_and_a_compose_file(template: str) -> Non
     assert searxng["volumes"] == ["./searxng/settings.yml:/etc/searxng/settings.yml:ro"]
     assert searxng["healthcheck"] == want["healthcheck"]
     assert "ports" not in searxng  # internal only, as on Zerolag
+    assert agent["ports"] == ["127.0.0.1:8000:8000"]  # this machine only, by default
     for doc in (files[".env.example"], files["README.md"]):
         for var in ("ZEROLAG_TOOLS_URL", "SEARCH_PROVIDER", "SEARXNG_URL", "TAVILY_API_KEY"):
             assert var in doc, var
@@ -375,15 +436,45 @@ def _lock_version(name: str) -> str:
 
 
 @pytest.mark.parametrize("template", ["chat", "io"])
-def test_package_pins_httpx_and_httpcore_to_the_lockfile(template: str) -> None:
+def test_package_pins_the_tools_dependencies_to_the_lockfile(template: str) -> None:
     import tomllib
 
     project = tomllib.loads((ROOT / "templates" / template / "skeleton/pyproject.toml").read_text())
     deps = project["project"]["dependencies"]
-    assert f"httpx=={_lock_version('httpx')}" in deps
-    assert f"httpcore=={_lock_version('httpcore')}" in deps
+    for name in ("httpx", "httpcore", "trafilatura", "lxml"):
+        assert f"{name}=={_lock_version(name)}" in deps, name
     names = {d.split("[")[0].split(">")[0].split("=")[0].split("<")[0] for d in deps}
-    assert {"trafilatura", "jsonschema"} <= names
+    assert "jsonschema" in names
+
+
+def test_the_settings_shim_has_exactly_what_the_vendored_search_reads() -> None:
+    """search.py reads `settings.<x>` / `_settings(ctx).<x>`; config.Settings is the
+    package's stand-in for Zerolag's Settings, plus `search_provider` (read by app/tools.py)."""
+    import dataclasses
+
+    tree = ast.parse((VENDORED / "search.py").read_text())
+    read = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        base = node.value
+        if (
+            isinstance(base, ast.Name)
+            and base.id == "settings"
+            or (
+                isinstance(base, ast.Call)
+                and isinstance(base.func, ast.Name)
+                and base.func.id == "_settings"
+            )
+        ):
+            read.add(node.attr)
+    assert read == {"searxng_url", "tavily_api_key", "tavily_cost_usd"}
+    config = _load(VENDORED / "config.py", "zltools_config_shim")
+    fields = {f.name for f in dataclasses.fields(config.Settings)}
+    assert fields == read | {"search_provider"}
+    shim = config.Settings()
+    assert shim.tavily_api_key.get_secret_value() == ""
+    assert "tvly" not in repr(config.Settings(tavily_api_key=config.Secret("tvly-x")))
 
 
 def test_vendored_searxng_settings_match_zerolags() -> None:

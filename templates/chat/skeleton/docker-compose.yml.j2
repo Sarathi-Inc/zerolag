@@ -7,7 +7,7 @@ services:
     build: .
     env_file: .env
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"  # this machine only; see the README to expose it
     volumes:
       - agent-data:/agent/data
     depends_on:

@@ -17,6 +17,9 @@ cp .env.example .env    # then fill in MODEL_API_KEY and AGENT_API_KEY
 docker compose up --build    # the agent on port 8000, plus SearXNG for web search
 ```
 
+`docker-compose.yml` publishes the agent on `127.0.0.1:8000` only. To reach it from other
+machines, put a TLS reverse proxy in front of it, or change the port line to `"8000:8000"`.
+
 Or just the agent: `docker build -t agent . && docker run --env-file .env -p 8000:8000 agent`,
 or without Docker: `uv run --env-file .env uvicorn --factory app.main:create_app`.
 
