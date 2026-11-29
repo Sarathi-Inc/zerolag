@@ -210,6 +210,7 @@ def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
             "",
             "**What I can build today:**",
             f"- {c.can_build}",
+            f"- {c.tools}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",

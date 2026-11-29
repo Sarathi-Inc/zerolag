@@ -9,12 +9,12 @@ from zerolag.models_catalog.routing import effective_route
 CAN_BUILD = (
     "Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules."
 )
+TOOLS = "Agents that search the web, read pages, fetch public data, calculate and know the date"
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
 USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key."
 HISTORY = "Every run is recorded with its cost."
 
 NOT_YET = [
-    ("Tools and web search", "Level 2"),
     ("Long-running tasks", "Level 3"),
     ("Documents and knowledge", "Level 4"),
     ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
@@ -33,6 +33,7 @@ class NotYet(BaseModel):
 
 class Capabilities(BaseModel):
     can_build: str
+    tools: str
     checked: str
     use: str
     history: str
@@ -43,6 +44,7 @@ class Capabilities(BaseModel):
 def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
     return Capabilities(
         can_build=CAN_BUILD,
+        tools=TOOLS,
         checked=CHECKED,
         use=USE,
         history=HISTORY,
@@ -55,6 +57,7 @@ def capability_text(c: Capabilities) -> str:
     lines = [
         "I can build:",
         f"- {c.can_build}",
+        f"- {c.tools}",
         f"- {c.checked}",
         f"- {c.use}",
         f"- {c.history}",

@@ -35,6 +35,7 @@ FIELDS = {
     "latencyMs",
     "error",
     "conversationId",
+    "toolCalls",
     "truncated",
 }
 
@@ -328,6 +329,7 @@ async def test_odd_runs_are_cleaned_or_dropped(app, upstream_mock, fake_target, 
         "latencyMs": None,
         "error": None,
         "conversationId": None,
+        "toolCalls": [],
         "truncated": False,
     }
     await c.aclose()
@@ -423,4 +425,104 @@ async def test_the_deployed_agent_gets_its_data_volume(
     assert fake_target.containers[NAME].volumes == {"zl-data-refund-helper": "/agent/data"}
     assert list(fake_target.volumes) == ["zl-data-refund-helper"]
     await deploy.settle(app, pid)
+    await c.aclose()
+
+
+# --- tool calls -----------------------------------------------------------------------------
+
+
+def tool_call(i: int, **over: Any) -> dict:
+    return {
+        "name": "web_search",
+        "input": {"query": f"q{i}"},
+        "ok": True,
+        "error": None,
+        "provider": "searxng",
+        "latency_ms": 12,
+        **over,
+    }
+
+
+async def test_tool_calls_are_passed_through(app, upstream_mock, fake_target, agents):  # noqa: F811
+    calls = [
+        tool_call(1),
+        tool_call(2, name="read_page", ok=False, error="The page couldn't be read.", provider=None),
+    ]
+    c, pid = await _bad_deployed(
+        app,
+        upstream_mock,
+        fake_target,
+        lambda _req: (
+            {"runs": [{**run_dict(1), "tool_calls": calls}]}
+            if _req.url.path == "/v1/runs"
+            else {**run_dict(1), "tool_calls": calls}
+        ),
+    )
+    [run] = (await c.get(f"/api/projects/{pid}/runs")).json()["runs"]
+    expected = [
+        {
+            "name": "web_search",
+            "input": '{"query": "q1"}',
+            "ok": True,
+            "error": None,
+            "provider": "searxng",
+            "latencyMs": 12,
+        },
+        {
+            "name": "read_page",
+            "input": '{"query": "q2"}',
+            "ok": False,
+            "error": "The page couldn't be read.",
+            "provider": None,
+            "latencyMs": 12,
+        },
+    ]
+    assert run["toolCalls"] == expected
+    assert run["truncated"] is False
+    one = (await c.get(f"/api/projects/{pid}/runs/run_1")).json()
+    assert one["toolCalls"] == expected
+    await c.aclose()
+
+
+async def test_tool_calls_are_cleaned_and_truncated(app, upstream_mock, fake_target, agents):  # noqa: F811
+    big = {"query": "x" * 5000}
+    calls = [
+        tool_call(1, input=big),
+        "junk",
+        None,
+        tool_call(2, name=7, ok="yes", latency_ms=-1, provider=["p"], error={"x": 1}),
+        *[tool_call(i) for i in range(3, 40)],
+    ]
+    c, pid = await _bad_deployed(
+        app,
+        upstream_mock,
+        fake_target,
+        lambda _req: (
+            {"runs": [{**run_dict(1), "tool_calls": calls}]}
+            if _req.url.path == "/v1/runs"
+            else {**run_dict(1), "tool_calls": calls}
+        ),
+    )
+    [run] = (await c.get(f"/api/projects/{pid}/runs")).json()["runs"]
+    assert len(run["toolCalls"]) == activity.TOOL_CALLS_MAX
+    first, odd = run["toolCalls"][0], run["toolCalls"][1]
+    assert len(first["input"].encode()) == activity.LIST_TOOL_INPUT_MAX
+    assert run["truncated"] is True
+    assert odd == {
+        "name": None,
+        "input": '{"query": "q2"}',
+        "ok": None,
+        "error": None,
+        "provider": None,
+        "latencyMs": None,
+    }
+    one = (await c.get(f"/api/projects/{pid}/runs/run_1")).json()
+    assert len(one["toolCalls"][0]["input"].encode()) == activity.DETAIL_TOOL_INPUT_MAX
+
+    # Not a list: no tool calls.
+    fake_target.containers[NAME].app = fake_agent(
+        lambda _req: {"runs": [{**run_dict(1), "tool_calls": "lots"}]}
+    )
+    [run] = (await c.get(f"/api/projects/{pid}/runs")).json()["runs"]
+    assert run["toolCalls"] == []
     await c.aclose()

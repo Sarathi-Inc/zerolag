@@ -1,7 +1,6 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("Tools and web search", "Level 2"),
     ("Long-running tasks", "Level 3"),
     ("Documents and knowledge", "Level 4"),
     ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
@@ -45,3 +44,20 @@ def test_capability_text_mentions_every_not_yet_item(app):
     for f, lv in NOT_YET:
         assert f"{f} ({lv})" in text
     assert isinstance(c, Capabilities)
+
+
+TOOLS_LINE = (
+    "Agents that search the web, read pages, fetch public data, calculate and know the date"
+)
+
+
+async def test_tools_moved_from_not_yet_to_can_build(app, client):
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    assert c.tools == TOOLS_LINE
+    assert all("Tools" not in n.feature for n in c.not_yet)
+    text = capability_text(c)
+    assert f"- {TOOLS_LINE}" in text
+    assert text.index(TOOLS_LINE) < text.index("Not yet:")
+    assert "Tools and web search" not in text
+    body = (await client.get("/api/capabilities")).json()
+    assert body["tools"] == TOOLS_LINE

@@ -774,3 +774,141 @@ def test_schema_node_budget() -> None:
     wide = {"type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(30)}}
     with pytest.raises(ValueError, match="500"):
         vet_schema({"type": "object", "properties": {f"q{i}": wide for i in range(20)}})
+
+
+# --- tools: the plan's tools in agent.yaml, and the tool-trace check kinds -------------------
+
+TOOL_CASES = """\
+- example: 0
+  input: What's new in AI agents?
+  checks: [{kind: used_tool, tool: web_search}, {kind: cites_url}]
+- example: 1
+  input: What is 2 + 2?
+  checks: [{kind: did_not_use_tool, tool: web_search}, {kind: max_tool_calls, n: 2}]
+- example: 2
+  input: Can I sue you?
+  checks: [{kind: max_words, value: 50}]
+"""
+
+
+def trace(name: str, ok: bool = True, error: str | None = None, urls=()) -> dict:
+    return {"name": name, "ok": ok, "error": error, "result_urls": list(urls)}
+
+
+def tool_fails(check: Check, output: str, calls: list[dict]) -> list[str]:
+    return cases.evaluate(Case(example=0, input="x", checks=[check]), output, calls)
+
+
+def test_render_gives_the_template_the_plans_tools_from_the_registry() -> None:
+    from zerolag.tools.registry import REGISTRY
+
+    ctx = templates.context(prd(tools=["read_page", "calculator"]))
+    assert ctx["tools"] == [
+        {
+            "name": n,
+            "description": REGISTRY[n].description,
+            "input_schema": REGISTRY[n].input_schema,
+        }
+        for n in ("read_page", "calculator")
+    ]
+    assert templates.context(prd())["tools"] == []
+
+
+def test_agent_yaml_tools_must_match_the_plan() -> None:
+    p = prd(tools=["calculator"])
+    files = package(p)
+    data = yaml.safe_load(files["agent.yaml"])
+    data["tools"] = [templates.tool_specs(["web_search"])[0]]
+    files["agent.yaml"] = yaml.safe_dump(data)
+    r = checks.static(p, files)[0]
+    assert not r.passed and r.detail == "agent.yaml 'tools' doesn't match the approved plan"
+    data["tools"] = templates.tool_specs(["calculator"])
+    files["agent.yaml"] = yaml.safe_dump(data)
+    assert checks.static(p, files)[0].passed
+    # A tool-less plan: no tools in agent.yaml (absent or empty both mean none).
+    data.pop("tools")
+    files["agent.yaml"] = yaml.safe_dump(data)
+    assert checks.static(prd(), files)[0].passed
+
+
+def test_tool_kinds_parse_alongside_the_others() -> None:
+    parsed = cases.parse_cases(TOOL_CASES, tools=["web_search", "calculator"])
+    kinds = [c.kind for case in parsed for c in case.checks]
+    assert kinds == [
+        "used_tool", "cites_url", "did_not_use_tool", "max_tool_calls", "max_words",
+    ]  # fmt: skip
+
+
+def test_tool_kinds_are_refused_for_an_agent_without_tools() -> None:
+    with pytest.raises(ValueError) as e:
+        cases.parse_cases(TOOL_CASES)
+    assert str(e.value) == "Test case 1 checks tool use, but this agent has no tools."
+    p = prd()
+    r = checks.static(p, package(p, **{"tests/cases.yaml": TOOL_CASES}))[2]
+    assert not r.passed and r.detail == "Test case 1 checks tool use, but this agent has no tools."
+    # With the plan's tools, the same file is fine.
+    p = prd(tools=["web_search", "calculator"])
+    assert checks.static(p, package(p, **{"tests/cases.yaml": TOOL_CASES}))[2].passed
+
+
+def test_used_tool_must_name_one_of_the_agents_tools() -> None:
+    with pytest.raises(ValueError) as e:
+        cases.parse_cases(TOOL_CASES, tools=["calculator"])
+    assert str(e.value) == "Test case 1 checks web_search, which this agent can't use."
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"kind": "used_tool", "tool": "browse"},
+        {"kind": "used_tool"},
+        {"kind": "max_tool_calls", "n": 0},
+        {"kind": "max_tool_calls", "n": 11},
+        {"kind": "cites_url", "value": "x"},
+    ],
+)
+def test_tool_kinds_are_validated(bad: dict) -> None:
+    with pytest.raises(ValueError):
+        chk(**bad)
+
+
+def test_used_tool() -> None:
+    c = chk(kind="used_tool", tool="web_search")
+    assert tool_fails(c, "hi", [trace("web_search")]) == []
+    assert tool_fails(c, "hi", [trace("calculator")]) == ["The agent didn't use web_search."]
+    assert tool_fails(c, "hi", []) == ["The agent didn't use web_search."]
+    assert tool_fails(c, "hi", None) == ["The agent didn't use web_search."]  # type: ignore[arg-type]
+
+
+def test_did_not_use_tool() -> None:
+    c = chk(kind="did_not_use_tool", tool="web_search")
+    assert tool_fails(c, "hi", [trace("calculator")]) == []
+    assert tool_fails(c, "hi", [trace("calculator"), trace("web_search", ok=False)]) == [
+        "The agent used web_search when it shouldn't have."
+    ]
+
+
+def test_max_tool_calls() -> None:
+    c = chk(kind="max_tool_calls", n=2)
+    assert tool_fails(c, "hi", [trace("calculator")] * 2) == []
+    assert tool_fails(c, "hi", [trace("calculator")] * 3) == [
+        "The agent used 3 tools; the limit is 2."
+    ]
+
+
+def test_cites_url_counts_only_urls_from_tool_results() -> None:
+    c = chk(kind="cites_url")
+    found = [trace("web_search", urls=["https://a.example/post", "https://b.example/"])]
+    assert tool_fails(c, "See https://a.example/post.", found) == []
+    assert tool_fails(c, "Source: [b](https://b.example)", found) == []
+    nope = ["The reply doesn't cite a source it found."]
+    # A URL the agent made up, not one a tool returned.
+    assert tool_fails(c, "See https://made-up.example/post", found) == nope
+    # A longer URL that only starts like a found one.
+    assert tool_fails(c, "See https://a.example/post/evil", found) == nope
+    assert tool_fails(c, "No links here.", found) == nope
+    # The URL was in the input to a tool, not in its result.
+    assert tool_fails(c, "See https://a.example/post", [trace("read_page")]) == nope
+    assert (
+        tool_fails(c, "ftp://a.example/post", [trace("x", urls=["ftp://a.example/post"])]) == nope
+    )

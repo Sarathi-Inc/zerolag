@@ -1,7 +1,8 @@
 import pytest
 from pydantic import ValidationError
 
-from zerolag.builder.prd import Prd, diff_fields, tier_for
+from zerolag.builder.prd import TOOL_WORDS, Prd, diff_fields, tier_for, tool_words
+from zerolag.tools.registry import REGISTRY
 
 
 def prd_data(**over):
@@ -27,7 +28,46 @@ def make(**over) -> Prd:
 
 def test_prd_rejects_unknown_fields():
     with pytest.raises(ValidationError):
-        make(tools=["web_search"])
+        make(widgets=["web_search"])
+
+
+def test_prd_tools_default_to_none_and_keep_their_order():
+    assert make().tools == []
+    p = make(tools=["read_page", "web_search"])
+    assert p.tools == ["read_page", "web_search"]
+    assert p.model_dump(by_alias=True)["tools"] == ["read_page", "web_search"]
+
+
+@pytest.mark.parametrize(
+    "tools", [["browse_web"], ["web_search", "web_search"], "web_search", [""]]
+)
+def test_prd_tools_rejects_unknown_and_duplicate_names(tools):
+    with pytest.raises(ValidationError):
+        make(tools=tools)
+
+
+def test_prd_tool_names_are_the_registry_and_each_has_plain_words():
+    assert set(TOOL_WORDS) == set(REGISTRY)
+    assert TOOL_WORDS == {
+        "web_search": "Search the web",
+        "read_page": "Read web pages",
+        "fetch_json": "Fetch public data",
+        "calculator": "Calculate exactly",
+        "datetime_now": "Know today's date and time zones",
+    }
+    assert tool_words(["calculator", "web_search"]) == ["Calculate exactly", "Search the web"]
+
+
+def test_submit_prd_schema_offers_the_tool_names_as_an_enum():
+    from zerolag.builder.tools import TOOLS
+
+    [submit] = [t for t in TOOLS if t["name"] == "submit_prd"]
+    items = submit["input_schema"]["properties"]["tools"]["items"]
+    assert sorted(items["enum"]) == sorted(REGISTRY)
+
+
+def test_diff_fields_sees_a_removed_tool():
+    assert diff_fields(make(tools=["web_search"]), make(tools=[])) == ["tools"]
 
 
 def test_prd_template_values():

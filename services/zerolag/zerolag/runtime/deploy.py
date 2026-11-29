@@ -171,6 +171,7 @@ class _Plan:
     build_id: str
     owner_id: str
     model: str
+    tools: list[str]
     slug: str
     name: str
     runtime_id: str
@@ -194,6 +195,7 @@ async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
             raise _NotReady
         build_id, owner_id = build.id, project.owner_id
         model = await agents.model_of(s, build)
+        tools = await agents.tools_of(s, build)
         s.expunge(project)
     slug = await _assign_slug(app, project)
     name = container_name("deployed", slug)
@@ -211,6 +213,7 @@ async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
             build_id=build_id,
             owner_id=owner_id,
             model=model,
+            tools=tools,
             slug=slug,
             name=name,
             runtime_id=runtime.id,
@@ -244,9 +247,15 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
                 or token.revoked_at is not None
                 or not plaintext
                 or hash_token(plaintext) != token.token_hash
+                or (token.tools or []) != plan.tools  # a token holds its own build's tools
             ):
                 plaintext, token = await issue_token(
-                    s, plan.owner_id, "agent", TOKEN_NAME, agent_id=plan.runtime_id
+                    s,
+                    plan.owner_id,
+                    "agent",
+                    TOKEN_NAME,
+                    agent_id=plan.runtime_id,
+                    tools=plan.tools,
                 )
                 issued_token = token.id
             await s.commit()

@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     docker_network: str = "zerolag_agents"
     # The model gateway as seen from inside an agent container.
     agent_gateway_url: str = "http://api:8000/gateway"
+    # The tool gateway as seen from inside an agent container (ZEROLAG_TOOLS_URL).
+    agent_tools_url: str = "http://api:8000"
     # Where people reach Zerolag; deployed agents live under <base>/agents/<slug>.
     public_base_url: str = "http://localhost:8000"
 

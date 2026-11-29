@@ -56,6 +56,9 @@ def _agent_yaml(prd: PrdView, files: dict[str, str]) -> str:
         return "agent.yaml uses a different template than the plan"
     if (data.get("output") or {}).get("format") != prd.output_format:
         return "agent.yaml's output format doesn't match the plan"
+    # Absent or empty both mean no tools; otherwise exactly the plan's, from the registry.
+    if (data.get("tools") or []) != templates.tool_specs(list(prd.tools)):
+        return "agent.yaml 'tools' doesn't match the approved plan"
     return ""
 
 
@@ -75,7 +78,7 @@ def _cases(prd: PrdView, files: dict[str, str]) -> str:
     if text is None or not text.strip():
         return "tests/cases.yaml is missing or empty"
     try:
-        cases = parse_cases(text)
+        cases = parse_cases(text, tools=prd.tools)
     except ValueError as e:
         return str(e)
     want = len(prd.examples)

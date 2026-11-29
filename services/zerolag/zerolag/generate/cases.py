@@ -3,12 +3,14 @@
 import json
 import re
 import time
+from collections.abc import Iterable, Sequence
 from typing import Annotated, Any, Literal
 
 import jsonschema
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from zerolag.builder.prd import ToolName
 from zerolag.generate import schema as safe_schema
 from zerolag.generate.schema import (
     MAX_PATTERN,
@@ -78,8 +80,43 @@ class JsonPathEquals(_Strict):
     value: Any
 
 
+# Tool-trace kinds: checked against the tools the run called (through the gateway).
+MAX_TOOL_CALLS = 10
+
+
+class UsedTool(_Strict):
+    kind: Literal["used_tool"]
+    tool: ToolName
+
+
+class DidNotUseTool(_Strict):
+    kind: Literal["did_not_use_tool"]
+    tool: ToolName
+
+
+class CitesUrl(_Strict):
+    kind: Literal["cites_url"]
+
+
+class MaxToolCalls(_Strict):
+    kind: Literal["max_tool_calls"]
+    n: Annotated[int, Field(ge=1, le=MAX_TOOL_CALLS)]
+
+
+TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls)
+
 Check = Annotated[
-    Contains | NotContains | Regex | MaxWords | MaxChars | JsonSchemaValid | JsonPathEquals,
+    Contains
+    | NotContains
+    | Regex
+    | MaxWords
+    | MaxChars
+    | JsonSchemaValid
+    | JsonPathEquals
+    | UsedTool
+    | DidNotUseTool
+    | CitesUrl
+    | MaxToolCalls,
     Field(discriminator="kind"),
 ]
 
@@ -101,8 +138,9 @@ class Case(_Strict):
         return self
 
 
-def parse_cases(text: str) -> list[Case]:
-    """Parse a cases.yaml; raises ValueError with a plain message."""
+def parse_cases(text: str, tools: Sequence[str] = ()) -> list[Case]:
+    """Parse a cases.yaml for an agent with `tools`; raises ValueError with a plain
+    message. Tool-trace checks need tools, and `used_tool` one the agent has."""
     if len(text.encode()) > MAX_CASES_BYTES:
         raise ValueError("tests/cases.yaml is too large (over 64 KB)")
     try:
@@ -119,7 +157,18 @@ def parse_cases(text: str) -> list[Case]:
             first = e.errors()[0]
             where = ".".join(str(p) for p in first["loc"])
             raise ValueError(f"Test case {i} is invalid at '{where}': {first['msg']}") from None
+        _vet_tool_checks(i, cases[-1], tools)
     return cases
+
+
+def _vet_tool_checks(i: int, case: Case, tools: Sequence[str]) -> None:
+    for check in case.checks:
+        if not isinstance(check, TOOL_KINDS):
+            continue
+        if not tools:
+            raise ValueError(f"Test case {i} checks tool use, but this agent has no tools.")
+        if isinstance(check, UsedTool) and check.tool not in tools:
+            raise ValueError(f"Test case {i} checks {check.tool}, which this agent can't use.")
 
 
 class _NoAliasLoader(yaml.SafeLoader):
@@ -162,6 +211,45 @@ def _json(output: str) -> Any:
         return json.loads(fenced.group(1) if fenced else text)
     except RecursionError:  # nested too deeply to parse
         raise ValueError("The reply isn't valid JSON") from None
+
+
+_URL = re.compile(r"https?://[^\s<>\"'`()\[\]{}]+", re.IGNORECASE)
+
+
+def _norm_url(url: str) -> str:
+    return url.rstrip(".,;:!?*_").rstrip("/")
+
+
+def urls_in(text: str) -> set[str]:
+    """The http(s) URLs in `text`, without trailing punctuation or a trailing slash."""
+    return {u for m in _URL.finditer(text) if (u := _norm_url(m.group(0)))}
+
+
+def _trace_urls(trace: Iterable[dict[str, Any]]) -> set[str]:
+    found: set[str] = set()
+    for call in trace:
+        for url in call.get("result_urls") or ():
+            if isinstance(url, str):
+                found |= urls_in(url)
+    return found
+
+
+def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str | None:
+    used = [c.get("name") for c in trace]
+    match check:
+        case UsedTool():
+            if check.tool not in used:
+                return f"The agent didn't use {check.tool}."
+        case DidNotUseTool():
+            if check.tool in used:
+                return f"The agent used {check.tool} when it shouldn't have."
+        case MaxToolCalls():
+            if len(used) > check.n:
+                return f"The agent used {len(used)} tools; the limit is {check.n}."
+        case CitesUrl():
+            if not urls_in(output) & _trace_urls(trace):
+                return "The reply doesn't cite a source it found."
+    return None
 
 
 def _check(check: Check, output: str) -> str | None:
@@ -224,8 +312,14 @@ def _check(check: Check, output: str) -> str | None:
     return None
 
 
-def evaluate(case: Case, output: str) -> list[str]:
-    """Plain-sentence failures for one case; empty when every check passes."""
+def evaluate(case: Case, output: str, tool_trace: list[dict[str, Any]] | None = None) -> list[str]:
+    """Plain-sentence failures for one case; empty when every check passes. `tool_trace` is
+    the tools the run (its last turn) called: [{name, ok, error, result_urls}]."""
     if len(output) > MAX_OUTPUT_CHARS:
         return ["The reply is too long to check (over 100,000 characters)."]
-    return [f for c in case.checks if (f := _check(c, output))]
+    trace = list(tool_trace or [])
+    return [
+        f
+        for c in case.checks
+        if (f := _tool_check(c, output, trace) if isinstance(c, TOOL_KINDS) else _check(c, output))
+    ]

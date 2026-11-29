@@ -32,7 +32,13 @@ from zerolag.builder.prompt import generation_prompt
 from zerolag.generate import checks, templates
 from zerolag.generate.cases import parse_cases
 from zerolag.generate.models import Build, BuildFile
-from zerolag.generate.runner import CapReached, CaseResult, StartFailed, run_cases
+from zerolag.generate.runner import (
+    CapReached,
+    CaseResult,
+    SearchUnavailable,
+    StartFailed,
+    run_cases,
+)
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, ModelToken
 
@@ -272,7 +278,7 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
         status, error = "ready", None
     except _Stop as stop:
         error = str(stop)
-    except CapReached as exc:
+    except (CapReached, SearchUnavailable) as exc:  # not the agent's fault: no fix round
         error = str(exc)
     except TimeoutError:
         if deadline is not None and deadline.expired():
@@ -508,7 +514,9 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     state.set(CHECK, "completed")
     state.set(START, "in_progress")
     await _save(app, state)
-    cases = await asyncio.to_thread(parse_cases, state.slots["tests/cases.yaml"])
+    cases = await asyncio.to_thread(
+        parse_cases, state.slots["tests/cases.yaml"], list(state.prd.tools)
+    )
 
     async def on_started() -> None:  # /health answered
         state.set(START, "completed")
@@ -521,7 +529,14 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
 
     try:
         results = await run_cases(
-            app, state.owner_id, files, cases, on_case, on_started, project_id=state.project_id
+            app,
+            state.owner_id,
+            files,
+            cases,
+            on_case,
+            on_started,
+            project_id=state.project_id,
+            tools=list(state.prd.tools),
         )
     except StartFailed as e:
         state.set(START, "failed")

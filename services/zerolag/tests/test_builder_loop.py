@@ -83,7 +83,7 @@ DECLINE = {
     "explanation": "I can't build that yet. Reading your Gmail needs an app connection.",
     "not_yet": [
         "App integrations (Gmail, Slack…), schedules and approvals",
-        "Tools and web search",
+        "Long-running tasks",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
     "Want that?",
@@ -220,7 +220,7 @@ async def test_submit_valid_prd_sets_prd_state(app, upstream_mock):
 
 async def test_invalid_prd_retried_then_gives_up(app, upstream_mock):
     _, pid = await _project(app)
-    bad = prd_input(tools=["web_search"])
+    bad = prd_input(widgets=["web_search"])
     script = Script(upstream_mock, *[_msg([tool("submit_prd", bad)]) for _ in range(6)])
     p = await _turn(app, pid, "An FAQ bot")
     assert len(script.bodies) == 3
@@ -441,6 +441,18 @@ def test_system_prompt_contains_capabilities(app):
         assert name in prompt
 
 
+def test_system_prompt_lists_the_tool_library_from_the_registry(app):
+    from zerolag.builder.prd import TOOL_WORDS
+    from zerolag.tools.registry import REGISTRY
+
+    caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
+    prompt = system_prompt(caps)
+    assert "Level 2" in prompt and "Level 1)" not in prompt
+    for name, tool in REGISTRY.items():
+        assert f"- {name} ({TOOL_WORDS[name]}): {tool.description}" in prompt
+    assert "tools:" in prompt  # how to put them in the plan
+
+
 async def test_system_prompt_sent_with_capabilities(app, upstream_mock):
     _, pid = await _project(app)
     script = Script(upstream_mock, _msg([text("Hi")], "end_turn"))
@@ -517,6 +529,7 @@ def _expected_decline(app, explanation, names, closest) -> str:
             "",
             "**What I can build today:**",
             f"- {c.can_build}",
+            f"- {c.tools}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -543,9 +556,9 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 2 before Level 5)
-    assert rendered.index("Tools and web search (Level 2)") < rendered.index("(Level 5)")
-    assert "Level 3" not in rendered and "Voice agents" not in rendered
+    # only the named items, in capabilities() order (Level 3 before Level 5)
+    assert rendered.index("Long-running tasks (Level 3)") < rendered.index("(Level 5)")
+    assert "Level 4" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
 
@@ -592,7 +605,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     "over",
     [
         {"not_yet": []},
-        {"not_yet": ["Tools and web search"] * 5},
+        {"not_yet": ["Long-running tasks"] * 5},
         {"explanation": "Sorry, no."},
         {"closest_version": "I can build a drafting agent."},
     ],

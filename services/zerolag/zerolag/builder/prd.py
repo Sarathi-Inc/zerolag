@@ -19,6 +19,21 @@ class _Strict(BaseModel):
 
 Text = Annotated[str, Field(min_length=1)]
 
+# The built-in tools a plan may give its agent (the tool registry's names; a test keeps the
+# two in step), each in the plain words the plan shows.
+TOOL_WORDS: dict[str, str] = {
+    "web_search": "Search the web",
+    "read_page": "Read web pages",
+    "fetch_json": "Fetch public data",
+    "calculator": "Calculate exactly",
+    "datetime_now": "Know today's date and time zones",
+}
+ToolName = Literal["web_search", "read_page", "fetch_json", "calculator", "datetime_now"]
+
+
+def tool_words(tools: list[str]) -> list[str]:
+    return [TOOL_WORDS[t] for t in tools]
+
 
 class Example(_Strict):
     input: Text
@@ -48,6 +63,14 @@ class Prd(_Strict):
     # Optional so plans stored before these existed still validate.
     output_format: Literal["text", "json"] = "text"
     output_schema: dict[str, Any] | None = None
+    tools: list[ToolName] = Field(default_factory=list)
+
+    @field_validator("tools")
+    @classmethod
+    def _unique_tools(cls, tools: list[str]) -> list[str]:
+        if len(set(tools)) != len(tools):
+            raise ValueError("each tool can be listed only once")
+        return tools
 
     @field_validator("output_schema")
     @classmethod
@@ -107,6 +130,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
+    "tools",
 )  # fmt: skip
 
 

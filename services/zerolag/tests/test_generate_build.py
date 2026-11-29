@@ -636,6 +636,21 @@ def test_generation_prompt_keeps_prd_text_verbatim():
     assert ", ".join(ALLOWED_KEYWORDS) in prompt
 
 
+def test_generation_prompt_has_tool_guidance_only_for_tool_agents():
+    from zerolag.builder.prompt import generation_prompt
+
+    plain = PrdView.model_validate(copy.deepcopy(PRD)).model_dump(by_alias=True, mode="json")
+    tooled = PrdView.model_validate({**copy.deepcopy(PRD), "tools": ["web_search", "read_page"]})
+    prompt = generation_prompt(tooled.model_dump(by_alias=True, mode="json"), "A chat agent")
+    for kind in ("used_tool", "did_not_use_tool", "cites_url", "max_tool_calls"):
+        assert kind in prompt
+        assert kind not in generation_prompt(plain, "A chat agent")
+    # Spec 6.9.4: cases check the trace and the answer's shape, not volatile facts.
+    assert "check the tool trace and the answer's shape, not volatile facts" in prompt
+    assert "cite the URLs" in prompt and "read_page" in prompt
+    assert "search" in prompt.lower()
+
+
 def test_build_timeout_fits_the_builder_token_ttl():
     from zerolag.proxy.tokens import BUILDER_TOKEN_TTL
 
@@ -686,7 +701,7 @@ async def test_starting_stage_completes_when_health_passes(app, upstream_mock, m
     """The "Starting the agent" stage is done once /health answers, not at the first case."""
 
     async def started_then_capped(
-        app, owner_id, files, cases, on_case, on_started=None, project_id=None
+        app, owner_id, files, cases, on_case, on_started=None, project_id=None, tools=()
     ):
         await on_started()
         raise CapReached("You've reached today's spend limit of $1.00. It resets at 00:00 UTC.")
@@ -728,4 +743,57 @@ async def test_a_timeout_inside_the_build_is_not_the_build_deadline(
     b = (await c.get(f"/api/projects/{pid}/build")).json()
     assert b["status"] == "build_failed"
     assert b["error"] == ERROR_MESSAGE != TIMEOUT_MESSAGE
+    await c.aclose()
+
+
+async def test_search_unavailable_ends_the_build_with_its_own_cause(
+    app, upstream_mock, monkeypatch
+):
+    from zerolag.generate.runner import SearchUnavailable
+
+    calls: list[dict] = []
+
+    async def no_search(*args, **kwargs):
+        calls.append(kwargs)
+        raise SearchUnavailable()
+
+    monkeypatch.setattr(build_mod, "run_cases", no_search)
+    up = Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "build_failed"
+    assert b["error"] == "Web search wasn't available, so the tests couldn't run — try again."
+    assert b["cases"] == []  # not reported as failing test cases
+    assert {s["name"]: s["status"] for s in b["stages"]}["Running test cases"] != "completed"
+    assert len(calls) == 1  # no fix round: the model never sees it as a failure
+    assert len(up.builder_bodies) == 1
+    assert await _status(app, pid) == "build_failed"
+    await c.aclose()
+
+
+async def test_the_build_runs_its_cases_with_the_plans_tools(app, upstream_mock, monkeypatch):
+    seen: list[Any] = []
+
+    async def record(*args, **kwargs):
+        seen.append(kwargs.get("tools"))
+        return []
+
+    monkeypatch.setattr(build_mod, "run_cases", record)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner, tools=["calculator"])
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "ready", b
+    assert seen == [["calculator"]]
     await c.aclose()

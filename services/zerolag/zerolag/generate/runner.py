@@ -8,6 +8,7 @@ token, so case runs are recorded and capped under the owner like any other call.
 
 import asyncio
 import contextlib
+import dataclasses
 import importlib
 import importlib.util
 import inspect
@@ -17,7 +18,7 @@ import shutil
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,14 +39,21 @@ from zerolag.generate.cases import Case, evaluate
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.runtime.models import AgentRuntime
+from zerolag.tools.search import UNAVAILABLE as SEARCH_DOWN
 
 log = logging.getLogger(__name__)
 
 TOKEN_NAME = "Preview run"
 AGENT_BASE_URL = "http://agent.preview"
-# One attempt of a case (all its turns). A timed-out attempt is a plain failure.
-ATTEMPT_TIMEOUT_S = 90
+# The tool gateway as a case run's agent sees it (ZEROLAG_TOOLS_URL): this Zerolag app,
+# in-process, over the same client as its model calls (the tools route is at /tools/...).
+TOOLS_URL = BASE_URL.rsplit("/", 1)[0]
+# One attempt of a case (all its turns). A timed-out attempt is a plain failure. Above the
+# template's 120 s run deadline, so a tool agent that hits it still answers in time.
+ATTEMPT_TIMEOUT_S = 150
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
+SEARCH_UNAVAILABLE_MESSAGE = "Web search wasn't available, so the tests couldn't run — try again."
+_MAX_RESULT_URLS = 50  # per tool call (the template sends at most 20)
 # The templates' model adapter words a gateway refusal as
 # "The model call failed (<status>): <message>" (templates/*/skeleton/app/model.py).
 # A 429 in that text plus the owner being at the cap is how a cap refusal is recognised;
@@ -59,6 +67,40 @@ class CapReached(Exception):
 
 class StartFailed(Exception):
     """The agent didn't start or didn't answer /health (check 5). The message is plain."""
+
+
+class SearchUnavailable(Exception):
+    """A case's web_search found no search provider up (SearXNG down, no Tavily key): the
+    cases can't say anything about the agent, so the build stops with this message."""
+
+    def __init__(self, message: str = SEARCH_UNAVAILABLE_MESSAGE) -> None:
+        super().__init__(message)
+
+
+def tool_trace(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The tools a run called, from its record's `tool_calls`, as the checks read them:
+    [{name, ok, error, result_urls}]. `urls` are the sources the tool returned (search
+    result URLs, a read page's final URL, a fetched URL). Malformed entries are dropped."""
+    calls = result.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for c in calls:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str):
+            continue
+        urls = c.get("urls")
+        error = c.get("error")
+        out.append(
+            {
+                "name": c["name"],
+                "ok": c.get("ok") is True,
+                "error": error if isinstance(error, str) else None,
+                "result_urls": [u for u in urls if isinstance(u, str)][:_MAX_RESULT_URLS]
+                if isinstance(urls, list)
+                else [],
+            }
+        )
+    return out
 
 
 @dataclass
@@ -99,10 +141,13 @@ async def run_cases(
     on_case: OnCase,
     on_started: OnStarted | None = None,
     project_id: str | None = None,
+    tools: Sequence[str] = (),
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
-    (a failure is rerun once; passing then marks it flaky) and call `on_case` after each. Raises `StartFailed` when
-    the agent doesn't start and `CapReached` when the daily cap refuses a model call."""
+    (a failure is rerun once; passing then marks it flaky) and call `on_case` after each.
+    The run's token may call exactly `tools` (the build's plan), through the in-process
+    tool gateway. Raises `StartFailed` when the agent doesn't start, `CapReached` when the
+    daily cap refuses a model call and `SearchUnavailable` when web search is down."""
     tmp = Path(tempfile.mkdtemp(prefix="zerolag-preview-"))
     module_name = f"zl_agent_{uuid.uuid4().hex}"
     token_id: str | None = None
@@ -116,7 +161,7 @@ async def run_cases(
                 if project is not None and project.owner_id == owner_id:
                     agent_id = await _runtime_id(s, project)
             plaintext, row = await issue_token(
-                s, owner_id, "preview", TOKEN_NAME, agent_id=agent_id
+                s, owner_id, "preview", TOKEN_NAME, agent_id=agent_id, tools=list(tools)
             )
             token_id = row.id
             await s.commit()
@@ -250,6 +295,7 @@ class InProcessAgent:
                     database_url=f"sqlite+aiosqlite:///{data / 'runs.db'}",
                     public_url=self.env.get("PUBLIC_URL") or None,
                     root=package,
+                    **_tools_url(main.Settings, self.env.get("ZEROLAG_TOOLS_URL") or None),
                 )
                 app = main.create_app(settings, http_client=self.http_client)
                 started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -289,6 +335,17 @@ class InProcessAgent:
                 if self._tmp is not None:
                     shutil.rmtree(self._tmp, ignore_errors=True)
                     self._tmp = None
+
+
+def _tools_url(settings_cls: Any, url: str | None) -> dict[str, Any]:
+    """The ZEROLAG_TOOLS_URL setting, for a template whose Settings has it (a package
+    rendered before tool agents has none, and needs none)."""
+    names = (
+        {f.name for f in dataclasses.fields(settings_cls)}
+        if dataclasses.is_dataclass(settings_cls)
+        else set()
+    )
+    return {"zerolag_tools_url": url} if "zerolag_tools_url" in names else {}
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -339,6 +396,7 @@ def _build(
             model_base_url=BASE_URL,
             database_url=f"sqlite+aiosqlite:///{tmp / 'runs.db'}",
             root=package,
+            **_tools_url(main.Settings, TOOLS_URL),
         )
         return main.create_app(settings, http_client=gateway)
     except StartFailed:
@@ -374,7 +432,11 @@ async def _run_case(
 
 
 async def _timed_attempt(
-    app: FastAPI, owner_id: str, client: httpx2.AsyncClient, template: str, case: Case
+    app: FastAPI,
+    owner_id: str,
+    client: httpx2.AsyncClient,
+    template: str,
+    case: Case,
 ) -> list[str]:
     """A timed-out attempt is a failure like any other. The gateway runs an in-flight model
     call to completion in its own task, so its usage is still recorded."""
@@ -386,9 +448,15 @@ async def _timed_attempt(
 
 
 async def _attempt(
-    app: FastAPI, owner_id: str, client: httpx2.AsyncClient, template: str, case: Case
+    app: FastAPI,
+    owner_id: str,
+    client: httpx2.AsyncClient,
+    template: str,
+    case: Case,
 ) -> list[str]:
-    """One try of a case: plain-sentence failures, empty when it passes."""
+    """One try of a case: plain-sentence failures, empty when it passes. Tool checks see
+    the calls of the last turn only (a reply cites what this turn found)."""
+    called: list[dict[str, Any]] = []  # every turn's tool calls
     if isinstance(case.input, str):
         turns = [case.input]
     else:
@@ -407,6 +475,7 @@ async def _attempt(
             )
             if failure:
                 return [failure]
+            called += tool_trace(result)
             if result["status"] != "succeeded":
                 break
     else:
@@ -414,13 +483,17 @@ async def _attempt(
         result, failure = await _post(client, "/v1/runs", {"input": text})
         if failure:
             return [failure]
+        called += tool_trace(result)
+    if any(c["name"] == "web_search" and c["error"] == SEARCH_DOWN for c in called):
+        raise SearchUnavailable()
     if result["status"] != "succeeded":
         error = result.get("error") or "The agent's run failed."
         if CAP_STATUS_MARKER in error and (message := await _cap_message(app, owner_id)):
             raise CapReached(message)
         return [error]
     # CPU-bound (regex, JSON Schema): off the event loop.
-    return await asyncio.to_thread(evaluate, case, result.get("output") or "")
+    last = tool_trace(result)
+    return await asyncio.to_thread(evaluate, case, result.get("output") or "", last)
 
 
 async def _post(

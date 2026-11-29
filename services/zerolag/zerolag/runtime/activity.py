@@ -40,7 +40,13 @@ PAGE_DEFAULT = 20
 LIST_FIELD_MAX = 4 * 1024  # bytes (UTF-8) per text field in the list
 DETAIL_FIELD_MAX = 64 * 1024  # bytes per text field for one run
 ID_MAX = 200
-CURSOR_PATTERN = r"^[0-9]{1,18}$"  # the templates' cursor: the last run's sequence number
+CURSOR_PATTERN = r"^[0-9]{1,18}$"
+# A run's tool calls: at most this many are passed on, each input cut like the template's
+# own list (512) and detail (2 KB); short fields have their own caps.
+TOOL_CALLS_MAX = 20
+LIST_TOOL_INPUT_MAX = 512
+DETAIL_TOOL_INPUT_MAX = 2 * 1024
+TOOL_ERROR_MAX = 1024  # the templates' cursor: the last run's sequence number
 
 UNREADABLE_MESSAGE = "The agent's run history couldn't be read."
 NO_SOURCE_MESSAGE = "Deploy or start a test session to see runs."
@@ -189,8 +195,45 @@ def clean_run(raw: Any, max_bytes: int) -> dict[str, Any] | None:
         out[name] = text
     for name, key in _COUNTS.items():
         out[name] = _count(raw.get(key))
-    out["truncated"] = truncated
+    detail = max_bytes > LIST_FIELD_MAX
+    out["toolCalls"], cut = _tool_calls(
+        raw.get("tool_calls"), DETAIL_TOOL_INPUT_MAX if detail else LIST_TOOL_INPUT_MAX
+    )
+    out["truncated"] = truncated or cut
     return {k: out[k] for k in _ORDER}
+
+
+def _tool_calls(raw: Any, input_max: int) -> tuple[list[dict[str, Any]], bool]:
+    """The run's tool calls in Zerolag's shape (wrong types become null), and whether
+    anything was cut."""
+    if not isinstance(raw, list):
+        return [], False
+    calls: list[dict[str, Any]] = []
+    truncated = len([c for c in raw if isinstance(c, dict)]) > TOOL_CALLS_MAX
+    for c in raw:
+        if len(calls) == TOOL_CALLS_MAX:
+            break
+        if not isinstance(c, dict):
+            continue
+        name, provider, error, ok = c.get("name"), c.get("provider"), c.get("error"), c.get("ok")
+        text = _text(c.get("input"))
+        if text is not None:
+            text, cut = _cut(text, input_max)
+            truncated = truncated or cut
+        if isinstance(error, str):
+            error, cut = _cut(error, TOOL_ERROR_MAX)
+            truncated = truncated or cut
+        calls.append(
+            {
+                "name": name if isinstance(name, str) and len(name) <= 64 else None,
+                "input": text,
+                "ok": ok if isinstance(ok, bool) else None,
+                "error": error if isinstance(error, str) else None,
+                "provider": provider if isinstance(provider, str) and len(provider) <= 32 else None,
+                "latencyMs": _count(c.get("latency_ms")),
+            }
+        )
+    return calls, truncated
 
 
 _ORDER = (
@@ -205,6 +248,7 @@ _ORDER = (
     "latencyMs",
     "error",
     "conversationId",
+    "toolCalls",
     "truncated",
 )
 

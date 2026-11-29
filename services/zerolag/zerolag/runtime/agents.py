@@ -42,14 +42,24 @@ async def latest_ready_build(db: AsyncSession, project_id: str) -> Build | None:
     )
 
 
-async def model_of(db: AsyncSession, build: Build) -> str:
-    """The PRD's `modelTier.modelId` for the plan version the build was made from."""
+async def _plan_of(db: AsyncSession, build: Build) -> dict[str, Any]:
     data = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == build.project_id, PrdVersion.version == build.prd_version
         )
     )
-    return str(((data or {}).get("modelTier") or {}).get("modelId") or "")
+    return data if isinstance(data, dict) else {}
+
+
+async def model_of(db: AsyncSession, build: Build) -> str:
+    """The PRD's `modelTier.modelId` for the plan version the build was made from."""
+    return str(((await _plan_of(db, build)).get("modelTier") or {}).get("modelId") or "")
+
+
+async def tools_of(db: AsyncSession, build: Build) -> list[str]:
+    """The tools of the plan version the build was made from (its token may call these)."""
+    tools = (await _plan_of(db, build)).get("tools")
+    return [t for t in tools if isinstance(t, str)] if isinstance(tools, list) else []
 
 
 async def runtime_for(db: AsyncSession, project: Project) -> AgentRuntime:
@@ -75,6 +85,7 @@ def agent_env(
         "MODEL_BASE_URL": app.state.settings.agent_gateway_url,
         "MODEL_API_KEY": model_token,
         "AGENT_API_KEY": agent_key,
+        "ZEROLAG_TOOLS_URL": app.state.settings.agent_tools_url,
     }
     if public_url:
         env["PUBLIC_URL"] = public_url

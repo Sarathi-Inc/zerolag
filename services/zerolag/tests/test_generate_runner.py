@@ -511,3 +511,268 @@ async def test_build_preview_token_is_attributed_to_the_project(app, upstream_mo
         rt = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == pid))
         [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
     assert rt is not None and token.agent_id == rt.id
+
+
+# --- tool agents: tokens carry the plan's tools; the trace is checked ------------------------
+
+STUB_MAIN = '''\
+"""A stand-in for a tool agent: it calls the tools its script names through the Zerolag
+tool gateway (exactly as the template's gateway adapter does), then answers."""
+
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+
+SCRIPT = json.loads((Path(__file__).parent / "script.json").read_text())
+
+
+@dataclass(frozen=True)
+class Settings:
+    agent_api_key: str
+    model_api_key: str
+    model: str = ""
+    model_base_url: str | None = None
+    database_url: str = ""
+    public_url: str | None = None
+    root: Any = None
+    zerolag_tools_url: str | None = None
+
+
+def create_app(settings, *, http_client=None):
+    app = FastAPI()
+    app.state.settings = settings
+
+    async def run(text: str) -> dict:
+        step = SCRIPT[text]
+        run_id = "run_" + uuid.uuid4().hex[:8]
+        calls = []
+        for name, data in step["calls"]:
+            r = await http_client.post(
+                f"{settings.zerolag_tools_url}/tools/{name}",
+                json=data,
+                headers={
+                    "Authorization": f"Bearer {settings.model_api_key}",
+                    "X-Zerolag-Run-Id": run_id,
+                },
+            )
+            body = r.json()
+            ok = r.status_code == 200 and bool(body.get("ok"))
+            error = None if ok else body.get("error") or "The tool couldn't be reached."
+            result = body.get("result") or {}
+            urls = [x["url"] for x in result.get("results", [])] if ok else []
+            calls.append({"name": name, "ok": ok, "error": error, "urls": urls})
+        return {"run_id": run_id, "status": "succeeded", "output": step["output"],
+                "tool_calls": calls}
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"status": "ok"}
+
+    @app.post("/v1/runs")
+    async def runs(body: dict) -> dict:
+        return await run(body["input"])
+
+    @app.post("/v1/conversations", status_code=201)
+    async def conversation() -> dict:
+        return {"conversation_id": "conv_1"}
+
+    @app.post("/v1/conversations/{cid}/messages")
+    async def message(cid: str, body: dict) -> dict:
+        return await run(body["message"])
+
+    return app
+'''
+
+
+def stub_package(script: dict[str, dict], template: str = "io") -> dict[str, str]:
+    """A tool-calling stand-in agent. `script` maps an input to
+    {"calls": [[tool, input], ...], "output": reply}."""
+    return {
+        "agent.yaml": f"template: {template}@1\nname: Stub\n",
+        "Dockerfile": "FROM scratch\n",
+        "app/__init__.py": "",
+        "app/main.py": STUB_MAIN,
+        "app/script.json": json.dumps(script),
+    }
+
+
+FOUND = "https://found.example/news"
+
+
+def search_http(status: int = 200):
+    """The gateway's client for SearXNG: answers `status`, with one result on a 200."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if status != 200:
+            return httpx.Response(status, json={"results": []})
+        return httpx.Response(
+            200, json={"results": [{"title": "News", "url": FOUND, "content": "snippet"}]}
+        )
+
+    return lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw)
+
+
+def tool_cases(text: str, tools: list[str]) -> list:
+    return parse_cases(text, tools=tools)
+
+
+async def test_case_runs_use_a_token_with_the_plans_tools(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http()
+    files = stub_package({"q": {"calls": [["calculator", {"expression": "2+2"}]], "output": "4"}})
+    cases = tool_cases(
+        "- {example: 0, input: q, checks: [{kind: used_tool, tool: calculator}]}\n",
+        ["calculator", "web_search"],
+    )
+    results = await run_cases(
+        app, owner, files, cases, lambda r: None, tools=["calculator", "web_search"]
+    )
+    assert [r.passed for r in results] == [True], results
+    async with app.state.sessionmaker() as s:
+        [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
+    assert token.purpose == "preview"
+    assert token.tools == ["calculator", "web_search"]
+
+
+async def test_a_tool_less_build_gets_a_tool_less_token(app, upstream_mock):
+    owner = await _owner(app)
+    Upstream(upstream_mock)
+    files, cases = package()
+    await run_cases(app, owner, files, cases, lambda r: None)
+    async with app.state.sessionmaker() as s:
+        [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
+    assert token.tools == []
+
+
+async def test_case_runs_reach_the_in_process_tool_gateway(app, upstream_mock, monkeypatch):
+    seen: dict[str, Any] = {}
+    real = runner_mod._build
+
+    def spy(module_name, package, tmp, token, key, gateway, **kw):
+        out = real(module_name, package, tmp, token, key, gateway, **kw)
+        seen["url"] = out.state.settings.zerolag_tools_url
+        return out
+
+    monkeypatch.setattr(runner_mod, "_build", spy)
+    owner = await _owner(app)
+    files = stub_package({"q": {"calls": [], "output": "hi"}})
+    await run_cases(
+        app,
+        owner,
+        files,
+        tool_cases(
+            "- {example: 0, input: q, checks: [{kind: contains, value: hi}]}\n", ["calculator"]
+        ),
+        lambda r: None,
+        tools=["calculator"],
+    )
+    assert seen["url"] == runner_mod.TOOLS_URL
+
+
+async def test_tool_trace_checks_pass_and_fail_with_their_sentences(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http()
+    files = stub_package(
+        {
+            "news": {"calls": [["web_search", {"query": "ai"}]], "output": f"See {FOUND}."},
+            "made up": {
+                "calls": [["web_search", {"query": "ai"}]],
+                "output": "See https://invented.example/x",
+            },
+            "sum": {
+                "calls": [["calculator", {"expression": "1+1"}]] * 3,
+                "output": "2",
+            },
+        }
+    )
+    cases = tool_cases(
+        """\
+- {example: 0, input: news, checks: [{kind: used_tool, tool: web_search}, {kind: cites_url}]}
+- {example: 1, input: made up, checks: [{kind: cites_url}]}
+- example: 2
+  input: sum
+  checks:
+    - {kind: did_not_use_tool, tool: calculator}
+    - {kind: used_tool, tool: web_search}
+    - {kind: max_tool_calls, n: 2}
+""",
+        ["web_search", "calculator"],
+    )
+    results = await run_cases(
+        app, owner, files, cases, lambda r: None, tools=["web_search", "calculator"]
+    )
+    assert results[0].passed, results[0]
+    assert results[1].failures == ["The reply doesn't cite a source it found."]
+    assert results[2].failures == [
+        "The agent used calculator when it shouldn't have.",
+        "The agent didn't use web_search.",
+        "The agent used 3 tools; the limit is 2.",
+    ]
+
+
+async def test_cites_url_counts_only_this_turns_tool_results(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http()
+    files = stub_package(
+        {
+            "find it": {"calls": [["web_search", {"query": "ai"}]], "output": f"Found {FOUND}"},
+            "say it again": {"calls": [], "output": f"As I said: {FOUND}"},
+        },
+        template="chat",
+    )
+    cases = tool_cases(
+        """\
+- example: 0
+  input:
+    - {role: user, content: find it}
+    - {role: assistant, content: ok}
+    - {role: user, content: say it again}
+  checks: [{kind: cites_url}]
+""",
+        ["web_search"],
+    )
+    [result] = await run_cases(app, owner, files, cases, lambda r: None, tools=["web_search"])
+    assert result.failures == ["The reply doesn't cite a source it found."]
+
+
+async def test_a_tool_outside_the_token_is_a_403_tool_error_and_the_run_completes(
+    app, upstream_mock
+):
+    owner = await _owner(app)
+    app.state.tools_http = search_http()
+    files = stub_package(
+        {"q": {"calls": [["web_search", {"query": "x"}]], "output": "I couldn't search."}}
+    )
+    cases = tool_cases(
+        "- {example: 0, input: q, checks: [{kind: contains, value: search}]}\n", ["calculator"]
+    )
+    [result] = await run_cases(app, owner, files, cases, lambda r: None, tools=["calculator"])
+    assert result.passed  # the run still completed with an answer
+
+
+async def test_search_unavailable_raises_instead_of_failing_cases(app, upstream_mock):
+    owner = await _owner(app)
+    app.state.tools_http = search_http(status=500)  # SearXNG down, and no Tavily key
+    files = stub_package(
+        {"news": {"calls": [["web_search", {"query": "ai"}]], "output": "No search."}}
+    )
+    cases = tool_cases(
+        "- {example: 0, input: news, checks: [{kind: used_tool, tool: web_search}]}\n",
+        ["web_search"],
+    )
+    seen: list[CaseResult] = []
+    with pytest.raises(runner_mod.SearchUnavailable) as e:
+        await run_cases(app, owner, files, cases, seen.append, tools=["web_search"])
+    assert str(e.value) == "Web search wasn't available, so the tests couldn't run — try again."
+    assert seen == []  # never reported as a failing case
+    async with app.state.sessionmaker() as s:
+        [token] = (await s.scalars(select(ModelToken).where(ModelToken.owner_id == owner))).all()
+    assert token.revoked_at is not None
+
+
+def test_attempt_timeout_allows_a_full_tool_run():
+    assert runner_mod.ATTEMPT_TIMEOUT_S == 150
