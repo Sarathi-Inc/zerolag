@@ -25,6 +25,8 @@ import pytest
 import yaml
 
 TEMPLATES = Path(__file__).parent
+# templates/_shared/<dir> -> where it goes in every package (as in Zerolag's renderer)
+SHARED_DIRS = {"tools": "app/zltools", "searxng": "searxng"}
 AGENT_KEY = "test-agent-key"
 
 PRD: dict[str, Any] = {
@@ -94,6 +96,13 @@ def render(
     }
     if tools is not None:
         context["tools"] = tools
+    for shared, into in SHARED_DIRS.items():  # as Zerolag's renderer does
+        shutil.copytree(
+            TEMPLATES / "_shared" / shared,
+            dest / into,
+            ignore=shutil.ignore_patterns("__pycache__"),
+            dirs_exist_ok=True,
+        )
     for src in sorted(skeleton.rglob("*")):
         if src.is_dir() or "__pycache__" in src.parts:
             continue
@@ -344,9 +353,13 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         settings: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
         gateway: FakeGateway | None = None,
+        standalone: bool = False,
+        local_tools: dict[str, Any] | None = None,
     ) -> AsyncIterator[Agent]:
         """`tools` renders the agent with those tool specs and points it at a fake gateway
-        (`ZEROLAG_TOOLS_URL` set); without it the agent is a Level 1 agent."""
+        (`ZEROLAG_TOOLS_URL` set); without it the agent is a Level 1 agent. `standalone`
+        leaves `ZEROLAG_TOOLS_URL` unset, so the agent runs its tools itself; `local_tools`
+        overrides their network (`http`, `public_http`, `resolver`) with fakes."""
         data = copy.deepcopy(PRD)
         data["template"] = template_name
         data.update(prd or {})
@@ -360,7 +373,8 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         main = import_main(package)
         fake = FakeModel(replies=list(replies or []))
         gw = gateway or FakeGateway()
-        extra: dict[str, Any] = {"zerolag_tools_url": TOOLS_URL} if tools else {}
+        gateway_mode = bool(tools) and not standalone
+        extra: dict[str, Any] = {"zerolag_tools_url": TOOLS_URL} if gateway_mode else {}
         config = main.Settings(
             **{
                 "model": data["modelTier"]["modelId"],
@@ -374,7 +388,9 @@ def make_agent(tmp_path: Path, template_name: str) -> Callable[..., Any]:
         )
         model_http = httpx2.AsyncClient(transport=httpx2.MockTransport(fake.handler))
         tools_http = httpx2.AsyncClient(transport=httpx2.MockTransport(gw.handler))
-        app = main.create_app(config, http_client=model_http, tools_http=tools_http)
+        app = main.create_app(
+            config, http_client=model_http, tools_http=tools_http, local_tools=local_tools
+        )
         async with (
             model_http,
             tools_http,

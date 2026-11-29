@@ -18,6 +18,9 @@ from zerolag.tools.registry import REGISTRY
 TEMPLATES_DIR = Path(__file__).resolve().parents[4] / "templates"
 
 SLOT_PATHS = ("prompt.md", "tests/cases.yaml")
+# templates/_shared/<dir> -> where it goes in every package: the vendored tools (a
+# standalone agent runs them itself) and the SearXNG settings its docker-compose.yml mounts.
+SHARED_DIRS = {"tools": "app/zltools", "searxng": "searxng"}
 
 
 @lru_cache
@@ -59,6 +62,11 @@ def render(prd: PrdView, slots: dict[str, str]) -> dict[str, str]:
     )
     context_ = context(prd)
     files: dict[str, str] = {}
+    for shared, into in SHARED_DIRS.items():
+        root = TEMPLATES_DIR / "_shared" / shared
+        for src in sorted(root.rglob("*")):
+            if src.is_file() and "__pycache__" not in src.parts:
+                files[f"{into}/{src.relative_to(root).as_posix()}"] = src.read_text()
     for src in sorted(skeleton.rglob("*")):
         if src.is_dir() or "__pycache__" in src.parts:
             continue

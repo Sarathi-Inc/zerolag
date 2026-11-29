@@ -8,6 +8,12 @@ dependencies = [
   "uvicorn[standard]>=0.30",
   "anthropic>=2.14,<3",
   "httpx2>=2.16,<3",
+  # The tools' own HTTP (app/zltools), pinned to the versions Zerolag's copy is tested with:
+  # public_fetch relies on httpx/httpcore internals for its IP pinning checks.
+  "httpx==0.29.0",
+  "httpcore==1.0.9",
+  "jsonschema>=4.20",
+  "trafilatura>=2.4,<3",
   "sqlalchemy[asyncio]>=2.0",
   "aiosqlite>=0.20",
   "asyncpg>=0.29",

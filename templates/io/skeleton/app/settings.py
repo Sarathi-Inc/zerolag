@@ -20,6 +20,10 @@ class Settings:
     public_url: str | None = None  # the agent card's base URL; else the request's
     # Zerolag's tool gateway (set by Zerolag). Unset: the tools run in the agent itself.
     zerolag_tools_url: str | None = None
+    # Standalone web search: SearXNG (Tavily as the fallback when a key is set), or Tavily only.
+    search_provider: str = "searxng"
+    searxng_url: str = "http://searxng:8080"
+    tavily_api_key: str = field(default="", repr=False)
     root: Path = ROOT
     spec: dict[str, Any] = field(default_factory=dict)
 
@@ -34,6 +38,8 @@ class Settings:
             raise ValueError("AGENT_API_KEY is required: callers send it as a Bearer token.")
         if not self.model_api_key:
             raise ValueError("MODEL_API_KEY is required.")
+        if self.search_provider not in ("searxng", "tavily"):
+            raise ValueError("SEARCH_PROVIDER must be searxng or tavily.")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -45,6 +51,9 @@ class Settings:
             database_url=os.environ.get("DATABASE_URL", ""),
             public_url=os.environ.get("PUBLIC_URL") or None,
             zerolag_tools_url=os.environ.get("ZEROLAG_TOOLS_URL") or None,
+            search_provider=(os.environ.get("SEARCH_PROVIDER") or "searxng").strip().lower(),
+            searxng_url=os.environ.get("SEARXNG_URL") or "http://searxng:8080",
+            tavily_api_key=os.environ.get("TAVILY_API_KEY", "").strip(),
         )
 
     @property

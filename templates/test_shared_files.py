@@ -18,6 +18,7 @@ SHARED = [
     "Dockerfile",
     ".dockerignore",
     ".env.example.j2",
+    "docker-compose.yml.j2",
 ]
 
 
@@ -26,7 +27,7 @@ def test_shared_file_is_the_same_in_both_templates(path):
     assert (ROOT / "chat/skeleton" / path).read_text() == (ROOT / "io/skeleton" / path).read_text()
 
 
-SHARED_TESTS = ["tests/test_tools_loop.py"]
+SHARED_TESTS = ["tests/test_tools_loop.py", "tests/test_standalone_tools.py"]
 
 
 @pytest.mark.parametrize("path", SHARED_TESTS)

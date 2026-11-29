@@ -7,18 +7,29 @@ in Anthropic tool format. An agent with no tools makes one plain model call, as 
 The adapter has two modes:
 - on Zerolag (`ZEROLAG_TOOLS_URL` set) it calls Zerolag's tool gateway with the agent's
   model token, which checks, limits and meters every call;
-- standalone (downloaded, no `ZEROLAG_TOOLS_URL`) it runs the tools in the agent itself.
+- standalone (downloaded, no `ZEROLAG_TOOLS_URL`) it runs the tools in the agent itself,
+  with `zltools`: copies of Zerolag's own tool code (the same address checks, size caps and
+  extraction defences), kept identical by Zerolag's drift test. Web search goes to SearXNG
+  (`SEARXNG_URL`), with Tavily as the fallback when `TAVILY_API_KEY` is set, or to Tavily
+  only with `SEARCH_PROVIDER=tavily`. Page extraction runs in at most two worker
+  processes, started on first use.
 """
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import httpx2
 
 from .model import Model, ModelError, Usage, text_of
+from .zltools import config as zlconfig
+from .zltools import extract_pool, registry, search
+
+log = logging.getLogger("agent")
 
 MAX_TOOL_CALLS = 10  # per run
 RUN_DEADLINE_S = 120  # after this, no more tools: the model answers with what it has
@@ -52,6 +63,12 @@ NOTE_TIME = (
     "couldn't check."
 )
 NOTE_TURNS = "This run has no steps left for tools. Answer now with what you have."
+# Standalone mode: the same refusals Zerolag's tool gateway gives.
+MAX_INPUT_BYTES = 64 * 1024
+INPUT_TOO_LARGE = "That request is too large."
+CRASHED = "The tool didn't work."
+UNREADABLE = "The tool's reply couldn't be read."
+SEARCH_PROVIDERS = ("searxng", "tavily")
 
 
 @dataclass(frozen=True)
@@ -83,7 +100,10 @@ class ToolAdapter:
         tools_url: str | None = None,
         api_key: str = "",
         http: httpx2.AsyncClient | None = None,
+        local: registry.ToolContext | None = None,
     ) -> None:
+        """`local` is how standalone mode reaches the network (see `standalone_context`);
+        it is unused when `tools_url` is set."""
         self.specs = specs
         self._names = {s["name"] for s in specs}
         self._url = tools_url.rstrip("/") if tools_url else None
@@ -94,6 +114,7 @@ class ToolAdapter:
             if self._owns_http
             else http
         )
+        self._local = (local or standalone_context()) if self._url is None else None
 
     @property
     def offered(self) -> list[dict[str, Any]]:
@@ -116,8 +137,43 @@ class ToolAdapter:
         if not isinstance(input, dict):
             return Outcome(ok=False, error=NOT_AN_OBJECT, called=False)
         if self._url is None:
-            raise NotImplementedError("Running tools without Zerolag isn't available yet.")
+            return await self._run_here(name, input)
         return await self._gateway(name, input, run_id)
+
+    async def _run_here(self, name: str, input: dict[str, Any]) -> Outcome:
+        """Standalone mode: run the vendored tool in this process, checked as Zerolag's
+        gateway checks it (input size, then the schema; a per-tool time limit)."""
+        assert self._local is not None
+        tool = registry.REGISTRY.get(name)
+        if tool is None:
+            return Outcome(ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.")
+        try:
+            size = len(json.dumps(input, ensure_ascii=False).encode("utf-8"))
+        except (ValueError, TypeError, RecursionError):
+            size = MAX_INPUT_BYTES + 1
+        if size > MAX_INPUT_BYTES:
+            return Outcome(ok=False, error=INPUT_TOO_LARGE)
+        try:
+            data = registry.validate_input(tool, input)
+        except registry.ToolInputError as e:
+            return Outcome(ok=False, error=str(e))
+        run = tool.run
+        if name == "web_search" and _provider(self._local) == "tavily":
+            run = _tavily_only
+        try:
+            out = await asyncio.wait_for(run(data, self._local), tool.timeout_s)
+        except TimeoutError:
+            return Outcome(ok=False, error=TOO_SLOW)
+        except Exception as exc:  # noqa: BLE001 - a tool bug is a plain error
+            log.error("tool %s failed: %s", name, type(exc).__name__)  # type only: no URLs
+            return Outcome(ok=False, error=CRASHED)
+        if out.ok:
+            try:  # a result JSON can't carry (NaN, lone surrogates) is an error
+                json.dumps(out.result, allow_nan=False, ensure_ascii=False).encode("utf-8")
+            except (ValueError, TypeError, RecursionError):
+                return Outcome(ok=False, error=UNREADABLE, provider=out.provider)
+            return Outcome(ok=True, result=out.result, provider=out.provider)
+        return Outcome(ok=False, error=out.error or CRASHED, provider=out.provider)
 
     async def _gateway(self, name: str, input: dict[str, Any], run_id: str) -> Outcome:
         assert self._http is not None
@@ -147,6 +203,59 @@ class ToolAdapter:
     async def close(self) -> None:
         if self._owns_http and self._http is not None:
             await self._http.aclose()
+        if self._url is None and self.specs:
+            await extract_pool.shutdown()  # the page-extraction workers, if any started
+
+
+def _tool_http(**kw: Any) -> httpx.AsyncClient:
+    """Clients for SearXNG and Tavily, as on Zerolag: an HTTP(S)_PROXY from the environment
+    is never honoured. Public pages go through `public_http` (the IP-pinned client)."""
+    return httpx.AsyncClient(trust_env=False, follow_redirects=False, **kw)
+
+
+def standalone_context(
+    *,
+    search_provider: str = "searxng",
+    searxng_url: str = "http://searxng:8080",
+    tavily_api_key: str = "",
+    http: Any = None,
+    public_http: Any = None,
+    resolver: Any = None,
+) -> registry.ToolContext:
+    """How standalone tools reach the network. `http`, `public_http` and `resolver` are
+    for tests (fakes); by default the tools use Zerolag's own clients and the OS resolver."""
+    if search_provider not in SEARCH_PROVIDERS:
+        raise ValueError(f"SEARCH_PROVIDER must be searxng or tavily, not {search_provider!r}.")
+    settings = zlconfig.Settings(
+        searxng_url=searxng_url,
+        tavily_api_key=zlconfig.Secret(tavily_api_key),
+        search_provider=search_provider,
+    )
+    extra = {"public_http": public_http} if public_http is not None else {}
+    return registry.ToolContext(
+        http=http or _tool_http, settings=settings, resolver=resolver, **extra
+    )
+
+
+def _provider(ctx: registry.ToolContext) -> str:
+    return getattr(ctx.settings, "search_provider", "searxng")
+
+
+async def _tavily_only(data: dict[str, Any], ctx: registry.ToolContext) -> registry.ToolResult:
+    """SEARCH_PROVIDER=tavily: Tavily alone, with all of the search deadline."""
+    settings = ctx.settings
+    if not settings.tavily_api_key.get_secret_value().strip():
+        return registry.ToolResult(ok=False, error=search.UNAVAILABLE)
+    n = int(data.get("num_results", 5))
+    results = await search._try(search.TavilyProvider(), data["query"], n, ctx, search.TOTAL_S)
+    if results is None:  # failed or timed out; an empty reply is an answer, not an outage
+        return registry.ToolResult(ok=False, error=search.UNAVAILABLE)
+    return registry.ToolResult(
+        ok=True,
+        result={"results": results, "provider": "tavily"},
+        provider="tavily",
+        cost_usd=settings.tavily_cost_usd,
+    )
 
 
 def _sentence(body: dict[str, Any]) -> str | None:

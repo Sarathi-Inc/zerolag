@@ -1,0 +1,40 @@
+# The agent with its own web search. Copy .env.example to .env and fill it in, then:
+#   docker compose up --build
+# The agent runs its tools itself (ZEROLAG_TOOLS_URL is not set): web_search goes to the
+# SearXNG below, with Tavily as the fallback when TAVILY_API_KEY is set.
+services:
+  agent:
+    build: .
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - agent-data:/agent/data
+    depends_on:
+      searxng:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Internal only: the compose network, no host port. Same image and settings as Zerolag's.
+  searxng:
+    image: searxng/searxng:2026.11.26-b5605b8f2
+    # SEARXNG_SECRET from .env if set, otherwise a random one is generated at each start (it
+    # only signs cookies and image-proxy URLs, so a new one each start costs nothing).
+    entrypoint:
+      - sh
+      - -c
+      - 'export SEARXNG_SECRET="$${SEARXNG_SECRET:-$$(cat /proc/sys/kernel/random/uuid)$$(cat /proc/sys/kernel/random/uuid)}"; exec /usr/local/searxng/entrypoint.sh'
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  agent-data:

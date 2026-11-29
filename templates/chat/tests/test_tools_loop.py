@@ -445,14 +445,6 @@ async def test_adapter_call_returns_the_result_or_an_error(make_agent):
     assert refused == {"error": "Not allowed."}
 
 
-async def test_standalone_mode_is_not_implemented_yet(make_agent):
-    import pytest
-
-    async with make_agent(tools=TOOLS, settings={"zerolag_tools_url": None}) as agent:
-        with pytest.raises(NotImplementedError):
-            await agent.app.state.runner.tools.call("web_search", {"query": "a"}, "run_x")
-
-
 async def test_each_tool_call_records_the_source_urls_it_found(make_agent):
     tools = [*TOOLS, {**TOOLS[1], "name": "fetch_json"}, {**TOOLS[1], "name": "calculator"}]
     many = {
