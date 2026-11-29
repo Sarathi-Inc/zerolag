@@ -454,6 +454,22 @@ async def test_7_cap_reached_by_model_spend_alone_refuses_tools(app):
     assert (ev.status, ev.cost_usd) == ("refused", Decimal(0))
 
 
+async def test_tool_gateway_refuses_agent_over_share(app):
+    plaintext, tok = await _token(
+        app, "agent", tools=["calculator"], agent_id="agt_1", cap=Decimal("1.00")
+    )
+    await _seed_model_spend(app, tok, "0.60")
+    async with _client(app) as c:
+        r = await _call(c, plaintext)
+    assert r.status_code == 429
+    assert (
+        r.json()["error"]
+        == "Today's spend limit for deployed agents ($0.60) is reached. It resets at 00:00 UTC."
+    )
+    [ev] = await _events(app)
+    assert (ev.status, ev.cost_usd) == ("refused", Decimal(0))
+
+
 async def test_7_tool_spend_counts_toward_the_cap_for_tools_and_models(app):
     _with_tavily(app)
     plaintext, tok = await _token(app, cap=Decimal("0.01"))

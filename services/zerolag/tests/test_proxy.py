@@ -199,6 +199,41 @@ async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
     assert len(seen) == 1
 
 
+async def _agent_and_builder(app):
+    """One owner with an agent token and a builder (dev) token."""
+    async with app.state.sessionmaker() as s:
+        user = User(email="share@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        agent, agent_row = await issue_token(s, user.id, "agent", "t", "agt_1")
+        builder, _ = await issue_token(s, user.id, "dev", "t")
+        await s.commit()
+        return agent, builder, user.id, agent_row.id
+
+
+async def test_proxy_refuses_agent_over_share(app, client, upstream_mock):
+    agent, _, owner_id, token_id = await _agent_and_builder(app)
+    seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
+    await _seed_event(app, owner_id, token_id, "3.00")
+    r = await client.post(URL, json=_body(), headers={"x-api-key": agent})
+    assert r.status_code == 429
+    assert r.headers["x-should-retry"] == "false"
+    assert r.json()["error"]["type"] == "rate_limit_error"
+    assert (
+        r.json()["error"]["message"]
+        == "Today's spend limit for deployed agents ($3.00) is reached. It resets at 00:00 UTC."
+    )
+    assert seen == []
+
+
+async def test_builder_token_passes_when_agents_used_their_share(app, client, upstream_mock):
+    _, builder, owner_id, token_id = await _agent_and_builder(app)
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    await _seed_event(app, owner_id, token_id, "3.00")
+    r = await client.post(URL, json=_body(), headers={"x-api-key": builder})
+    assert r.status_code == 200
+
+
 async def test_proxy_agent_rpm_limit(app, client, upstream_mock, monkeypatch, settings):
     monkeypatch.setattr(settings, "agent_rpm_limit", 2)
     agent_token, _, _ = await _setup(app, "agent@example.com", agent_id="agt_1")

@@ -13,7 +13,7 @@ from zerolag.db import get_session
 from zerolag.http import anthropic_error
 from zerolag.models_catalog.routing import effective_route, resolve_model_name
 from zerolag.proxy import upstream
-from zerolag.proxy.limits import cap_sentence, effective_cap, requests_last_minute, spent_today
+from zerolag.proxy.limits import requests_last_minute, spend_refusal
 from zerolag.proxy.metered import (
     UNREACHABLE,
     UPSTREAM_BOUND_S,
@@ -110,13 +110,10 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
 
     now = datetime.now(UTC)
     user = await db.get(User, token.owner_id)
-    cap = effective_cap(user, settings)
-    if await spent_today(db, token.owner_id, now) >= cap:
+    refusal = await spend_refusal(db, token, user, settings, now)
+    if refusal is not None:
         return anthropic_error(
-            429,
-            "rate_limit_error",
-            cap_sentence(cap),
-            headers={"x-should-retry": "false"},
+            429, "rate_limit_error", refusal, headers={"x-should-retry": "false"}
         )
 
     if (

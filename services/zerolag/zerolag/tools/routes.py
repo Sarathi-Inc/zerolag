@@ -23,9 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.db import get_session
 from zerolag.proxy.limits import (
-    cap_sentence,
-    effective_cap,
-    spent_today,
+    spend_refusal,
     tool_calls_in_run,
     tool_calls_last_minute,
 )
@@ -154,10 +152,7 @@ async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settin
     if await tool_calls_last_minute(db, token, now) >= MINUTE_LIMIT:
         return TOO_FAST
     user = await db.get(User, token.owner_id)
-    cap = effective_cap(user, settings)
-    if await spent_today(db, token.owner_id, now) >= cap:
-        return cap_sentence(cap)
-    return None
+    return await spend_refusal(db, token, user, settings, now)
 
 
 async def _run(tool: ToolDef, data: dict, ctx: ToolContext) -> ToolResult:
