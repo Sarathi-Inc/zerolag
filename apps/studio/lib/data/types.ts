@@ -105,7 +105,15 @@ export type UsageSource = "builder" | "test" | "deployed" | "api" | "tools";
 /** GET /api/usage?days= and GET /api/projects/{id}/usage?days= (amounts in USD). */
 export interface UsageReport {
   /** for one project, `spentUsd` is its own spend today and `accountSpentUsd` the account's (which the cap counts) */
-  today: { spentUsd: number; accountSpentUsd?: number; capUsd: number; resetsAt: string };
+  today: {
+    spentUsd: number;
+    accountSpentUsd?: number;
+    capUsd: number;
+    /** account-wide, even for one project: what deployed agents spent today, and their share of the cap */
+    agentSpentUsd: number;
+    agentCapUsd: number;
+    resetsAt: string;
+  };
   /** every UTC day in the window, oldest first, zero-filled */
   daily: { date: string; costUsd: number; calls: number }[];
   byModel: { modelId: string; label: string; costUsd: number; calls: number; inputTokens: number; outputTokens: number }[];

@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
 from zerolag.models_catalog.catalog import Catalog
-from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.limits import agent_cap, agent_spent_today, effective_cap, spent_today
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
 from zerolag.runtime.models import AgentRuntime
@@ -153,6 +153,8 @@ async def usage_summary(
     today_info: dict[str, Any] = {
         "spentUsd": _num(spent),
         "capUsd": _num(cap),
+        "agentSpentUsd": _num(await agent_spent_today(db, user.id, now)),
+        "agentCapUsd": _num(agent_cap(cap, settings)),
         "resetsAt": resets.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if project_id is not None:  # this project's spend; the cap is the account's

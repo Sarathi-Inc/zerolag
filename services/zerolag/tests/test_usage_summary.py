@@ -125,6 +125,17 @@ async def test_attribution_by_source_agent_model_and_day(app):
     assert models[HAIKU]["inputTokens"] == 20 and models[HAIKU]["outputTokens"] == 40
 
 
+async def test_today_has_agent_share(app):
+    c, uid = await _signup(app, "a@example.com")
+    _, rt = await _project(app, uid, "Refund bot")
+    await _event(app, uid, "agent", "1.25", agent_id=rt)
+    await _event(app, uid, "builder", "0.50")
+    today = (await c.get("/api/usage")).json()["today"]
+    assert today["agentSpentUsd"] == 1.25
+    assert today["agentCapUsd"] == 3.0
+    assert today["spentUsd"] == 1.75
+
+
 async def test_project_usage_is_limited_to_that_project(app):
     c, uid = await _signup(app, "a@example.com")
     p1, r1 = await _project(app, uid, "Refund bot")

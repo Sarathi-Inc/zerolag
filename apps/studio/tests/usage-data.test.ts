@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  agentShareLine,
   createToken,
   getProjectRun,
   getUsageReport,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/data";
 import { compactTokens, formatUsd } from "@/lib/money";
 import { ApiError } from "@/lib/api";
+import type { UsageReport } from "@/lib/data/types";
 
 describe("formatUsd", () => {
   it("shows 2 decimals, and 4 under a cent", () => {
@@ -31,6 +33,19 @@ describe("formatUsd", () => {
     expect(compactTokens(950)).toBe("950");
     expect(compactTokens(12_400)).toBe("12.4k");
     expect(compactTokens(3_200_000)).toBe("3.2M");
+  });
+});
+
+describe("agentShareLine", () => {
+  it("says what deployed agents have used of their share", () => {
+    const today: UsageReport["today"] = {
+      spentUsd: 1.75,
+      agentSpentUsd: 1.25,
+      agentCapUsd: 3,
+      capUsd: 5,
+      resetsAt: "2026-11-30T00:00:00Z",
+    };
+    expect(agentShareLine(today)).toBe("Deployed agents: $1.25 of $3.00 today.");
   });
 });
 

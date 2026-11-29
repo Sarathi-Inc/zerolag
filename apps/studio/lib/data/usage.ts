@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { formatUsd } from "../money";
 import type { Notification, UsageReport } from "./types";
 
 /** Spend and calls over the last `days` UTC days (1–90), from the gateway's metering. */
@@ -14,4 +15,9 @@ export async function getProjectUsage(id: string, days = 30): Promise<UsageRepor
 /** Level 1 sends no notifications yet: the bell is honest and empty. */
 export async function listNotifications(): Promise<Notification[]> {
   return [];
+}
+
+/** What deployed agents have used of their share of today's cap. */
+export function agentShareLine(today: UsageReport["today"]): string {
+  return `Deployed agents: ${formatUsd(today.agentSpentUsd)} of ${formatUsd(today.agentCapUsd)} today.`;
 }

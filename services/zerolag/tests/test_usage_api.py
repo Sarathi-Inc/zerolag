@@ -48,3 +48,11 @@ async def test_usage_today_reports_own_spend_only(app, upstream_mock):
     assert ub["remaining_usd"] == "5.000000"
     await a.aclose()
     await b.aclose()
+
+
+async def test_usage_today_has_agent_fields(app):
+    c = await _signup(app, "a@example.com")
+    j = (await c.get("/api/usage/today")).json()
+    assert j["agent_cap_usd"] == "3.00"
+    assert j["agent_spent_usd"] == "0.000000"
+    await c.aclose()

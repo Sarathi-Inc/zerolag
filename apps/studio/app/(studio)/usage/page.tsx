@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { BarChart3, CloudOff } from "lucide-react";
-import { getUsageReport, type UsageReport, type UsageSource } from "@/lib/data";
+import { agentShareLine, getUsageReport, type UsageReport, type UsageSource } from "@/lib/data";
 import { compactTokens, formatUsd } from "@/lib/money";
 import { PageHeader } from "@/components/studio/page-header";
 import { UsageChart } from "@/components/studio/usage-chart";
@@ -124,6 +124,7 @@ function Today({ report }: { report: UsageReport | null }) {
             {pct >= 100 ? "Daily cap reached — model calls pause until it resets. " : `${formatUsd(left)} left today. `}
             Resets at 00:00 UTC ({untilReset(report.today.resetsAt)}).
           </p>
+          <p className="text-xs text-muted">{agentShareLine(report.today)}</p>
         </>
       ) : (
         <Skeleton className="mt-2 h-20 rounded-input" />
