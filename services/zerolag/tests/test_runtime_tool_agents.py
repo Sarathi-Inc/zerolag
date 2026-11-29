@@ -274,12 +274,14 @@ async def test_rendered_calculator_agent_calling_web_search_completes_with_a_too
         assert out["output"] == "I couldn't search the web, sorry."
         [call] = out["tool_calls"]
         assert call["name"] == "web_search" and call["ok"] is False
-        assert call["error"] == "This agent isn't set up to use web_search."
+        # The agent offers only its own tools, so it refuses web_search itself before any request;
+        # the gateway 403 for a token without the tool is covered in test_tools_gateway.
+        assert call["error"] == "There's no tool called web_search."
         # The model was offered only calculator, and got the refusal as a tool_result.
         assert [t["name"] for t in up.bodies[0]["tools"]] == ["calculator"]
         [result] = [b for b in up.bodies[1]["messages"][-1]["content"]
                     if b.get("type") == "tool_result"]  # fmt: skip
-        assert "This agent isn't set up to use web_search." in json.dumps(result)
+        assert "There's no tool called web_search." in json.dumps(result)
         await c.aclose()
     finally:
         await settle_all(app)
