@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./tools";
 export * from "./agents";
 export * from "./activity";
 export * from "./versions";

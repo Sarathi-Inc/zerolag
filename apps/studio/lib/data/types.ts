@@ -174,7 +174,10 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "modelTier";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier";
+
+/** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
+export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now";
 
 export type ModelTierName = "small" | "standard";
 
@@ -189,6 +192,8 @@ export interface Prd {
   outOfScope: string[];
   tone: string;
   examples: { input: string; checks: string[] }[];
+  /** the built-in tools the agent may call; [] for an agent that answers from its instructions alone */
+  tools: ToolName[];
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */

@@ -50,6 +50,11 @@ export default defineConfig({
         ZEROLAG_AGENT_GATEWAY_URL: "http://localhost:8100/gateway",
         // Deployed agents' public addresses point at this API, so e2e can call what the Deploy tab shows.
         ZEROLAG_PUBLIC_BASE_URL: "http://localhost:8100",
+        // Tool agents: the Test tab's agents call this API's tool gateway; web_search goes to the
+        // mock's stand-in SearXNG, and never to Tavily (an empty key overrides the repo .env).
+        ZEROLAG_AGENT_TOOLS_URL: "http://localhost:8100",
+        ZEROLAG_SEARXNG_URL: "http://localhost:4010",
+        TAVILY_API_KEY: "",
       },
     },
     {

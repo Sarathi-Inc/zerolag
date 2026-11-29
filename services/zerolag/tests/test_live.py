@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 from decimal import Decimal
 
@@ -443,3 +444,73 @@ async def test_live_tools():
             assert "tools" in sources and sources["tools"]["calls"] >= 6, usage["bySource"]
         finally:
             await api.delete(f"/api/model-tokens/{made['id']}")
+
+
+RESEARCH_PROMPT = (
+    "An agent that answers questions about recent open-source AI agent frameworks, with sources"
+)
+_URL = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+@pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1")
+async def test_live_build_research_agent():
+    """A tool agent end to end against the Docker stack (`docker compose -p zerolag up -d
+    --build`, SearXNG included): the plan gets web_search and read_page, the build's cases
+    (which check the tool trace) all pass, a Test-tab run answers with a source, and the
+    Activity shows its tool calls. Real model calls and real searches; cap $0.50."""
+    base = os.environ.get("ZEROLAG_API_URL", "http://localhost:8000")
+    email = f"live-research-{secrets.token_hex(4)}@example.com"
+    async with httpx.AsyncClient(base_url=base, timeout=180) as api:
+        r = await api.post("/api/auth/signup", json={"email": email, "password": "correct horse"})
+        assert r.status_code == 201, r.text
+        project = (await api.post("/api/projects", json={"prompt": RESEARCH_PROMPT})).json()
+        project_id = project["id"]
+        try:
+            turns = 1
+            while project["status"] != "prd" and turns < 4:
+                answer = _next_answer(project)
+                assert answer is not None, f"no question and no PRD: {project['messages'][-1]}"
+                r = await api.post(f"/api/projects/{project_id}/messages", json={"text": answer})
+                assert r.status_code == 200, r.text
+                project = r.json()
+                turns += 1
+            assert project["status"] == "prd", f"no PRD after {turns} turns"
+            prd = PrdView.model_validate(project["prd"])
+            assert {"web_search", "read_page"} <= set(prd.tools), prd.tools
+
+            r = await api.post(f"/api/projects/{project_id}/approve", json={})
+            assert r.status_code == 200, r.text
+            build: dict = {}
+            for _ in range(180):  # up to 6 min: each case may search and read pages
+                await asyncio.sleep(2)
+                build = (await api.get(f"/api/projects/{project_id}/build")).json()
+                if build["status"] != "building":
+                    break
+            assert build["status"] == "ready", build
+            assert build["cases"], build
+            assert all(c["passed"] for c in build["cases"]), build["cases"]
+
+            # A deploy-free run: the Test tab's preview session.
+            r = await api.post(f"/api/projects/{project_id}/preview", json={})
+            assert r.status_code == 200 and r.json()["status"] == "running", r.text
+            r = await api.post(
+                f"/api/projects/{project_id}/preview/runs",
+                json={"input": "Which open-source AI agent frameworks had a release recently?"},
+            )
+            assert r.status_code == 200, r.text
+            reply = r.json().get("output") or ""
+            assert _URL.search(reply), reply
+
+            hist = await api.get(f"/api/projects/{project_id}/runs")
+            assert hist.status_code == 200, hist.text
+            runs = hist.json()["runs"]
+            assert any(run.get("toolCalls") for run in runs), runs
+            names = {c["name"] for run in runs for c in run.get("toolCalls") or []}
+            assert "web_search" in names, names
+
+            usage = (await api.get("/api/usage?days=1")).json()
+            spend = Decimal(str(usage["totals"]["costUsd"]))
+            assert Decimal(0) < spend < Decimal("0.50"), spend
+        finally:  # best effort: never leave the preview running
+            with contextlib.suppress(Exception):
+                await api.delete(f"/api/projects/{project_id}/preview")

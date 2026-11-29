@@ -2,6 +2,8 @@
 // (ZEROLAG_ANTHROPIC_BASE_URL). Non-streaming only. First matcher in SCRIPTS whose
 // `when(lastUserText, body)` is true wins: `reply(lastUserText, body)` returns the
 // content blocks, or `status` + `error` return an Anthropic error response.
+// It also stands in for SearXNG (GET /search?format=json; ZEROLAG_SEARXNG_URL in
+// playwright.config.ts), so a tool agent's web_search never leaves this machine.
 import http from "node:http";
 
 const PORT = Number(process.env.MOCK_ANTHROPIC_PORT ?? 4010);
@@ -72,6 +74,94 @@ const DECLINE = {
   closest_version: "I can build an agent you paste an email into that drafts a reply for you to send. Want that?",
 };
 
+// --- A tool agent: the research plan, its build and its runs -------------------------------
+// A first message about research gets this plan at once; it gives the agent web_search.
+const RESEARCH_NAME = "Agent Framework Scout";
+
+/** A valid `submit_prd` input for the research agent (one tool: web_search). */
+function researchPrd(mark = "") {
+  return {
+    name: RESEARCH_NAME,
+    job: "Answers questions about recent open-source AI agent frameworks, citing the pages it found." + (mark ? ` ${mark}` : ""),
+    template: "chat",
+    input: "A question about open-source AI agent frameworks.",
+    output: "A short answer with links to its sources.",
+    rules: ["Search the web before answering.", "Cite the URLs you used.", "Say so when you can't find a source."],
+    outOfScope: ["Writing code for the person"],
+    tone: "Clear and neutral",
+    tools: ["web_search"],
+    examples: [
+      { input: "Which open-source agent frameworks came out recently?", checks: ["uses: web_search", "cites a source"] },
+      { input: "Is there an open-source framework for multi-agent apps?", checks: ["cites a source", "at most 3 tool calls"] },
+      { input: "What's new in agent frameworks this month?", checks: ["uses: web_search", "contains: http"] },
+    ],
+    complexity: { userFacing: true },
+  };
+}
+
+/** Its test cases: tool trace and answer shape, not volatile facts (generate/cases.py kinds). */
+const RESEARCH_CASES = `- example: 0
+  input: Which open-source agent frameworks came out recently?
+  checks:
+    - kind: used_tool
+      tool: web_search
+    - kind: cites_url
+- example: 1
+  input: Is there an open-source framework for multi-agent apps?
+  checks:
+    - kind: cites_url
+    - kind: max_tool_calls
+      n: 3
+- example: 2
+  input: What's new in agent frameworks this month?
+  checks:
+    - kind: used_tool
+      tool: web_search
+    - kind: contains
+      value: http
+`;
+
+/** What the stand-in SearXNG finds for any query. */
+const SEARCH_RESULTS = [
+  {
+    title: "Open-source agent frameworks in 2026",
+    url: "https://example.org/agent-frameworks-2026",
+    content: "A round-up of the open-source AI agent frameworks released this year.",
+  },
+  {
+    title: "Multi-agent apps with open-source tools",
+    url: "https://example.com/multi-agent-frameworks",
+    content: "How teams build multi-agent apps with open-source frameworks.",
+  },
+];
+
+/** The text of the tool results in the newest user turn, or null when it has none. */
+function toolResultText(body) {
+  const last = (body.messages ?? []).at(-1);
+  if (last?.role !== "user" || !Array.isArray(last.content)) return null;
+  const results = last.content.filter((b) => b.type === "tool_result");
+  if (!results.length) return null;
+  return results
+    .map((b) => (typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c.text ?? "").join("\n")))
+    .join("\n");
+}
+
+/** The research agent: search first (tool_use), then answer citing the first URL it found. */
+function researchReply(last, body) {
+  const found = toolResultText(body);
+  if (found !== null) {
+    const url = /https?:\/\/[^\s"'\\)\]]+/.exec(found)?.[0];
+    return text(
+      url
+        ? `Several open-source agent frameworks have shipped recently; this round-up covers them: ${url}`
+        : "I couldn't find a source for that just now, so I won't guess.",
+    );
+  }
+  const canSearch = body.tools?.some((t) => t.name === "web_search") && body.tool_choice?.type !== "none";
+  if (!canSearch) return text("I couldn't search the web for this, so I can't cite a source.");
+  return [tool("web_search", { query: last || "open-source AI agent frameworks", num_results: 3 })];
+}
+
 // --- The build (services/zerolag/zerolag/generate/build.py) ---------------------------------
 // The generation turn offers `write_slot` + `report_done`; the case runs then call the agent's
 // model through the gateway with the generated prompt.md as the system prompt.
@@ -83,7 +173,8 @@ const systemText = (body) =>
       ? body.system.map((b) => b.text ?? "").join("\n")
       : "";
 const isGeneration = (body) => Array.isArray(body?.tools) && body.tools.some((t) => t.name === "write_slot");
-const isAgentCall = (body) => !body?.tools?.length && systemText(body).includes("MOCK_AGENT_");
+/** The built agent's own calls: its prompt.md is the system prompt (a tool agent's calls offer its tools). */
+const isAgentCall = (body) => !isGeneration(body) && systemText(body).includes("MOCK_AGENT_");
 
 /** Test cases for the support plan's three examples (generate/cases.py check kinds). */
 const SUPPORT_CASES = `- example: 0
@@ -117,6 +208,20 @@ function generationReply(body) {
   }
   const broken = (mark?.flags.has("fail-once") && build === 1) || (mark?.flags.has("fix-round") && round === 0);
   const placeholder = mark?.flags.has("bad-package") && build === 1;
+  if (systemText(body).includes(RESEARCH_NAME)) {
+    const research = [
+      `You are the ${RESEARCH_NAME}. Answer questions about recent open-source AI agent frameworks.`,
+      "Search the web before answering, and cite the URLs you used.",
+      "",
+      `MOCK_AGENT_RESEARCH ${mark?.raw ?? ""}`.trim(),
+    ].join("\n");
+    return [
+      ...text("I'll write the agent's instructions and test cases that check its searches and sources."),
+      tool("write_slot", { path: "prompt.md", content: research }),
+      tool("write_slot", { path: "tests/cases.yaml", content: RESEARCH_CASES }),
+      tool("report_done", {}),
+    ];
+  }
   const prompt = [
     ...(placeholder ? ["TODO: finish these instructions."] : []),
     "You are the Customer FAQ Assistant. Answer customers' questions about orders, shipping and returns.",
@@ -146,6 +251,7 @@ function agentReply(last, body) {
   const sys = systemText(body);
   const mark = marker(sys);
   if (sys.includes("MOCK_AGENT_BROKEN")) return text(BROKEN_ANSWER);
+  if (sys.includes("MOCK_AGENT_RESEARCH")) return researchReply(last, body);
   if (mark?.flags.has("flaky") && /return a sale item/i.test(last)) {
     const seen = (flakySeen.get(mark.token) ?? 0) + 1;
     flakySeen.set(mark.token, seen);
@@ -199,6 +305,14 @@ export const SCRIPTS = [
     when: (last) => /^(friendly|professional|concise|skip)$/i.test(last.trim()),
     reply: (last, body) => [
       tool("submit_prd", supportPrd(TONES[last.trim().toLowerCase()] ?? "Friendly and warm", marker(firstUserText(body))?.raw)),
+    ],
+  },
+  {
+    name: "research-start",
+    when: (_last, body) => body.messages.length === 1 && /research/i.test(firstUserText(body)),
+    reply: (_last, body) => [
+      ...text("A research agent that searches the web and cites what it finds. Here's the plan."),
+      tool("submit_prd", researchPrd(marker(firstUserText(body))?.raw)),
     ],
   },
   {
@@ -260,6 +374,10 @@ function respond(body) {
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/health") {
     res.writeHead(200, { "content-type": "application/json" }).end('{"status":"ok"}');
+    return;
+  }
+  if (req.method === "GET" && req.url?.split("?")[0] === "/search") {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ results: SEARCH_RESULTS }));
     return;
   }
   if (req.method === "POST" && req.url?.split("?")[0] === "/v1/messages") {

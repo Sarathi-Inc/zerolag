@@ -3,7 +3,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { FileText, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import type { ModelTierName, Prd, PrdField } from "@/lib/data";
+import { toolWords, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { StatusChip } from "./status-chip";
@@ -123,6 +123,7 @@ function PrdFields({
   const changed = (f: PrdField) => !!prd.changed?.includes(f);
   const reason = tierReason(prd);
   const suggested = prd.modelTier.tier;
+  const tools = toolWords(prd.tools);
   const f = (id: PrdField, label: string, body: ReactNode) => (
     <Field id={id} label={label} changed={changed(id)} version={prd.version}>
       {body}
@@ -134,6 +135,18 @@ function PrdFields({
       {f("template", "Template", TEMPLATE_LABEL[prd.template])}
       {f("input", "Input", prd.input)}
       {f("output", "Output", prd.output)}
+      {/* only tool agents list tools, unless a change just removed them all */}
+      {tools.length || changed("tools")
+        ? f(
+            "tools",
+            "Tools",
+            tools.length ? (
+              <Bullets items={tools} />
+            ) : (
+              <span className="text-muted">None — it answers from its instructions.</span>
+            ),
+          )
+        : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
       {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}
       {f("tone", "Tone", prd.tone)}

@@ -37,6 +37,35 @@ With `ANTHROPIC_API_KEY` in `.env` and the stack running:
 Each builder turn is a few real model calls (a few cents) and counts toward the daily spend
 cap, as does a build. Once the build is ready you can test the agent and deploy it (next section).
 
+### Tool agents
+
+Describe an agent that needs live information, e.g. "An agent that answers questions about
+recent open-source AI agent frameworks, with sources", and the plan gets a **Tools** section
+listing what the agent may use, in plain words:
+
+| Tool | The plan says |
+| --- | --- |
+| `web_search` | Search the web |
+| `read_page` | Read web pages |
+| `fetch_json` | Fetch public data |
+| `calculator` | Calculate exactly |
+| `datetime_now` | Know today's date and time zones |
+
+An agent without tools answers from its instructions alone, exactly as before. A tool agent runs
+a tool loop: at most 10 tool calls and 11 model turns per run, and after 120 seconds it stops
+offering tools and asks the model for an answer with what it has. Tool results are passed to
+the model as untrusted data (never as instructions), and it is told to cite the URLs it used.
+Its test cases check the tool trace and the answer's shape rather than facts that change (see
+"How a build works"). If web search isn't available while the cases run (SearXNG down and no
+Tavily key), the build ends with "Web search wasn't available, so the tests couldn't run — try
+again." instead of reporting failing cases.
+
+On Zerolag every tool call goes through the tool gateway ("Tools (Level 2)" below), metered and
+limited, with a token that allows only the plan's tools. Each run's tool calls (name, input,
+ok or error, provider, latency) appear in the agent's **Activity** (`toolCalls` in
+`GET /api/projects/{id}/runs`). A downloaded package runs the same tools itself (standalone mode,
+see "The generated package").
+
 ### Test and deploy an agent
 
 Open a Ready agent. The **Test** tab starts a throwaway container with your agent and lets
@@ -170,7 +199,7 @@ agent's instructions (`prompt.md`, up to 8,000 characters) and its test cases
 The build shows six stages: Writing the agent's instructions, Writing test cases, Checking the
 package, Starting the agent, Running test cases, Ready. Zerolag runs the checks itself, in order:
 
-1. `agent.yaml` is valid and matches the plan.
+1. `agent.yaml` is valid and matches the plan (including its `tools`).
 2. `prompt.md` is non-empty and has no TODO/FIXME/placeholder text.
 3. `cases.yaml` parses and covers every example in the plan, one case each.
 4. The package renders and its code parses.
@@ -179,7 +208,10 @@ package, Starting the agent, Running test cases, Ready. Zerolag runs the checks 
 
 A test case is an input plus deterministic checks on the reply: `contains`, `not_contains`
 (both case-insensitive), `regex`, `max_words`, `max_chars`, `json_schema_valid` and
-`json_path_equals`. A failed case is re-run once; passing on the re-run counts as passed but is
+`json_path_equals`. A tool agent's cases may also check the run's tool trace:
+`{kind: used_tool, tool: <name>}`, `{kind: did_not_use_tool, tool: <name>}`, `{kind: cites_url}`
+(the reply contains a URL that one of this turn's tools returned) and
+`{kind: max_tool_calls, n: 1–10}`. An agent with no tools can't use these kinds. A failed case is re-run once; passing on the re-run counts as passed but is
 marked flaky. If anything fails, the model gets the plain list of failures and may fix the files,
 up to 3 fix rounds. Then the build ends as **Ready** (every case passed) or **Needs attention**
 (with the failing cases and why), where **Try again** starts a new build
@@ -207,7 +239,8 @@ A case file is at most 64 KB with at most 10 checks per case and no YAML anchors
 ### The generated package
 
 Each agent is a standalone package with no Zerolag dependency: `agent.yaml`, `prompt.md`,
-`tests/cases.yaml`, `app/…`, `Dockerfile`, `.env.example`, `README.md` and `pyproject.toml`.
+`tests/cases.yaml`, `app/…`, `Dockerfile`, `docker-compose.yml`, `searxng/settings.yml`,
+`.env.example`, `README.md` and `pyproject.toml`.
 Configure it with `MODEL`, `MODEL_API_KEY`, optional `MODEL_BASE_URL`, `AGENT_API_KEY`,
 optional `DATABASE_URL` (SQLite by default) and optional `PUBLIC_URL` (the base URL in the A2A card; defaults to the request URL).
 Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and the agent card:
@@ -218,19 +251,42 @@ Its API, all with `Authorization: Bearer <AGENT_API_KEY>` except `/health` and t
 - MCP at `/mcp`: `run(input)` for `io` agents, `send_message(conversation_id?, message)` for `chat`.
 - A2A: the card at `/.well-known/agent-card.json` and `message/send` at `/a2a`.
 
-Every call, whichever surface, is recorded as a run (input, output, model, tokens, latency, status).
+Every call, whichever surface, is recorded as a run (input, output, model, tokens, latency,
+status, and its tool calls).
+
+**Tools in a package.** `agent.yaml` lists the agent's tools (names, descriptions and input
+schemas, copied from Zerolag's registry at build time). They run in one of two modes:
+
+- **On Zerolag** (`ZEROLAG_TOOLS_URL` set; preview and deploy set it to `http://api:8000`): each
+  call goes to Zerolag's tool gateway.
+- **Standalone** (`ZEROLAG_TOOLS_URL` empty, the package's default): the agent runs the tools
+  itself with `app/zltools/`, copies of Zerolag's own tool code with the same safety rules
+  (public addresses only, size caps, page-extraction defences, the safe calculator). A drift
+  test (`templates/test_vendored_tools.py`) fails if a copy differs from Zerolag's. `web_search`
+  uses `SEARCH_PROVIDER` (`searxng`, the default, or `tavily`), `SEARXNG_URL` (default
+  `http://searxng:8080`) and the optional `TAVILY_API_KEY` fallback.
+
+The package's `docker-compose.yml` runs the agent (on `127.0.0.1:8000`) plus its own SearXNG
+(the same pinned image and `settings.yml` as Zerolag's, internal only, with a secret generated
+at start unless `SEARXNG_SECRET` is set):
+
+```bash
+cp .env.example .env     # MODEL_API_KEY, AGENT_API_KEY; optionally TAVILY_API_KEY
+docker compose up --build
+```
 
 ### Level 1 is complete
 
 What Zerolag can build today (the same text as `GET /api/capabilities`):
 
 - Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules.
+- Agents that search the web, read pages, fetch public data, calculate and know the date
 - Every agent is tested against example cases from its plan before it's marked ready.
 - Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key.
 - Every run is recorded with its cost.
 
-**Level 2 adds tools and web search**: agents that can call tools and search the web. The rest
-of the roadmap is in the table below.
+**Level 2 adds tools and web search** (see "Tool agents" above). The rest of the roadmap is in
+the table below.
 
 ### What Level 1 covers, and what's beyond it
 
@@ -241,7 +297,6 @@ is the source of truth. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Tools and web search | Level 2 |
 | Long-running tasks | Level 3 |
 | Documents and knowledge | Level 4 |
 | App integrations (Gmail, Slack…), schedules and approvals | Level 5 |
@@ -273,7 +328,10 @@ npm run e2e                          # Playwright: desktop, tablet and mobile
 | 8100 | the Zerolag API on its own database `zerolag_e2e` (created if missing), pointed at the mock |
 | 3100 | Next dev, rewriting `/api/*` to :8100 |
 
-So e2e runs make no real model calls and never touch the Docker stack. Postgres must be up
+So e2e runs make no real model calls and never touch the Docker stack. The mock also stands
+in for SearXNG (`GET /search`; the e2e API has `ZEROLAG_SEARXNG_URL=http://localhost:4010` and
+an empty `TAVILY_API_KEY`), so a tool agent's `web_search` goes through the real tool gateway
+without leaving the machine (`e2e/tool-agent.spec.ts`). Postgres must be up
 (`docker compose -p zerolag up -d postgres`). The full-route sweep (axe, console errors, overflow)
 writes screenshots of every route, 3 viewports, light and dark, to `apps/studio/screens/`
 (git-ignored).
@@ -317,7 +375,11 @@ ZEROLAG_LIVE=1 ZEROLAG_TEST_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@lo
 
 The deploy live test (`test_live_deploy_refund_agent`: build, deploy, REST, MCP, A2A, undeploy; under
 $0.25) drives the running Docker stack at `http://localhost:8000` (so the agent container reaches
-the gateway at `api:8000`) and needs `ZEROLAG_DOCKER=1` as well as `ZEROLAG_LIVE=1`.
+the gateway at `api:8000`) and needs `ZEROLAG_DOCKER=1` as well as `ZEROLAG_LIVE=1`. So do
+`test_live_tools` (the tool gateway against real SearXNG and public pages; no model calls) and
+`test_live_build_research_agent` (a research agent: the plan has `web_search` and `read_page`,
+every case passes, a Test-session run answers with a URL, Activity shows its tool calls; under
+$0.50).
 
 Give live runs their own database (`ZEROLAG_TEST_DATABASE_URL`, as above) so they never share
 `zerolag_test` with a default run going on at the same time.

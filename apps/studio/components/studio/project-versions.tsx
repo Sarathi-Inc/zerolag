@@ -20,6 +20,7 @@ export const FIELD_LABEL: Record<string, string> = {
   outOfScope: "Not doing",
   tone: "Tone",
   examples: "Examples",
+  tools: "Tools",
   modelTier: "Model",
   outputFormat: "Output format",
 };
