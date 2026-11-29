@@ -22,7 +22,7 @@ test("a research agent: the plan shows its tools, the build passes tool checks, 
   test.skip(info.project.name !== "desktop", "one viewport is enough for this flow");
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag Agent Studio…");
+  const box = page.getByPlaceholder("Message Zerolag…");
   await box.fill(`${RESEARCH_PROMPT} ${mark()}`);
   await box.press("Enter");
 

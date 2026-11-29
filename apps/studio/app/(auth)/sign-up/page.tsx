@@ -44,11 +44,11 @@ export default function SignUpPage() {
 
   return (
     <AuthSplit
-      headline="Get started with Zerolag Agent Studio"
-      ticks={["Create your first agent in minutes", "No credit card required", "Free tier to explore"]}
+      headline="Get started with Zerolag"
+      ticks={["Create your first AI employee in minutes", "No credit card required", "Free tier to explore"]}
     >
       <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your account</h1>
-      <p className="mt-1 mb-6 text-[15px] text-muted">Start building AI agents today</p>
+      <p className="mt-1 mb-6 text-[15px] text-muted">Start building AI employees today</p>
       <ProviderButtons />
       <div className="my-5">
         <OrDivider />

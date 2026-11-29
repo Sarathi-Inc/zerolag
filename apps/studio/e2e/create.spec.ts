@@ -17,7 +17,7 @@ const STAGES = [
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
 const panel = (page: Page) => page.getByTestId("prd-panel");
-const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
+const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag|What should change/ });
 const toneQuestion = (page: Page) => conversation(page).getByRole("radiogroup", { name: "How should the agent sound?" });
 const buildCard = (page: Page) => conversation(page).getByRole("region", { name: "Build" });
 const stages = (page: Page) => page.getByRole("list", { name: "Build stages" });
@@ -48,7 +48,7 @@ async function waitForStatus(page: Page, id: string, status: string) {
 async function startSupport(page: Page, prompt = SUPPORT_PROMPT) {
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag Agent Studio…");
+  const box = page.getByPlaceholder("Message Zerolag…");
   await expect(box).toBeFocused();
   await box.fill(prompt);
   await box.press("Enter");

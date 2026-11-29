@@ -33,7 +33,7 @@ import { prdPanelOpen } from "@/components/studio/prd-open";
 const FAILED = "Something went wrong — try again.";
 const BUILD_LOST = "Can't reach Zerolag right now. The build keeps going on our side.";
 
-const CHAT_PLACEHOLDER = "Message Zerolag Agent Studio…";
+const CHAT_PLACEHOLDER = "Message Zerolag…";
 const CHANGES_PLACEHOLDER = "What should change?";
 const APPROVED_PLACEHOLDER = "This plan is approved.";
 

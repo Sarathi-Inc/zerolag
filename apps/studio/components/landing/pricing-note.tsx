@@ -7,7 +7,7 @@ export function PricingNote() {
       <div className="flex flex-col items-start gap-4 rounded-card border border-border bg-primary-soft p-8 md:flex-row md:items-center md:justify-between">
         <div>
           <h2 id="pricing-title" className="text-[28px] font-semibold text-text">Free during the preview</h2>
-          <p className="mt-1 text-[15px] text-text">Create and test agents while we build. Pricing will be shared before it changes.</p>
+          <p className="mt-1 text-[15px] text-text">Create and test AI employees while we build. Pricing will be shared before it changes.</p>
         </div>
         <Button asChild>
           <Link href="/sign-up">Get started <span aria-hidden="true">→</span></Link>

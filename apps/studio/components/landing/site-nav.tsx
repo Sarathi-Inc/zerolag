@@ -24,7 +24,7 @@ const menus = [
     label: "Solutions",
     items: [
       { label: "Connect your data", href: "#capabilities" },
-      { label: "Build an agent", href: "#how-it-works" },
+      { label: "Build an AI employee", href: "#how-it-works" },
     ],
   },
   {
@@ -40,7 +40,7 @@ export function SiteNav() {
   return (
     <header className="relative z-20">
       <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-6 px-4 md:px-6 lg:px-8">
-        <Link href="/" aria-label="Zerolag Agent Studio home" className="rounded-button outline-none focus-visible:ring-2 focus-visible:ring-primary">
+        <Link href="/" aria-label="Zerolag home" className="rounded-button outline-none focus-visible:ring-2 focus-visible:ring-primary">
           <Logo />
         </Link>
 

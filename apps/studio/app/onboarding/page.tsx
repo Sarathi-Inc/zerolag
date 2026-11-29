@@ -74,7 +74,7 @@ export default function OnboardingPage() {
           <form noValidate onSubmit={createWorkspace} className="flex flex-col gap-5">
             <div className="text-center">
               <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your workspace</h1>
-              <p className="mt-1 text-[15px] text-muted">Set up your workspace to start building agents.</p>
+              <p className="mt-1 text-[15px] text-muted">Set up your workspace to start building AI employees.</p>
             </div>
             <div>
               <label htmlFor="ws-name" className="mb-1.5 block text-[13px] font-medium text-text">Workspace name</label>
@@ -167,7 +167,7 @@ export default function OnboardingPage() {
                 <dd className="font-medium text-text">{slug || "your-workspace"}.zerolag.app</dd>
               </div>
               <div className="flex justify-between gap-4 py-1.5">
-                <dt className="text-muted">First agent</dt>
+                <dt className="text-muted">First AI employee</dt>
                 <dd className="font-medium text-text">{template?.name ?? "Not chosen yet"}</dd>
               </div>
             </dl>

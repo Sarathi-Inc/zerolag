@@ -1,5 +1,5 @@
 const steps = [
-  { title: "Describe", body: "Tell the builder what the agent should do, in plain words." },
+  { title: "Describe", body: "Tell the builder what the AI employee should do, in plain words." },
   { title: "Review the plan", body: "Check the short plan it proposes, then approve or ask for changes." },
   { title: "Test and deploy", body: "Try it in a playground, then publish it as an API, MCP or A2A endpoint." },
 ];

@@ -72,7 +72,7 @@ test("how it works and pricing", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("#how-it-works li")).toHaveCount(3);
   await expect(page.locator("#pricing").getByRole("link", { name: /Get started/ })).toHaveAttribute("href", "/sign-up");
-  await expect(page.getByRole("contentinfo").getByText("Zerolag Agent Studio")).toBeVisible();
+  await expect(page.getByRole("contentinfo").getByText("Zerolag", { exact: true })).toBeVisible();
 });
 
 test("preview is decorative", async ({ page }) => {

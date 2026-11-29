@@ -8,8 +8,8 @@ import { StoreHydrator } from "@/components/studio/store-hydrator";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 export const metadata: Metadata = {
-  title: "Zerolag Agent Studio",
-  description: "Build, test and deploy agents by describing what you need.",
+  title: "Zerolag",
+  description: "Build, test and deploy AI employees by describing what you need.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

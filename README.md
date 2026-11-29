@@ -8,7 +8,7 @@ The previous system (a declarative-spec agent platform: gateway, engine, workers
 
 ```bash
 cp .env.example .env                        # then set ANTHROPIC_API_KEY (the builder uses Claude)
-docker compose -p zerolag up -d --build     # Postgres, the Zerolag API (:8000) and Zerolag Agent Studio (:3000)
+docker compose -p zerolag up -d --build     # Postgres, the Zerolag API (:8000) and the Studio web app (:3000)
 curl localhost:8000/health                  # {"status":"ok"}
 ```
 
@@ -17,7 +17,7 @@ Open http://localhost:3000. The API container applies database migrations on sta
 http://localhost:8000/docs. Stop with `docker compose -p zerolag down` (add `-v` to also
 delete the database).
 
-## Zerolag Agent Studio
+## Studio (the web app)
 
 The web app in `apps/studio` (Next.js). It only calls relative `/api/*` URLs; Next rewrites
 them to the Zerolag API (`API_URL`, default `http://localhost:8000`; in Docker `http://api:8000`,

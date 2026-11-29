@@ -1,13 +1,17 @@
 # Zerolag — guidance for Claude
 
 Zerolag is a coding agent that builds AI agents as code and deploys them, so each agent
-runs on its own (API, MCP server, A2A agent) without Zerolag. Its web app is
-**Zerolag Agent Studio**. Read `README.md` for how it works end to end; this file holds
+runs on its own (API, MCP server, A2A agent) without Zerolag. Its web app is the
+Studio (`apps/studio/`); people see it simply as **Zerolag**. Read `README.md` for how it works end to end; this file holds
 only the rules and the map.
 
 ## Naming
 
-- "Zerolag" (capital Z) in all user-facing text.
+- "Zerolag" (capital Z) in all user-facing text. The product name shown to people is just
+  "Zerolag", not "Zerolag Agent Studio".
+- Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) say
+  "AI employees". Inside an agent's workspace (Test, Deploy, Activity, API docs) and the
+  sidebar's Agents list it stays "agent", matching the API, MCP and A2A terms.
 - Code, packages, env vars, storage keys and hostnames stay lowercase: `zerolag`, `zl-`,
   `ZEROLAG_*`.
 
@@ -43,7 +47,7 @@ only the rules and the map.
 
 | Path | What it is |
 |---|---|
-| `apps/studio/` | Zerolag Agent Studio (Next.js). Calls only relative `/api/*`. Read `apps/studio/AGENTS.md` first: this Next.js version differs from training data. |
+| `apps/studio/` | The Studio web app (Next.js). Calls only relative `/api/*`. Read `apps/studio/AGENTS.md` first: this Next.js version differs from training data. |
 | `services/zerolag/zerolag/` | The Zerolag API (FastAPI, SQLAlchemy async, Postgres, Alembic in `migrations/`). |
 | `…/accounts/` | Sign-up, sessions, users. |
 | `…/builder/` | The builder chat: loop, prompt, plan (PRD) model, capabilities. |

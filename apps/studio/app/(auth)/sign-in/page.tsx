@@ -57,7 +57,7 @@ function SignInForm() {
       ]}
     >
       <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Welcome back</h1>
-      <p className="mt-1 mb-6 text-[15px] text-muted">Sign in to your Zerolag Agent Studio account</p>
+      <p className="mt-1 mb-6 text-[15px] text-muted">Sign in to your Zerolag account</p>
       <ProviderButtons />
       <div className="my-5">
         <OrDivider />

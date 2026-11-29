@@ -77,13 +77,13 @@ function HomeContent() {
       <section className="relative">
         <LineMotif />
         <div className="relative max-w-[760px]">
-          <p className="text-xs font-medium tracking-[0.14em] text-muted">AGENT BUILDER</p>
+          <p className="text-xs font-medium tracking-[0.14em] text-muted">AI EMPLOYEE BUILDER</p>
           <h1 className="mt-4 text-[32px] leading-[1.1] font-semibold tracking-tight text-text md:text-4xl lg:text-[44px] text-balance max-w-[640px]">
             <span data-testid="h1-first">Build</span> intelligent employees <span data-testid="h1-for">for</span> your
             business
           </h1>
           <p className="mt-4 max-w-[560px] text-[15px] text-muted">
-            Describe what you need in plain English. I&apos;ll design, build, and deploy a production-ready AI agent
+            Describe what you need in plain English. I&apos;ll design, build, and deploy a production-ready AI employee
             for you.
           </p>
           <Composer

@@ -6,13 +6,13 @@ const FAQ_PROMPT_START = /^Build a customer FAQ assistant/;
 
 test("home matches the board copy", async ({ page }) => {
   await page.goto("/home");
-  await expect(page.getByText("AGENT BUILDER", { exact: true })).toBeVisible();
+  await expect(page.getByText("AI EMPLOYEE BUILDER", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("heading", { level: 1, name: "Build intelligent employees for your business" }),
   ).toBeVisible();
   await expect(
     page.getByText(
-      "Describe what you need in plain English. I'll design, build, and deploy a production-ready AI agent for you.",
+      "Describe what you need in plain English. I'll design, build, and deploy a production-ready AI employee for you.",
     ),
   ).toBeVisible();
   await expect(page.getByPlaceholder("What would you like to build?")).toBeVisible();

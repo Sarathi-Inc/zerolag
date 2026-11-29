@@ -4,7 +4,7 @@ import { test, expect } from "./fixtures";
 import type { APIResponse, Page } from "@playwright/test";
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
-const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag Agent Studio|What should change/ });
+const chatBox = (page: Page) => page.getByRole("textbox", { name: /Message Zerolag|What should change/ });
 const sendButton = (page: Page) => page.getByRole("button", { name: "Send", exact: true });
 const thinking = (page: Page) => page.getByRole("status").filter({ hasText: "Thinking…" });
 const PENDING = "And it should mention the 30-day window.";
