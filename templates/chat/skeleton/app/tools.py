@@ -80,6 +80,7 @@ class Outcome:
     error: str | None = None
     provider: str | None = None
     called: bool = True  # False: refused before any tool ran (doesn't count toward the limit)
+    cost_usd: float = 0.0  # what the call cost (the gateway reports it; Tavily's price here)
 
 
 @dataclass
@@ -146,7 +147,9 @@ class ToolAdapter:
         assert self._local is not None
         tool = registry.REGISTRY.get(name)
         if tool is None:
-            return Outcome(ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.")
+            return Outcome(
+                ok=False, error=f"There's no tool called {name[:MAX_NAME_SHOWN]}.", called=False
+            )
         try:
             size = len(json.dumps(input, ensure_ascii=False).encode("utf-8"))
         except (ValueError, TypeError, RecursionError):
@@ -167,13 +170,14 @@ class ToolAdapter:
         except Exception as exc:  # noqa: BLE001 - a tool bug is a plain error
             log.error("tool %s failed: %s", name, type(exc).__name__)  # type only: no URLs
             return Outcome(ok=False, error=CRASHED)
+        cost = float(out.cost_usd)
         if out.ok:
             try:  # a result JSON can't carry (NaN, lone surrogates) is an error
                 json.dumps(out.result, allow_nan=False, ensure_ascii=False).encode("utf-8")
             except (ValueError, TypeError, RecursionError):
-                return Outcome(ok=False, error=UNREADABLE, provider=out.provider)
-            return Outcome(ok=True, result=out.result, provider=out.provider)
-        return Outcome(ok=False, error=out.error or CRASHED, provider=out.provider)
+                return Outcome(ok=False, error=UNREADABLE, provider=out.provider, cost_usd=cost)
+            return Outcome(ok=True, result=out.result, provider=out.provider, cost_usd=cost)
+        return Outcome(ok=False, error=out.error or CRASHED, provider=out.provider, cost_usd=cost)
 
     async def _gateway(self, name: str, input: dict[str, Any], run_id: str) -> Outcome:
         assert self._http is not None
@@ -196,9 +200,15 @@ class ToolAdapter:
         if not isinstance(body, dict):
             return Outcome(ok=False, error=UNREACHABLE)
         provider = body.get("provider") if isinstance(body.get("provider"), str) else None
+        cost = body.get("cost_usd")
+        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+        if not 0 <= cost < float("inf"):  # NaN, negative, infinite
+            cost = 0.0
         if r.status_code == 200 and body.get("ok") is True and "result" in body:
-            return Outcome(ok=True, result=body["result"], provider=provider)
-        return Outcome(ok=False, error=_sentence(body) or UNREACHABLE, provider=provider)
+            return Outcome(ok=True, result=body["result"], provider=provider, cost_usd=cost)
+        return Outcome(
+            ok=False, error=_sentence(body) or UNREACHABLE, provider=provider, cost_usd=cost
+        )
 
     async def close(self) -> None:
         if self._owns_http and self._http is not None:
@@ -360,7 +370,11 @@ async def _use(
     elif started >= deadline:
         out = Outcome(ok=False, error=OUT_OF_TIME, called=False)
     else:
-        out = await tools.invoke(block["name"], block["input"], run_id)
+        try:  # a call that starts just before the deadline gets only the time that is left
+            async with asyncio.timeout(max(deadline - started, 0)):
+                out = await tools.invoke(block["name"], block["input"], run_id)
+        except TimeoutError:
+            out = Outcome(ok=False, error=TOO_SLOW)
     if out.called:
         state.made += 1
     state.calls.append(_traced(block, out, int((time.monotonic() - started) * 1000)))
@@ -374,13 +388,14 @@ async def _use(
 
 
 def _traced(block: dict[str, Any], out: Outcome, latency_ms: int) -> dict[str, Any]:
-    """The run history's record of one call: `{name, input, ok, error?, provider?, urls,
-    latency_ms}`. The input is kept as is up to MAX_TRACE_INPUT characters of JSON, else as
+    """The run history's record of one call: `{name, input, ok, called, error?, provider?,
+    urls, latency_ms, cost_usd}`. The input is kept as is up to MAX_TRACE_INPUT characters of JSON, else as
     that much of its JSON text. `urls` are the sources the call found (`source_urls`)."""
     entry: dict[str, Any] = {
         "name": str(block["name"])[:MAX_NAME_SHOWN],
         "input": short_input(block["input"], MAX_TRACE_INPUT),
         "ok": out.ok,
+        "called": out.called,
     }
     if out.error is not None:
         entry["error"] = out.error
@@ -388,6 +403,7 @@ def _traced(block: dict[str, Any], out: Outcome, latency_ms: int) -> dict[str, A
         entry["provider"] = out.provider
     entry["urls"] = source_urls(block["name"], block["input"], out) if out.ok else []
     entry["latency_ms"] = latency_ms
+    entry["cost_usd"] = out.cost_usd if out.called else 0
     return entry
 
 

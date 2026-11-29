@@ -79,7 +79,7 @@ class SearchUnavailable(Exception):
 
 def tool_trace(result: dict[str, Any]) -> list[dict[str, Any]]:
     """The tools a run called, from its record's `tool_calls`, as the checks read them:
-    [{name, ok, error, result_urls}]. `urls` are the sources the tool returned (search
+    [{name, ok, called, error, result_urls}]. `urls` are the sources the tool returned (search
     result URLs, a read page's final URL, a fetched URL). Malformed entries are dropped."""
     calls = result.get("tool_calls")
     if not isinstance(calls, list):
@@ -94,6 +94,7 @@ def tool_trace(result: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "name": c["name"],
                 "ok": c.get("ok") is True,
+                "called": c.get("called") is not False,  # old agents don't say: it ran
                 "error": error if isinstance(error, str) else None,
                 "result_urls": [u for u in urls if isinstance(u, str)][:_MAX_RESULT_URLS]
                 if isinstance(urls, list)
@@ -438,11 +439,11 @@ async def _timed_attempt(
     template: str,
     case: Case,
 ) -> list[str]:
-    """A timed-out attempt is a failure like any other. The gateway runs an in-flight model
+    """A timed-out attempt is a failure like any other: each request to the agent (each user
+    turn of a conversation) has ATTEMPT_TIMEOUT_S to itself. The gateway runs an in-flight model
     call to completion in its own task, so its usage is still recorded."""
     try:
-        async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
-            return await _attempt(app, owner_id, client, template, case)
+        return await _attempt(app, owner_id, client, template, case)
     except TimeoutError:
         return [TIMEOUT_MESSAGE]
 
@@ -464,7 +465,8 @@ async def _attempt(
     if not turns:
         return ["The test case has no user message to send."]
     if template == "chat" and len(turns) > 1:
-        r = await client.post("/v1/conversations")
+        async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
+            r = await client.post("/v1/conversations")
         if r.status_code != 201:
             return [f"The agent couldn't start a conversation ({r.status_code})."]
         conversation_id = r.json()["conversation_id"]
@@ -512,7 +514,8 @@ def _search_down(called: list[dict[str, Any]]) -> bool:
 async def _post(
     client: httpx2.AsyncClient, path: str, body: dict[str, str]
 ) -> tuple[dict[str, Any], str | None]:
-    r = await client.post(path, json=body)
+    async with asyncio.timeout(ATTEMPT_TIMEOUT_S):  # per request: a turn has all of it
+        r = await client.post(path, json=body)
     if r.status_code != 200:
         detail = ""
         try:

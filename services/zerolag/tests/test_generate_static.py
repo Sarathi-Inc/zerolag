@@ -791,8 +791,17 @@ TOOL_CASES = """\
 """
 
 
-def trace(name: str, ok: bool = True, error: str | None = None, urls=(), input=None) -> dict:
-    return {"name": name, "ok": ok, "error": error, "result_urls": list(urls), "input": input}
+def trace(
+    name: str, ok: bool = True, error: str | None = None, urls=(), input=None, **extra
+) -> dict:
+    return {
+        "name": name,
+        "ok": ok,
+        "error": error,
+        "result_urls": list(urls),
+        "input": input,
+        **extra,
+    }
 
 
 def tool_fails(check: Check, output: str, calls: list[dict]) -> list[str]:
@@ -925,3 +934,20 @@ def test_cites_url_counts_only_urls_from_tool_results() -> None:
     assert (
         tool_fails(c, "ftp://a.example/post", [trace("x", urls=["ftp://a.example/post"])]) == nope
     )
+
+
+def test_tool_checks_count_only_calls_that_ran() -> None:
+    refused = trace(
+        "web_search", ok=False, error="This run has used its 10 tool calls.", called=False
+    )
+    ran = trace("web_search", called=True)
+    assert tool_fails(chk(kind="used_tool", tool="web_search"), "hi", [refused]) == [
+        "The agent didn't use web_search."
+    ]
+    assert tool_fails(chk(kind="used_tool", tool="web_search"), "hi", [refused, ran]) == []
+    assert tool_fails(chk(kind="did_not_use_tool", tool="web_search"), "hi", [refused]) == []
+    assert tool_fails(chk(kind="did_not_use_tool", tool="web_search"), "hi", [ran]) != []
+    assert tool_fails(chk(kind="max_tool_calls", n=1), "hi", [ran, refused, refused]) == []
+    assert tool_fails(chk(kind="max_tool_calls", n=1), "hi", [ran, ran]) != []
+    # an old agent's record has no `called`: it ran
+    assert tool_fails(chk(kind="max_tool_calls", n=1), "hi", [trace("web_search")] * 2) != []

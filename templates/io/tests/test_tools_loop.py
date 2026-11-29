@@ -280,7 +280,7 @@ async def test_the_deadline_stops_tools_and_asks_for_the_final_answer(make_agent
     assert agent.gateway.names() == ["web_search"]  # the second call wasn't started
     assert json.loads(results[1]["content"]) == {"error": "This run ran out of time for tools."}
     assert [(c["ok"], c.get("error")) for c in out["tool_calls"]] == [
-        (True, None),
+        (False, "The tool took too long."),  # cut off at the deadline
         (False, "This run ran out of time for tools."),
     ]
     assert second["tool_choice"] == {"type": "none"}
@@ -550,3 +550,50 @@ async def test_adding_a_column_another_replica_just_added_is_fine(make_agent):
             await conn.run_sync(store._add_column, store.Run.__table__, column)
         out = await post_run(agent)
     assert out["status"] == "succeeded"
+
+
+async def test_a_tool_call_is_bounded_by_the_time_left_before_the_deadline(make_agent, monkeypatch):
+    import time
+
+    gateway = FakeGateway(delay=3)
+    replies = [wants(tool_use("web_search", {"query": "a"})), "No luck."]
+    async with make_agent(replies=replies, tools=TOOLS, gateway=gateway) as agent:
+        mod = tools_module(agent)
+        monkeypatch.setattr(mod, "GATEWAY_TIMEOUT_S", 10)
+        monkeypatch.setattr(mod, "RUN_DEADLINE_S", 0.3)
+        began = time.monotonic()
+        out = await post_run(agent)
+        took = time.monotonic() - began
+    (result,) = tool_results(agent.model.requests[1])
+    assert took < 2
+    assert out["output"] == "No luck."
+    assert json.loads(result["content"]) == {"error": "The tool took too long."}
+    assert out["tool_calls"][0]["error"] == "The tool took too long."
+    assert out["tool_calls"][0]["called"] is True
+
+
+async def test_each_traced_call_says_if_it_ran_and_what_it_cost(make_agent):
+    gateway = FakeGateway(
+        replies={"web_search": [(200, {"ok": True, "result": {"results": []}, "cost_usd": 0.004})]}
+    )
+    uses = [
+        tool_use("web_search", {"query": "a"}),
+        tool_use("nope", {}),
+        tool_use("web_search", "not an object"),
+    ]
+    async with make_agent(replies=[wants(*uses), "Done."], tools=TOOLS, gateway=gateway) as agent:
+        out = await post_run(agent)
+    ran, unknown, bad = out["tool_calls"]
+    assert (ran["called"], ran["cost_usd"]) == (True, 0.004)
+    assert (unknown["called"], unknown["cost_usd"]) == (False, 0)
+    assert (bad["called"], bad["cost_usd"]) == (False, 0)
+
+
+async def test_calls_over_the_limit_and_after_the_deadline_are_traced_as_not_called(
+    make_agent, monkeypatch
+):
+    uses = [tool_use("web_search", {"query": f"q{i}"}) for i in range(11)]
+    async with make_agent(replies=[wants(*uses), "Done."], tools=TOOLS) as agent:
+        out = await post_run(agent)
+    assert [c["called"] for c in out["tool_calls"]] == [True] * 10 + [False]
+    assert out["tool_calls"][10]["cost_usd"] == 0

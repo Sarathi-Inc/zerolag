@@ -243,7 +243,9 @@ def _trace_urls(trace: Iterable[dict[str, Any]]) -> set[str]:
 
 
 def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str | None:
-    used = [c.get("name") for c in trace]
+    # only calls that ran count: a refused call (limit, deadline, unknown tool, bad input)
+    # didn't use the tool. Agents from before `called` was recorded ran every call they list.
+    used = [c.get("name") for c in trace if c.get("called") is not False]
     match check:
         case UsedTool():
             if check.tool not in used:
@@ -322,7 +324,7 @@ def _check(check: Check, output: str) -> str | None:
 
 def evaluate(case: Case, output: str, tool_trace: list[dict[str, Any]] | None = None) -> list[str]:
     """Plain-sentence failures for one case; empty when every check passes. `tool_trace` is
-    the tools the run (its last turn) called: [{name, ok, error, result_urls}]."""
+    the tools the run (its last turn) called: [{name, ok, called, error, result_urls}]."""
     if len(output) > MAX_OUTPUT_CHARS:
         return ["The reply is too long to check (over 100,000 characters)."]
     trace = list(tool_trace or [])

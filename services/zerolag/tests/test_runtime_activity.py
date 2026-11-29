@@ -439,6 +439,8 @@ def tool_call(i: int, **over: Any) -> dict:
         "error": None,
         "provider": "searxng",
         "latency_ms": 12,
+        "called": True,
+        "cost_usd": 0.004,
         **over,
     }
 
@@ -467,6 +469,7 @@ async def test_tool_calls_are_passed_through(app, upstream_mock, fake_target, ag
             "error": None,
             "provider": "searxng",
             "latencyMs": 12,
+            "costUsd": 0.004,
         },
         {
             "name": "read_page",
@@ -475,6 +478,7 @@ async def test_tool_calls_are_passed_through(app, upstream_mock, fake_target, ag
             "error": "The page couldn't be read.",
             "provider": None,
             "latencyMs": 12,
+            "costUsd": 0.004,
         },
     ]
     assert run["toolCalls"] == expected
@@ -490,7 +494,7 @@ async def test_tool_calls_are_cleaned_and_truncated(app, upstream_mock, fake_tar
         tool_call(1, input=big),
         "junk",
         None,
-        tool_call(2, name=7, ok="yes", latency_ms=-1, provider=["p"], error={"x": 1}),
+        tool_call(2, name=7, ok="yes", latency_ms=-1, provider=["p"], error={"x": 1}, cost_usd=-1),
         *[tool_call(i) for i in range(3, 40)],
     ]
     c, pid = await _bad_deployed(
@@ -515,6 +519,7 @@ async def test_tool_calls_are_cleaned_and_truncated(app, upstream_mock, fake_tar
         "error": None,
         "provider": None,
         "latencyMs": None,
+        "costUsd": None,
     }
     one = (await c.get(f"/api/projects/{pid}/runs/run_1")).json()
     assert len(one["toolCalls"][0]["input"].encode()) == activity.DETAIL_TOOL_INPUT_MAX

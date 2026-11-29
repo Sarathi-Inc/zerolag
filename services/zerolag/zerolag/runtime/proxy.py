@@ -35,8 +35,8 @@ from zerolag.runtime.target import RuntimeUnavailable
 log = logging.getLogger(__name__)
 
 MAX_BODY = 1024 * 1024
-TIMEOUT_S = 120.0
-BODY_TIMEOUT_S = TIMEOUT_S  # the whole inbound body must arrive within this
+TIMEOUT_S = 150.0  # a tool agent's run can take about 2 minutes; the same as the agent call
+BODY_TIMEOUT_S = 120.0  # the whole inbound body must arrive within this
 MAX_IN_FLIGHT = 20  # per agent
 LIMITS = httpx.Limits(max_connections=200, max_keepalive_connections=50)
 METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]

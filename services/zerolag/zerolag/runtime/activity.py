@@ -173,6 +173,12 @@ def _count(value: Any) -> int | None:
     return value
 
 
+def _cost(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if 0 <= value < 1_000_000 else None  # also drops NaN and infinity
+
+
 def clean_run(raw: Any, max_bytes: int, detail: bool = False) -> dict[str, Any] | None:
     """One run in Zerolag's shape, or None when it has no usable id. Wrong types become
     null; text fields are cut to `max_bytes` (and `truncated` says so). `detail` picks the
@@ -231,6 +237,7 @@ def _tool_calls(raw: Any, input_max: int) -> tuple[list[dict[str, Any]], bool]:
                 "error": error if isinstance(error, str) else None,
                 "provider": provider if isinstance(provider, str) and len(provider) <= 32 else None,
                 "latencyMs": _count(c.get("latency_ms")),
+                "costUsd": _cost(c.get("cost_usd")),
             }
         )
     return calls, truncated

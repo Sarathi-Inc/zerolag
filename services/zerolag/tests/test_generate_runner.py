@@ -812,3 +812,35 @@ async def test_search_recovered_later_in_the_case_is_not_an_outage(app, upstream
 
 def test_attempt_timeout_allows_a_full_tool_run():
     assert runner_mod.ATTEMPT_TIMEOUT_S == 150
+
+
+class SlowTurns(Upstream):
+    """Every model call takes `delay` seconds."""
+
+    def __init__(self, upstream_mock, delay: float) -> None:
+        super().__init__(upstream_mock)
+        self.delay = delay
+        upstream_mock.handler = self.handle
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(self.delay)
+        return self(request)
+
+
+async def test_each_turn_of_a_chat_case_gets_the_whole_attempt_budget(
+    app, upstream_mock, monkeypatch
+):
+    monkeypatch.setattr(runner_mod, "ATTEMPT_TIMEOUT_S", 0.5)
+    owner = await _owner(app)
+    SlowTurns(upstream_mock, 0.35)  # each turn > half the budget; two turns > all of it
+    cases_yaml = """\
+- example: 0
+  input:
+    - {role: user, content: Hi there}
+    - {role: assistant, content: "Hello! How can I help?"}
+    - {role: user, content: I want my money back}
+  checks: [{kind: contains, value: order number}]
+"""
+    files, cases = package(cases_yaml)
+    results, _ = await _run(app, owner, files, cases)
+    assert results[0].passed, results[0].failures

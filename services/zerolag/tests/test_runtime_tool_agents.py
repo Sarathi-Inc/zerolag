@@ -295,3 +295,12 @@ def test_agent_call_timeout_covers_a_full_tool_run():
     from zerolag.runtime.agents import AGENT_TIMEOUT_S
 
     assert AGENT_TIMEOUT_S == 150 == runner_mod.ATTEMPT_TIMEOUT_S
+
+
+def test_the_public_proxy_waits_as_long_as_the_agent_and_the_case_runner():
+    from zerolag.generate import runner as runner_mod
+    from zerolag.runtime import proxy
+    from zerolag.runtime.agents import AGENT_TIMEOUT_S
+
+    assert proxy.TIMEOUT_S >= runner_mod.ATTEMPT_TIMEOUT_S == AGENT_TIMEOUT_S
+    assert proxy.BODY_TIMEOUT_S == 120  # the inbound body, not the agent's run

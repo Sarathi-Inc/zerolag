@@ -170,6 +170,8 @@ async def test_search_provider_tavily_uses_only_tavily(make_agent):
         _, run = await go(agent)
     assert [r.url.host for r in search.requests] == ["api.tavily.com"]
     assert run["tool_calls"][0]["ok"] is True and run["tool_calls"][0]["provider"] == "tavily"
+    assert run["tool_calls"][0]["called"] is True
+    assert run["tool_calls"][0]["cost_usd"] == 0.008  # Tavily's price, as on Zerolag
 
 
 async def test_search_provider_tavily_without_a_key_is_unavailable(make_agent):
