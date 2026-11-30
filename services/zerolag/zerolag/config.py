@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     tavily_cost_usd: Decimal = Decimal("0.008")
     searxng_url: str = "http://searxng:8080"
     models_config: Path = REPO_ROOT / "config" / "models.yaml"
-    default_daily_cap_usd: Decimal = Decimal("5.00")
+    default_daily_cap_usd: Decimal = Decimal("20.00")
     # Deployed agents may use only this share of the daily cap; builder turns keep the rest.
     agent_share_of_cap: Decimal = Field(default=Decimal("0.60"), gt=0, le=1)
     agent_rpm_limit: int = 60

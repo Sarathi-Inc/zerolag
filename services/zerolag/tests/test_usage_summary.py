@@ -66,7 +66,7 @@ async def test_empty_usage_is_zero_filled(app):
     assert j["byModel"] == [] and j["bySource"] == [] and j["byAgent"] == []
     assert j["totals"] == {"costUsd": 0, "calls": 0}
     assert j["today"]["spentUsd"] == 0
-    assert j["today"]["capUsd"] == 5
+    assert j["today"]["capUsd"] == 20
     assert j["today"]["resetsAt"].endswith("T00:00:00Z")
 
 
@@ -132,7 +132,7 @@ async def test_today_has_agent_share(app):
     await _event(app, uid, "builder", "0.50")
     today = (await c.get("/api/usage")).json()["today"]
     assert today["agentSpentUsd"] == 1.25
-    assert today["agentCapUsd"] == 3.0
+    assert today["agentCapUsd"] == 12.0
     assert today["spentUsd"] == 1.75
 
 
@@ -148,7 +148,7 @@ async def test_project_usage_is_limited_to_that_project(app):
     assert j["totals"] == {"costUsd": 0.02, "calls": 1}
     assert j["today"]["spentUsd"] == 0.02  # the project's spend ...
     assert j["today"]["accountSpentUsd"] == 0.17  # ... beside the account's
-    assert j["today"]["capUsd"] == 5
+    assert j["today"]["capUsd"] == 20
     assert [a["name"] for a in j["byAgent"]] == ["Refund bot"]
     assert [s["source"] for s in j["bySource"]] == ["test"]
     assert (await c.get(f"/api/projects/{p1}/usage?days=0")).status_code == 422

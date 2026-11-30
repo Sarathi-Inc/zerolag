@@ -6,10 +6,14 @@ from pydantic import ValidationError
 from zerolag.config import Settings
 
 
+def test_default_daily_cap_is_20() -> None:
+    assert Settings(_env_file=None).default_daily_cap_usd == Decimal("20.00")
+
+
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ZEROLAG_AGENT_RPM_LIMIT", raising=False)
     s = Settings(_env_file=None)
-    assert s.default_daily_cap_usd == Decimal("5.00")
+    assert s.default_daily_cap_usd == Decimal("20.00")
     assert s.agent_rpm_limit == 60
     assert not hasattr(s, "anthropic_base_url")  # the catalog provider owns the base URL
 

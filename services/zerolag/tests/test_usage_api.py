@@ -39,13 +39,13 @@ async def test_usage_today_reports_own_spend_only(app, upstream_mock):
 
     ua = (await a.get("/api/usage/today")).json()
     assert ua["spent_usd"] == "0.004000"
-    assert ua["cap_usd"] == "5.00"
-    assert ua["remaining_usd"] == "4.996000"
+    assert ua["cap_usd"] == "20.00"
+    assert ua["remaining_usd"] == "19.996000"
     assert ua["resets_at"].endswith("T00:00:00Z")
 
     ub = (await b.get("/api/usage/today")).json()
     assert ub["spent_usd"] == "0.000000"
-    assert ub["remaining_usd"] == "5.000000"
+    assert ub["remaining_usd"] == "20.000000"
     await a.aclose()
     await b.aclose()
 
@@ -53,6 +53,6 @@ async def test_usage_today_reports_own_spend_only(app, upstream_mock):
 async def test_usage_today_has_agent_fields(app):
     c = await _signup(app, "a@example.com")
     j = (await c.get("/api/usage/today")).json()
-    assert j["agent_cap_usd"] == "3.00"
+    assert j["agent_cap_usd"] == "12.00"
     assert j["agent_spent_usd"] == "0.000000"
     await c.aclose()

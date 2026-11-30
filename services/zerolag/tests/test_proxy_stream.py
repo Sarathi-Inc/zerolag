@@ -352,3 +352,11 @@ async def test_stream_non_200_body_read_failure_is_502_and_recorded(app, client,
     assert events[0].status_code == 502
     assert events[0].cost_usd == Decimal(0)
     assert events[0].streamed is True
+
+
+async def test_streamed_response_has_no_cost_header(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, _sse(FULL))
+    r = await client.post(URL, json=_stream_body(), headers={"x-api-key": token})
+    assert r.status_code == 200
+    assert "x-zerolag-cost-usd" not in r.headers

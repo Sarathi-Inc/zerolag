@@ -86,11 +86,14 @@ async def record_fresh(
     *,
     streamed: bool,
     estimated: bool = False,
-) -> None:
-    """Record and commit in a new session, before the response is sent. Never raises."""
+) -> str | None:
+    """Record and commit in a new session, before the response is sent. Never raises.
+
+    Returns the recorded cost as a decimal string, or None if recording failed.
+    """
     try:
         async with request.app.state.sessionmaker() as session:
-            await record(
+            event = await record(
                 session,
                 token=checked.token,
                 model=checked.model,
@@ -101,9 +104,20 @@ async def record_fresh(
                 estimated=estimated,
                 fee_multiplier=checked.route.provider.fee_multiplier,
             )
+            cost = f"{event.cost_usd:f}"
             await session.commit()
+            return cost
     except Exception as exc:  # noqa: BLE001 - never raise out of cleanup
         log.error("failed to record usage event: %s", type(exc).__name__)
+    return None
+
+
+COST_HEADER = "x-zerolag-cost-usd"
+
+
+def with_cost(headers: dict[str, str], cost: str | None) -> dict[str, str]:
+    """Add the cost header (non-streamed metered responses only)."""
+    return {**headers, COST_HEADER: cost} if cost is not None else headers
 
 
 def stream_finisher(

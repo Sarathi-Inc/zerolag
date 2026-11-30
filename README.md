@@ -156,15 +156,15 @@ USD, by UTC day, model, agent and source. A source says who made the calls:
 | API | calls you make yourself with a model token (next section) |
 | Tools | calls to the tool gateway (see "Tools (Level 2)"); only a Tavily search costs anything |
 
-Every model call is metered at the catalog price and counts toward one **daily cap, $5 by
+Every model call is metered at the catalog price and counts toward one **daily cap, $20 by
 default** (`GET /api/usage/today` shows spent, cap and remaining). Days are UTC: the cap resets
 at 00:00 UTC. Past the cap, calls are refused until then. An agent's page shows its own spend.
-Amounts show 2 decimals (4 under $0.01).
+Amounts show 2 decimals (4 under $0.01). A non-streamed gateway reply carries `x-zerolag-cost-usd`, the recorded cost of that call.
 
-Deployed agents may spend at most their share of the cap: **60% by default** (`$3.00` of
-`$5`; set `ZEROLAG_AGENT_SHARE_OF_CAP`, where `1` restores one shared cap), so building keeps
+Deployed agents may spend at most their share of the cap: **60% by default** (`$12.00` of
+`$20`; set `ZEROLAG_AGENT_SHARE_OF_CAP`, where `1` restores one shared cap), so building keeps
 the rest. Builder, Test-tab and dev spend never counts toward the share. A deployed agent's call
-over its share is refused with "Today's spend limit for deployed agents ($3.00) is reached. It
+over its share is refused with "Today's spend limit for deployed agents ($12.00) is reached. It
 resets at 00:00 UTC." `GET /api/usage/today` adds `agent_spent_usd` and `agent_cap_usd`, and
 `/api/usage` adds `agentSpentUsd` and `agentCapUsd` to today. Studio's Usage page shows
 "Deployed agents: $X of $Y today."

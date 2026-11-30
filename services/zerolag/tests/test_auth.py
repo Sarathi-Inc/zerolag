@@ -19,7 +19,7 @@ async def test_signup_sets_session_and_me_works(client):
     me = await client.get("/api/auth/me")
     assert me.status_code == 200
     assert me.json()["email"] == "alice@example.com"
-    assert me.json()["daily_cap_usd"] == "5.00"
+    assert me.json()["daily_cap_usd"] == "20.00"
 
 
 async def test_email_is_normalized(client, app):

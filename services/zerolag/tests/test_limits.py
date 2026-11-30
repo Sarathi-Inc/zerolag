@@ -102,7 +102,7 @@ def test_effective_cap(settings: Settings):
     assert effective_cap(
         User(email="a", password_hash="x", daily_cap_usd=Decimal("1.50")), settings
     ) == Decimal("1.50")
-    assert effective_cap(User(email="a", password_hash="x"), settings) == Decimal("5.00")
+    assert effective_cap(User(email="a", password_hash="x"), settings) == Decimal("20.00")
 
 
 async def test_spent_today_sums_model_and_tool_spend(app):

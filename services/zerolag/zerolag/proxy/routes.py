@@ -24,6 +24,7 @@ from zerolag.proxy.metered import (
     record_upstream_failure,
     run_to_completion,
     stream_finisher,
+    with_cost,
 )
 from zerolag.proxy.metering import Usage
 from zerolag.proxy.openai_compat.gateway import handle_openai
@@ -210,7 +211,7 @@ async def _forward_and_record(request: Request, checked: Checked, started: float
         return anthropic_error(502, "api_error", UNREACHABLE)
 
     # Committed before the response is returned, so a failed send cannot roll it back.
-    await record_fresh(
+    cost = await record_fresh(
         request,
         checked,
         _usage_of(upstream_response),
@@ -221,7 +222,7 @@ async def _forward_and_record(request: Request, checked: Checked, started: float
     return Response(
         content=upstream_response.content,
         status_code=upstream_response.status_code,
-        headers=_pass_headers(upstream_response),
+        headers=with_cost(_pass_headers(upstream_response), cost),
     )
 
 

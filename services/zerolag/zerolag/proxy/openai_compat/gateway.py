@@ -22,6 +22,7 @@ from zerolag.proxy.metered import (
     record_upstream_failure,
     run_to_completion,
     stream_finisher,
+    with_cost,
 )
 from zerolag.proxy.metering import Usage
 from zerolag.proxy.openai_compat.request import to_openai_request
@@ -133,8 +134,10 @@ async def _nonstream(request: Request, checked: Checked, started: float) -> Resp
     estimated = usage is None
     if usage is None:
         usage = estimate(checked.parsed, output_chars)
-    await record_fresh(request, checked, usage, 200, started, streamed=False, estimated=estimated)
-    return JSONResponse(message, headers=headers)
+    cost = await record_fresh(
+        request, checked, usage, 200, started, streamed=False, estimated=estimated
+    )
+    return JSONResponse(message, headers=with_cost(headers, cost))
 
 
 async def _stream(request: Request, checked: Checked, started: float) -> Response:

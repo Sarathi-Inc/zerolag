@@ -184,7 +184,7 @@ async def test_proxy_rejects_unknown_and_opus(app, client, upstream_mock):
 async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
     token, owner_id, token_id = await _setup(app)
     seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
-    await _seed_event(app, owner_id, token_id, "4.999999")
+    await _seed_event(app, owner_id, token_id, "19.999999")
     r = await client.post(URL, json=_body(), headers={"x-api-key": token})
     assert r.status_code == 200
     await _seed_event(app, owner_id, token_id, "0.000001")
@@ -194,7 +194,7 @@ async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
     assert r.json()["error"]["type"] == "rate_limit_error"
     assert (
         r.json()["error"]["message"]
-        == "Daily spend limit of $5.00 reached. It resets at 00:00 UTC."
+        == "Daily spend limit of $20.00 reached. It resets at 00:00 UTC."
     )
     assert len(seen) == 1
 
@@ -214,14 +214,14 @@ async def _agent_and_builder(app):
 async def test_proxy_refuses_agent_over_share(app, client, upstream_mock):
     agent, _, owner_id, token_id = await _agent_and_builder(app)
     seen = _counting(upstream_mock, httpx.Response(200, json=_message()))
-    await _seed_event(app, owner_id, token_id, "3.00")
+    await _seed_event(app, owner_id, token_id, "12.00")
     r = await client.post(URL, json=_body(), headers={"x-api-key": agent})
     assert r.status_code == 429
     assert r.headers["x-should-retry"] == "false"
     assert r.json()["error"]["type"] == "rate_limit_error"
     assert (
         r.json()["error"]["message"]
-        == "Today's spend limit for deployed agents ($3.00) is reached. It resets at 00:00 UTC."
+        == "Today's spend limit for deployed agents ($12.00) is reached. It resets at 00:00 UTC."
     )
     assert seen == []
 
@@ -229,7 +229,7 @@ async def test_proxy_refuses_agent_over_share(app, client, upstream_mock):
 async def test_builder_token_passes_when_agents_used_their_share(app, client, upstream_mock):
     _, builder, owner_id, token_id = await _agent_and_builder(app)
     _counting(upstream_mock, httpx.Response(200, json=_message()))
-    await _seed_event(app, owner_id, token_id, "3.00")
+    await _seed_event(app, owner_id, token_id, "12.00")
     r = await client.post(URL, json=_body(), headers={"x-api-key": builder})
     assert r.status_code == 200
 
@@ -432,3 +432,24 @@ async def test_proxy_bound_cutoff_records_estimate(app, client, upstream_mock, m
     assert events[0].status_code == 502
     assert events[0].estimated is True
     assert events[0].cost_usd > 0
+
+
+async def test_metered_response_has_cost_header(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(
+        upstream_mock,
+        httpx.Response(200, json=_message({"input_tokens": 1000, "output_tokens": 200})),
+    )
+    r = await client.post(URL, json=_body(SONNET), headers={"x-api-key": token})
+    assert r.status_code == 200
+    events = await _events(app)
+    assert r.headers["x-zerolag-cost-usd"] == "0.004000" == str(events[0].cost_usd)
+
+
+async def test_refusal_has_no_cost_header(app, client, upstream_mock):
+    token, owner_id, token_id = await _setup(app)
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    await _seed_event(app, owner_id, token_id, "20.00")
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert r.status_code == 429
+    assert "x-zerolag-cost-usd" not in r.headers
