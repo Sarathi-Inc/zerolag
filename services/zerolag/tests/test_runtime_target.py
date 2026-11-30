@@ -680,3 +680,16 @@ def test_runtime_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=None)
     assert (s.docker_network, s.agent_gateway_url) == ("net", "http://gw/gateway")
     assert s.agent_public_url("a") == "https://zl.example/agents/a"
+
+
+async def test_remove_volume_only_removes_preview_volumes_zerolag_made() -> None:
+    fake = FakeTarget(app=agent_app())
+    await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
+    await fake.remove_volume("zl-data-preview-a")
+    await fake.remove_volume("zl-data-preview-a")  # gone already: fine
+    assert fake.volumes == {} and fake.volumes_removed == ["zl-data-preview-a"]
+    for name in ("zl-data-a", "other", "zl-data-preview-"):
+        with pytest.raises(ValueError):
+            await fake.remove_volume(name)
+    with pytest.raises(ValueError):
+        await local(StubClient()).remove_volume("zl-data-a")  # a deployed agent's: never

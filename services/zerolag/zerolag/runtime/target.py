@@ -130,6 +130,11 @@ def _volumes(volumes: Volumes | None, role: str) -> dict[str, str]:
     return out
 
 
+def _check_preview_volume(name: str) -> None:
+    if not name.startswith(PREVIEW_VOLUME_PREFIX) or len(name) == len(PREVIEW_VOLUME_PREFIX):
+        raise ValueError(f"only {PREVIEW_VOLUME_PREFIX!r} volumes are removed: {name!r}")
+
+
 def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
     return {MANAGED: "true", **{k: labels[k] for k in REQUIRED_LABELS}}
 
@@ -154,6 +159,11 @@ class DeployTarget(Protocol):
     async def url(self, name: str) -> str: ...
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None: ...
+
+    async def remove_volume(self, name: str) -> None:
+        """Delete a task preview's `zl-data-preview-*` volume (a fresh session starts with
+        none; a restart keeps it). Missing is fine; only Zerolag's own are ever removed."""
+        ...
 
     async def env(self, name: str) -> dict[str, str] | None:
         """The environment a managed container was started with (None when it is gone).
@@ -191,6 +201,9 @@ class Unavailable:
         raise RuntimeUnavailable
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None:
+        raise RuntimeUnavailable
+
+    async def remove_volume(self, name: str) -> None:
         raise RuntimeUnavailable
 
     async def env(self, name: str) -> dict[str, str] | None:
@@ -362,6 +375,17 @@ class LocalDocker:
         pairs = ((c.attrs.get("Config") or {}).get("Env")) or []
         return dict(p.split("=", 1) for p in pairs if "=" in p)
 
+    @staticmethod
+    def _remove_volume(client: Any, name: str) -> None:
+        _check_preview_volume(name)
+        try:
+            volume = client.volumes.get(name)
+        except docker.errors.NotFound:
+            return
+        if ((volume.attrs or {}).get("Labels") or {}).get(MANAGED) != "true":
+            return  # never one Zerolag didn't make
+        _ignore_missing(volume.remove, force=True)
+
     def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
         _check_role(role)
         for c in self._managed(client, [f"zerolag.role={role}"]):
@@ -395,6 +419,9 @@ class LocalDocker:
 
     async def remove_orphans(self, role: str, keep: set[str]) -> None:
         await self._call(self._remove_orphans, role, keep)
+
+    async def remove_volume(self, name: str) -> None:
+        await self._call(self._remove_volume, name)
 
     async def env(self, name: str) -> dict[str, str] | None:
         return await self._call(self._env, name)
@@ -437,6 +464,7 @@ class FakeTarget:
     images: dict[str, dict[str, str]] = field(default_factory=dict)
     containers: dict[str, FakeContainer] = field(default_factory=dict)
     volumes: dict[str, dict[str, str]] = field(default_factory=dict)  # name -> labels; kept
+    volumes_removed: list[str] = field(default_factory=list)
     _ids: Any = field(default_factory=lambda: itertools.count(1))
 
     async def build(self, tag: str, files: dict[str, str]) -> str:
@@ -487,6 +515,11 @@ class FakeTarget:
         _check_role(role)
         for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
             del self.containers[name]
+
+    async def remove_volume(self, name: str) -> None:
+        _check_preview_volume(name)
+        if self.volumes.pop(name, None) is not None:
+            self.volumes_removed.append(name)
 
     async def env(self, name: str) -> dict[str, str] | None:
         c = self.containers.get(name)

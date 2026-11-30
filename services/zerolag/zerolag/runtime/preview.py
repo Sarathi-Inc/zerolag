@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import secrets
 import time
 from collections.abc import AsyncIterator, Coroutine
@@ -175,6 +176,9 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
 
     name = container_name("preview", ref)
     tag = await agents.ensure_image(app, ref, build_id)
+    if task:  # a new session starts with no data: only a restart keeps the volume
+        await target.remove(name)
+        await target.remove_volume(volume_name(f"preview-{ref}"))
     async with app.state.sessionmaker() as s:
         # Issued after the image build, so the session gets the token's full lifetime.
         plaintext, token = await issue_token(
@@ -573,8 +577,8 @@ class BadTask(Exception):
 
 def clamp_task_body(body: Any) -> dict[str, Any]:
     """The task request with `limits.time_minutes` at most TASK_TIME_CAP_MINUTES: lowered
-    when above, inserted when missing, replaced when it isn't a number (so a string the
-    agent might coerce can't slip past). Raises `BadTask` with a sentence for a body or
+    when above, inserted when missing, replaced when it isn't a number (a string the agent
+    might coerce, NaN or an infinity can't slip past). Raises `BadTask` with a sentence for a body or
     limits that is not an object."""
     if not isinstance(body, dict):
         raise BadTask(TASK_BODY_MESSAGE)
@@ -585,7 +589,7 @@ def clamp_task_body(body: Any) -> dict[str, Any]:
         raise BadTask(TASK_LIMITS_MESSAGE)
     given = limits.get("time_minutes")
     numeric = isinstance(given, int | float) and not isinstance(given, bool)
-    if not numeric or not given <= TASK_TIME_CAP_MINUTES:  # also catches NaN
+    if not numeric or not math.isfinite(given) or given > TASK_TIME_CAP_MINUTES:
         given = TASK_TIME_CAP_MINUTES
     return {**body, "limits": {**limits, "time_minutes": given}}
 
@@ -668,34 +672,65 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
         return JSONResponse(content, status_code=upstream.status_code)
 
     secrets_ = [x.encode() for x in (key, session.model_token) if x]
-    keep = max((len(x) for x in secrets_), default=1) - 1
 
     async def relay() -> AsyncIterator[bytes]:
-        tail = b""
+        held = b""  # a tail that could be the start of a secret, held until we know
         touched = time.monotonic()
         try:
             async for chunk in upstream.aiter_raw():
-                window = tail + chunk
-                if any(x in window for x in secrets_):
+                data = held + chunk
+                if any(x in data for x in secrets_):
                     log.warning(
                         "preview agent of %s echoed a session secret; stream cut", project.id
                     )
                     return
-                tail = window[len(window) - keep :] if keep else b""
-                yield chunk
+                cut = len(data) - _secret_prefix_len(data, secrets_)
+                held = data[cut:]
+                if cut:
+                    yield data[:cut]
                 if time.monotonic() - touched >= SSE_IDLE_TOUCH_S:  # a watched task isn't idle
                     touched = time.monotonic()
                     await _touch(app, project.id, _now())
+            if held:
+                yield held
         except httpx.HTTPError:
             return  # the agent went away: the stream just ends
         finally:
             await asyncio.shield(upstream.aclose())
 
-    return StreamingResponse(
+    return _ClosingStream(
         relay(),
+        upstream,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _secret_prefix_len(data: bytes, secrets_: list[bytes]) -> int:
+    """How many bytes at the end of `data` could be the start of a secret (so the rest of
+    it may arrive in the next chunk)."""
+    longest = 0
+    for secret in secrets_:
+        for n in range(min(len(secret) - 1, len(data)), longest, -1):
+            if data.endswith(secret[:n]):
+                longest = n
+                break
+    return longest
+
+
+class _ClosingStream(StreamingResponse):
+    """A streamed reply that closes the agent's stream however it ends, even when the
+    client goes before the first chunk is read."""
+
+    def __init__(self, content: Any, upstream: httpx.Response, **kw: Any) -> None:
+        super().__init__(content, **kw)
+        self._upstream = upstream
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await asyncio.shield(self._upstream.aclose())
 
 
 async def restart_preview(app: FastAPI, project_id: str, session: PreviewSession) -> None:

@@ -984,16 +984,10 @@ async def test_a_restart_that_does_not_come_back_ends_the_session(app, fake_targ
 async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypatch):
     """The real task agent, in-process: a task made before /preview/restart is still there
     after it, because the agent's data lives on the preview's volume."""
-    from concurrent.futures import ThreadPoolExecutor
-
     from test_generate_task_runner import Script
 
     from zerolag.runtime.inprocess import InProcessTarget
 
-    # DBOS makes its own pool this loop's default executor and shuts it down when the agent
-    # stops; the loop outlives this test, so give it a fresh one back afterwards.
-    loop = asyncio.get_running_loop()
-    saved_executor = loop._default_executor  # type: ignore[attr-defined]
     Script(upstream_mock)
     gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
     target_ = InProcessTarget(model_http=gateway)
@@ -1020,9 +1014,148 @@ async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypat
         listed = await c.get(base)
         assert task_id in [t["id"] for t in listed.json()["tasks"]]
         assert (await c.get(f"{base}/{task_id}")).json()["status"] == "succeeded"
+        # DBOS made its pool the loop's default executor: the target put the old one back
+        assert await asyncio.to_thread(lambda: "still works") == "still works"
+        await c.delete(f"/api/projects/{pid}/preview")
+        assert await asyncio.to_thread(lambda: "still works") == "still works"
     finally:
         await c.delete(f"/api/projects/{pid}/preview")
         await target_.aclose()
         await gateway.aclose()
         await c.aclose()
-        loop.set_default_executor(saved_executor or ThreadPoolExecutor())
+
+
+async def test_a_fresh_session_starts_with_no_data_and_a_restart_keeps_it(app, fake_target, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    vol = f"zl-data-preview-{pid}"
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    assert vol in fake_target.volumes and fake_target.volumes_removed == []
+    assert (await c.post(f"/api/projects/{pid}/preview/restart", json={})).status_code == 200
+    assert fake_target.volumes_removed == []  # a restart keeps the data
+    await c.delete(f"/api/projects/{pid}/preview")
+    assert vol in fake_target.volumes  # kept until the next session starts ...
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    assert fake_target.volumes_removed == [vol]  # ... which begins with none
+    await c.aclose()
+
+
+async def test_the_in_process_data_dir_is_fresh_per_session_but_kept_on_restart(app, upstream_mock):
+    from zerolag.runtime.inprocess import InProcessTarget
+
+    t = InProcessTarget()
+    app.state.target = t
+    await app.state.agent_http.aclose()
+    app.state.agent_http = t.client()
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    vol = t.volume_dir(f"zl-data-preview-{pid}")
+    try:
+        await c.post(f"/api/projects/{pid}/preview", json={})
+        (vol / "marker").write_text("old session")
+        await c.post(f"/api/projects/{pid}/preview/restart", json={})
+        assert (vol / "marker").exists()
+        await c.delete(f"/api/projects/{pid}/preview")
+        await c.post(f"/api/projects/{pid}/preview", json={})
+        assert not (vol / "marker").exists()
+    finally:
+        await c.delete(f"/api/projects/{pid}/preview")
+        await t.aclose()
+        await c.aclose()
+
+
+def test_secret_prefix_len():
+    f = preview._secret_prefix_len
+    assert f(b"id: 1\n\n", [b"zlm_abcdef"]) == 0
+    assert f(b"data: zl", [b"zlm_abcdef"]) == 2
+    assert f(b"x zlm_abcde", [b"zlm_abcdef"]) == 9
+    assert f(b"", [b"k"]) == 0
+
+
+async def test_a_secret_split_across_chunks_never_leaks(app, fake_target):
+    sent: dict[str, bytes] = {}
+
+    def factory(env: dict[str, str]) -> Any:
+        key = env["AGENT_API_KEY"].encode()
+        sent["key"] = key
+
+        async def agent(scope: Any, receive: Any, send: Any) -> None:
+            if scope["type"] != "http":
+                return
+            if not scope["path"].endswith("/events"):
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send({"type": "http.response.body", "body": b"{}"})
+                return
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [(b"content-type", b"text/event-stream")],
+                }
+            )
+            for part in (b"id: 1\ndata: ok\n\n", b"data: " + key[:9], key[9:] + b"\n\n"):
+                await send({"type": "http.response.body", "body": part, "more_body": True})
+            await send({"type": "http.response.body", "body": b""})
+
+        return agent
+
+    fake_target.app_factory = factory
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    await app.state.agent_http.aclose()
+    app.state.agent_http = httpx.AsyncClient(transport=StreamingTransport(fake_agents(fake_target)))
+    front = httpx.AsyncClient(transport=StreamingTransport(app), base_url="http://test")
+    front.cookies.update(c.cookies)
+    async with asyncio.timeout(10):
+        r = await front.get(f"/api/projects/{pid}/preview/tasks/t_1/events")
+    body = r.content
+    assert b"id: 1\ndata: ok\n\n" in body
+    assert sent["key"][:5] not in body.replace(b"data: ", b"")  # not even a piece of it
+    assert sent["key"] not in body
+    await front.aclose()
+    await c.aclose()
+
+
+async def test_the_agents_stream_is_closed_when_the_client_never_reads_it():
+    closed: list[bool] = []
+
+    class Upstream:
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def never() -> Any:
+        yield b"x"
+
+    async def send(message: Any) -> None:
+        raise OSError("client went away")
+
+    async def receive() -> Any:
+        return {"type": "http.disconnect"}
+
+    response = preview._ClosingStream(never(), Upstream(), media_type="text/event-stream")  # type: ignore[arg-type]
+    with contextlib.suppress(Exception):
+        await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert closed == [True]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"input": "x", "limits": {"time_minutes": -Infinity}}',
+        b'{"input": "x", "limits": {"time_minutes": Infinity}}',
+        b'{"input": "x", "limits": {"time_minutes": NaN}}',
+    ],
+)
+async def test_a_non_finite_time_limit_becomes_fifteen(app, stub, raw):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    r = await c.post(
+        f"/api/projects/{pid}/preview/tasks",
+        content=raw,
+        headers={"content-type": "application/json"},
+    )
+    assert r.status_code == 200, r.text
+    assert stub.calls[-1]["body"]["limits"]["time_minutes"] == 15
+    await c.aclose()

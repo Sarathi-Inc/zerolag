@@ -7,9 +7,13 @@ so its model calls go to MODEL_BASE_URL (the gateway) like a real agent's. There
 isolation at all: never use it to run agents people can't already run on this machine.
 """
 
+import asyncio
 import logging
+import shutil
 import tempfile
+import weakref
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +27,7 @@ from zerolag.runtime.target import (
     FakeTarget,
     ImageMissing,
     Volumes,
+    _check_preview_volume,
     _check_role,
     _labels,
 )
@@ -62,6 +67,8 @@ class InProcessTarget(FakeTarget):
         # Only the data mount means anything here: the template keeps SQLite under it.
         data_dir = next((self.volume_dir(v) for v, p in mounts.items() if p == AGENT_DATA), None)
         agent = InProcessAgent(files, env, http_client=self.model_http, data_dir=data_dir)
+        loop = asyncio.get_running_loop()
+        _executors[agent] = (loop, loop._default_executor)  # type: ignore[attr-defined]
         cid = f"inproc{next(self._ids)}"
         self.containers[name] = FakeContainer(
             cid, image, dict(env), all_labels, role, agent, volumes=mounts
@@ -81,6 +88,12 @@ class InProcessTarget(FakeTarget):
         for name in [n for n, c in self.containers.items() if c.role == role and n not in keep]:
             await self._close(name)
 
+    async def remove_volume(self, name: str) -> None:
+        _check_preview_volume(name)
+        self.volumes.pop(name, None)
+        self.volumes_removed.append(name)
+        shutil.rmtree(self.volume_dir(name), ignore_errors=True)
+
     async def aclose(self) -> None:
         for name in list(self.containers):
             await self._close(name)
@@ -90,12 +103,28 @@ class InProcessTarget(FakeTarget):
             await _aclose(c.app)
 
 
+# Each agent's loop and that loop's default executor from before it started. A task agent's
+# DBOS makes its own pool the loop's default executor and shuts it down when the agent stops:
+# without putting the old one back, every later `to_thread` or DNS lookup in this process fails.
+_executors: "weakref.WeakKeyDictionary[Any, tuple[Any, Any]]" = weakref.WeakKeyDictionary()
+
+
 async def _aclose(app: Any) -> None:
     if isinstance(app, InProcessAgent):
         try:
             await app.aclose()
         except Exception:
             log.exception("could not shut down an in-process agent")
+        finally:
+            _restore_executor(app)
+
+
+def _restore_executor(agent: Any) -> None:
+    loop, before = _executors.pop(agent, (None, None))
+    if loop is None or loop is not asyncio.get_running_loop():
+        return
+    if loop._default_executor is not before:  # type: ignore[attr-defined]
+        loop.set_default_executor(before or ThreadPoolExecutor())
 
 
 def from_env(environ: Mapping[str, str]) -> InProcessTarget | None:
