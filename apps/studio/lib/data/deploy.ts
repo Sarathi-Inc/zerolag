@@ -88,3 +88,9 @@ export async function undeployProject(id: string): Promise<ProjectDeployment> {
 
 /** The latest ready build's files, as a zip download (same-origin, so the session applies). */
 export const packageUrl = (id: string) => `${projectPath(id)}/package.zip`;
+
+/** Makes a new webhook secret for a long-running agent, shown once. It redeploys the agent,
+ *  so the deployment status is what to look at next. */
+export async function rotateWebhookSecret(id: string): Promise<ProjectDeployment> {
+  return api<ProjectDeployment>(`${projectPath(id)}/deployment/webhook-secret`, { method: "POST", body: {} });
+}

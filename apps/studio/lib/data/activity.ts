@@ -1,7 +1,7 @@
 import { api } from "../api";
 import { SAMPLE_ACTIVITY } from "../sample/activity";
 import { clone, delay } from "./delay";
-import type { ProjectRun, Run, RunsPage } from "./types";
+import type { ProjectRun, Run, RunsPage, TaskDetail, TasksPage } from "./types";
 
 /** Sample agents only (the UI kit and the sweep). */
 export async function listActivity(agentId: string): Promise<Run[]> {
@@ -21,4 +21,25 @@ export async function listProjectRuns(id: string, opts: { limit?: number; cursor
 /** One run in full (the list truncates long fields). */
 export async function getProjectRun(id: string, runId: string): Promise<ProjectRun> {
   return api<ProjectRun>(`${runsPath(id)}/${encodeURIComponent(runId)}`);
+}
+
+// --- Long-running agents' tasks ---------------------------------------------------------------
+
+const tasksPath = (id: string) => `/api/projects/${encodeURIComponent(id)}/tasks`;
+
+/** A page of a long-running agent's tasks, newest first, optionally of one status. */
+export async function listProjectTasks(
+  id: string,
+  opts: { cursor?: string | null; status?: string | null } = {},
+): Promise<TasksPage> {
+  const q = new URLSearchParams();
+  if (opts.cursor) q.set("cursor", opts.cursor);
+  if (opts.status) q.set("status", opts.status);
+  const qs = q.toString().replace(/\+/g, "%20");
+  return api<TasksPage>(qs ? `${tasksPath(id)}?${qs}` : tasksPath(id));
+}
+
+/** One task in full: its items and events. */
+export async function getProjectTask(id: string, taskId: string): Promise<TaskDetail> {
+  return api<TaskDetail>(`${tasksPath(id)}/${encodeURIComponent(taskId)}`);
 }

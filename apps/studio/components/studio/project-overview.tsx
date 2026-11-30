@@ -10,6 +10,7 @@ import { TIER_LABEL, tierReason } from "./prd-panel";
 export const TEMPLATE_PLAIN: Record<AgentTemplate, string> = {
   chat: "A chat agent",
   io: "A one-shot tool: input → output",
+  task: "A long-running agent: works on a task and tells you when it is done",
 };
 
 const linkClass =

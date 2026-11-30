@@ -15,6 +15,7 @@ import {
   sendPreviewMessage,
   startPreview,
   startPreviewConversation,
+  type AgentTemplate,
   type PreviewReply,
   type PreviewRun,
   type ProjectAgent,
@@ -87,7 +88,7 @@ function NotReady({ project }: { project: ProjectAgent }) {
 }
 
 /** Starts, shows and ends the preview session; the playground lives inside it. */
-function Session({ projectId, name, template }: { projectId: string; name: string; template: "chat" | "io" }) {
+function Session({ projectId, name, template }: { projectId: string; name: string; template: AgentTemplate }) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);

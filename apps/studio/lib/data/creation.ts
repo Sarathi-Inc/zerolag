@@ -94,3 +94,9 @@ export async function startDraft(text: string): Promise<string> {
   if (text.trim()) queueFirstMessage(draft.id, text.trim());
   return draft.id;
 }
+
+/** Re-renders the latest build's prompt and tests on the current template. The draft comes
+ *  back building (with a plain `warning` when something was left as it was). */
+export async function rebuildOnLatestTemplate(id: string): Promise<Draft & { warning?: string }> {
+  return api(`${path(id)}/rebuild-template`, { method: "POST", body: {} });
+}

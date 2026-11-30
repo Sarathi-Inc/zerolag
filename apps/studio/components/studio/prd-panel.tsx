@@ -3,14 +3,18 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { FileText, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { toolWords, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { taskWords, toolWords, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { StatusChip } from "./status-chip";
 import { DESKTOP, MOBILE, useMediaQuery } from "@/lib/use-media-query";
 import { cn } from "@/lib/utils";
 
-const TEMPLATE_LABEL: Record<Prd["template"], string> = { chat: "Chat agent", io: "One-shot tool" };
+const TEMPLATE_LABEL: Record<Prd["template"], string> = {
+  chat: "Chat agent",
+  io: "One-shot tool",
+  task: "Long-running agent",
+};
 export const TIER_LABEL: Record<ModelTierName, string> = { small: "Small model", standard: "Standard model" };
 const TIER_SHORT: Record<ModelTierName, string> = { small: "Small", standard: "Standard" };
 const TIER_HINT: Record<ModelTierName, string> = {
@@ -123,7 +127,7 @@ const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** The server's reason for the model size, as a sentence (its "small: " prefix dropped). */
 export const tierReason = (prd: Prd) => capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
 
-function PrdFields({
+export function PrdFields({
   prd,
   tier,
   onTier,
@@ -160,6 +164,7 @@ function PrdFields({
             ),
           )
         : null}
+      {prd.template === "task" && prd.task ? f("task", "Long task", <Bullets items={taskWords(prd.task)} />) : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
       {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}
       {f("tone", "Tone", prd.tone)}

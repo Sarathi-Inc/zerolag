@@ -18,7 +18,7 @@ export type Status =
   | "completed";
 
 export type AgentStatus = "active" | "draft" | "needs_attention" | "paused";
-export type AgentTemplate = "chat" | "io";
+export type AgentTemplate = "chat" | "io" | "task";
 
 export interface Agent {
   id: string;
@@ -182,12 +182,28 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
 export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now";
 
 export type ModelTierName = "small" | "standard";
+
+/** A long-running agent's limits (services/zerolag/zerolag/builder/prd.py TaskLimits). */
+export interface TaskLimits {
+  timeMinutes: number;
+  toolCalls: number;
+  costUsd: number;
+}
+
+/** A long-running agent's job settings (prd.py TaskPlan). */
+export interface TaskPlan {
+  shape: "research" | "batch";
+  limits: TaskLimits;
+  concurrency: number;
+  itemConcurrency: number;
+  summary: boolean;
+}
 
 export interface Prd {
   version: number;
@@ -202,6 +218,8 @@ export interface Prd {
   examples: { input: string; checks: string[] }[];
   /** the built-in tools the agent may call; [] for an agent that answers from its instructions alone */
   tools: ToolName[];
+  /** the job settings of a long-running (`task`) agent; absent for the other templates */
+  task?: TaskPlan;
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */
@@ -257,6 +275,9 @@ export interface Build {
   checks?: string[];
   /** a plain sentence once the build failed */
   error: string | null;
+  /** the template version the build used, and the latest one (null: no stored package) */
+  templateVersion?: string | null;
+  latestTemplateVersion?: string | null;
   /** the fix round in progress (0 for the first try) */
   round?: number;
 }
@@ -294,6 +315,8 @@ export interface ProjectDeployment {
   error: string | null;
   /** only right after it was made (first deploy, or a rotation): never shown again */
   apiKey?: string;
+  /** a long-running agent's webhook signing secret: shown once, like the key */
+  webhookSecret?: string;
 }
 
 /** A row of GET /api/projects. */
@@ -306,4 +329,112 @@ export interface ProjectSummary {
   messageCount: number;
   /** its deployment's state; "running" shows as Live */
   deployment?: DeployState;
+}
+
+// --- Long-running (task) agents ---------------------------------------------------------------
+
+export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "stopped" | "interrupted";
+
+/** Token and cost counters, in the agent's own snake_case keys (preview calls). */
+export interface PreviewTaskUsage {
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cost_usd: number | null;
+  tool_calls: number | null;
+  running_s: number | null;
+}
+
+/** A task as the agent shows it, relayed by the preview routes (snake_case). */
+export interface PreviewTask {
+  id: string;
+  status: TaskStatus;
+  shape: "research" | "batch";
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  usage: PreviewTaskUsage;
+  limits: { time_minutes: number; tool_calls: number; cost_usd: number };
+  progress: {
+    items_done: number;
+    items_total: number;
+    plan_done: number;
+    plan_total: number;
+    last_note: string | null;
+  };
+  error: string | null;
+  /** only once the task has ended */
+  result?: unknown;
+}
+
+export interface PreviewTaskItem {
+  index: number;
+  status: string;
+  input: unknown;
+  result: unknown;
+  error: string | null;
+  usage: Partial<PreviewTaskUsage> | null;
+}
+
+/** The body of a new task (the agent's POST /v1/tasks). */
+export interface TaskRequest {
+  input?: unknown;
+  items?: unknown[];
+  instruction?: string;
+  limits?: { time_minutes?: number; tool_calls?: number; cost_usd?: number };
+  webhook_url?: string;
+}
+
+/** One task event: `seq` is the stream's `id`, `type` its `event`, `data` the parsed JSON. */
+export interface TaskEvent {
+  seq: number;
+  type: string;
+  data: unknown;
+  truncated?: boolean;
+}
+
+/** A task in the activity list and detail (camelCase; GET /api/projects/{id}/tasks). */
+export interface Task {
+  id: string;
+  status: TaskStatus | null;
+  shape: "research" | "batch" | null;
+  createdAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  usage: { tokensIn: number | null; tokensOut: number | null; costUsd: number | null; toolCalls: number | null; runningS: number | null };
+  limits: { timeMinutes: number | null; toolCalls: number | null; costUsd: number | null };
+  progress: {
+    itemsDone: number | null;
+    itemsTotal: number | null;
+    planDone: number | null;
+    planTotal: number | null;
+    lastNote: string | null;
+  };
+  error: string | null;
+  result: string | null;
+  truncated: boolean;
+}
+
+export interface TaskItem {
+  index: number;
+  status: string | null;
+  input: string | null;
+  result: string | null;
+  error: string | null;
+  usage: Task["usage"];
+  truncated: boolean;
+}
+
+export interface TasksPage {
+  source: "deployed" | "test" | null;
+  tasks: Task[];
+  nextCursor: string | null;
+  error: string | null;
+}
+
+/** GET /api/projects/{id}/tasks/{task_id}: the task, its first items and events. */
+export interface TaskDetail extends Task {
+  items: TaskItem[];
+  itemsNextCursor: string | null;
+  events: TaskEvent[];
+  moreEvents: boolean;
 }
