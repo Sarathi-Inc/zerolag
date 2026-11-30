@@ -164,7 +164,7 @@ async def test_package_files(make_agent):
         assert (pkg / path).is_file(), path
     spec = yaml.safe_load((pkg / "agent.yaml").read_text())
     assert spec["name"] == "Refund helper"
-    assert spec["template"] == "io@1"
+    assert spec["template"] == "io@1.0"
     assert spec["model"] == "anthropic/claude-haiku-5-5"
     assert spec["output"]["format"] == "json"
     assert spec["output"]["schema"]["required"] == ["total"]

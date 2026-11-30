@@ -12,6 +12,7 @@ import yaml
 
 import zerolag.tools  # noqa: F401  (importing registers every tool)
 from zerolag.builder.prd import PrdView
+from zerolag.models_catalog.catalog import Catalog
 from zerolag.tools.registry import REGISTRY
 
 # services/zerolag/zerolag/generate/templates.py -> repo root (the image mirrors the layout).
@@ -40,9 +41,38 @@ def tool_specs(names: list[str]) -> list[dict[str, Any]]:
     ]
 
 
-def context(prd: PrdView) -> dict[str, Any]:
+def template_version(name: str) -> str:
+    """The template's version as stamped into agent.yaml, e.g. "1.0"."""
+    return str(manifest(name)["version"])
+
+
+def stamp_version(stamp: str) -> str:
+    """The version in an agent.yaml `template` stamp. Old stamps (`chat@1`) mean 1.0."""
+    version = stamp.partition("@")[2] or "1"
+    return f"{version}.0" if version.isdigit() else version
+
+
+@lru_cache
+def _catalog() -> Catalog:
+    return Catalog.load(TEMPLATES_DIR.parent / "config" / "models.yaml")
+
+
+def model_prices(model_id: str) -> dict[str, float] | None:
+    """USD per million tokens for a catalog model, as agent.yaml records them."""
+    model = _catalog().get(model_id)
+    if model is None:
+        return None
+    return {
+        "input_per_mtok": float(model.input_per_mtok),
+        "output_per_mtok": float(model.output_per_mtok),
+    }
+
+
+def context(prd: PrdView, *, build_id: str = "local") -> dict[str, Any]:
     """What the skeleton's templates are rendered with."""
     return {
+        "build": build_id,
+        "model_prices": model_prices(prd.model_tier.model_id),
         "prd": prd.model_dump(by_alias=True),
         "template": manifest(prd.template),
         "output_format": prd.output_format,
@@ -51,7 +81,7 @@ def context(prd: PrdView) -> dict[str, Any]:
     }
 
 
-def render(prd: PrdView, slots: dict[str, str]) -> dict[str, str]:
+def render(prd: PrdView, slots: dict[str, str], *, build_id: str = "local") -> dict[str, str]:
     """Every file of the agent package, keyed by path. Slots are inserted verbatim."""
     skeleton = TEMPLATES_DIR / prd.template / "skeleton"
     env = jinja2.Environment(
@@ -60,7 +90,7 @@ def render(prd: PrdView, slots: dict[str, str]) -> dict[str, str]:
         keep_trailing_newline=True,
         autoescape=False,
     )
-    context_ = context(prd)
+    context_ = context(prd, build_id=build_id)
     files: dict[str, str] = {}
     for shared, into in SHARED_DIRS.items():
         root = TEMPLATES_DIR / "_shared" / shared

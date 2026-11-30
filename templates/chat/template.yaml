@@ -1,5 +1,5 @@
 name: chat
-version: 1
+version: "1.0"
 fits: "A chat agent: a multi-turn conversation that remembers what was said — e.g. answer customer questions, guide someone through a process."
 slots: [prompt.md, tests/cases.yaml]
 test_screen: chat

@@ -109,7 +109,7 @@ async def test_package_files(make_agent):
     async with make_agent() as agent:
         pkg = agent.package
     spec = yaml.safe_load((pkg / "agent.yaml").read_text())
-    assert spec["template"] == "chat@1"
+    assert spec["template"] == "chat@1.0"
     assert spec["model"] == "anthropic/claude-haiku-5-5"
     assert spec["rules"] == [
         "Ask for the order number before anything else",

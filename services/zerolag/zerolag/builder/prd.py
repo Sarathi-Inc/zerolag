@@ -52,7 +52,7 @@ class Complexity(_Strict):
 class Prd(_Strict):
     name: Annotated[str, Field(min_length=1, max_length=60)]
     job: Annotated[str, Field(min_length=1, max_length=240)]
-    template: Literal["chat", "io"]
+    template: Literal["chat", "io", "task"]
     input: Text
     output: Text
     rules: Annotated[list[Text], Field(min_length=1, max_length=10)]
@@ -64,6 +64,8 @@ class Prd(_Strict):
     output_format: Literal["text", "json"] = "text"
     output_schema: dict[str, Any] | None = None
     tools: list[ToolName] = Field(default_factory=list)
+    # A `task` plan's job settings (camelCase keys); Task 4 gives it a typed model.
+    task: dict[str, Any] | None = None
 
     @field_validator("tools")
     @classmethod

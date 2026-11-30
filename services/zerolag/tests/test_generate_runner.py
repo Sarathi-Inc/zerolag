@@ -592,7 +592,7 @@ def stub_package(script: dict[str, dict], template: str = "io") -> dict[str, str
     """A tool-calling stand-in agent. `script` maps an input to
     {"calls": [[tool, input], ...], "output": reply}."""
     return {
-        "agent.yaml": f"template: {template}@1\nname: Stub\n",
+        "agent.yaml": f"template: {template}@1.0\nname: Stub\n",
         "Dockerfile": "FROM scratch\n",
         "app/__init__.py": "",
         "app/main.py": STUB_MAIN,
