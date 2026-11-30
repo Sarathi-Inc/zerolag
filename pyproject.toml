@@ -42,3 +42,6 @@ testpaths = ["templates"]
 addopts = "--import-mode=importlib"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "durability: kill -9 / restart / replay tests of the task template (subprocesses; part of `pytest templates`)",
+]

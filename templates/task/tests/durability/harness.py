@@ -15,6 +15,12 @@
   events). The shipped `app/main.py` has no test hook at all.
 - `database_url` empty means SQLite in the package's `data/`; else that database is used
   (and DBOS's tables go into it too).
+- `tools` renders the agent with those tool specs and points `ZEROLAG_TOOLS_URL` at the
+  model server too (so one fake server can answer both: see `scenarios.Services`). `env`
+  adds environment variables, among them the test-only hooks `_testing_app.py` reads:
+  `ZL_TEST_WEBHOOK_TO` (webhook deliveries go to this local base URL instead, after the
+  usual destination check against a fixed public address) and `ZL_TEST_BACKOFF_S` (each
+  wait between webhook attempts is this many seconds, still a durable DBOS sleep).
 - `FakeModelServer` serves a `FakeModel` (templates/conftest.py) over local HTTP, so the
   agent's `MODEL_BASE_URL` can point at it.
 - The process log is `<package>/agent.log`; `log()` returns it (shown when startup fails).
@@ -44,14 +50,45 @@ AGENT_KEY = "test-agent-key"
 TESTING_APP = '''\
 """Test-only app factory, added by the durability harness. Never shipped."""
 
+import os
+
+import httpx
 from fastapi import Request
 
 from app import _testing_workflows  # noqa: F401  (registers noop_task before DBOS starts)
+from app import durable as _durable
 from app.main import create_app as _create_app
+
+
+def _hooks(durable) -> None:
+    """ZL_TEST_WEBHOOK_TO: deliveries reach this local base URL (same path, webhook-*
+    headers and body). ZL_TEST_BACKOFF_S: the waits between attempts are that short."""
+    to = os.environ.get("ZL_TEST_WEBHOOK_TO")
+    if to:
+
+        async def forward(request):
+            body = await request.aread()
+            headers = {k: v for k, v in request.headers.items() if k.lower().startswith("webhook-")}
+            async with httpx.AsyncClient(trust_env=False, timeout=60) as client:
+                r = await client.post(to + request.url.path, content=body, headers=headers)
+            return httpx.Response(r.status_code)
+
+        durable.webhook_resolver = lambda host: ["93.184.216.34"]
+        durable.webhook_client = lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(forward), trust_env=False
+        )
+    backoff = os.environ.get("ZL_TEST_BACKOFF_S")
+    if backoff:
+
+        async def short(_seconds):
+            await _durable.DBOS.sleep_async(float(backoff))
+
+        durable.sleeper = short
 
 
 def create_app():
     app = _create_app()
+    _hooks(app.state.durable)
 
     @app.post("/_test/tasks")
     async def start(request: Request) -> dict:
@@ -80,6 +117,10 @@ def create_app():
             "workflow_id": task.workflow_id,
             "app_version": task.app_version,
             "events": [{"seq": e.seq, "type": e.type, "data": e.data} for e in events],
+            "deliveries": [
+                {"attempt": d.attempt, "status_code": d.status_code, "webhook_id": d.webhook_id}
+                for d in await store.deliveries(task_id)
+            ],
         }
 
     return app
@@ -104,13 +145,16 @@ def free_port() -> int:
 
 
 def render_task_package(
-    dest: Path, prd_changes: dict[str, Any] | None = None, extra: dict[str, Any] | None = None
+    dest: Path,
+    prd_changes: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> Path:
     """Render the task template into `dest` with the test-only files added."""
     c = _conftest()
     prd = copy.deepcopy(c.TASK_PRD)
     prd.update(prd_changes or {})
-    package = c.render("task", prd, {"prompt.md": c.PROMPT}, dest, extra=extra)
+    package = c.render("task", prd, {"prompt.md": c.PROMPT}, dest, tools=tools, extra=extra)
     install_test_workflows(package)
     return package
 
@@ -137,15 +181,19 @@ class AgentProcess:
         model_url: str,
         database_url: str = "",
         prd_changes: dict[str, Any] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        env: dict[str, str] | None = None,
     ) -> "AgentProcess":
-        package = render_task_package(dest, prd_changes)
-        env = {
+        package = render_task_package(dest, prd_changes, tools=tools)
+        base = {
             "AGENT_API_KEY": AGENT_KEY,
             "MODEL_API_KEY": "test-model-key",
             "MODEL_BASE_URL": model_url,
             "DATABASE_URL": database_url,
         }
-        return cls(package, env)
+        if tools:
+            base["ZEROLAG_TOOLS_URL"] = model_url
+        return cls(package, {**base, **(env or {})})
 
     @property
     def url(self) -> str:

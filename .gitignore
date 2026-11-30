@@ -31,6 +31,9 @@ out/
 *.sqlite
 *.sqlite3
 *.db
+# the task template's replay corpus is checked in (recorded journals)
+!templates/task/tests/durability/corpus/**/*.db
+!templates/task/tests/durability/corpus/**/*.sqlite
 
 # Editors and OS
 .idea/

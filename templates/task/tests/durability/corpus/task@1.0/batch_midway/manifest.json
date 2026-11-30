@@ -1,0 +1,169 @@
+{
+ "case": "batch_midway",
+ "template": "task@1.0",
+ "build": "local",
+ "dbos": "3.7.0",
+ "task_id": "task_f7bfedb9f3494158b5b3730ed60812e8",
+ "spec_task": {
+  "shape": "batch",
+  "item_concurrency": 1
+ },
+ "replies": {
+  "alpha:0": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_B-alpha",
+     "name": "web_search",
+     "input": {
+      "query": "B-alpha"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "beta:0": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_B-beta",
+     "name": "web_search",
+     "input": {
+      "query": "B-beta"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "gamma:0": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_B-gamma",
+     "name": "web_search",
+     "input": {
+      "query": "B-gamma"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "delta:0": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_B-delta",
+     "name": "web_search",
+     "input": {
+      "query": "B-delta"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "alpha:1": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_finish",
+     "name": "finish",
+     "input": {
+      "result": "Result for alpha."
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "beta:1": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_finish",
+     "name": "finish",
+     "input": {
+      "result": "Result for beta."
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "gamma:1": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_finish",
+     "name": "finish",
+     "input": {
+      "result": "Result for gamma."
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "delta:1": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_finish",
+     "name": "finish",
+     "input": {
+      "result": "Result for delta."
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  }
+ },
+ "finished": {
+  "model": [
+   "alpha:0",
+   "alpha:1",
+   "beta:0",
+   "beta:1"
+  ],
+  "tools": [
+   "B-alpha",
+   "B-beta"
+  ]
+ },
+ "expected": {
+  "status": "succeeded",
+  "error": null,
+  "result": {
+   "items": 4,
+   "succeeded": 4,
+   "failed": [],
+   "skipped": 0
+  },
+  "items": [
+   {
+    "index": 0,
+    "status": "succeeded",
+    "result": "Result for alpha.",
+    "error": null
+   },
+   {
+    "index": 1,
+    "status": "succeeded",
+    "result": "Result for beta.",
+    "error": null
+   },
+   {
+    "index": 2,
+    "status": "succeeded",
+    "result": "Result for gamma.",
+    "error": null
+   },
+   {
+    "index": 3,
+    "status": "succeeded",
+    "result": "Result for delta.",
+    "error": null
+   }
+  ]
+ },
+ "files": {
+  "tasks.db": "789aeb8c9b2b5fe4da07c69c0ed5d1472da5acbf90b333366e139dd3d84d1a92",
+  "dbos.sqlite": "6d0e0a21a0bad78aaa11f08731d0ba3268f1bbe84783fd159cd09b3e394a3f2c"
+ }
+}

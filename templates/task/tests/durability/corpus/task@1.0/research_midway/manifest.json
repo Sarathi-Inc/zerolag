@@ -1,0 +1,80 @@
+{
+ "case": "research_midway",
+ "template": "task@1.0",
+ "build": "local",
+ "dbos": "3.7.0",
+ "task_id": "task_74a2424f777f458ab44d420eb8de4a49",
+ "spec_task": {},
+ "replies": {
+  "0": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_R0",
+     "name": "web_search",
+     "input": {
+      "query": "R0"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "1": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_R1",
+     "name": "web_search",
+     "input": {
+      "query": "R1"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "2": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_R2",
+     "name": "web_search",
+     "input": {
+      "query": "R2"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  },
+  "3": {
+   "content": [
+    {
+     "type": "tool_use",
+     "id": "toolu_finish",
+     "name": "finish",
+     "input": {
+      "report": "# Report R\n\nAll three sources agree.\n\n## Sources\n\n- https://r.example"
+     }
+    }
+   ],
+   "stop_reason": "tool_use"
+  }
+ },
+ "finished": {
+  "model": [
+   "0",
+   "1"
+  ],
+  "tools": [
+   "R0"
+  ]
+ },
+ "expected": {
+  "status": "succeeded",
+  "error": null,
+  "result": "# Report R\n\nAll three sources agree.\n\n## Sources\n\n- https://r.example"
+ },
+ "files": {
+  "tasks.db": "47179fc860d3c3be48eaf925b0caa538c463eb5af3e80b44680c2551d6e62870",
+  "dbos.sqlite": "996b9d53e33316dfe02f3162ae9df84239858799877b0be61324f628968e0ab8"
+ }
+}
