@@ -1,10 +1,13 @@
 """Rendering `task` packages, and the 1.0 template versions."""
 
+import asyncio
 import copy
+import dataclasses
 import importlib
 import importlib.util
 import sys
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -67,39 +70,57 @@ def test_renders_a_task_package(tmp_path: Path) -> None:
     }
     pkg = _write(files, tmp_path)
     name = f"agent_{uuid.uuid4().hex}"
-    init = pkg / "app" / "__init__.py"
-    spec_ = importlib.util.spec_from_file_location(
-        name, init, submodule_search_locations=[str(init.parent)]
-    )
-    assert spec_ and spec_.loader
-    module = importlib.util.module_from_spec(spec_)
-    sys.modules[name] = module
-    spec_.loader.exec_module(module)
-    main = importlib.import_module(f"{name}.main")
     DBOS.destroy(destroy_registry=True)
-    settings = main.Settings(
-        model="anthropic/claude-haiku-5-5",
-        model_api_key="k",
-        model_base_url="http://gateway.test/gateway",
-        agent_api_key="a" * 32,
-        database_url=f"sqlite+aiosqlite:///{pkg / 'runs.db'}",
-    )
-    app = main.create_app(settings)
-    import asyncio
-
-    async def go() -> int:
-        async with (
-            app.router.lifespan_context(app),
-            httpx2.AsyncClient(
-                transport=httpx2.ASGITransport(app=app), base_url="http://agent.test"
-            ) as c,
-        ):
-            return (await c.get("/health")).status_code
-
     try:
+        init = pkg / "app" / "__init__.py"
+        spec_ = importlib.util.spec_from_file_location(
+            name, init, submodule_search_locations=[str(init.parent)]
+        )
+        assert spec_ and spec_.loader
+        module = importlib.util.module_from_spec(spec_)
+        sys.modules[name] = module
+        spec_.loader.exec_module(module)
+        main = importlib.import_module(f"{name}.main")
+        settings = main.Settings(
+            model="anthropic/claude-haiku-5-5",
+            model_api_key="k",
+            model_base_url="http://gateway.test/gateway",
+            agent_api_key="a" * 32,
+            database_url=f"sqlite+aiosqlite:///{pkg / 'runs.db'}",
+        )
+        app = main.create_app(settings)
+
+        async def go() -> int:
+            async with (
+                app.router.lifespan_context(app),
+                httpx2.AsyncClient(
+                    transport=httpx2.ASGITransport(app=app), base_url="http://agent.test"
+                ) as c,
+            ):
+                return (await c.get("/health")).status_code
+
         assert asyncio.run(go()) == 200
     finally:
         DBOS.destroy(destroy_registry=True)
+        for key in [k for k in sys.modules if k == name or k.startswith(f"{name}.")]:
+            del sys.modules[key]
+
+
+def test_prices_come_from_the_given_catalog() -> None:
+    base = Catalog.load(REPO_ROOT / "config" / "models.yaml")
+    model = base.get("anthropic/claude-haiku-5-5")
+    assert model is not None
+    custom = Catalog(
+        [dataclasses.replace(model, input_per_mtok=Decimal(7), output_per_mtok=Decimal(9))],
+        base.providers,
+    )
+    files = templates.render(
+        _prd("task"), {"prompt.md": PROMPT, "tests/cases.yaml": CASES}, catalog=custom
+    )
+    assert yaml.safe_load(files["agent.yaml"])["prices"] == {
+        "input_per_mtok": 7.0,
+        "output_per_mtok": 9.0,
+    }
 
 
 def test_default_build_id_and_unknown_model_prices() -> None:

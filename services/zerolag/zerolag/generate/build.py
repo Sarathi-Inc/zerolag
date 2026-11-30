@@ -503,7 +503,11 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
 
     # Rendering, the static checks and parsing are CPU-bound: run them off the event loop.
     files = await asyncio.to_thread(
-        templates.render, state.prd, state.slots, build_id=state.build_id
+        templates.render,
+        state.prd,
+        state.slots,
+        build_id=state.build_id,
+        catalog=app.state.catalog,
     )
     state.files = files
     static = await asyncio.to_thread(checks.static, state.prd, files)

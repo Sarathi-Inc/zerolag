@@ -57,9 +57,10 @@ def _catalog() -> Catalog:
     return Catalog.load(TEMPLATES_DIR.parent / "config" / "models.yaml")
 
 
-def model_prices(model_id: str) -> dict[str, float] | None:
-    """USD per million tokens for a catalog model, as agent.yaml records them."""
-    model = _catalog().get(model_id)
+def model_prices(model_id: str, catalog: Catalog | None = None) -> dict[str, float] | None:
+    """USD per million tokens for a catalog model, as agent.yaml records them. `catalog` is
+    the app's configured one; the repo's config/models.yaml is the fallback."""
+    model = (catalog or _catalog()).get(model_id)
     if model is None:
         return None
     return {
@@ -68,11 +69,13 @@ def model_prices(model_id: str) -> dict[str, float] | None:
     }
 
 
-def context(prd: PrdView, *, build_id: str = "local") -> dict[str, Any]:
+def context(
+    prd: PrdView, *, build_id: str = "local", catalog: Catalog | None = None
+) -> dict[str, Any]:
     """What the skeleton's templates are rendered with."""
     return {
         "build": build_id,
-        "model_prices": model_prices(prd.model_tier.model_id),
+        "model_prices": model_prices(prd.model_tier.model_id, catalog),
         "prd": prd.model_dump(by_alias=True),
         "template": manifest(prd.template),
         "output_format": prd.output_format,
@@ -81,7 +84,13 @@ def context(prd: PrdView, *, build_id: str = "local") -> dict[str, Any]:
     }
 
 
-def render(prd: PrdView, slots: dict[str, str], *, build_id: str = "local") -> dict[str, str]:
+def render(
+    prd: PrdView,
+    slots: dict[str, str],
+    *,
+    build_id: str = "local",
+    catalog: Catalog | None = None,
+) -> dict[str, str]:
     """Every file of the agent package, keyed by path. Slots are inserted verbatim."""
     skeleton = TEMPLATES_DIR / prd.template / "skeleton"
     env = jinja2.Environment(
@@ -90,7 +99,7 @@ def render(prd: PrdView, slots: dict[str, str], *, build_id: str = "local") -> d
         keep_trailing_newline=True,
         autoescape=False,
     )
-    context_ = context(prd, build_id=build_id)
+    context_ = context(prd, build_id=build_id, catalog=catalog)
     files: dict[str, str] = {}
     for shared, into in SHARED_DIRS.items():
         root = TEMPLATES_DIR / "_shared" / shared
