@@ -41,6 +41,9 @@ class ToolDef:
     input_schema: dict
     run: Callable[[dict, ToolContext], Awaitable[ToolResult]]
     timeout_s: float = 20
+    # Safe to run twice (read-only). False: a task step re-run after a crash doesn't call it
+    # again; it reports that the outcome is unknown.
+    repeatable: bool = True
 
 
 REGISTRY: dict[str, ToolDef] = {}

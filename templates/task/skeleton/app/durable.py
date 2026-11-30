@@ -56,7 +56,7 @@ class RecoverReport:
 def workflow[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
     """Declare a workflow. Its body must be deterministic: it only calls steps."""
     _check_async(fn)
-    _workflows[fn.__qualname__] = fn
+    _declare(_workflows, fn)
     return fn
 
 
@@ -66,7 +66,7 @@ def step[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
     launch, it simply runs."""
     _check_async(fn)
     name = fn.__qualname__
-    _steps[name] = fn
+    _declare(_steps, fn)
 
     async def call(*args: Any, **kwargs: Any) -> Any:
         live = _live.get(name)
@@ -96,6 +96,16 @@ def step_attempt() -> int:
     return status.current_attempt + 1
 
 
+def _declare(table: dict[str, Callable[..., Any]], fn: Callable[..., Any]) -> None:
+    """Record `fn` under its name. The same function declared again (its module imported
+    again) replaces itself; another function with that name is refused, since DBOS's journal
+    knows workflows and steps by name only."""
+    old = table.get(fn.__qualname__)
+    if old is not None and old.__module__ != fn.__module__:
+        raise ValueError(f"{fn.__qualname__} is already declared in {old.__module__}.")
+    table[fn.__qualname__] = fn
+
+
 def _check_async(fn: Callable[..., Any]) -> None:
     if not inspect.iscoroutinefunction(fn):
         raise TypeError(f"{fn.__qualname__} must be an async function.")
@@ -114,11 +124,21 @@ def _now() -> datetime:
 
 class Durable:
     def __init__(
-        self, settings: Settings, store: TaskStore, now: Callable[[], datetime] = _now
+        self,
+        settings: Settings,
+        store: TaskStore,
+        now: Callable[[], datetime] = _now,
+        *,
+        model: Any = None,
+        tools: Any = None,
     ) -> None:
+        """`model` (a `Model` built with `max_retries=0`) and `tools` (a `ToolAdapter`) are
+        what the workflows' steps call, through `current()`."""
         self.settings = settings
         self.store = store
         self.now = now
+        self.model = model
+        self.tools = tools
         self.draining = False
         self._launched = False
         self._queue: Any = None
@@ -232,8 +252,10 @@ class Durable:
         return workflow_id
 
     async def cancel(self, task_id: str) -> None:
-        """Cancel the task's workflow: it stops after the step that is running. Cancelling
-        twice, a finished workflow, or a task never started is fine."""
+        """Cancel the task's workflow. DBOS 3.7.0 interrupts the step that is running (it
+        cancels that step's asyncio task), so the step's work may be cut off mid-way, and no
+        further step starts. Cancelling twice, a finished workflow, or a task never started
+        is fine."""
         task = await self.store.get(task_id)
         if task is None or not task.workflow_id:
             return

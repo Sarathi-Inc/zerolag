@@ -1,7 +1,7 @@
 """Settings, read from the environment (see `.env.example`)."""
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -134,6 +134,19 @@ class Settings:
     @property
     def prompt(self) -> str:
         return (self.root / "prompt.md").read_text()
+
+    def plan_snapshot(self, limits: Limits) -> dict[str, Any]:
+        """What a task keeps from the plan when it is created, so a redeploy never changes
+        it halfway (spec §6.3): prompt text, shape, tool names, limits, output and schema."""
+        task = self.task
+        return {
+            "shape": task.shape,
+            "prompt": self.prompt,
+            "tools": [t["name"] for t in self.tools],
+            "limits": asdict(limits),
+            "output": task.output,
+            "output_schema": task.output_schema,
+        }
 
 
 def _sqlite(data_dir: Path) -> str:

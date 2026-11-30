@@ -2,23 +2,60 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
+import httpx2
 from fastapi import FastAPI
 
 from . import workflows  # noqa: F401  (declares the workflows before DBOS launches)
 from .auth import BearerAuth
 from .durable import Durable
+from .model import Model
 from .settings import Settings
 from .taskstore import TaskStore
+from .tools import ToolAdapter, standalone_context
 
 __all__ = ["Settings", "create_app"]
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    http_client: httpx2.AsyncClient | None = None,
+    tools_http: httpx2.AsyncClient | None = None,
+    local_tools: dict[str, Any] | None = None,
+) -> FastAPI:
+    """`http_client` is handed to the Anthropic SDK (tests and embedders route model calls
+    with it); `tools_http` carries the tool gateway calls (default: `http_client`, else a
+    client of the agent's own). `local_tools` overrides how tools reach the network when
+    they run in the agent itself (`http`, `public_http`, `resolver`: tests)."""
     settings = settings or Settings.from_env()
     spec = settings.spec
+    # No SDK retries: app/retry.py is the only retry layer (it backs off and counts attempts).
+    model = Model(
+        settings.model,
+        settings.model_api_key,
+        settings.model_base_url,
+        http_client,
+        max_retries=0,
+    )
+    local = None
+    if settings.zerolag_tools_url is None:  # standalone: the tools run here
+        local = standalone_context(
+            search_provider=settings.search_provider,
+            searxng_url=settings.searxng_url,
+            tavily_api_key=settings.tavily_api_key,
+            **(local_tools or {}),
+        )
+    tools = ToolAdapter(
+        settings.tools,
+        tools_url=settings.zerolag_tools_url,
+        api_key=settings.model_api_key,
+        http=tools_http or http_client,
+        local=local,
+    )
     store = TaskStore(settings.database_url)
-    durable = Durable(settings, store)
+    durable = Durable(settings, store, model=model, tools=tools)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -30,6 +67,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await durable.shutdown(settings.grace_s)  # running steps finish first
             await store.stop()
+            await model.close()
+            await tools.close()
 
     app = FastAPI(
         title=spec["name"],

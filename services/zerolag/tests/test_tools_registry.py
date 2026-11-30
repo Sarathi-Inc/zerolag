@@ -22,6 +22,13 @@ def test_registry_has_exactly_the_five_tools():
         assert tool.timeout_s == 20
 
 
+def test_every_built_in_tool_is_repeatable():
+    """A step re-run after a crash may call a tool twice: fine for these read-only tools.
+    A tool with `repeatable=False` gets the unknown-outcome guard instead (task agents)."""
+    assert all(tool.repeatable is True for tool in REGISTRY.values())
+    assert ToolDef("x", "x", {}, REGISTRY["calculator"].run).repeatable is True
+
+
 def test_schema_rejects_extra_keys():
     with pytest.raises(ToolInputError):
         validate_input(REGISTRY["calculator"], {"expression": "1+1", "extra": 1})

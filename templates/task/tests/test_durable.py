@@ -354,3 +354,21 @@ async def test_fake_model_server_answers(model_url):
             json={"model": "m", "messages": [{"role": "user", "content": "hi"}]},
         )
     assert r.status_code == 200 and r.json()["content"][0]["text"]
+
+
+def test_a_duplicate_name_from_another_function_is_refused(tmp_path):
+    f = Facade(tmp_path)
+
+    async def noop_task(task_id):  # same name as the test workflow, another module
+        return task_id
+
+    noop_task.__module__, noop_task.__qualname__ = "somewhere_else", "noop_task"
+    with pytest.raises(ValueError, match="noop_task"):
+        f.durable_mod.workflow(noop_task)
+
+    async def noop_step(task_id, i):
+        return i
+
+    noop_step.__module__, noop_step.__qualname__ = "somewhere_else", "noop_step"
+    with pytest.raises(ValueError, match="noop_step"):
+        f.durable_mod.step(noop_step)

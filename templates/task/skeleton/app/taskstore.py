@@ -384,6 +384,10 @@ class TaskStore:
             raise
         return seq
 
+    async def event_seq(self, task_id: str, key: str) -> int | None:
+        """The `seq` of the task's event with this `key`, or None when there is none."""
+        return await self._event_seq(task_id, key)
+
     async def _event_seq(self, task_id: str, key: str) -> int | None:
         async with self.sessions() as s:
             q = select(TaskEvent.seq).where(TaskEvent.task_id == task_id, TaskEvent.key == key)
@@ -477,6 +481,18 @@ class TaskStore:
                     TaskTurn.task_id == task_id, TaskTurn.step_key == step_key
                 )
                 return (await s.execute(q)).scalar_one()
+
+    async def turn(self, turn_id: int) -> TaskTurn | None:
+        async with self.sessions() as s:
+            return (
+                await s.execute(select(TaskTurn).where(TaskTurn.id == turn_id))
+            ).scalar_one_or_none()
+
+    async def find_turn(self, task_id: str, step_key: str) -> TaskTurn | None:
+        """The turn saved under `step_key` (by an earlier run of that step), if any."""
+        async with self.sessions() as s:
+            q = select(TaskTurn).where(TaskTurn.task_id == task_id, TaskTurn.step_key == step_key)
+            return (await s.execute(q)).scalar_one_or_none()
 
     async def turns(self, task_id: str, last_n: int) -> list[TaskTurn]:
         """The last `last_n` turns, oldest first."""
