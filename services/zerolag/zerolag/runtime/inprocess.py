@@ -95,6 +95,7 @@ class InProcessTarget(FakeTarget):
             return  # never one made for anything but a preview
         self.volumes.pop(name, None)
         self.volumes_removed.append(name)
+        # Safe only because `zl-pdata-` never overlaps a deployed agent's `zl-data-<slug>`.
         shutil.rmtree(self.volume_dir(name), ignore_errors=True)
 
     async def aclose(self) -> None:

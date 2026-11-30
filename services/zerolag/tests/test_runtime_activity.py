@@ -836,3 +836,58 @@ async def test_an_event_stream_that_never_answers_is_cut(app, task_agent, monkey
     assert r.status_code == 200, r.text
     assert r.json()["events"] == [] and r.json()["moreEvents"] is True
     await c.aclose()
+
+
+async def test_events_in_tiny_chunks_are_parsed_in_linear_time(app, task_agent, monkeypatch):
+    """A stream that trickles in (here ~4 MB in 512-byte chunks) is scanned only where it is
+    new: re-parsing the whole buffer on every chunk would take minutes."""
+    import time
+    from collections.abc import AsyncIterator
+
+    c, pid, _ = await deployed_task_agent(app)
+    blob = json.dumps({"text": "t" * 10_000})  # over 4 KB: its data is dropped
+    body = sse([(i, "note", blob) for i in range(1, 401)]).encode()
+    assert len(body) > 4_000_000
+
+    class Tiny(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for i in range(0, len(body), 512):
+                yield body[i : i + 512]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/events"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Tiny())
+        return (
+            httpx.Response(200, json={"items": [], "next_cursor": None})
+            if request.url.path.endswith("/items")
+            else httpx.Response(200, json=task_dict(1))
+        )
+
+    real = app.state.agent_http
+    app.state.agent_http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(activity, "EVENTS_TOTAL_S", 60.0)
+    try:
+        started = time.monotonic()
+        r = await c.get(f"/api/projects/{pid}/tasks/task_1")
+        took = time.monotonic() - started
+    finally:
+        await app.state.agent_http.aclose()
+        app.state.agent_http = real
+    assert r.status_code == 200, r.text
+    events = r.json()["events"]
+    assert [e["seq"] for e in events] == list(range(1, 401))
+    assert all(e["truncated"] and e["data"] is None for e in events)
+    assert r.json()["moreEvents"] is False
+    assert took < 5.0, took
+
+
+def test_the_scan_looks_only_at_new_bytes():
+    scan = activity._Scan()
+    raw = bytearray()
+    for piece in (b"id: 1\nevent: note\nda", b"ta: {}\n", b"\nid: 2\n", b"event: x\ndata: 1\n\n"):
+        raw += piece
+        scan.feed(raw, len(piece))
+    assert (scan.events, scan.caught_up, scan.done) == (2, False, len(raw))
+    raw += b": keep-alive\n\nid: 3\nevent: y\n\n"
+    scan.feed(raw, 32)
+    assert scan.caught_up and scan.events == 2

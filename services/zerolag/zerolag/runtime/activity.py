@@ -490,12 +490,39 @@ def _parse_events(text: str) -> tuple[list[dict[str, Any]], bool]:
     return events, False
 
 
+class _Scan:
+    """Counts an event stream's complete blocks as bytes arrive, looking only at the new
+    ones (never the whole buffer again): how many look like events, and whether a keep-alive
+    comment came. `done` is the end of the last complete block."""
+
+    def __init__(self) -> None:
+        self.done = 0
+        self.events = 0
+        self.caught_up = False
+
+    def feed(self, raw: bytearray, new: int) -> None:
+        # A block ends at "\n\n": the only new ends are in the new bytes (and the byte before).
+        start = max(self.done, len(raw) - new - 1)
+        end = raw.rfind(b"\n\n", start)
+        if end < 0 or self.caught_up:
+            return
+        for block in bytes(raw[self.done : end]).split(b"\n\n"):
+            lines = block.split(b"\n")
+            if any(line.startswith(b":") for line in lines):
+                self.caught_up = True  # nothing after it is counted (or parsed)
+                break
+            if any(line.startswith((b"id:", b"event:")) for line in lines):
+                self.events += 1
+        self.done = end + 2
+
+
 async def _read_events(app: FastAPI, src: _Source, task_id: str) -> tuple[list[dict], bool]:
     """Up to `EVENTS_MAX` of the task's events from its stream, and whether there may be
     more. Raises `_Unreadable` when the stream can't be read or echoes a secret."""
     url = f"{await app.state.target.url(src.container)}/v1/tasks/{task_id}/events"
     headers = {"Authorization": f"Bearer {src.key}", "Accept": "text/event-stream"}
     raw = bytearray()
+    scan = _Scan()
     ended = False
     try:
         async with asyncio.timeout(EVENTS_TOTAL_S):
@@ -517,9 +544,8 @@ async def _read_events(app: FastAPI, src: _Source, task_id: str) -> tuple[list[d
                     raw += chunk
                     if len(raw) > EVENTS_MAX_BYTES:
                         break
-                    complete = raw[: raw.rfind(b"\n\n") + 2] if b"\n\n" in raw else b""
-                    events, caught_up = _parse_events(complete.decode("utf-8", "replace"))
-                    if caught_up or len(events) >= EVENTS_MAX:
+                    scan.feed(raw, len(chunk))
+                    if scan.caught_up or scan.events > EVENTS_MAX:
                         break
     except TimeoutError:
         pass  # read for long enough: keep what came
@@ -529,8 +555,9 @@ async def _read_events(app: FastAPI, src: _Source, task_id: str) -> tuple[list[d
     if any(secret and secret.encode() in raw for secret in src.secrets):
         log.warning("agent %s echoed its key in a task's events; withheld", src.container)
         raise _Unreadable
-    complete = raw[: raw.rfind(b"\n\n") + 2] if b"\n\n" in raw else b""
-    events, caught_up = _parse_events(complete.decode("utf-8", "replace"))
+    scan.feed(raw, len(raw) - scan.done)  # once more: a chunk may have been cut off above
+    # Parsed once, at the end: only the complete blocks the scan has seen.
+    events, caught_up = _parse_events(bytes(raw[: scan.done]).decode("utf-8", "replace"))
     more = len(events) > EVENTS_MAX or caught_up or not ended
     return events[:EVENTS_MAX], more
 

@@ -28,7 +28,7 @@ import io
 import logging
 import secrets
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -218,12 +218,12 @@ class _Plan:
     token_id: str | None
     before: str  # the record's status before this deploy
     key_hash_before: str | None
-    old_env: dict[str, str]
-    key: str
+    old_env: dict[str, str] = field(repr=False)  # the old container's secrets
+    key: str = field(repr=False)
     new_key: bool
     task: bool = False  # a long-running agent
     max_tool_calls: int | None = None
-    webhook_secret: str | None = None
+    webhook_secret: str | None = field(default=None, repr=False)
     new_secret: bool = False
 
 
