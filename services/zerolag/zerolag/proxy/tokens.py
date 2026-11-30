@@ -3,7 +3,17 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, select
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    false,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,6 +60,10 @@ class ModelToken(Base):
     # Built-in tools a preview/agent token may call (null: none). Dev tokens may call every
     # tool and builder tokens none, whatever this holds; see may_use_tool.
     tools: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # Tool calls one run may make (null: the gateway default). Long-running (task) agents get
+    # higher per-minute model and tool limits.
+    max_tool_calls: Mapped[int | None] = mapped_column(Integer, default=None)
+    long_running: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     def may_use_tool(self, name: str) -> bool:
         if self.purpose == "dev":
@@ -66,6 +80,8 @@ async def issue_token(
     name: str,
     agent_id: str | None = None,
     tools: list[str] | None = None,
+    max_tool_calls: int | None = None,
+    long_running: bool = False,
 ) -> tuple[str, ModelToken]:
     plaintext = PREFIX + secrets.token_urlsafe(32)
     row = ModelToken(
@@ -73,6 +89,8 @@ async def issue_token(
         agent_id=agent_id,
         purpose=purpose,
         tools=list(tools) if tools is not None else None,
+        max_tool_calls=max_tool_calls,
+        long_running=long_running,
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],

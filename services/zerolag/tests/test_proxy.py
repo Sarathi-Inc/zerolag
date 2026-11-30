@@ -453,3 +453,42 @@ async def test_refusal_has_no_cost_header(app, client, upstream_mock):
     r = await client.post(URL, json=_body(), headers={"x-api-key": token})
     assert r.status_code == 429
     assert "x-zerolag-cost-usd" not in r.headers
+
+
+async def test_task_tokens_get_higher_model_rpm_limit(
+    app, client, upstream_mock, monkeypatch, settings
+):
+    monkeypatch.setattr(settings, "task_rpm_limit", 3)
+    monkeypatch.setattr(settings, "agent_rpm_limit", 2)
+    async with app.state.sessionmaker() as s:
+        user = User(email="t@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        task, _ = await issue_token(s, user.id, "agent", "t", "agt_t", long_running=True)
+        await s.commit()
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    for _ in range(3):
+        r = await client.post(URL, json=_body(), headers={"x-api-key": task})
+        assert r.status_code == 200
+    r = await client.post(URL, json=_body(), headers={"x-api-key": task})
+    assert r.status_code == 429
+
+
+async def test_default_limits_for_long_running_agents():
+    from zerolag.config import Settings
+
+    s = Settings(_env_file=None)
+    assert (s.task_rpm_limit, s.task_tool_rpm_limit, s.agent_rpm_limit) == (300, 600, 60)
+
+
+async def test_cost_header_only_on_200_responses(app, client, upstream_mock):
+    token, _, _ = await _setup(app)
+    _counting(upstream_mock, httpx.Response(200, json=_message()))
+    r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+    assert "x-zerolag-cost-usd" in r.headers
+    err = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    for status in (400, 529):
+        _counting(upstream_mock, httpx.Response(status, json=err))
+        r = await client.post(URL, json=_body(), headers={"x-api-key": token})
+        assert r.status_code == status
+        assert "x-zerolag-cost-usd" not in r.headers

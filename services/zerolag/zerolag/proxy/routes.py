@@ -120,7 +120,8 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
     if (
         token.purpose == "agent"
         and token.agent_id is not None
-        and await requests_last_minute(db, token.agent_id, now) >= settings.agent_rpm_limit
+        and await requests_last_minute(db, token.agent_id, now)
+        >= (settings.task_rpm_limit if token.long_running else settings.agent_rpm_limit)
     ):
         return anthropic_error(
             429, "rate_limit_error", "Too many requests for this agent. Try again in a minute."
@@ -222,7 +223,9 @@ async def _forward_and_record(request: Request, checked: Checked, started: float
     return Response(
         content=upstream_response.content,
         status_code=upstream_response.status_code,
-        headers=with_cost(_pass_headers(upstream_response), cost),
+        headers=with_cost(
+            _pass_headers(upstream_response), cost if upstream_response.status_code == 200 else None
+        ),
     )
 
 

@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     # Deployed agents may use only this share of the daily cap; builder turns keep the rest.
     agent_share_of_cap: Decimal = Field(default=Decimal("0.60"), gt=0, le=1)
     agent_rpm_limit: int = 60
+    task_rpm_limit: int = 300
+    task_tool_rpm_limit: int = 600
     session_days: int = 30
     cookie_secure: bool = False
     login_max_failures: int = 10

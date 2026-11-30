@@ -47,3 +47,45 @@ def test_migrations_match_models() -> None:
     command.upgrade(cfg, "head")
 
     assert asyncio.run(_diff(migrate_url)) == []
+
+
+def test_0010_round_trip_and_defaults() -> None:
+    import_all_models()
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+    command.upgrade(cfg, "0009")
+
+    async def run(sql: str):
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1','a@b.c','x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO model_tokens (id, owner_id, purpose, name, token_hash, prefix, "
+            "created_at) VALUES ('m1','u1','dev','t','h','p', now())"
+        )
+    )
+    command.upgrade(cfg, "0010")
+    rows = asyncio.run(run("SELECT max_tool_calls, long_running FROM model_tokens"))
+    assert [tuple(r) for r in rows] == [(None, False)]
+    command.downgrade(cfg, "0009")
+    cols = asyncio.run(
+        run("SELECT column_name FROM information_schema.columns WHERE table_name='model_tokens'")
+    )
+    assert "max_tool_calls" not in {r[0] for r in cols}
+    assert "long_running" not in {r[0] for r in cols}

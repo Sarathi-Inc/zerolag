@@ -55,7 +55,12 @@ UNAUTHORISED = "Invalid Zerolag model token"
 BAD_RUN_ID = "X-Zerolag-Run-Id must be 1 to 64 letters, digits, '-' or '_'."
 NOT_AN_OBJECT = "The input must be a JSON object."
 TOO_LARGE = "That request is too large."
-RUN_USED_UP = f"This run has used its {RUN_LIMIT} tool calls."
+
+
+def run_used_up(cap: int) -> str:
+    return f"This run has used its {cap} tool calls."
+
+
 TOO_FAST = "This agent is making too many tool calls — slow down."
 TOO_SLOW = "The tool took too long."
 CRASHED = "The tool didn't work."
@@ -147,9 +152,11 @@ async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settin
         key = f"tools:{token.owner_id}:{token.agent_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
     now = datetime.now(UTC)
-    if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= RUN_LIMIT:
-        return RUN_USED_UP
-    if await tool_calls_last_minute(db, token, now) >= MINUTE_LIMIT:
+    run_cap = token.max_tool_calls if token.max_tool_calls is not None else RUN_LIMIT
+    if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= run_cap:
+        return run_used_up(run_cap)
+    minute_cap = settings.task_tool_rpm_limit if token.long_running else MINUTE_LIMIT
+    if await tool_calls_last_minute(db, token, now) >= minute_cap:
         return TOO_FAST
     user = await db.get(User, token.owner_id)
     return await spend_refusal(db, token, user, settings, now)

@@ -770,3 +770,43 @@ async def test_web_search_with_a_lone_surrogate_title_answers_ok(app):
     assert r.json()["result"]["results"][0]["title"] == "ab"
     [ev] = await _events(app)
     assert ev.status == "ok"
+
+
+async def test_run_cap_follows_token(app):
+    async with app.state.sessionmaker() as s:
+        user = User(email="cap@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        big, _ = await issue_token(s, user.id, "dev", "t", max_tool_calls=150)
+        small, _ = await issue_token(s, user.id, "dev", "t")
+        await s.commit()
+    async with _client(app) as c:
+        for _ in range(11):  # past the default 10
+            assert (await _call(c, big, run_id="r")).status_code == 200
+        for _ in range(10):
+            assert (await _call(c, small, run_id="r")).status_code == 200
+        r = await _call(c, small, run_id="r")
+        assert r.status_code == 429 and r.json()["error"] == RUN_SENTENCE
+    async with app.state.sessionmaker() as s:
+        tok = await s.scalar(select(ModelToken).where(ModelToken.max_tool_calls == 150))
+    await _seed_tool_events(app, tok, 139, run_id="r")  # 11 + 139 = 150
+    async with _client(app) as c:
+        r = await _call(c, big, run_id="r")
+        assert r.status_code == 429
+        assert r.json()["error"] == "This run has used its 150 tool calls."
+
+
+async def test_task_tokens_get_higher_tool_minute_limit(app):
+    async with app.state.sessionmaker() as s:
+        user = User(email="lr@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        plaintext, tok = await issue_token(
+            s, user.id, "agent", "t", "agt_lr", tools=["calculator"], long_running=True
+        )
+        await s.commit()
+    await _seed_tool_events(app, tok, 599)
+    async with _client(app) as c:
+        assert (await _call(c, plaintext)).status_code == 200  # the 600th
+        r = await _call(c, plaintext)
+        assert r.status_code == 429 and r.json()["error"] == MINUTE_SENTENCE
