@@ -187,8 +187,11 @@ test.describe("the Deploy tab", () => {
     await expect(endpoints(page).getByTestId("endpoint-rest")).toHaveText(url); // the address stays
   });
 
-  test("a long-running agent: webhook secret once, curl snippets that work, rotation", async ({ page }, info) => {
-    test.skip(info.project.name !== "desktop", "one viewport is enough for this flow");
+  // Tagged @long-running: runs in its own one-worker project (playwright.config.ts), since the
+  // in-process runtime runs one task agent at a time (DBOS is one per process).
+  test("a long-running agent: webhook secret once, curl snippets that work, rotation", { tag: "@long-running" }, async ({
+    page,
+  }) => {
     test.setTimeout(240_000);
     const created = await page.request.post("/api/projects", {
       data: {
@@ -205,64 +208,69 @@ test.describe("the Deploy tab", () => {
       .poll(async () => (await (await page.request.get(`/api/projects/${id}`)).json()).status, { timeout: 150_000 })
       .toBe("ready");
 
-    await page.goto(`/agents/${id}/deploy`);
-    await deployButton(page).click();
-    // the first deploy shows the key and the webhook secret together, once
-    const dialog = page.getByRole("dialog", { name: "Your agent's API key" });
-    await expect(dialog).toBeVisible({ timeout: 60_000 });
-    const key = await dialog.getByRole("textbox", { name: "API key" }).inputValue();
-    const secret1 = await dialog.getByRole("textbox", { name: "Webhook secret" }).inputValue();
-    expect(secret1).toMatch(/^whsec_/);
-    await dialog.getByRole("button", { name: "I've saved them" }).click();
-    await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible({ timeout: 60_000 });
-    expect(await page.content()).not.toContain(secret1);
+    try {
+      await page.goto(`/agents/${id}/deploy`);
+      await deployButton(page).click();
+      // the first deploy shows the key and the webhook secret together, once
+      const dialog = page.getByRole("dialog", { name: "Your agent's API key" });
+      await expect(dialog).toBeVisible({ timeout: 60_000 });
+      const key = await dialog.getByRole("textbox", { name: "API key" }).inputValue();
+      const secret1 = await dialog.getByRole("textbox", { name: "Webhook secret" }).inputValue();
+      expect(secret1).toMatch(/^whsec_/);
+      await dialog.getByRole("button", { name: "I've saved them" }).click();
+      await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible({ timeout: 60_000 });
+      expect(await page.content()).not.toContain(secret1);
 
-    // the snippets: the start one works against the public URL
-    const calls = page.getByRole("region", { name: "Call your agent" });
-    const start = calls.locator("pre").first();
-    await expect(start).toContainText("/v1/tasks");
-    const text = (await start.textContent())!;
-    const url = text.match(/curl -X POST (\S+)/)![1];
-    expect(url.startsWith(API)).toBe(true);
-    const started = await outside.post(url, {
-      headers: { Authorization: `Bearer ${key}` },
-      data: { input: "Which open-source agent frameworks came out recently?" },
-    });
-    expect(started.status()).toBe(202);
-    const task = await started.json();
-    const polled = await outside.get(`${url}/${task.id}`, { headers: { Authorization: `Bearer ${key}` } });
-    expect(polled.status()).toBe(200);
-    await calls.getByRole("tab", { name: "Webhooks" }).click();
-    await expect(calls).toContainText("raw + \"=\" * (-len(raw) % 4)");
-    await calls.getByRole("tab", { name: "MCP" }).click();
-    await expect(calls).toContainText("start_task");
+      // the snippets: the start one works against the public URL
+      const calls = page.getByRole("region", { name: "Call your agent" });
+      const start = calls.locator("pre").first();
+      await expect(start).toContainText("/v1/tasks");
+      const text = (await start.textContent())!;
+      const url = text.match(/curl -X POST (\S+)/)![1];
+      expect(url.startsWith(API)).toBe(true);
+      const started = await outside.post(url, {
+        headers: { Authorization: `Bearer ${key}` },
+        data: { input: "Which open-source agent frameworks came out recently?" },
+      });
+      expect(started.status()).toBe(202);
+      const task = await started.json();
+      const polled = await outside.get(`${url}/${task.id}`, { headers: { Authorization: `Bearer ${key}` } });
+      expect(polled.status()).toBe(200);
+      await calls.getByRole("tab", { name: "Webhooks" }).click();
+      await expect(calls).toContainText("raw + \"=\" * (-len(raw) % 4)");
+      await calls.getByRole("tab", { name: "MCP" }).click();
+      await expect(calls).toContainText("start_task");
 
-    // a reload: the secret is gone, only its mask stays
-    await page.reload();
-    await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible();
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    expect(await page.content()).not.toContain(secret1);
-    await expect(page.getByText("whsec_••••••••")).toBeVisible();
+      // a reload: the secret is gone, only its mask stays
+      await page.reload();
+      await expect(page.getByRole("heading", { name: "Your agent is live" })).toBeVisible();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(await page.content()).not.toContain(secret1);
+      await expect(page.getByText("whsec_••••••••")).toBeVisible();
 
-    // rotate: confirm first, then a new secret shows once
-    await page.getByRole("button", { name: "Rotate webhook secret" }).click();
-    await page
-      .getByRole("alertdialog", { name: "Rotate the webhook secret?" })
-      .getByRole("button", { name: "Rotate secret" })
-      .click();
-    const rotated = page.getByRole("dialog", { name: "Your agent's webhook secret" });
-    await expect(rotated).toBeVisible({ timeout: 60_000 });
-    const secret2 = await rotated.getByRole("textbox", { name: "Webhook secret" }).inputValue();
-    expect(secret2).toMatch(/^whsec_/);
-    expect(secret2).not.toBe(secret1);
-    await rotated.getByRole("button", { name: "I've saved it" }).click();
-    // The note is only for the restart; once the agent runs again it goes away.
-    await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeHidden({
-      timeout: 60_000,
-    });
-    expect(await page.content()).not.toContain(secret2);
-    await page.reload();
-    expect(await page.content()).not.toContain(secret2);
+      // rotate: confirm first, then a new secret shows once
+      await page.getByRole("button", { name: "Rotate webhook secret" }).click();
+      await page
+        .getByRole("alertdialog", { name: "Rotate the webhook secret?" })
+        .getByRole("button", { name: "Rotate secret" })
+        .click();
+      const rotated = page.getByRole("dialog", { name: "Your agent's webhook secret" });
+      await expect(rotated).toBeVisible({ timeout: 60_000 });
+      const secret2 = await rotated.getByRole("textbox", { name: "Webhook secret" }).inputValue();
+      expect(secret2).toMatch(/^whsec_/);
+      expect(secret2).not.toBe(secret1);
+      await rotated.getByRole("button", { name: "I've saved it" }).click();
+      // The note is only for the restart; once the agent runs again it goes away.
+      await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeHidden({
+        timeout: 60_000,
+      });
+      expect(await page.content()).not.toContain(secret2);
+      await page.reload();
+      expect(await page.content()).not.toContain(secret2);
+    } finally {
+      // stop the deployment, so its task agent doesn't outlive the test
+      await page.request.post(`/api/projects/${id}/undeploy`, { data: {} });
+    }
   });
 
   test("an agent that isn't ready can't be deployed yet", async ({ page }) => {

@@ -4,6 +4,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public detail: string,
+    /** False when `detail` is only the HTTP reason phrase (no sentence from the API). */
+    public fromApi = true,
   ) {
     super(detail);
     this.name = "ApiError";
@@ -15,19 +17,21 @@ interface ApiOptions {
   body?: unknown;
 }
 
-function detailOf(data: unknown, fallback: string): string {
+function detailOf(data: unknown): string | null {
   const d = (data as { detail?: unknown } | null)?.detail;
   if (typeof d === "string") return d;
   if (Array.isArray(d) && d.length) {
     const first = d[0] as { msg?: string };
     if (first?.msg) return first.msg;
   }
-  return fallback;
+  return null;
 }
 
-/** What to tell the person about a failed call: the API's own sentence when there is one. */
+/** What to tell the person about a failed call: the API's own sentence when there is one.
+ * A server error without one (a bare "Internal Server Error") gets the plain fallback. */
 export function errorMessage(e: unknown, fallback = "Something went wrong — try again."): string {
-  return e instanceof ApiError && e.detail ? e.detail : fallback;
+  if (!(e instanceof ApiError) || !e.detail) return fallback;
+  return e.status >= 500 && !e.fromApi ? fallback : e.detail;
 }
 
 /** Full-page navigation (drops in-memory state) to sign-in, remembering where the user was. */
@@ -57,7 +61,8 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   } catch {
     /* non-JSON error body */
   }
-  const err = new ApiError(res.status, detailOf(data, res.statusText || "Something went wrong"));
+  const detail = detailOf(data);
+  const err = new ApiError(res.status, detail ?? (res.statusText || "Something went wrong"), detail !== null);
   if (res.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
     redirectToSignIn();
   }

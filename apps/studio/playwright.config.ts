@@ -10,15 +10,27 @@ export default defineConfig({
   projects: [
     {
       name: "desktop",
+      grepInvert: /@long-running/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
     {
       name: "tablet",
+      grepInvert: /@long-running/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 834, height: 1112 } },
     },
     {
       name: "mobile",
+      grepInvert: /@long-running/,
       use: { ...devices["Desktop Chrome"], viewport: { width: 390, height: 844 } },
+    },
+    // Long-running (task) agents, one at a time on a desktop viewport: the in-process runtime
+    // runs one task agent per API process (DBOS is one per process), so a second would stop
+    // the first mid-test.
+    {
+      name: "long-running",
+      grep: /@long-running/,
+      workers: 1,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
   ],
   // Three servers: scripted Anthropic mock (4010), the Zerolag API on its own e2e

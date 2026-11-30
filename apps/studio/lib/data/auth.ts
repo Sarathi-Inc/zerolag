@@ -1,4 +1,4 @@
-import { api, ApiError } from "../api";
+import { api, ApiError, errorMessage } from "../api";
 
 export interface Me {
   id: string;
@@ -16,9 +16,8 @@ export function authMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return AUTH_ERRORS.duplicate;
     if (err.status === 401) return AUTH_ERRORS.badCredentials;
-    return err.detail;
   }
-  return "Couldn't reach Zerolag. Try again.";
+  return errorMessage(err, "Couldn't reach Zerolag. Try again.");
 }
 
 export const signUp = (email: string, password: string) =>

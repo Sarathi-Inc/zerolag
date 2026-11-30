@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, CheckCircle2, CloudOff, FlaskConical, Info, RefreshCw, Rocket, XCircle } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { getProjectTask, listProjectTasks, type Task, type TaskDetail, type TaskItem, type RunSource } from "@/lib/data";
+import { getProjectTask, listMatchingTasks, listProjectTasks, type Task, type TaskDetail, type TaskItem, type RunSource } from "@/lib/data";
 import { formatUsd } from "@/lib/money";
 import { applyEvent, emptyProgress } from "@/lib/task-test";
 import { timeline } from "@/lib/task-timeline";
@@ -37,7 +37,8 @@ function seconds(s: number): string {
 
 const taskTitle = (t: Task) => (t.shape === "batch" ? "Batch task" : t.shape === "research" ? "Research task" : "Task");
 
-// The agent filters on one status, so "Failed" fetches all tasks and keeps the ones that ended with a problem.
+// The agent filters on one status, so "Failed" fetches all tasks and keeps the ones that ended
+// with a problem, reading a few pages on when one has none (listMatchingTasks).
 const PROBLEM = ["failed", "stopped", "cancelled", "interrupted"];
 const apiStatus = (f: string | null) => (f === "problem" ? null : f);
 const matches = (f: string | null, t: Task) => f !== "problem" || PROBLEM.includes(t.status ?? "");
@@ -286,11 +287,14 @@ export function TaskActivity({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     let live = true;
-    listProjectTasks(projectId, { status: apiStatus(filter) }).then(
+    listMatchingTasks(
+      (cursor) => listProjectTasks(projectId, { cursor, status: apiStatus(filter) }),
+      (t) => matches(filter, t),
+    ).then(
       (p) => {
         if (!live) return;
         setSource(p.source);
-        setTasks(p.tasks.filter((t) => matches(filter, t)));
+        setTasks(p.tasks);
         setCursor(p.nextCursor);
         setUnreadable(p.error ?? null);
         setFailed(null);
@@ -309,8 +313,12 @@ export function TaskActivity({ projectId }: { projectId: string }) {
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const p = await listProjectTasks(projectId, { cursor, status: apiStatus(filter) });
-      setTasks((all) => [...all, ...p.tasks.filter((t) => matches(filter, t) && !all.some((x) => x.id === t.id))]);
+      const p = await listMatchingTasks(
+        (c) => listProjectTasks(projectId, { cursor: c, status: apiStatus(filter) }),
+        (t) => matches(filter, t),
+        cursor,
+      );
+      setTasks((all) => [...all, ...p.tasks.filter((t) => !all.some((x) => x.id === t.id))]);
       setCursor(p.nextCursor);
     } catch (e) {
       setMoreError(errorMessage(e, "Couldn't load more tasks — try again."));
@@ -392,7 +400,9 @@ export function TaskActivity({ projectId }: { projectId: string }) {
               title={filter ? "No tasks with this status" : "No tasks yet"}
               body={
                 filter
-                  ? "Try another filter."
+                  ? cursor
+                    ? "None among the latest tasks. Load more to look further back."
+                    : "Try another filter."
                   : source === "deployed"
                     ? "Start a task through your agent's endpoint and it appears here, with its timeline and result."
                     : "Start a task in the Test tab and it appears here."

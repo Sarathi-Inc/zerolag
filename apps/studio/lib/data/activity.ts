@@ -1,7 +1,7 @@
 import { api } from "../api";
 import { SAMPLE_ACTIVITY } from "../sample/activity";
 import { clone, delay } from "./delay";
-import type { ProjectRun, Run, RunsPage, TaskDetail, TasksPage } from "./types";
+import type { ProjectRun, Run, RunsPage, Task, TaskDetail, TasksPage } from "./types";
 
 /** Sample agents only (the UI kit and the sweep). */
 export async function listActivity(agentId: string): Promise<Run[]> {
@@ -37,6 +37,28 @@ export async function listProjectTasks(
   if (opts.status) q.set("status", opts.status);
   const qs = q.toString().replace(/\+/g, "%20");
   return api<TasksPage>(qs ? `${tasksPath(id)}?${qs}` : tasksPath(id));
+}
+
+/** How many pages a client-side filter reads, at most, looking for a match. */
+export const MAX_FILTER_PAGES = 5;
+
+/**
+ * A page of tasks that pass `keep` (a filter the agent can't apply itself): it reads on
+ * while a page has no match and there are more, up to `MAX_FILTER_PAGES` pages, so the
+ * list isn't empty above "Load more" while matches sit a page further down.
+ */
+export async function listMatchingTasks(
+  list: (cursor: string | null) => Promise<TasksPage>,
+  keep: (t: Task) => boolean,
+  cursor: string | null = null,
+): Promise<TasksPage> {
+  let page = await list(cursor);
+  const tasks = page.tasks.filter(keep);
+  for (let n = 1; tasks.length === 0 && page.nextCursor && !page.error && n < MAX_FILTER_PAGES; n++) {
+    page = await list(page.nextCursor);
+    tasks.push(...page.tasks.filter(keep));
+  }
+  return { ...page, tasks };
 }
 
 /** One task in full: its items and events. */
