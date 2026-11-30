@@ -201,7 +201,7 @@ Call write_slot with path "tests/cases.yaml": a YAML list with exactly one case 
 example in the plan, in the same order. Each case has:
 - example: the example's position in the plan, counting from 0.
 <case_input>
-- checks: 1 to 10 checks that turn the example's plain-language checks into these kinds \
+- checks: 1 to 10 checks<cancel_checks> that turn the example's plain-language checks into these kinds \
 (nothing else is allowed):
   - {kind: contains, value: "9am"}: the reply contains the text (case-insensitive).
   - {kind: not_contains, value: "refund"}: the reply doesn't contain it (case-insensitive).
@@ -245,13 +245,13 @@ _TASK_INPUT = """\
 - expect: how the task must end: succeeded, stopped (it hit a limit) or cancelled.
 - limits (optional): {{time_minutes: 5, tool_calls: 20, cost_usd: 0.30}}. They may only \
 lower the plan's limits, and a case may allow at most {minutes} minutes, {calls} tool calls \
-and ${cost:.2f}.
+and ${cost:.2f}. A limit left out is the lower of the plan's and these caps.
 - kill_after_events (optional): Zerolag kills the agent after this many task events and \
 restarts it; the task must resume and still pass. This is how Zerolag checks that \
 the agent survives a restart, so at least one case needs it (a case that expects \
 succeeded, with a small number like 3).
 - cancel_after_events (optional): Zerolag cancels the task after this many task events; \
-such a case expects cancelled and may have checks: []. A case can restart the agent or \
+such a case expects cancelled and has no checks (checks: []). A case can restart the agent or \
 cancel the task, not both."""
 _TASK_RULES = """\
 For this long-running agent, the checks run on the task's result when it ends: its text \
@@ -287,7 +287,7 @@ headline). Check which tools were used, that sources are cited, the format, and 
 
 _PLACEHOLDER = re.compile(
     r"<(output|case_input|schema_rules|pattern_syntax|fits|prd|tool_guidance|tool_checks"
-    r"|task_rules)>"
+    r"|task_rules|cancel_checks)>"
 )
 _SCHEMA_RULES = (
     "A schema may use only these keywords: {keywords}. additionalProperties must be true "
@@ -334,6 +334,7 @@ def generation_prompt(prd: dict[str, Any], fits: str) -> str:
         "prd": json.dumps(prd, indent=2, ensure_ascii=False),
         "tool_guidance": _TOOL_GUIDANCE.format(names=names) if names else "",
         "tool_checks": _TOOL_CHECKS.format(names=names) if names else "",
+        "cancel_checks": " (none for a cancelled case)" if prd.get("template") == "task" else "",
         "task_rules": _TASK_RULES.format(**_TASK_CAPS) if prd.get("template") == "task" else "",
     }
     # One pass: substituted text is never scanned again for placeholders.

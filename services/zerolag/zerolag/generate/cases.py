@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from zerolag.builder.prd import ToolName
 
 if TYPE_CHECKING:
-    from zerolag.builder.prd import TaskPlan
+    from zerolag.builder.prd import TaskLimits, TaskPlan
 from zerolag.generate import schema as safe_schema
 from zerolag.generate.schema import (
     MAX_PATTERN,
@@ -166,7 +166,7 @@ class BatchTask(_Strict):
 class CaseLimits(_Strict):
     """A case's limits; each may only lower the plan's (checked in parse_cases)."""
 
-    time_minutes: Annotated[float, Field(gt=0)] | None = None
+    time_minutes: Annotated[int, Field(ge=1)] | None = None
     tool_calls: Annotated[int, Field(ge=1)] | None = None
     cost_usd: Annotated[float, Field(gt=0)] | None = None
 
@@ -188,19 +188,21 @@ def _vet_task_case(i: int, case: TaskCase, task: "TaskPlan | None") -> None:
         raise ValueError(f"Test case {i} cancels the task, so it must expect cancelled.")
     if case.expect == "cancelled" and case.cancel_after_events is None:
         raise ValueError(f"Test case {i} expects cancelled but never cancels the task.")
-    if isinstance(case.task, BatchTask):
-        if task is not None and task.shape != "batch":
-            raise ValueError(f"Test case {i} sends a list of items, but this agent does research.")
-        if not MIN_BATCH_ITEMS <= len(case.task.items) <= MAX_BATCH_ITEMS:
-            raise ValueError(f"Test case {i} needs {MIN_BATCH_ITEMS} to {MAX_BATCH_ITEMS} items.")
-    elif task is not None and task.shape != "research":
-        raise ValueError(f"Test case {i} sends a question, but this agent works on lists of items.")
+    if case.expect == "cancelled" and case.checks:
+        raise ValueError(
+            f"Test case {i} expects cancelled, and a cancelled case has no result to check."
+        )
+    # the plan's shape was checked before validation (_vet_task_shape)
+    if isinstance(case.task, BatchTask) and not (
+        MIN_BATCH_ITEMS <= len(case.task.items) <= MAX_BATCH_ITEMS
+    ):
+        raise ValueError(f"Test case {i} needs {MIN_BATCH_ITEMS} to {MAX_BATCH_ITEMS} items.")
     limits = case.limits
     if limits is None:
         return
     if limits.time_minutes is not None and limits.time_minutes > CASE_MAX_MINUTES:
         raise ValueError(
-            f"Test case {i} allows {limits.time_minutes:g} minutes; a test case can run at "
+            f"Test case {i} allows {limits.time_minutes} minutes; a test case can run at "
             f"most {CASE_MAX_MINUTES}."
         )
     if limits.tool_calls is not None and limits.tool_calls > CASE_MAX_TOOL_CALLS:
@@ -225,6 +227,42 @@ def _vet_task_case(i: int, case: TaskCase, task: "TaskPlan | None") -> None:
             raise ValueError(f"Test case {i} allows more {words} than the plan ({shown}).")
 
 
+def _vet_task_shape(i: int, item: Any, plan: "TaskPlan") -> None:
+    """Check a case's `task` against the one shape the plan has, so a malformed case gets
+    that shape's error rather than every shape's."""
+    start = item.get("task") if isinstance(item, dict) else None
+    if not isinstance(start, dict):
+        return  # TaskCase reports a missing or non-mapping task
+    if plan.shape == "research" and "items" in start:
+        raise ValueError(f"Test case {i} sends a list of items, but this agent does research.")
+    if plan.shape == "batch" and "input" in start:
+        raise ValueError(f"Test case {i} sends a question, but this agent works on lists of items.")
+    model = BatchTask if plan.shape == "batch" else ResearchTask
+    try:
+        model.model_validate(start)
+    except ValidationError as e:
+        first = e.errors()[0]
+        where = ".".join(str(p) for p in ("task", *first["loc"]))
+        raise ValueError(f"Test case {i} is invalid at '{where}': {first['msg']}") from None
+
+
+def effective_limits(case: TaskCase, plan: "TaskPlan") -> "TaskLimits":
+    """The limits a case's task runs with: each the lowest of the case's (when given), the
+    plan's and the per-case cap, so a test never runs on the plan's full limits."""
+    from zerolag.builder.prd import TaskLimits
+
+    given = case.limits or CaseLimits()
+
+    def low(value: Any, plan_value: Any, cap: Any) -> Any:
+        return min(v for v in (value, plan_value, cap) if v is not None)
+
+    return TaskLimits(
+        time_minutes=low(given.time_minutes, plan.limits.time_minutes, CASE_MAX_MINUTES),
+        tool_calls=low(given.tool_calls, plan.limits.tool_calls, CASE_MAX_TOOL_CALLS),
+        cost_usd=low(given.cost_usd, plan.limits.cost_usd, CASE_MAX_COST_USD),
+    )
+
+
 def _parse_task_cases(
     data: list[Any], tools: Sequence[str], task: "TaskPlan | None"
 ) -> list[TaskCase]:
@@ -232,6 +270,8 @@ def _parse_task_cases(
         raise ValueError(f"A long-running agent has at most {MAX_TASK_CASES} test cases.")
     cases: list[TaskCase] = []
     for i, item in enumerate(data, 1):
+        if task is not None:
+            _vet_task_shape(i, item, task)
         try:
             cases.append(TaskCase.model_validate(item))
         except ValidationError as e:

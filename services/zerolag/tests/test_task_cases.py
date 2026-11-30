@@ -309,3 +309,75 @@ def test_generation_prompt_explains_task_cases() -> None:
     chat = generation_prompt(CHAT, "fits")
     assert "kill_after_events" not in chat
     assert "- input: the example's input, as a string." in chat
+
+
+# ---- fix round 1: effective limits, plan-shaped task validation, cancelled cases
+
+
+def test_effective_limits_all_omitted_use_the_caps() -> None:
+    from zerolag.generate.cases import effective_limits
+
+    case = _parse(RESEARCH_CASES)[2]  # no limits
+    got = effective_limits(case, RESEARCH)  # plan defaults: 30 min, 150 calls, $2
+    assert (got.time_minutes, got.tool_calls, got.cost_usd) == (10, 40, 0.5)
+
+
+def test_effective_limits_partial() -> None:
+    from zerolag.generate.cases import effective_limits
+
+    case = _parse(_one("  limits: {tool_calls: 12}\n"))[0]
+    got = effective_limits(case, RESEARCH)
+    assert (got.time_minutes, got.tool_calls, got.cost_usd) == (10, 12, 0.5)
+
+
+def test_effective_limits_plan_lower_than_caps_and_case_lower_than_plan() -> None:
+    from zerolag.generate.cases import effective_limits
+
+    plan = TaskPlan.model_validate(
+        {"shape": "research", "limits": {"timeMinutes": 4, "toolCalls": 30, "costUsd": 0.2}}
+    )
+    case = _parse(_one("  limits: {tool_calls: 8, cost_usd: 0.1}\n"), task=plan)[0]
+    got = effective_limits(case, plan)
+    assert (got.time_minutes, got.tool_calls, got.cost_usd) == (4, 8, 0.1)
+
+
+def test_malformed_batch_case_gets_a_batch_message() -> None:
+    text = BATCH_CASES.replace('items: ["acme.com", "globex.com"], ', "")
+    with pytest.raises(ValueError) as e:
+        _parse(text, task=BATCH)
+    assert str(e.value) == "Test case 1 is invalid at 'task.items': Field required"
+    text = BATCH_CASES.replace('["acme.com", "globex.com"]', '"acme.com"')
+    with pytest.raises(ValueError) as e:
+        _parse(text, task=BATCH)
+    assert str(e.value) == "Test case 1 is invalid at 'task.items': Input should be a valid list"
+
+
+def test_malformed_research_case_gets_a_research_message() -> None:
+    text = _one("").replace('task: {input: "q"}', 'task: {input: ""}')
+    with pytest.raises(ValueError) as e:
+        _parse(text)
+    assert str(e.value).startswith("Test case 1 is invalid at 'task.input':")
+
+
+def test_cancelled_case_has_no_checks() -> None:
+    text = RESEARCH_CASES.replace(
+        "  cancel_after_events: 2\n  checks: []\n",
+        "  cancel_after_events: 2\n  checks: [{kind: contains, value: x}]\n",
+    )
+    with pytest.raises(ValueError) as e:
+        _parse(text)
+    assert (
+        str(e.value)
+        == "Test case 2 expects cancelled, and a cancelled case has no result to check."
+    )
+
+
+def test_prompt_says_omitted_limits_and_no_checks_for_cancelled() -> None:
+    from zerolag.builder.prompt import generation_prompt
+
+    text = generation_prompt(_task_prd().model_dump(by_alias=True, mode="json"), "fits")
+    assert "A limit left out is the lower of the plan's and these caps." in text
+    assert "- checks: 1 to 10 checks (none for a cancelled case) that turn" in text
+    from test_generate_static import PRD as CHAT
+
+    assert "- checks: 1 to 10 checks that turn" in generation_prompt(CHAT, "fits")
