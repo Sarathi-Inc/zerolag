@@ -23,7 +23,7 @@ async def check_destination(url: object, resolver: Resolver | None = None) -> st
         raise BadWebhookUrl
     try:
         parsed, host, literal = public_fetch._check_url(url)
-        if parsed.scheme != "https":
+        if parsed.scheme != "https" or parsed.port not in (None, 443):
             raise BadWebhookUrl
         if literal is None:
             await public_fetch._resolve(resolver or public_fetch.system_resolver, host)

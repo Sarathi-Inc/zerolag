@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from . import messages, webhooks
 from .batch_input import InvalidInput, check_items
 from .durable import Draining, Durable
-from .limits import Limits
+from .limits import Limits, expired
 from .settings import Settings
 from .taskstore import TERMINAL, IdempotencyConflict, Task, TaskStore
 
@@ -110,8 +110,14 @@ async def _body(request: Request) -> dict[str, Any]:
     def no_constants(name: str) -> None:
         raise ValueError(name)
 
+    def finite(text: str) -> float:
+        value = float(text)
+        if not math.isfinite(value):  # 1e999: no database stores infinity in JSON
+            raise ValueError(text)
+        return value
+
     try:
-        body = json.loads(raw, parse_constant=no_constants)
+        body = json.loads(raw, parse_constant=no_constants, parse_float=finite)
     except ValueError:  # also UnicodeDecodeError
         raise HTTPException(400, messages.BAD_BODY) from None
     if not isinstance(body, dict):
@@ -129,8 +135,8 @@ def _request_limits(settings: Settings, given: Any) -> Limits:
     if not isinstance(given, dict) or any(k not in LIMIT_KEYS for k in given):
         raise HTTPException(400, messages.BAD_LIMITS)
     for name, value in given.items():
-        number = isinstance(value, int | float) and not isinstance(value, bool)
-        if not number or not math.isfinite(value):
+        # a float is finite here (the body refuses others); a huge int is simply too high
+        if not isinstance(value, int | float) or isinstance(value, bool):
             raise HTTPException(400, messages.LIMIT_NOT_NUMBER.format(name=name))
     try:
         limits = settings.task.limits.lowered(given)
@@ -247,20 +253,24 @@ async def cancel_task(request: Request, task_id: str) -> dict[str, Any]:
     """Idempotent. The task ends `cancelled` at once; its workflow stops at its next step
     (each step checks the status first, so a queued task never starts). A research task's
     running step is also interrupted. A batch's parent is left to sweep its items and
-    write the result; its running items skip themselves at their next step."""
+    write the result; its running items skip themselves at their next step.
+    Asked again (or after a stop between the status and its event), it writes whatever
+    of the ending is missing: the final `status` event, a never-started batch's items."""
     _, store, durable = _state(request)
     task = await _found(store, task_id)
-    if task.status in TERMINAL:
-        return await task_json(store, task)
-    if await store.set_status(task_id, "cancelled", error=messages.CANCELLED):
-        data = {"status": "cancelled", "error": messages.CANCELLED}
+    changed = task.status not in TERMINAL and await store.set_status(
+        task_id, "cancelled", error=messages.CANCELLED
+    )
+    task = await _found(store, task_id)
+    if task.status == "cancelled":
+        data = {"status": "cancelled", "error": task.error or messages.CANCELLED}
         await store.append_event(task_id, "status", data, key="status:end")
-        if task.shape == "batch":
-            if task.status == "queued":  # its workflow will stop before batch_end
-                await store.end_batch_items(task_id)
-        else:
+        if task.shape == "batch" and task.started_at is None:
+            await store.end_batch_items(task_id)  # its workflow stops before batch_end
+        if changed and task.shape != "batch":
             await durable.cancel(task_id)
-    return await task_json(store, await _found(store, task_id))
+        task = await _found(store, task_id)
+    return await task_json(store, task)
 
 
 @router.post("/v1/runs")
@@ -292,11 +302,14 @@ def _cursor(value: str | None) -> int | None:
 
 async def start_orphans(store: TaskStore, durable: Durable, settings: Settings) -> int:
     """Start the queued tasks that have no workflow (the agent stopped between storing
-    the task and queueing it: spec R10). A task of another shape than this build's ends
-    `interrupted`. Returns how many were started."""
+    the task and queueing it: spec R10). A task past its 24 hours, or of another shape
+    than this build's, ends `interrupted`. Returns how many were started."""
     started = 0
     for task in await store.unfinished():
         if task.status != "queued" or task.workflow_id:
+            continue
+        if expired(task.created_at, durable.now()):
+            await durable.interrupt(task, messages.EXPIRED)
             continue
         if task.shape != settings.task.shape:
             await durable.interrupt(task, messages.INTERRUPTED_UPDATE)

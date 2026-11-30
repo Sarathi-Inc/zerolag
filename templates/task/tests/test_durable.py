@@ -251,6 +251,17 @@ async def test_recover_forks_an_old_workflow_cancelled_without_a_fork(tmp_path):
         assert await steps_of(d.store, task.id) == [0, 1, 2, 3]
 
 
+async def test_interrupt_again_writes_the_missing_final_event(tmp_path):
+    f = Facade(tmp_path)
+    async with f.running() as d:
+        task = await new_task(d, None)
+        # a stop between the status and its event
+        await d.store.set_status(task.id, "interrupted", error=f.messages.EXPIRED)
+        assert await d.interrupt(task, f.messages.EXPIRED) is False
+        events = await d.store.events_after(task.id, 0)
+        assert [(e.key, e.data["status"]) for e in events] == [("status:end", "interrupted")]
+
+
 async def test_recover_writes_the_final_status_event(tmp_path):
     f = Facade(tmp_path)
     later = datetime.now(UTC) + timedelta(hours=25)

@@ -5,7 +5,9 @@ Each event is `id: {seq}`, `event: {type}`, `data: {json}`. `Last-Event-ID` resu
 that seq. A `: keep-alive` comment goes out after `keepalive_s` (15 s) without events. The
 stream ends after the task's final `status` event (key `status:end`; the status column is
 set a moment earlier, so it isn't what ends the stream), and also when the agent stops
-(the client reconnects with `Last-Event-ID`). `marker` events (the unknown-outcome guard's
+(the client reconnects with `Last-Event-ID`), and once a poll finds nothing new from a
+task that had already ended at the poll before (its final event was never written: a stop
+between the status and the event). `marker` events (the unknown-outcome guard's
 bookkeeping) are never sent.
 """
 
@@ -17,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from . import messages
+from .taskstore import TERMINAL
 
 KEEPALIVE_S = 15.0
 POLL_S = 0.5
@@ -44,7 +47,10 @@ async def task_events(request: Request, task_id: str) -> StreamingResponse:
         seq = after
         loop = asyncio.get_running_loop()
         last_sent = loop.time()
+        ended_before = False  # the task had ended before the last poll
         while not durable.draining:
+            task = await store.get(task_id)
+            ended = task is None or task.status in TERMINAL
             events = await store.events_after(task_id, seq, PAGE)
             for e in events:
                 seq = e.seq
@@ -57,6 +63,9 @@ async def task_events(request: Request, task_id: str) -> StreamingResponse:
                     return
             if len(events) == PAGE:
                 continue
+            if not events and ended_before:
+                return  # ended a poll ago, and still no final event: it was never written
+            ended_before = ended
             if loop.time() - last_sent >= keepalive:
                 yield ": keep-alive\n\n"
                 last_sent = loop.time()

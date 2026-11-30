@@ -375,14 +375,17 @@ class Durable:
         """End a task `interrupted` from outside its workflow (whose workflow was
         cancelled, or never started), with its final `status` event; a batch's unfinished
         items become `skipped` and its result counts the items. False when it had
-        already ended."""
-        if not await self.store.set_status(task.id, "interrupted", error=error):
-            return False
-        data = {"status": "interrupted", "error": error}
+        already ended. Run again on a task it already interrupted (a stop between the
+        status and the event), it writes what is missing."""
+        changed = await self.store.set_status(task.id, "interrupted", error=error)
+        now = await self.store.get(task.id)
+        if now is None or now.status != "interrupted":
+            return changed
+        data = {"status": "interrupted", "error": now.error or error}
         await self.store.append_event(task.id, "status", data, key="status:end")
         if task.shape == "batch":
             await self.store.end_batch_items(task.id)
-        return True
+        return changed
 
     async def _first_unfinished_step(self, workflow_id: str) -> int:
         """Where a fork starts, from DBOS's own record of the steps (which numbers more

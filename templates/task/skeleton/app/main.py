@@ -1,6 +1,8 @@
 """Builds the agent's app: /health and the tasks API (tasks_api.py, events_api.py)."""
 
-from collections.abc import AsyncIterator
+import signal
+import threading
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -63,9 +65,11 @@ def create_app(
         await durable.launch()
         await durable.recover()  # before serving: redeployed tasks move to this build
         await tasks_api.start_orphans(store, durable, settings)  # stored, never queued
+        restore = _drain_on_signals(durable)
         try:
             yield
         finally:
+            restore()
             await durable.shutdown(settings.grace_s)  # running steps finish first
             await store.stop()
             await model.close()
@@ -94,3 +98,33 @@ def create_app(
 
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app
+
+
+def _drain_on_signals(durable: Durable) -> Callable[[], None]:
+    """Start draining the moment SIGTERM or SIGINT arrives, then hand the signal on (to
+    uvicorn). uvicorn waits for open connections before it runs the lifespan's shutdown, so
+    without this an open event stream would hold the stop up until the container is
+    killed: streams and new tasks check `durable.draining`. Returns what puts the previous
+    handlers back. Off the main thread (signals can't be caught there) it does nothing."""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    previous: dict[int, Any] = {}
+
+    def handle(sig: int, frame: Any) -> None:
+        durable.draining = True
+        before = previous.get(sig)
+        if callable(before):
+            before(sig, frame)
+        elif before == signal.SIG_DFL:
+            signal.signal(sig, signal.SIG_DFL)
+            signal.raise_signal(sig)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        previous[sig] = signal.signal(sig, handle)
+
+    def restore() -> None:
+        for sig, before in previous.items():
+            if signal.getsignal(sig) is handle:
+                signal.signal(sig, before)
+
+    return restore

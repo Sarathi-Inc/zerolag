@@ -189,7 +189,13 @@ async def test_body_is_strict(tmp_path):
         for body, sentence in cases:
             r = await s.client.post("/v1/tasks", json=body)
             assert (r.status_code, r.json()) == (400, {"detail": sentence}), body
-        for raw in (b"not json", b"[1, 2]", b'{"input": NaN}'):
+        for raw in (
+            b"not json",
+            b"[1, 2]",
+            b'{"input": NaN}',
+            b'{"input": "q", "limits": {"cost_usd": 1e999}}',
+            b'{"input": "q", "instruction": -1e999}',
+        ):
             r = await s.client.post(
                 "/v1/tasks", content=raw, headers={"content-type": "application/json"}
             )
@@ -258,6 +264,8 @@ async def test_request_limits_can_only_lower(tmp_path):
             ({"time_minutes": 0.001}, m.LIMIT_NOT_POSITIVE.format(name="time_minutes")),
             ({"tool_calls": True}, m.LIMIT_NOT_NUMBER.format(name="tool_calls")),
             ({"cost_usd": "1"}, m.LIMIT_NOT_NUMBER.format(name="cost_usd")),
+            ({"tool_calls": 10**400}, m.LIMIT_TOO_HIGH.format(name="tool_calls", max=150)),
+            ({"tool_calls": -(10**400)}, m.LIMIT_NOT_POSITIVE.format(name="tool_calls")),
         ]
         for limits, sentence in cases:
             r = await s.client.post("/v1/tasks", json={"input": "q", "limits": limits})
@@ -272,6 +280,7 @@ async def test_webhook_url_checked(tmp_path):
             "https://127.0.0.1/hook",
             "https://localhost/hook",
             "https://example.com:8443/hook",
+            "https://example.com:80/hook",
             "not a url",
         ):
             r = await s.client.post("/v1/tasks", json={"input": "q", "webhook_url": url})
@@ -428,6 +437,80 @@ def test_events_resume_across_kill(tmp_path):
     asyncio.run(body())
 
 
+async def _bare_task(store, shape="research"):
+    task, _ = await store.create(
+        input="q" if shape == "research" else None,
+        items=None if shape == "research" else ["x", "y"],
+        instruction=None,
+        limits={},
+        webhook_url=None,
+        idempotency_key=None,
+        plan_snapshot={"shape": shape},
+    )
+    return task
+
+
+async def test_events_close_when_the_final_event_is_missing(tmp_path):
+    """A stop between a terminal status and its event: the stream still ends."""
+    async with served(tmp_path) as s:
+        s.app.state.poll_s = 0.05
+        task = await _bare_task(s.store)
+        await s.store.append_event(task.id, "status", {"status": "running"})
+        await s.store.set_status(task.id, "succeeded", result="r")
+        events, closed = await read_events(s.client, task.id, timeout=5)
+        assert closed and ids(events) == [1]
+
+
+async def test_cancel_again_writes_what_a_stop_left_out(tmp_path):
+    async with served(tmp_path, spec_changes=BATCH) as s:
+        task = await _bare_task(s.store, "batch")
+        # the process stopped right after the status was written
+        await s.store.set_status(task.id, "cancelled", error=s.messages.CANCELLED)
+        r = await s.client.post(f"/v1/tasks/{task.id}/cancel")
+        assert r.status_code == 200 and r.json()["status"] == "cancelled"
+        assert r.json()["result"] == {"items": 2, "succeeded": 0, "failed": [], "skipped": 2}
+        events = await s.store.events_after(task.id, 0)
+        assert [(e.key, e.data) for e in events] == [
+            ("status:end", {"status": "cancelled", "error": s.messages.CANCELLED})
+        ]
+        await s.client.post(f"/v1/tasks/{task.id}/cancel")
+        assert len(await s.store.events_after(task.id, 0)) == 1
+
+
+def test_sigterm_with_a_stream_open_stops_in_time_and_resumes(tmp_path):
+    """SIGTERM while an SSE client is connected: the stream ends, the agent stops within
+    its grace period, and after the restart the client resumes with Last-Event-ID."""
+
+    async def body():
+        fake = H._conftest().FakeModel()
+        with (
+            H.FakeModelServer(fake) as model_url,
+            H.AgentProcess.build(tmp_path, model_url=model_url) as proc,
+        ):
+            proc.start()
+            r = proc.request("POST", "/_test/tasks", json={"input": {"steps": 40, "delay": 0.4}})
+            task_id = r.json()["task_id"]
+            headers = {"Authorization": f"Bearer {H.AGENT_KEY}"}
+            async with httpx2.AsyncClient(base_url=proc.url, headers=headers, timeout=30) as c:
+                reading = asyncio.create_task(read_events(c, task_id, timeout=30))
+                while not proc.request("GET", f"/_test/tasks/{task_id}").json()["events"]:
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(1.2)  # the stream's polls have sent the first events
+                started = time.monotonic()
+                await asyncio.to_thread(proc.stop, 15)  # SIGTERM; SIGKILL after 15 s
+                assert time.monotonic() - started < 10
+                head, closed = await reading
+            assert closed and ids(head)
+            assert "DBOS successfully shut down" in proc.log()
+            proc.restart()
+            async with httpx2.AsyncClient(base_url=proc.url, headers=headers, timeout=30) as c:
+                tail, _ = await read_events(c, task_id, count=1, last_id=ids(head)[-1])
+            seen = ids(head) + ids(tail)
+            assert seen == list(range(1, len(seen) + 1))
+
+    asyncio.run(body())
+
+
 # ---- the rest
 
 
@@ -479,6 +562,21 @@ async def test_startup_starts_queued_tasks_never_enqueued(tmp_path):
         assert (await s.done(task.id))["status"] == "succeeded"
         wid = (await s.store.get(task.id)).workflow_id
         assert await s.a.durable.start(task.id, "research_task") == wid  # never twice
+
+
+async def test_startup_interrupts_an_expired_orphan(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    pkgs = {}
+    async with served(tmp_path, before_start=lambda pkg: pkgs.update(pkg=pkg)) as s:
+        task = await _bare_task(s.store)
+        api = importlib.import_module(f"{pkgs['pkg']}.tasks_api")
+        later = datetime.now(UTC) + timedelta(hours=25)
+        s.a.durable.now = lambda: later
+        assert await api.start_orphans(s.store, s.a.durable, s.a.settings) == 0
+        t = await s.store.get(task.id)
+        assert t.status == "interrupted" and t.error == s.messages.EXPIRED and not t.workflow_id
+        assert await s.store.event_seq(task.id, "status:end")
 
 
 @pytest.mark.parametrize("path", ["/v1/tasks", "/health"])
