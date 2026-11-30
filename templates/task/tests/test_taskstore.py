@@ -237,6 +237,23 @@ async def test_event_key_makes_append_idempotent(store):
     assert len(set(seqs)) == 1 and len(await store.events_after(task.id, 0)) == 4
 
 
+async def test_status_end_is_always_the_last_event(store):
+    task = await make(store)
+    await store.append_event(task.id, "note", {"n": 1})
+    end = await store.append_event(task.id, "status", {"status": "cancelled"}, key="status:end")
+    assert end == 2
+    # nothing after the end: keyed or not, the event is refused and the counter doesn't move
+    assert await store.append_event(task.id, "tool_call", {"n": 2}, key="late") is None
+    assert await store.append_event(task.id, "cost", {}) is None
+    # a repeat of the end itself still returns its seq
+    assert await store.append_event(task.id, "status", {}, key="status:end") == end
+    got = await store.events_after(task.id, 0)
+    assert [(e.seq, e.type) for e in got] == [(1, "note"), (2, "status")]
+    # other tasks are not affected
+    other = await make(store)
+    assert await store.append_event(other.id, "note", {}) == 1
+
+
 async def test_old_database_gets_event_counter(tmp_path):
     import sqlite3
 

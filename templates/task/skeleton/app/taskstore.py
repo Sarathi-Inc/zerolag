@@ -40,6 +40,11 @@ TERMINAL = ("succeeded", "failed", "cancelled", "stopped", "interrupted")
 ITEM_DONE = ("succeeded", "failed", "skipped")  # an item's final statuses
 MAX_NOTE_CHARS = 2000
 MAX_NOTES = 200
+END_KEY = "status:end"  # the key of a task's final event: nothing is stored after it
+
+
+class _EndedError(Exception):
+    """Inside append_event: the task already has its final event (never leaves the store)."""
 
 
 class IdempotencyConflict(Exception):
@@ -402,11 +407,14 @@ class TaskStore:
 
     async def append_event(
         self, task_id: str, type: str, data: Any, *, key: str | None = None
-    ) -> int:
+    ) -> int | None:
         """Add an event; returns its per-task `seq` (1, 2, 3, ...: no gaps). The number comes
         from the task's own counter, bumped in the insert's transaction, so writers queue on
         the task row. With a `key` already used on this task (a step run again after a
-        crash), nothing is written and the first event's `seq` comes back."""
+        crash), nothing is written and the first event's `seq` comes back.
+
+        `status:end` is always a task's last event: once it is stored, any other event is
+        refused (checked in the same transaction as the insert) and None comes back."""
         if key and (seq := await self._event_seq(task_id, key)) is not None:
             return seq
         try:
@@ -420,7 +428,14 @@ class TaskStore:
                 seq = (await s.execute(bump)).scalar_one_or_none()
                 if seq is None:
                     raise LookupError("That task doesn't exist.")
+                ended = select(TaskEvent.seq).where(
+                    TaskEvent.task_id == task_id, TaskEvent.key == END_KEY
+                )
+                if (await s.execute(ended)).first() is not None:
+                    raise _EndedError  # rolls the counter bump back too
                 s.add(TaskEvent(task_id=task_id, seq=seq, type=type, key=key, data=data))
+        except _EndedError:
+            return None
         except IntegrityError:
             if key and (seq := await self._event_seq(task_id, key)) is not None:
                 return seq  # the same step wrote it at the same moment

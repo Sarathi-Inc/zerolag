@@ -194,9 +194,10 @@ class Services:
         return [e for e in self.hook_log if e["status"] is not None and 200 <= e["status"] < 300]
 
 
-def served(services: Services) -> Any:
-    """`with served(services) as url:` serves them on a local port."""
-    return H.FakeModelServer(services)
+def served(services: Services, host: str = "127.0.0.1") -> Any:
+    """`with served(services) as url:` serves them on a local port (`host` `0.0.0.0` to be
+    reached from a container)."""
+    return H.FakeModelServer(services, host)
 
 
 # ---- driving an agent

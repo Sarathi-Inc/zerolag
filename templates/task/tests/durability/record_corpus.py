@@ -10,6 +10,10 @@ vacuumed, so they stay small) in `corpus/task@<version>/<case>/` with a `manifes
   replay must never run again;
 - the expected outcome, and the sha256 of each file (test_replay_corpus checks them first).
 
+The corpus is compacted before it is checked in: each database's WAL is checkpointed into
+the main file (so no WAL or shm file is left, and no frame is waiting in one) and the file
+is vacuumed. A replay therefore reads exactly the bytes the sha256 in the manifest names.
+
 Record a new corpus directory for each new template major; never re-record an old one
 (it stands for journals that real agents of that version left behind).
 """

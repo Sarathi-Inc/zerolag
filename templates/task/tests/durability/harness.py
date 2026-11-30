@@ -290,14 +290,15 @@ class AgentProcess:
 
 class FakeModelServer:
     """Serve a FakeModel (templates/conftest.py) on a local port, in a thread.
-    `with FakeModelServer(fake) as url:` gives the base URL for `MODEL_BASE_URL`."""
+    `with FakeModelServer(fake) as url:` gives the base URL for `MODEL_BASE_URL`. `host`
+    is where it listens (`0.0.0.0` to be reached from a container)."""
 
-    def __init__(self, fake: Any) -> None:
+    def __init__(self, fake: Any, host: str = "127.0.0.1") -> None:
         self.fake = fake
         self.port = free_port()
         config = uvicorn.Config(
             self._app,
-            host="127.0.0.1",
+            host=host,
             port=self.port,
             lifespan="off",
             log_level="warning",

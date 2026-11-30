@@ -74,7 +74,9 @@ POINTS = {
     # point: (scenario, what to hold)
     "mid_model_step": (S.RESEARCH, {"hold_model": "2"}),
     "mid_tool_step": (S.RESEARCH, {"hold_tool": "R1"}),
-    "between_items": (S.BATCH, {}),
+    # gamma's first model call is held: the kill always lands after items 1 and 2 are done
+    # and while item 3 is in flight (item_concurrency 1: one at a time)
+    "between_items": (S.BATCH, {"hold_model": "gamma:0"}),
     "during_finalise": (S.FINALISE, {"hold_model": "finalise"}),
     "during_webhook_delivery": (S.WEBHOOK, {"hold_hook": True}),
 }
@@ -92,16 +94,10 @@ def test_kill_points(tmp_path, db, database_url, point, uninterrupted):
     ):
         agent.start()
         task_id = S.create(agent, scenario)
+        services.wait_held()
         if point == "between_items":
-            # two items done, the rest not: kill there
-
-            def two_done():
-                done = [i["index"] for i in S.items(agent, task_id) if i["status"] == "succeeded"]
-                return done if len(done) >= 2 else None
-
-            done = S.wait_until(two_done, what="two items to finish")
-        else:
-            services.wait_held()
+            done = [i["index"] for i in S.items(agent, task_id) if i["status"] == "succeeded"]
+            assert done == [0, 1], done
         model_before, tools_before = list(services.model_log), list(services.tool_log)
         agent.kill_9()
         services.release()
@@ -112,14 +108,11 @@ def test_kill_points(tmp_path, db, database_url, point, uninterrupted):
             deliveries = agent.request("GET", f"/_test/tasks/{task_id}").json()["deliveries"]
 
     assert got == expected
+    held = hold.get("hold_model") or hold.get("hold_tool")
+    finished_model = set(model_before) - {held}
+    finished_tools = set(tools_before) - {held}
     if point == "between_items":
-        finished_items = {S.ITEMS[i] for i in done}
-        finished_model = {f"{x}:{n}" for x in finished_items for n in (0, 1)}
-        finished_tools = {f"B-{x}" for x in finished_items}
-    else:
-        held = hold.get("hold_model") or hold.get("hold_tool")
-        finished_model = set(model_before) - {held}
-        finished_tools = set(tools_before) - {held}
+        assert finished_model == {f"{x}:{n}" for x in ("alpha", "beta") for n in (0, 1)}
     model = S.check_counts(
         services.model_log, set(scenario.script) - _unused(scenario), finished_model, label="model"
     )
@@ -179,11 +172,13 @@ def test_cancel_race(tmp_path, db, database_url):
     assert services.tool_log == ["C0", "C1"]
     tool_events = [e["data"]["name"] for e in after["events"] if e["type"] == "tool_call"]
     assert len(tool_events) <= 2
-    # the in-flight call's own `tool_call` event may land after the final status: the
-    # call did happen (the SSE stream has closed by then)
+    # the in-flight call's own `tool_call` event is refused: the end is always last
     ends = [e["data"] for e in after["events"] if e["type"] == "status"]
     messages = _load("task_messages_cancel", agent.package / "app" / "messages.py")
     assert ends[-1] == {"status": "cancelled", "error": messages.CANCELLED}
+    # `status:end` is the task's last event: nothing is stored after it
+    assert after["events"][-1]["type"] == "status"
+    assert after["events"][-1]["data"] == ends[-1]
 
 
 @DBS
