@@ -6,6 +6,7 @@ item results) lives here, never in the durable-execution journal.
 
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -288,12 +289,15 @@ class TaskStore:
             return (await s.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
 
     async def page(
-        self, status: str | None, limit: int, cursor: int | None
+        self, status: str | Sequence[str] | None, limit: int, cursor: int | None
     ) -> tuple[list[Task], int | None]:
-        """Newest first. The cursor is the `seq` of the last task on the previous page."""
+        """Newest first, with that status (or any of those). The cursor is the `seq` of the
+        last task on the previous page."""
         query = select(Task).order_by(Task.seq.desc()).limit(limit + 1)
-        if status:
+        if isinstance(status, str):
             query = query.where(Task.status == status)
+        elif status:
+            query = query.where(Task.status.in_(list(status)))
         if cursor is not None:
             query = query.where(Task.seq < cursor)
         async with self.sessions() as s:
@@ -590,6 +594,30 @@ class TaskStore:
             "failed": await self.failed_items(task_id),
             "skipped": counts.get("skipped", 0),
         }
+
+    async def has_unfinished_items(self, task_id: str) -> bool:
+        """True when any of the task's items hasn't reached a final status."""
+        async with self.sessions() as s:
+            q = select(TaskItem.index).where(
+                TaskItem.task_id == task_id, TaskItem.status.notin_(ITEM_DONE)
+            )
+            return (await s.execute(q.limit(1))).first() is not None
+
+    async def ended_batches_with_unfinished_items(self) -> list[Task]:
+        """Batch tasks that have ended while some of their items haven't (the workflow that
+        would have settled them was stopped first), oldest first."""
+        open_items = select(TaskItem.task_id).where(TaskItem.status.notin_(ITEM_DONE))
+        async with self.sessions() as s:
+            q = (
+                select(Task)
+                .where(
+                    Task.status.in_(TERMINAL),
+                    Task.shape == "batch",
+                    Task.id.in_(open_items),
+                )
+                .order_by(Task.seq)
+            )
+            return list((await s.execute(q)).scalars())
 
     async def end_batch_items(self, task_id: str) -> None:
         """A batch task ended from outside its workflow (recover): its unfinished items

@@ -3,6 +3,7 @@ task agent. `test_docker_build_and_task` builds and runs it for real and is opt-
 `ZEROLAG_DOCKER=1 uv run pytest templates/task/tests/test_standalone.py -q`."""
 
 import copy
+import importlib
 import importlib.util
 import os
 import re
@@ -96,23 +97,28 @@ def test_readme_verify_snippet_works(tmp_path):
     code = re.search(r"```python\n(.*?)```", readme, re.DOTALL).group(1)
     assert code.count("\n") <= 14
     import base64
-    import hashlib
-    import hmac
     import time as _t
 
-    secret = "whsec_" + base64.b64encode(b"s" * 24).decode()
+    webhooks = importlib.import_module(f"{_pkg(tmp_path)}.webhooks")
     body = b'{"type":"task.succeeded"}'
-    stamp = str(int(_t.time()))
-    mac = hmac.new(base64.b64decode(secret[6:]), f"msg_1.{stamp}.".encode() + body, hashlib.sha256)
-    headers = {
-        "webhook-id": "msg_1",
-        "webhook-timestamp": stamp,
-        "webhook-signature": "v1," + base64.b64encode(mac.digest()).decode(),
-    }
-    env = {"secret": secret, "headers": headers, "body": body}
+    stamp = int(_t.time())
+    padded = "whsec_" + base64.b64encode(b"s" * 24).decode()
+    unpadded = "whsec_" + base64.b64encode(b"s" * 25).decode().rstrip("=")  # the agent takes it
+    env: dict = {}
     exec(code, env)  # noqa: S102 - the README's own snippet, checked here
-    assert env["verify"](secret, headers, body) is True
-    assert env["verify"](secret, headers, body + b" ") is False
+    for secret in (padded, unpadded):
+        headers = {
+            "webhook-id": "msg_1",
+            "webhook-timestamp": str(stamp),
+            "webhook-signature": webhooks.sign(secret, "msg_1", stamp, body),
+        }
+        assert env["verify"](secret, headers, body) is True
+        assert env["verify"](secret, headers, body + b" ") is False
+
+
+def _pkg(tmp_path):
+    main = C.import_main(build(tmp_path / "imported"))
+    return main.__name__.rpartition(".")[0]
 
 
 def test_env_example_has_webhook_secret(tmp_path):

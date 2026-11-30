@@ -544,3 +544,40 @@ async def test_startup_sweeps_endings_whose_delivery_never_started(tmp_path):
         await wait_for(lambda: d.store.deliveries(old.id))
         assert await d.store.deliveries(plain.id) == []
         assert (await d.recover()).webhooks_started == 0  # they have rows now
+
+
+# ---- a workflow that ended in ERROR
+
+
+@pytest.mark.parametrize("build", ["local", "v2"])
+async def test_recover_ends_a_task_whose_workflow_errored(tmp_path, build):
+    """The workflow raised (nothing in it caught the error): the task would stay `running`.
+    Recover ends it `failed`, with its final event and its webhook."""
+    f = Facade(tmp_path)
+    hooks = Hooks(200)
+    async with f.running(hooks=hooks) as d:
+        task, _ = await d.store.create(
+            input={"steps": 3, "fail_at": 1},
+            items=None,
+            instruction=None,
+            limits={},
+            webhook_url=HOOK,
+            idempotency_key=None,
+            plan_snapshot={"shape": d.settings.task.shape},
+        )
+        wid = await d.start(task.id, "noop_task")
+
+        async def errored():
+            return (await DBOS.get_workflow_status_async(wid)).status == "ERROR"
+
+        await wait_for(errored)
+        assert (await d.store.get(task.id)).status == "running"
+    async with f.running(hooks=hooks, build=build) as d:
+        report = await d.recover()
+        assert report.failed == 1
+        done = await d.store.get(task.id)
+        assert done.status == "failed" and done.error == f.messages.UNEXPECTED
+        events = await d.store.events_after(task.id, 0)
+        assert (events[-1].key, events[-1].data["status"]) == ("status:end", "failed")
+        await wait_for(lambda: d.store.deliveries(task.id))
+        assert (await d.recover()).failed == 0  # ended once

@@ -349,3 +349,15 @@ async def test_a2a_v1_binding_round_trip(tmp_path):
         got = (await call(s, "GetTask", {"id": task["id"]}, V1))["result"]
         assert got["status"]["state"] == "TASK_STATE_COMPLETED"
         assert got["artifacts"][0]["parts"][0]["text"] == REPORT
+
+
+async def test_a2a_list_failed_includes_stopped_and_interrupted(tmp_path):
+    async with served(tmp_path) as s:
+        ids = {}
+        for status in ("succeeded", "failed", "stopped", "interrupted", "cancelled"):
+            task = await _bare_task(s.store)
+            await s.store.set_status(task.id, status, error="It went wrong.")
+            ids[status] = task.id
+        listed = await call(s, "ListTasks", {"status": "TASK_STATE_FAILED"}, V1)
+        got = {t["id"] for t in listed["result"]["tasks"]}
+        assert got == {ids["failed"], ids["stopped"], ids["interrupted"]}

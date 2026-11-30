@@ -140,7 +140,8 @@ Check the signature before you trust a message:
 import base64, hashlib, hmac, time
 
 def verify(secret, headers, body):  # body: the raw bytes you received
-    key = base64.b64decode(secret.removeprefix("whsec_"))
+    raw = secret.removeprefix("whsec_")
+    key = base64.b64decode(raw + "=" * (-len(raw) % 4))
     stamp = headers["webhook-timestamp"]
     if abs(time.time() - int(stamp)) > 300:
         return False

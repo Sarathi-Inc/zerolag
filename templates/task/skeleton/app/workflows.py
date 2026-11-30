@@ -6,8 +6,9 @@ is kept in DBOS's journal: never rename one within a template major, and keep th
 kind of its steps replayable by older journals.
 
 `research_task`: each loop iteration is one model turn (a step), then one step per tool
-call it asked for (internal tools too). Every step first checks the task: a cancel or a
-reached limit ends the loop before any model or tool call. Step outputs are small (IDs,
+call it asked for (internal tools too). Every step first checks the task: a cancel, a
+reached limit or its 24 hours passing ends the loop before any model or tool call. An
+unexpected error ends the task `failed` (`task_error`). Step outputs are small (IDs,
 counts, a short sentence); turns, tool results and notes live in the task store, and every
 event a step writes carries a key derived from the step's key, so a step run again after a
 crash writes no event twice.
@@ -32,7 +33,7 @@ from typing import Any
 from . import internal_tools, messages, webhooks
 from .context import FULL_EXCHANGES, build_context
 from .durable import current, sleep, step, workflow
-from .limits import Limits, stop_reason
+from .limits import Limits, expired, stop_reason
 from .model import ModelError, Usage, text_of
 from .retry import cost_of, with_model_retries
 from .taskstore import TERMINAL, Task, TaskNote, TaskUsage
@@ -55,7 +56,15 @@ FINALISE_JSON = " Reply with only the JSON result."
 @workflow
 async def research_task(task_id: str) -> str:
     """Model turns and tool calls until `finish`, a limit, a cancel or an error. Returns
-    the task's final status."""
+    the task's final status. An unexpected error (a bug, a broken store) ends the task
+    `failed`; a cancel is not caught here (DBOS and asyncio raise it as a BaseException)."""
+    try:
+        return await _research(task_id)
+    except Exception:  # noqa: BLE001  (the task must end: never left `running`)
+        return await task_error(task_id)
+
+
+async def _research(task_id: str) -> str:
     begun = await research_begin(task_id)
     if "halt" in begun:
         return begun["halt"]
@@ -139,6 +148,9 @@ class Scope:
         task = self.task
         if task.status in TERMINAL:
             return {"halt": task.status}
+        if expired(task.created_at, current().now()):
+            await _end(task.id, "interrupted", error=messages.EXPIRED)
+            return {"halt": "interrupted"}
         if name in PAST_LIMITS:
             return None
         reason = _limit(task)
@@ -185,9 +197,15 @@ async def research_tool(task_id: str, turn_id: int, key: str, index: int) -> dic
 
 
 async def begin(task_id: str) -> dict[str, Any]:
-    """Set the task `running` (once). `halt` when it already ended (cancelled while queued)."""
-    store = current().store
+    """Set the task `running` (once). `halt` when it already ended (cancelled while queued),
+    or when it is a day old (it ends `interrupted`, a batch's items `skipped`)."""
+    d = current()
+    store = d.store
     task = await _task(task_id)
+    if task.status not in TERMINAL and expired(task.created_at, d.now()):
+        if task.shape == "batch":
+            await store.end_batch_items(task_id)
+        await _end(task_id, "interrupted", error=messages.EXPIRED)
     if task.status in TERMINAL or not await store.set_status(task_id, "running"):
         return {"halt": (await _task(task_id)).status}
     await store.append_event(task_id, "status", {"status": "running"}, key="status:running")
@@ -312,6 +330,26 @@ async def research_fail(task_id: str, error: str) -> str:
     notes = await current().store.notes(task_id)
     await _end(task_id, "failed", error=error, result=notes_report(notes) if notes else None)
     return "failed"
+
+
+@step
+async def task_error(task_id: str) -> str:
+    """The workflow (research or batch) hit an unexpected error: end the task `failed`
+    with UNEXPECTED, its final event and its webhook. A batch's unfinished items become
+    `skipped` first, so its result counts them; a research task keeps its notes."""
+    store = current().store
+    task = await store.get(task_id)
+    if task is None:
+        return "failed"
+    if task.shape == "batch":
+        if task.status not in TERMINAL or await store.has_unfinished_items(task_id):
+            await store.end_batch_items(task_id)
+        await _end(task_id, "failed", error=messages.UNEXPECTED)
+    else:
+        notes = await store.notes(task_id)
+        result = notes_report(notes) if notes else None
+        await _end(task_id, "failed", error=messages.UNEXPECTED, result=result)
+    return (await _task(task_id)).status
 
 
 # ---- webhooks

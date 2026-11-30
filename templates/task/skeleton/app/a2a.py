@@ -198,8 +198,9 @@ class TaskHandler(RequestHandler):
             cursor = int(params.page_token) if params.page_token else None
         except ValueError:
             raise InvalidParamsError(messages.BAD_CURSOR) from None
-        status = next((k for k, v in STATES.items() if v == params.status), None)
-        tasks, nxt = await self._run(self.state.store.page(status, size, cursor))
+        # A2A's failed is ours failed, stopped and interrupted
+        statuses = [k for k, v in STATES.items() if v == params.status] or None
+        tasks, nxt = await self._run(self.state.store.page(statuses, size, cursor))
         return ListTasksResponse(
             tasks=[a2a_task(t) for t in tasks],
             next_page_token="" if nxt is None else str(nxt),

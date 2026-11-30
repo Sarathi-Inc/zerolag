@@ -35,12 +35,13 @@ from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 from . import messages
 from .limits import expired
 from .settings import Settings
-from .taskstore import TaskStore
+from .taskstore import TERMINAL, TaskStore
 from .webhooks import BACKOFF_S
 
 QUEUE = "tasks"
 ITEMS_QUEUE = "items"
 WAITING = ("PENDING", "ENQUEUED")  # DBOS statuses of a workflow that hasn't finished
+BROKEN = ("ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED")  # it ended without ending its task
 
 _workflows: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}  # declared
 _steps: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}
@@ -62,6 +63,7 @@ class RecoverReport:
     interrupted: int  # ended: another template major or shape, or past 24 hours
     webhooks_forked: int = 0  # webhook deliveries of an older build, moved onto this one
     webhooks_started: int = 0  # endings whose delivery was never started: started now
+    failed: int = 0  # its workflow raised (ERROR) or kept crashing: ended `failed`
 
 
 def workflow[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
@@ -341,14 +343,19 @@ class Durable:
     async def recover(self) -> RecoverReport:
         """Run at startup, before serving (spec §6.3). For every unfinished task:
         - past 24 hours: cancel its workflow; the task ends `interrupted` (EXPIRED);
+        - its workflow ended in ERROR (or crashed too often) without ending the task: the
+          task ends `failed` (UNEXPECTED);
         - its workflow is from this version: DBOS resumes it itself;
         - from an older build of the same template major, with the same shape: fork it onto
           this version from its first unfinished step, then cancel the old one (a recover
           cut short finishes on the next start: an existing fork is adopted, and a
           cancelled old workflow with no fork is forked);
         - anything else still waiting: cancel it; the task ends `interrupted`
-          (INTERRUPTED_UPDATE)."""
-        resumed = forked = interrupted = 0
+          (INTERRUPTED_UPDATE).
+        Then tasks that ended while an older build's workflow still waited (a cancel, or the
+        daily cap, just before a redeploy): that workflow is cancelled (no build resumes
+        it) and a batch's unfinished items become `skipped`, with its result."""
+        resumed = forked = interrupted = failed = 0
         current_version = self.settings.app_version
         major = current_version.partition("+")[0].partition(".")[0] + "."  # "task@1."
         for task in await self.store.unfinished():
@@ -362,6 +369,10 @@ class Durable:
                     interrupted += 1
                 continue
             if status is None:
+                continue
+            if status.status in BROKEN:
+                if await self.end_outside(task, "failed", messages.UNEXPECTED):
+                    failed += 1
                 continue
             version = status.app_version or ""
             if version == current_version:
@@ -405,9 +416,36 @@ class Durable:
                     await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 if await self.interrupt(task, messages.INTERRUPTED_UPDATE):
                     interrupted += 1
+        await self._settle_ended()
         wh_forked = await self._recover_webhooks()
         wh_started = await self._sweep_webhooks()
-        return RecoverReport(resumed, forked, interrupted, wh_forked, wh_started)
+        return RecoverReport(resumed, forked, interrupted, wh_forked, wh_started, failed)
+
+    async def _settle_ended(self) -> None:
+        """Ended tasks whose workflow of an older build still waits: cancel it (with its
+        items), since no build resumes it. Then ended batches with unfinished items whose
+        workflow won't settle them (it isn't waiting on this build): their items become
+        `skipped` and the result counts them."""
+        current_version = self.settings.app_version
+        for old in await DBOS.list_workflows_async(
+            queue_name=QUEUE, status=list(WAITING), load_input=False, load_output=False
+        ):
+            if (old.app_version or "") == current_version:
+                continue
+            task = await self.store.get(old.workflow_id.partition("@")[0])
+            if task is None or task.status in TERMINAL:
+                await DBOS.cancel_workflow_async(old.workflow_id, cancel_children=True)
+        for task in await self.store.ended_batches_with_unfinished_items():
+            status = (
+                await DBOS.get_workflow_status_async(task.workflow_id) if task.workflow_id else None
+            )
+            if (
+                status is not None
+                and status.status in WAITING
+                and (status.app_version or "") == current_version
+            ):
+                continue  # DBOS resumes it here, and its batch_end settles the items
+            await self.store.end_batch_items(task.id)
 
     async def _recover_webhooks(self) -> int:
         """Webhook deliveries (which wait up to 31 hours between attempts) of an older build
@@ -455,19 +493,24 @@ class Durable:
 
     async def interrupt(self, task: Any, error: str) -> bool:
         """End a task `interrupted` from outside its workflow (whose workflow was
-        cancelled, or never started), with its final `status` event; a batch's unfinished
-        items become `skipped` and its result counts the items. False when it had
-        already ended. Run again on a task it already interrupted (a stop between the
-        status and the event), it writes what is missing."""
-        changed = await self.store.set_status(task.id, "interrupted", error=error)
+        cancelled, or never started): see `end_outside`."""
+        return await self.end_outside(task, "interrupted", error)
+
+    async def end_outside(self, task: Any, status: str, error: str) -> bool:
+        """End a task with `status` from outside its workflow (cancelled, never started, or
+        ended in ERROR), with its final `status` event; a batch's unfinished items become
+        `skipped` and its result counts the items. False when it had already ended. Run
+        again on a task it already ended so (a stop between the status and the event), it
+        writes what is missing."""
+        changed = await self.store.set_status(task.id, status, error=error)
         now = await self.store.get(task.id)
-        if now is None or now.status != "interrupted":
+        if now is None or now.status != status:
             return changed
-        data = {"status": "interrupted", "error": now.error or error}
+        data = {"status": status, "error": now.error or error}
         await self.store.append_event(task.id, "status", data, key="status:end")
         if task.shape == "batch":
             await self.store.end_batch_items(task.id)
-        await self.start_webhook(task.id, "interrupted")
+        await self.start_webhook(task.id, status)
         return changed
 
     async def _first_unfinished_step(self, workflow_id: str) -> int:

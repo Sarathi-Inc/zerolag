@@ -546,3 +546,80 @@ async def test_rerun_after_saved_exchange_is_not_unknown_outcome(tmp_path):
         assert a.messages.UNKNOWN_OUTCOME not in json.dumps(a.model.requests[0]["body"])
         done = [e for e in await a.events(task.id) if e.key == "turn0:tool0"]
         assert done[0].type == "tool_call" and done[0].data["ok"] is True
+
+
+# ---- every task ends: unexpected errors, expiry
+
+
+def _record_webhooks(a):
+    """Record each `start_webhook` call (the agent has no webhook URL to send to)."""
+    started = []
+    real = a.durable.start_webhook
+
+    async def start_webhook(task_id, event):
+        started.append((task_id, event))
+        await real(task_id, event)
+
+    a.durable.start_webhook = start_webhook
+    return started
+
+
+@DBS
+async def test_an_unexpected_error_fails_the_task(tmp_path, db):
+    async with agent(tmp_path, [note(), search("a"), "never asked"], db=db) as a:
+        started = _record_webhooks(a)
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("a bug")
+
+        a.durable.tools.invoke = broken
+        task = await a.finished(await a.start())
+        assert task.status == "failed"
+        assert task.error == a.messages.UNEXPECTED
+        assert task.result.startswith("## Notes so far")  # the notes are kept
+        events = await a.events(task.id)
+        assert events[-1].key == "status:end"
+        assert events[-1].data == {"status": "failed", "error": a.messages.UNEXPECTED}
+        assert started == [(task.id, "failed")]
+        assert len(a.model.requests) == 2
+
+
+async def test_a_cancel_is_not_an_unexpected_error(tmp_path):
+    slow = {**search("a"), "delay": 0.6}
+    async with agent(tmp_path, [slow, "never asked"]) as a:
+        task_id = await a.start()
+        while not a.model.requests:
+            await asyncio.sleep(0.02)
+        await a.durable.cancel(task_id)  # DBOS stops the step mid-way
+        await asyncio.sleep(1.5)
+        task = await a.store.get(task_id)
+        assert task.status == "running" and task.error is None  # not `failed`
+        assert await a.store.event_seq(task_id, "status:end") is None
+
+
+async def test_a_task_dequeued_after_a_day_is_interrupted(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    async with agent(tmp_path, ["never asked"]) as a:
+        later = datetime.now(UTC) + timedelta(hours=25)
+        a.durable.now = lambda: later
+        task = await a.finished(await a.start())
+        assert task.status == "interrupted" and task.error == a.messages.EXPIRED
+        assert a.model.requests == []
+        events = await a.events(task.id)
+        assert [e.key for e in events] == ["status:end"]
+
+
+async def test_a_task_that_turns_a_day_old_mid_run_is_interrupted(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    async with agent(tmp_path, [{**search("a"), "delay": 0.3}, "never asked"]) as a:
+        task_id = await a.start()
+        while not a.model.requests:
+            await asyncio.sleep(0.02)
+        later = datetime.now(UTC) + timedelta(hours=25)
+        a.durable.now = lambda: later
+        task = await a.finished(task_id)
+        assert task.status == "interrupted" and task.error == a.messages.EXPIRED
+        assert len(a.model.requests) == 1 and a.gateway.requests == []
+        assert (await a.events(task_id))[-1].key == "status:end"

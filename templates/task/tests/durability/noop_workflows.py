@@ -3,7 +3,8 @@
 
 `noop_task` reads `{"steps": n, "delay": seconds}` from the task's input and runs `n`
 steps. Each step appends a `note` event (without a key, so a step that runs twice shows
-twice) and then sleeps, which leaves time to kill the process mid-step.
+twice) and then sleeps, which leaves time to kill the process mid-step. `"fail_at": i`
+makes step i raise, so the workflow ends in ERROR.
 """
 
 import asyncio
@@ -24,6 +25,8 @@ async def noop_step(task_id: str, i: int) -> int:
     store = current().store
     task = await store.get(task_id)
     await store.append_event(task_id, "note", {"step": i, "attempt": step_attempt()})
+    if (task.input or {}).get("fail_at") == i:
+        raise RuntimeError("a bug")
     await asyncio.sleep(float((task.input or {}).get("delay", 0)))
     return i
 
