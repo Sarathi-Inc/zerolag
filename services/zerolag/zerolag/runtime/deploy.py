@@ -8,6 +8,12 @@ environment (checked against the stored hashes); when that container is gone, ne
 made (and the new key is shown). Undeploy removes the container and revokes the token, so
 the next deploy makes a new key.
 
+A long-running (`task`) agent also gets a `WEBHOOK_SECRET` (`whsec_` + base64 of 24 random
+bytes): shown once as `webhookSecret` when it is made, kept across redeploys (read back from
+the container like the key), and rotated by `POST /deployment/webhook-secret`, which
+redeploys the deployed build with a new one. Its token carries the plan's tool-call limit and
+the long-running flag, and its container gets 30 s to stop.
+
 A deploy answers at once (`deploying`, plus the key when one was made) and builds and
 starts the agent in the background, so a slow first build never loses the key to a request
 timeout; `GET /deployment` reports how it ends (`running`, or `failed` with the cause).
@@ -16,6 +22,7 @@ Assumes a single API process, like previews: the per-project lock lives in memor
 """
 
 import asyncio
+import base64
 import contextlib
 import io
 import logging
@@ -34,11 +41,13 @@ from sqlalchemy.exc import IntegrityError
 
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
+from zerolag.generate.models import Build
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
 from zerolag.runtime import agents, images, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
 from zerolag.runtime.target import (
     AGENT_DATA,
+    TEMPLATE,
     BuildFailed,
     RunFailed,
     RuntimeUnavailable,
@@ -53,6 +62,8 @@ HEALTH_TIMEOUT_S = 60.0
 STOP_WAIT_S = 10.0  # on shutdown, how long a cancelled deploy may take to record itself
 TOKEN_NAME = "Deployed agent"
 AGENT_KEY_PREFIX = "zla_"  # recognisable (and secret-scannable) deployed agent keys
+WEBHOOK_SECRET_PREFIX = "whsec_"  # Standard Webhooks
+WEBHOOK_SECRET_BYTES = 24
 SLUG_ATTEMPTS = 5
 
 NOT_READY_MESSAGE = "Build and test the agent before deploying it."
@@ -62,10 +73,32 @@ IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again.
 STOPPED_MESSAGE = "The agent stopped — deploy again."
 NO_PACKAGE_MESSAGE = "Build the agent before downloading it."
 STOP_FAILED_MESSAGE = "Zerolag couldn't stop your agent — try again."
+NOT_DEPLOYED_MESSAGE = "Deploy the agent before rotating its webhook secret."
+NOT_TASK_MESSAGE = "Only long-running agents have a webhook secret."
 
 
 class _NotReady(Exception):
     pass
+
+
+class _Refused(Exception):
+    """A webhook-secret rotation that can't happen; the message is the person's."""
+
+
+def new_webhook_secret() -> str:
+    return WEBHOOK_SECRET_PREFIX + base64.b64encode(
+        secrets.token_bytes(WEBHOOK_SECRET_BYTES)
+    ).decode("ascii")
+
+
+def _webhook_secret_ok(value: str) -> bool:
+    if not value.startswith(WEBHOOK_SECRET_PREFIX):
+        return False
+    try:
+        raw = base64.b64decode(value[len(WEBHOOK_SECRET_PREFIX) :], validate=True)
+    except ValueError:
+        return False
+    return len(raw) == WEBHOOK_SECRET_BYTES
 
 
 def init_state(app: FastAPI) -> None:
@@ -115,7 +148,12 @@ def endpoints(app: FastAPI, slug: str) -> dict[str, str]:
     }
 
 
-def _view(app: FastAPI, runtime: AgentRuntime | None, api_key: str | None = None) -> dict:
+def _view(
+    app: FastAPI,
+    runtime: AgentRuntime | None,
+    api_key: str | None = None,
+    webhook_secret: str | None = None,
+) -> dict:
     if runtime is None:
         return {
             "slug": None,
@@ -133,6 +171,8 @@ def _view(app: FastAPI, runtime: AgentRuntime | None, api_key: str | None = None
     }
     if api_key is not None:
         out["apiKey"] = api_key  # only when newly made: it is never shown again
+    if webhook_secret is not None:
+        out["webhookSecret"] = webhook_secret  # the same: shown once
     return out
 
 
@@ -181,21 +221,50 @@ class _Plan:
     old_env: dict[str, str]
     key: str
     new_key: bool
+    task: bool = False  # a long-running agent
+    max_tool_calls: int | None = None
+    webhook_secret: str | None = None
+    new_secret: bool = False
 
 
-async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
+async def _build_to_deploy(s: Any, project: Project | None, rotate_secret: bool) -> Build:
+    """The latest ready build; for a secret rotation, the build that is deployed now."""
+    if not rotate_secret:
+        build = await agents.latest_ready_build(s, project.id) if project else None
+        if project is None or project.status != "ready" or build is None:
+            raise _NotReady
+        return build
+    runtime = (
+        await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+        if project
+        else None
+    )
+    build = None
+    if runtime is not None and runtime.deployed_status == "running" and runtime.deployed_build_id:
+        build = await s.get(Build, runtime.deployed_build_id)
+    if build is None:
+        raise _Refused(NOT_DEPLOYED_MESSAGE)
+    if await agents.task_of(s, build) is None:
+        raise _Refused(NOT_TASK_MESSAGE)
+    return build
+
+
+async def _prepare(
+    app: FastAPI, project_id: str, rotate_key: bool, rotate_secret: bool = False
+) -> _Plan:
     """The quick part, answered to the request: check the build, fix the slug, choose the
-    key (kept from the running container unless it is new or rotated) and record
-    `deploying` with that key's hash. Nothing slow (image build, start) happens here."""
+    key (kept from the running container unless it is new or rotated) and, for a `task`
+    agent, the webhook secret (the same), and record `deploying` with that key's hash.
+    Nothing slow (image build, start) happens here."""
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
-        build = await agents.latest_ready_build(s, project_id)
-        if project is None or project.status != "ready" or build is None:
-            raise _NotReady
+        build = await _build_to_deploy(s, project, rotate_secret)
+        assert project is not None
         build_id, owner_id = build.id, project.owner_id
         model = await agents.model_of(s, build)
         tools = await agents.tools_of(s, build)
+        task = await agents.task_of(s, build)
         s.expunge(project)
     slug = await _assign_slug(app, project)
     name = container_name("deployed", slug)
@@ -208,6 +277,13 @@ async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
         new_key = rotate_key or not key or key_hash is None or hash_token(key) != key_hash
         if new_key:
             key = AGENT_KEY_PREFIX + secrets.token_urlsafe(32)
+        secret: str | None = None
+        new_secret = False
+        if task is not None:
+            secret = old.get("WEBHOOK_SECRET", "")
+            new_secret = rotate_secret or not _webhook_secret_ok(secret)
+            if new_secret:
+                secret = new_webhook_secret()
         plan = _Plan(
             project_id=project_id,
             build_id=build_id,
@@ -223,6 +299,10 @@ async def _prepare(app: FastAPI, project_id: str, rotate_key: bool) -> _Plan:
             old_env=old,
             key=key,
             new_key=new_key,
+            task=task is not None,
+            max_tool_calls=agents.tool_call_limit(task) if task is not None else None,
+            webhook_secret=secret,
+            new_secret=new_secret,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started.
@@ -248,6 +328,8 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
                 or not plaintext
                 or hash_token(plaintext) != token.token_hash
                 or (token.tools or []) != plan.tools  # a token holds its own build's tools
+                or token.long_running != plan.task  # and its own plan's limits
+                or token.max_tool_calls != plan.max_tool_calls
             ):
                 plaintext, token = await issue_token(
                     s,
@@ -256,6 +338,8 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
                     TOKEN_NAME,
                     agent_id=plan.runtime_id,
                     tools=plan.tools,
+                    max_tool_calls=plan.max_tool_calls,
+                    long_running=plan.task,
                 )
                 issued_token = token.id
             await s.commit()
@@ -267,10 +351,13 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
             plaintext,
             plan.key,
             public_url=app.state.settings.agent_public_url(plan.slug),
+            webhook_secret=plan.webhook_secret,
         )
         # Same name: the target removes the previous container first (its image is kept).
         # The data volume is the same on every deploy, so run history survives redeploys.
         labels = agents.labels(plan.owner_id, plan.project_id)
+        if plan.task:
+            labels[TEMPLATE] = "task"  # stopped with 30 s to drain its tasks
         volumes = {volume_name(plan.slug): AGENT_DATA}
         await agents.run_image(app, name, tag, env, labels, "deployed", volumes)
         await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
@@ -297,11 +384,15 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
 
 
 async def _deploy(
-    app: FastAPI, project_id: str, rotate_key: bool, ready: "asyncio.Future[Any]"
+    app: FastAPI,
+    project_id: str,
+    rotate_key: bool,
+    ready: "asyncio.Future[Any]",
+    rotate_secret: bool = False,
 ) -> None:
     """`_prepare`, whose outcome answers the request through `ready`, then `_finish`."""
     try:
-        plan = await _prepare(app, project_id, rotate_key)
+        plan = await _prepare(app, project_id, rotate_key, rotate_secret)
         async with app.state.sessionmaker() as s:
             runtime = await s.get(AgentRuntime, plan.runtime_id)
             assert runtime is not None
@@ -311,7 +402,13 @@ async def _deploy(
             ready.set_exception(e)
         raise
     if not ready.done():
-        ready.set_result((runtime, plan.key if plan.new_key else None))
+        ready.set_result(
+            (
+                runtime,
+                plan.key if plan.new_key else None,
+                plan.webhook_secret if plan.new_secret else None,
+            )
+        )
     await _finish(app, plan)
 
 
@@ -411,12 +508,13 @@ async def _exclusive(app: FastAPI, project_id: str, coro: Any) -> Any:
 
 
 async def _start_deploy(
-    app: FastAPI, project_id: str, rotate_key: bool
-) -> tuple[AgentRuntime, str | None]:
-    """Start a deploy; answer as soon as its quick part is done (the rest carries on)."""
+    app: FastAPI, project_id: str, rotate_key: bool, rotate_secret: bool = False
+) -> tuple[AgentRuntime, str | None, str | None]:
+    """Start a deploy; answer as soon as its quick part is done (the rest carries on):
+    the runtime, and the key and webhook secret when they were made."""
     ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     ready.add_done_callback(_retrieve_future)
-    _track(app, project_id, _deploy(app, project_id, rotate_key, ready))
+    _track(app, project_id, _deploy(app, project_id, rotate_key, ready, rotate_secret))
     return await asyncio.shield(ready)
 
 
@@ -501,12 +599,26 @@ async def deploy_route(
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE)
     rotate = bool(body and body.rotate_key)
     try:
-        runtime, key = await _start_deploy(app, project.id, rotate)
+        runtime, key, secret = await _start_deploy(app, project.id, rotate)
     except _NotReady:
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE) from None
     except RuntimeUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
-    return _view(app, runtime, key)
+    return _view(app, runtime, key, secret)
+
+
+@router.post("/{project_id}/deployment/webhook-secret")
+async def rotate_webhook_secret(request: Request, _json: Json, project: Owned) -> dict[str, Any]:
+    """A new webhook secret for a running long-running agent: the deployed build is
+    deployed again with it (the key stays). The secret is in this answer only."""
+    app = request.app
+    try:
+        runtime, key, secret = await _start_deploy(app, project.id, False, rotate_secret=True)
+    except _Refused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    except RuntimeUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    return _view(app, runtime, key, secret)
 
 
 @router.get("/{project_id}/deployment")

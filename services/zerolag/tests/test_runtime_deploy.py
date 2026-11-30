@@ -810,3 +810,141 @@ async def test_startup_marks_an_exited_agent_failed(app, upstream_mock, fake_tar
     assert rt.deployed_status == "failed"
     assert rt.last_error == "The agent stopped — deploy again."
     await c.aclose()
+
+
+# --- long-running (`task`) agents: webhook secret, token flags, stop timeout ----------------
+
+TASK_NAME = "zl-deployed-refund-helper"
+
+
+@pytest.fixture
+def task_stub(fake_target: FakeTarget):
+    from test_runtime_preview import StubTaskAgent
+
+    agent = StubTaskAgent()
+    fake_target.app_factory = lambda env: agent
+    return agent
+
+
+async def task_deployed(app) -> tuple[httpx.AsyncClient, str, str, httpx.Response]:
+    from test_runtime_preview import _ready_task_project
+
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200, r.text
+    assert shown["status"] == "running", shown
+    return c, owner, pid, r
+
+
+def _secret_ok(secret: str) -> bool:
+    import base64
+
+    return secret.startswith("whsec_") and len(base64.b64decode(secret[6:], validate=True)) == 24
+
+
+async def test_a_task_deploy_makes_a_webhook_secret_shown_once(app, fake_target, task_stub, caplog):
+    c, owner, pid, r = await task_deployed(app)
+    secret = r.json()["webhookSecret"]
+    assert _secret_ok(secret)
+    container = fake_target.containers[TASK_NAME]
+    assert container.env["WEBHOOK_SECRET"] == secret
+    assert container.labels["zerolag.template"] == "task"
+    again = await c.get(f"/api/projects/{pid}/deployment")
+    assert "webhookSecret" not in again.json() and secret not in again.text
+    [token] = await agent_tokens(app, owner)
+    assert token.long_running is True and token.max_tool_calls == 40
+    assert secret not in caplog.text
+    await c.aclose()
+
+
+async def test_a_task_redeploy_keeps_the_secret_key_token_and_volume(app, fake_target, task_stub):
+    c, owner, pid, _ = await task_deployed(app)
+    first = fake_target.containers[TASK_NAME]
+    again, shown = await deploy_now(app, c, pid)
+    assert again.status_code == 200 and shown["status"] == "running"
+    assert "webhookSecret" not in again.json() and "apiKey" not in again.json()
+    second = fake_target.containers[TASK_NAME]
+    assert second.id != first.id
+    for name in ("WEBHOOK_SECRET", "AGENT_API_KEY", "MODEL_API_KEY"):
+        assert second.env[name] == first.env[name], name
+    assert second.volumes == first.volumes == {"zl-data-refund-helper": "/agent/data"}
+    assert len(await agent_tokens(app, owner)) == 1
+    # A new key (rotateKey) leaves the secret alone.
+    rotated, _ = await deploy_now(app, c, pid, {"rotateKey": True})
+    assert "webhookSecret" not in rotated.json()
+    assert fake_target.containers[TASK_NAME].env["WEBHOOK_SECRET"] == first.env["WEBHOOK_SECRET"]
+    await c.aclose()
+
+
+async def test_rotate_the_webhook_secret(app, fake_target, task_stub, caplog):
+    c, _, pid, r = await task_deployed(app)
+    old = r.json()["webhookSecret"]
+    key = fake_target.containers[TASK_NAME].env["AGENT_API_KEY"]
+    rot = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    assert rot.status_code == 200, rot.text
+    new = rot.json()["webhookSecret"]
+    assert _secret_ok(new) and new != old
+    assert "apiKey" not in rot.json()
+    await deploy.settle(app, pid)
+    container = fake_target.containers[TASK_NAME]
+    assert container.env["WEBHOOK_SECRET"] == new
+    assert container.env["AGENT_API_KEY"] == key  # the key stays
+    shown = (await c.get(f"/api/projects/{pid}/deployment")).json()
+    assert shown["status"] == "running" and new not in json.dumps(shown)
+    assert old not in caplog.text and new not in caplog.text
+    await c.aclose()
+
+
+async def test_rotate_redeploys_the_deployed_build(app, fake_target, task_stub):
+    c, owner, pid, _ = await task_deployed(app)
+    deployed_build = (await runtime(app, pid)).deployed_build_id
+    async with app.state.sessionmaker() as s:  # a newer build, not deployed yet
+        b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b)
+        await s.flush()
+        files = await s.scalars(select(BuildFile).where(BuildFile.build_id == deployed_build))
+        s.add_all(BuildFile(build_id=b.id, path=f.path, content=f.content) for f in files)
+        await s.commit()
+    rot = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    assert rot.status_code == 200, rot.text
+    await deploy.settle(app, pid)
+    assert (await runtime(app, pid)).deployed_build_id == deployed_build
+    await c.aclose()
+
+
+async def test_rotate_needs_a_running_task_agent(app, upstream_mock, agents, fake_target):
+    c, _, pid, out = await deployed(app, upstream_mock)  # a chat agent
+    r = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Only long-running agents have a webhook secret."
+    assert "WEBHOOK_SECRET" not in fake_target.containers["zl-deployed-refund-helper"].env
+    assert "webhookSecret" not in out
+    other, _ = await login(app)
+    assert (
+        await other.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    ).status_code == 404
+    await other.aclose()
+    await c.aclose()
+
+
+async def test_rotate_needs_a_deployment(app, task_stub):
+    from test_runtime_preview import _ready_task_project
+
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    r = await c.post(f"/api/projects/{pid}/deployment/webhook-secret", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Deploy the agent before rotating its webhook secret."
+    await c.aclose()
+
+
+async def test_a_task_container_lost_gets_a_new_secret(app, fake_target, task_stub):
+    c, _, pid, r = await task_deployed(app)
+    old = r.json()["webhookSecret"]
+    del fake_target.containers[TASK_NAME]
+    again, shown = await deploy_now(app, c, pid)
+    assert shown["status"] == "running"
+    new = again.json()["webhookSecret"]
+    assert _secret_ok(new) and new != old
+    await c.aclose()

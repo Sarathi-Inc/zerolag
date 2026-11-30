@@ -13,8 +13,14 @@ server-side with the agent's key, so the key never reaches the browser:
 What the agent sends is not trusted: the page is capped, each run is checked field by
 field, long fields are cut (4 KB in the list, 64 KB for one run), and a reply that can't be
 read is an `error` in a 200, never a 500.
+
+A long-running (`task`) agent's tasks are read the same way from `GET /v1/tasks`: a page of
+tasks, and one task with its first 100 items (`/items`) and up to 500 events, read from its
+event stream (`/events`) until it ends, goes quiet (a keep-alive, or `EVENTS_IDLE_S` without
+a chunk: the rest hasn't happened yet) or `EVENTS_TOTAL_S` pass.
 """
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -51,6 +57,21 @@ TOOL_ERROR_MAX = 1024
 UNREADABLE_MESSAGE = "The agent's run history couldn't be read."
 NO_SOURCE_MESSAGE = "Deploy or start a test session to see runs."
 NO_RUN_MESSAGE = "No run with that id."
+NO_TASK_SOURCE_MESSAGE = "Deploy or start a test session to see tasks."
+NO_TASK_MESSAGE = "No task with that id."
+
+# Tasks: the statuses an agent's task can have, and the caps on one task's detail.
+TASK_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled", "stopped", "interrupted")
+TASK_STATUS_PATTERN = "^(" + "|".join(TASK_STATUSES) + ")$"
+TASK_SHAPES = ("research", "batch")
+EVENTS_MAX = 500
+ITEMS_MAX = 100
+EVENT_DATA_MAX = 4 * 1024  # bytes of one event's JSON data; past it the data is dropped
+ITEM_FIELD_MAX = 4 * 1024  # bytes per text field of one item
+EVENT_TYPE_MAX = 16
+EVENTS_MAX_BYTES = 8 * 1024 * 1024  # an event stream longer than this is not read on
+EVENTS_IDLE_S = 1.0  # no chunk for this long: the stream has caught up with the task
+EVENTS_TOTAL_S = 10.0  # the longest an event stream is read
 
 # camelCase name -> (the agent's field, max characters) for short string fields.
 _SHORT = {
@@ -106,7 +127,8 @@ async def _deployed(app: FastAPI, project_id: str) -> _Source | None:
     if not key or hash_token(key) != runtime.agent_key_hash:
         log.warning("deployed agent of %s doesn't hold its key; runs not read", project_id)
         return None
-    return _Source("deployed", name, key, [key, env.get("MODEL_API_KEY", "")])
+    secrets = [key, env.get("MODEL_API_KEY", ""), env.get("WEBHOOK_SECRET", "")]
+    return _Source("deployed", name, key, secrets)
 
 
 async def _test_session(app: FastAPI, project_id: str) -> _Source | None:
@@ -334,3 +356,252 @@ async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, 
     if run is None or run["id"] != run_id or _leaks(src, run):
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE)
     return run
+
+
+# --- tasks (long-running agents) ------------------------------------------------------------
+
+_TASK_USAGE = {
+    "tokensIn": ("tokens_in", _count),
+    "tokensOut": ("tokens_out", _count),
+    "costUsd": ("cost_usd", _cost),
+    "toolCalls": ("tool_calls", _count),
+    "runningS": ("running_s", _cost),
+}
+_TASK_LIMITS = {
+    "timeMinutes": ("time_minutes", _cost),
+    "toolCalls": ("tool_calls", _count),
+    "costUsd": ("cost_usd", _cost),
+}
+_TASK_PROGRESS = {
+    "itemsDone": "items_done",
+    "itemsTotal": "items_total",
+    "planDone": "plan_done",
+    "planTotal": "plan_total",
+}
+_TASK_TIMES = {"createdAt": "created_at", "startedAt": "started_at", "finishedAt": "finished_at"}
+
+
+def _numbers(raw: Any, fields: dict[str, tuple[str, Any]]) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    return {name: check(raw.get(key)) for name, (key, check) in fields.items()}
+
+
+def _short(value: Any, limit: int) -> str | None:
+    return value if isinstance(value, str) and len(value) <= limit else None
+
+
+def _id(value: Any) -> str | None:
+    return value if isinstance(value, str) and 0 < len(value) <= ID_MAX else None
+
+
+def clean_task(raw: Any, max_bytes: int) -> dict[str, Any] | None:
+    """One task in Zerolag's shape, or None when it has no usable id. Wrong types become
+    null; `error`, `result` and the last note are cut to `max_bytes` (`truncated` says so)."""
+    if not isinstance(raw, dict) or (task_id := _id(raw.get("id"))) is None:
+        return None
+    status, shape = raw.get("status"), raw.get("shape")
+    out: dict[str, Any] = {
+        "id": task_id,
+        "status": status if status in TASK_STATUSES else None,
+        "shape": shape if shape in TASK_SHAPES else None,
+        **{name: _short(raw.get(key), 64) for name, key in _TASK_TIMES.items()},
+        "usage": _numbers(raw.get("usage"), _TASK_USAGE),
+        "limits": _numbers(raw.get("limits"), _TASK_LIMITS),
+    }
+    progress = raw.get("progress") if isinstance(raw.get("progress"), dict) else {}
+    truncated = False
+    note = progress.get("last_note")
+    if isinstance(note, str):
+        note, cut = _cut(note, max_bytes)
+        truncated = truncated or cut
+    out["progress"] = {
+        **{name: _count(progress.get(key)) for name, key in _TASK_PROGRESS.items()},
+        "lastNote": note if isinstance(note, str) else None,
+    }
+    for name in ("error", "result"):
+        value = raw.get(name)
+        text = value if isinstance(value, str) else (_text(value) if name == "result" else None)
+        if text is not None:
+            text, cut = _cut(text, max_bytes)
+            truncated = truncated or cut
+        out[name] = text
+    out["truncated"] = truncated
+    return out
+
+
+def clean_item(raw: Any) -> dict[str, Any] | None:
+    """One batch item, or None when it has no index."""
+    if not isinstance(raw, dict) or (index := _count(raw.get("index"))) is None:
+        return None
+    out: dict[str, Any] = {"index": index, "status": _short(raw.get("status"), 16)}
+    truncated = False
+    for name in ("input", "result", "error"):
+        value = raw.get(name)
+        text = value if isinstance(value, str) else (_text(value) if name != "error" else None)
+        if text is not None:
+            text, cut = _cut(text, ITEM_FIELD_MAX)
+            truncated = truncated or cut
+        out[name] = text
+    out["usage"] = _numbers(raw.get("usage"), _TASK_USAGE)
+    out["truncated"] = truncated
+    return out
+
+
+def _clean_event(seq: str | None, kind: str | None, data: str) -> dict[str, Any] | None:
+    """One server-sent event, or None when its id or type is unusable. Data that isn't JSON,
+    or is over `EVENT_DATA_MAX`, becomes null (`truncated`)."""
+    number = (
+        _count(int(seq)) if seq and seq.isascii() and seq.isdigit() and len(seq) <= 15 else None
+    )
+    if number is None or not kind or len(kind) > EVENT_TYPE_MAX:
+        return None
+    parsed: Any = None
+    truncated = len(data.encode("utf-8", "replace")) > EVENT_DATA_MAX
+    if not truncated:
+        try:
+            parsed = json.loads(data) if data else None
+        except (ValueError, RecursionError):
+            truncated = True
+    return {"seq": number, "type": kind, "data": parsed, "truncated": truncated}
+
+
+def _parse_events(text: str) -> tuple[list[dict[str, Any]], bool]:
+    """Complete events from SSE text, up to the first keep-alive comment (the stream had
+    caught up with the task there), and whether one came."""
+    events: list[dict[str, Any]] = []
+    for block in text.replace("\r\n", "\n").split("\n\n"):
+        seq = kind = None
+        data: list[str] = []
+        for line in block.split("\n"):
+            if line.startswith(":"):
+                return events, True
+            name, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if name == "id":
+                seq = value
+            elif name == "event":
+                kind = value
+            elif name == "data":
+                data.append(value)
+        if seq is not None or kind is not None:
+            event = _clean_event(seq, kind, "\n".join(data))
+            if event is not None:
+                events.append(event)
+    return events, False
+
+
+async def _read_events(app: FastAPI, src: _Source, task_id: str) -> tuple[list[dict], bool]:
+    """Up to `EVENTS_MAX` of the task's events from its stream, and whether there may be
+    more. Raises `_Unreadable` when the stream can't be read or echoes a secret."""
+    url = f"{await app.state.target.url(src.container)}/v1/tasks/{task_id}/events"
+    headers = {"Authorization": f"Bearer {src.key}", "Accept": "text/event-stream"}
+    raw = bytearray()
+    ended = False
+    try:
+        async with asyncio.timeout(EVENTS_TOTAL_S):
+            async with app.state.agent_http.stream(
+                "GET", url, headers=headers, timeout=agents.READ_TIMEOUT_S
+            ) as r:
+                if r.status_code != 200:
+                    raise _Unreadable
+                chunks = r.aiter_bytes()
+                while True:
+                    try:
+                        async with asyncio.timeout(EVENTS_IDLE_S):
+                            chunk = await anext(chunks)
+                    except StopAsyncIteration:
+                        ended = True
+                        break
+                    except TimeoutError:
+                        break  # quiet: what has happened so far is all there is
+                    raw += chunk
+                    if len(raw) > EVENTS_MAX_BYTES:
+                        break
+                    complete = raw[: raw.rfind(b"\n\n") + 2] if b"\n\n" in raw else b""
+                    events, caught_up = _parse_events(complete.decode("utf-8", "replace"))
+                    if caught_up or len(events) >= EVENTS_MAX:
+                        break
+    except TimeoutError:
+        pass  # read for long enough: keep what came
+    except (httpx.HTTPError, RuntimeUnavailable) as e:
+        log.warning("couldn't read the events of a task from %s: %r", src.container, e)
+        raise _Unreadable from None
+    if any(secret and secret.encode() in raw for secret in src.secrets):
+        log.warning("agent %s echoed its key in a task's events; withheld", src.container)
+        raise _Unreadable
+    complete = raw[: raw.rfind(b"\n\n") + 2] if b"\n\n" in raw else b""
+    events, caught_up = _parse_events(complete.decode("utf-8", "replace"))
+    more = len(events) > EVENTS_MAX or caught_up or not ended
+    return events[:EVENTS_MAX], more
+
+
+def _tasks_page(
+    source: str | None, tasks: list, cursor: str | None, error: str | None = None
+) -> dict:
+    return {"source": source, "tasks": tasks, "nextCursor": cursor, "error": error}
+
+
+TaskId = Annotated[str, PathParam(pattern=r"^[A-Za-z0-9_-]{1,128}$")]
+
+
+@router.get("/{project_id}/tasks")
+async def list_tasks(
+    request: Request,
+    project: Owned,
+    limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = PAGE_DEFAULT,
+    cursor: Annotated[str | None, Query(pattern=CURSOR_PATTERN)] = None,
+    status: Annotated[str | None, Query(pattern=TASK_STATUS_PATTERN)] = None,
+) -> dict[str, Any]:
+    src = await _source(request.app, project.id)
+    if src is None:
+        return _tasks_page(None, [], None)
+    params = {
+        "limit": str(limit),
+        **({"cursor": cursor} if cursor else {}),
+        **({"status": status} if status else {}),
+    }
+    try:
+        code, data = await _read(request.app, src, "/v1/tasks", params)
+    except _Unreadable:
+        return _tasks_page(src.kind, [], None, UNREADABLE_MESSAGE)
+    if code != 200 or not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        log.warning("agent %s sent an unreadable task list (%s)", src.container, code)
+        return _tasks_page(src.kind, [], None, UNREADABLE_MESSAGE)
+    tasks = [t for raw in data["tasks"][:limit] if (t := clean_task(raw, LIST_FIELD_MAX))]
+    page = _tasks_page(src.kind, tasks, _cursor(data.get("next_cursor")))
+    if _leaks(src, page):
+        return _tasks_page(src.kind, [], None, UNREADABLE_MESSAGE)
+    return page
+
+
+@router.get("/{project_id}/tasks/{task_id}")
+async def get_task(task_id: TaskId, request: Request, project: Owned) -> dict[str, Any]:
+    """The task, its first `ITEMS_MAX` items and up to `EVENTS_MAX` of its events."""
+    app = request.app
+    src = await _source(app, project.id)
+    if src is None:
+        raise HTTPException(status_code=409, detail=NO_TASK_SOURCE_MESSAGE)
+    try:
+        code, data = await _read(app, src, f"/v1/tasks/{task_id}")
+        if code == 404:
+            raise HTTPException(status_code=404, detail=NO_TASK_MESSAGE)
+        task = clean_task(data, DETAIL_FIELD_MAX) if code == 200 else None
+        if task is None or task["id"] != task_id:
+            raise _Unreadable
+        code, page = await _read(app, src, f"/v1/tasks/{task_id}/items", {"limit": str(ITEMS_MAX)})
+        if code != 200 or not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            raise _Unreadable
+        items = [i for raw in page["items"][:ITEMS_MAX] if (i := clean_item(raw))]
+        events, more_events = await _read_events(app, src, task_id)
+    except _Unreadable:
+        raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
+    out = {
+        **task,
+        "items": items,
+        "itemsNextCursor": _cursor(page.get("next_cursor")),
+        "events": events,
+        "moreEvents": more_events,
+    }
+    if _leaks(src, out):
+        raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE)
+    return out

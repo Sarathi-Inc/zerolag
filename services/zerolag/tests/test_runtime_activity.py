@@ -532,3 +532,307 @@ async def test_tool_calls_are_cleaned_and_truncated(app, upstream_mock, fake_tar
     [run] = (await c.get(f"/api/projects/{pid}/runs")).json()["runs"]
     assert run["toolCalls"] == []
     await c.aclose()
+
+
+# --- tasks: a long-running agent's tasks, read the same way ---------------------------------
+
+TASK_FIELDS = {
+    "id",
+    "status",
+    "shape",
+    "createdAt",
+    "startedAt",
+    "finishedAt",
+    "usage",
+    "limits",
+    "progress",
+    "error",
+    "result",
+    "truncated",
+}
+
+
+def task_dict(i: int, **over: Any) -> dict:
+    return {
+        "id": f"task_{i}",
+        "status": "succeeded",
+        "shape": "batch",
+        "created_at": "2026-11-30T10:00:00+00:00",
+        "started_at": "2026-11-30T10:00:01+00:00",
+        "finished_at": "2026-11-30T10:05:00+00:00",
+        "usage": {
+            "tokens_in": 10,
+            "tokens_out": 20,
+            "cost_usd": 0.25,
+            "tool_calls": 7,
+            "running_s": 299.0,
+        },
+        "limits": {"time_minutes": 30, "tool_calls": 150, "cost_usd": 2.0},
+        "progress": {
+            "items_done": 3,
+            "items_total": 3,
+            "plan_done": 0,
+            "plan_total": 0,
+            "last_note": "All done",
+        },
+        "error": None,
+        "result": {"items": 3},
+        **over,
+    }
+
+
+def sse(events: list[tuple[int, str, str]], keepalive: bool = False) -> str:
+    text = "".join(f"id: {seq}\nevent: {kind}\ndata: {data}\n\n" for seq, kind, data in events)
+    return text + (": keep-alive\n\n" if keepalive else "")
+
+
+class TaskAgent:
+    """A task agent's API: what each route answers is set on the instance."""
+
+    def __init__(self) -> None:
+        self.tasks: list[Any] = [task_dict(2), task_dict(1, status="running")]
+        self.next_cursor: Any = None
+        self.items: list[Any] = [
+            {"index": 0, "status": "succeeded", "input": "a", "result": {"ok": 1},
+             "error": None, "usage": {"cost_usd": 0.1, "tool_calls": 2}},
+        ]  # fmt: skip
+        self.events = sse([(1, "status", '{"status":"running"}'), (2, "note", '{"text":"hi"}')])
+        self.seen: list[Request] = []
+        app = FastAPI()
+
+        @app.get("/health")
+        async def health() -> dict[str, str]:
+            return {"status": "ok"}
+
+        @app.get("/v1/tasks")
+        async def tasks(request: Request) -> Any:
+            self.seen.append(request)
+            return {"tasks": self.tasks, "next_cursor": self.next_cursor}
+
+        @app.get("/v1/tasks/{task_id}")
+        async def one(task_id: str, request: Request) -> Any:
+            self.seen.append(request)
+            for t in self.tasks:
+                if isinstance(t, dict) and t.get("id") == task_id:
+                    return t
+            return PlainTextResponse("no", status_code=404)
+
+        @app.get("/v1/tasks/{task_id}/items")
+        async def items(task_id: str, request: Request) -> Any:
+            self.seen.append(request)
+            return {"items": self.items, "next_cursor": "100" if len(self.items) > 100 else None}
+
+        @app.get("/v1/tasks/{task_id}/events")
+        async def events(task_id: str, request: Request) -> Any:
+            self.seen.append(request)
+            return PlainTextResponse(self.events, media_type="text/event-stream")
+
+        self.app = app
+
+
+@pytest.fixture
+def task_agent(fake_target) -> TaskAgent:
+    agent = TaskAgent()
+    fake_target.app_factory = lambda env: agent.app
+    return agent
+
+
+async def deployed_task_agent(app) -> tuple[httpx.AsyncClient, str, dict[str, str]]:
+    from test_runtime_preview import _ready_task_project
+
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    r, shown = await deploy_now(app, c, pid)
+    assert r.status_code == 200 and shown["status"] == "running", shown
+    return c, pid, app.state.target.containers[NAME].env
+
+
+async def test_tasks_from_the_deployed_agent(app, task_agent):
+    c, pid, env = await deployed_task_agent(app)
+    task_agent.next_cursor = "7"
+    r = await c.get(f"/api/projects/{pid}/tasks", params={"status": "running", "cursor": "9"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["source"] == "deployed" and body["error"] is None and body["nextCursor"] == "7"
+    assert [t["id"] for t in body["tasks"]] == ["task_2", "task_1"]
+    t = body["tasks"][0]
+    assert set(t) == TASK_FIELDS
+    assert t["usage"] == {
+        "tokensIn": 10, "tokensOut": 20, "costUsd": 0.25, "toolCalls": 7, "runningS": 299.0
+    }  # fmt: skip
+    assert t["limits"] == {"timeMinutes": 30, "toolCalls": 150, "costUsd": 2.0}
+    assert t["progress"] == {
+        "itemsDone": 3, "itemsTotal": 3, "planDone": 0, "planTotal": 0, "lastNote": "All done"
+    }  # fmt: skip
+    assert t["result"] == '{"items": 3}' and t["truncated"] is False
+    sent = task_agent.seen[-1]
+    assert dict(sent.query_params) == {"status": "running", "cursor": "9", "limit": "20"}
+    assert sent.headers["authorization"] == f"Bearer {env['AGENT_API_KEY']}"
+    for secret in (env["AGENT_API_KEY"], env["MODEL_API_KEY"], env["WEBHOOK_SECRET"]):
+        assert secret not in r.text
+
+    one = await c.get(f"/api/projects/{pid}/tasks/task_1")
+    assert one.status_code == 200, one.text
+    detail = one.json()
+    assert set(detail) == TASK_FIELDS | {"items", "itemsNextCursor", "events", "moreEvents"}
+    assert detail["id"] == "task_1" and detail["status"] == "running"
+    assert detail["items"] == [
+        {"index": 0, "status": "succeeded", "input": "a", "result": '{"ok": 1}', "error": None,
+         "usage": {"tokensIn": None, "tokensOut": None, "costUsd": 0.1, "toolCalls": 2,
+                   "runningS": None},
+         "truncated": False},
+    ]  # fmt: skip
+    assert detail["events"] == [
+        {"seq": 1, "type": "status", "data": {"status": "running"}, "truncated": False},
+        {"seq": 2, "type": "note", "data": {"text": "hi"}, "truncated": False},
+    ]
+    assert detail["moreEvents"] is False and detail["itemsNextCursor"] is None
+    assert [s.url.path for s in task_agent.seen[-3:]] == [
+        "/v1/tasks/task_1",
+        "/v1/tasks/task_1/items",
+        "/v1/tasks/task_1/events",
+    ]
+    assert task_agent.seen[-2].query_params["limit"] == "100"
+    missing = await c.get(f"/api/projects/{pid}/tasks/task_nope")
+    assert missing.status_code == 404 and missing.json() == {"detail": "No task with that id."}
+    await c.aclose()
+
+
+async def test_tasks_from_a_test_session(app, task_agent):
+    from test_runtime_preview import _ready_task_project
+
+    c, owner = await login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    assert (await c.post(f"/api/projects/{pid}/tasks")).status_code in (404, 405)
+    empty = (await c.get(f"/api/projects/{pid}/tasks")).json()
+    assert empty == {"source": None, "tasks": [], "nextCursor": None, "error": None}
+    assert (await c.get(f"/api/projects/{pid}/tasks/task_1")).status_code == 409
+    assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    body = (await c.get(f"/api/projects/{pid}/tasks")).json()
+    assert body["source"] == "test" and [t["id"] for t in body["tasks"]] == ["task_2", "task_1"]
+    one = await c.get(f"/api/projects/{pid}/tasks/task_2")
+    assert one.status_code == 200 and len(one.json()["events"]) == 2
+    key = app.state.preview_keys[pid]
+    assert key not in one.text and key not in json.dumps(body)
+    await c.aclose()
+
+
+async def test_tasks_are_cleaned_and_capped(app, task_agent):
+    c, pid, _ = await deployed_task_agent(app)
+    big = "r" * (70 * 1024)
+    task_agent.tasks = [
+        task_dict(1, result=big, error="e" * (5 * 1024)),
+        {"id": None},  # no usable id: dropped
+        "not a task",
+        {"id": "x" * 201},
+        task_dict(
+            2,
+            status="exploded",
+            shape="weird",
+            created_at=123,
+            usage={"tokens_in": -1, "cost_usd": float("inf"), "tool_calls": True},
+            limits="nope",
+            progress={"items_done": "3", "last_note": "n" * (5 * 1024)},
+        ),
+        *[task_dict(i) for i in range(3, 40)],
+    ]
+    task_agent.next_cursor = "not-a-cursor"
+    body = (await c.get(f"/api/projects/{pid}/tasks", params={"limit": 5})).json()
+    assert [t["id"] for t in body["tasks"]] == ["task_1", "task_2"]  # 5 raw, 3 dropped
+    assert body["nextCursor"] is None
+    first, odd = body["tasks"]
+    assert len(first["result"].encode()) == 4 * 1024 and len(first["error"]) == 4 * 1024
+    assert first["truncated"] is True
+    assert (odd["status"], odd["shape"], odd["createdAt"]) == (None, None, None)
+    assert odd["usage"]["tokensIn"] is None and odd["usage"]["costUsd"] is None
+    assert odd["usage"]["toolCalls"] is None
+    assert odd["limits"] == {"timeMinutes": None, "toolCalls": None, "costUsd": None}
+    assert odd["progress"]["itemsDone"] is None
+    assert len(odd["progress"]["lastNote"]) == 4 * 1024 and odd["truncated"] is True
+
+    task_agent.items = [
+        {"index": i, "status": "succeeded", "input": "i" * 5000} for i in range(150)
+    ]
+    task_agent.items.insert(0, {"index": "zero"})  # no usable index: dropped
+    events = [(i, "note", json.dumps({"n": i})) for i in range(1, 601)]
+    events[0] = (1, "note", json.dumps({"text": "t" * 5000}))  # over 4 KB: data dropped
+    events[1] = (2, "x" * 17, "{}")  # an odd type: dropped
+    events[2] = (3, "note", "not json")
+    task_agent.events = sse(events)
+    detail = (await c.get(f"/api/projects/{pid}/tasks/task_1")).json()
+    assert detail["result"] == big[: 64 * 1024] and detail["truncated"] is True  # 64 KB here
+    assert len(detail["items"]) == 99 and detail["itemsNextCursor"] == "100"
+    assert len(detail["items"][0]["input"]) == 4 * 1024 and detail["items"][0]["truncated"]
+    assert len(detail["events"]) == 500 and detail["moreEvents"] is True
+    assert detail["events"][0] == {"seq": 1, "type": "note", "data": None, "truncated": True}
+    assert detail["events"][1] == {"seq": 3, "type": "note", "data": None, "truncated": True}
+    assert detail["events"][2]["data"] == {"n": 4}
+    await c.aclose()
+
+
+async def test_a_running_tasks_events_stop_when_caught_up(app, task_agent):
+    c, pid, _ = await deployed_task_agent(app)
+    task_agent.events = sse([(1, "status", '{"status":"running"}')], keepalive=True) + sse(
+        [(2, "note", "{}")]
+    )
+    detail = (await c.get(f"/api/projects/{pid}/tasks/task_1")).json()
+    assert [e["seq"] for e in detail["events"]] == [1]
+    assert detail["moreEvents"] is True
+    await c.aclose()
+
+
+async def test_an_agent_that_echoes_its_key_in_tasks_is_withheld(app, task_agent):
+    c, pid, env = await deployed_task_agent(app)
+    task_agent.tasks = [task_dict(1, result=f"my key is {env['AGENT_API_KEY']}")]
+    r = await c.get(f"/api/projects/{pid}/tasks")
+    assert r.json() == {
+        "source": "deployed",
+        "tasks": [],
+        "nextCursor": None,
+        "error": "The agent's run history couldn't be read.",
+    }
+    assert env["AGENT_API_KEY"] not in r.text
+    one = await c.get(f"/api/projects/{pid}/tasks/task_1")
+    assert one.status_code == 502 and env["AGENT_API_KEY"] not in one.text
+    task_agent.tasks = [task_dict(1)]
+    task_agent.events = sse([(1, "note", json.dumps({"text": env["WEBHOOK_SECRET"]}))])
+    one = await c.get(f"/api/projects/{pid}/tasks/task_1")
+    assert one.status_code == 502 and env["WEBHOOK_SECRET"] not in one.text
+    await c.aclose()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [{"status": "bogus"}, {"cursor": "abc"}, {"limit": 0}, {"limit": 101}],
+)
+async def test_bad_task_queries_are_422(app, task_agent, query):
+    c, pid, _ = await deployed_task_agent(app)
+    assert (await c.get(f"/api/projects/{pid}/tasks", params=query)).status_code == 422
+    assert (await c.get(f"/api/projects/{pid}/tasks/a.b")).status_code in (404, 422)
+    await c.aclose()
+
+
+async def test_another_user_gets_404_for_tasks(app, task_agent):
+    c, pid, _ = await deployed_task_agent(app)
+    other, _ = await login(app)
+    assert (await other.get(f"/api/projects/{pid}/tasks")).status_code == 404
+    assert (await other.get(f"/api/projects/{pid}/tasks/task_1")).status_code == 404
+    await other.aclose()
+    await c.aclose()
+
+
+async def test_an_event_stream_that_never_answers_is_cut(app, task_agent, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(activity, "EVENTS_TOTAL_S", 0.3)
+    c, pid, _ = await deployed_task_agent(app)
+
+    @task_agent.app.get("/v1/tasks/{task_id}/events", include_in_schema=False)
+    async def hang(task_id: str) -> Any:
+        await asyncio.sleep(30)
+
+    task_agent.app.router.routes.insert(0, task_agent.app.router.routes.pop())
+    r = await c.get(f"/api/projects/{pid}/tasks/task_1")
+    assert r.status_code == 200, r.text
+    assert r.json()["events"] == [] and r.json()["moreEvents"] is True
+    await c.aclose()

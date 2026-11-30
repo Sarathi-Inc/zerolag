@@ -3,7 +3,10 @@ container. No Zerolag login applies here: the agent's own bearer key does.
 
 - Requests: only an allowlist of headers is forwarded (never Zerolag's cookies); the
   upstream URL is the slug's own container plus a checked path; bodies are capped at 1 MB
-  and must arrive within the timeout.
+  (2 MB + 64 KB for `POST …/v1/tasks`, a batch's items) and must arrive within the timeout.
+- Time: an answer has `TIMEOUT_S` in all. An event stream (`text/event-stream`: MCP, a
+  task's progress) has no total limit, only `STREAM_READ_TIMEOUT_S` between chunks, which
+  an agent's keep-alives (every 15 s) satisfy.
 - Responses are streamed as they come (SSE for MCP included). The agent answers on
   Zerolag's origin, so whatever it sends is defused: a sandboxing CSP and friends are set,
   HTML/SVG content types become plain text, binary answers download, auth challenges are
@@ -13,7 +16,10 @@ container. No Zerolag login applies here: the agent's own bearer key does.
   called server-to-server, so no CORS header of the agent's gets through.
 - Its own HTTP client: no cookie jar (one caller's agent cookies never reach another) and
   a connection pool apart from Zerolag's internal calls to agents, plus a per-agent cap on
-  requests in flight.
+  requests in flight. An event stream gives its in-flight slot back once its headers arrive
+  and counts against a budget of its own (`MAX_STREAMS` per agent).
+
+The timeouts are read when a request comes in, so tests can shorten them.
 """
 
 import asyncio
@@ -35,7 +41,10 @@ from zerolag.runtime.target import RuntimeUnavailable
 log = logging.getLogger(__name__)
 
 MAX_BODY = 1024 * 1024
+MAX_TASK_BODY = 2 * 1024 * 1024 + 64 * 1024  # POST …/v1/tasks: a batch's 2 MB of items
 TIMEOUT_S = 150.0  # a tool agent's run can take about 2 minutes; the same as the agent call
+STREAM_READ_TIMEOUT_S = 60.0  # an event stream: the longest wait for its next chunk
+MAX_STREAMS = 50  # per agent: event streams open at once
 BODY_TIMEOUT_S = 120.0  # the whole inbound body must arrive within this
 MAX_IN_FLIGHT = 20  # per agent
 LIMITS = httpx.Limits(max_connections=200, max_keepalive_connections=50)
@@ -44,6 +53,7 @@ METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 NOT_DEPLOYED_MESSAGE = "No agent is deployed at this address."
 NOT_RUNNING_MESSAGE = "This agent isn't running right now."
 TOO_LARGE_MESSAGE = "The request body is larger than 1 MB."
+TASK_TOO_LARGE_MESSAGE = "The request body is larger than 2 MB."
 SLOW_BODY_MESSAGE = "The request body took too long to arrive."
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
 BUSY_MESSAGE = "This agent is busy — try again shortly."
@@ -146,6 +156,7 @@ def make_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.Asyn
 def init_state(app: FastAPI) -> None:
     app.state.proxy_http = None  # made on first use
     app.state.proxy_in_flight = {}  # slug -> requests in flight
+    app.state.proxy_streams = {}  # slug -> event streams open
 
 
 def _client(app: FastAPI) -> httpx.AsyncClient:
@@ -283,11 +294,15 @@ def _safe_path(path: str) -> str | None:
     return "/" + path
 
 
-async def _read_body(request: Request) -> bytes:
+def _is_task_create(method: str, agent_path: str) -> bool:
+    return method == "POST" and agent_path in ("/v1/tasks", "/v1/tasks/")
+
+
+async def _read_body(request: Request, max_body: int = MAX_BODY) -> bytes:
     declared = request.headers.get("content-length")
     if declared is not None:
         try:
-            if int(declared) > MAX_BODY:
+            if int(declared) > max_body:
                 raise _TooLarge
         except ValueError:
             raise _TooLarge from None
@@ -295,7 +310,7 @@ async def _read_body(request: Request) -> bytes:
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_BODY:
+        if size > max_body:
             raise _TooLarge
         chunks.append(chunk)
     return b"".join(chunks)
@@ -327,11 +342,12 @@ async def agent_proxy(slug: str, path: str, request: Request):
     agent_path = _safe_path(path)
     if agent_path is None:
         return _error(404, NOT_DEPLOYED_MESSAGE)
+    task_create = _is_task_create(request.method, agent_path)
     try:
         async with asyncio.timeout(BODY_TIMEOUT_S):
-            body = await _read_body(request)
+            body = await _read_body(request, MAX_TASK_BODY if task_create else MAX_BODY)
     except _TooLarge:
-        return _error(413, TOO_LARGE_MESSAGE)
+        return _error(413, TASK_TOO_LARGE_MESSAGE if task_create else TOO_LARGE_MESSAGE)
     except TimeoutError:
         return _error(408, SLOW_BODY_MESSAGE)
 
@@ -344,29 +360,20 @@ async def agent_proxy(slug: str, path: str, request: Request):
     url = base.copy_with(path=agent_path, query=request.url.query.encode() or None)
     headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_REQUEST}
 
-    in_flight: dict[str, int] = app.state.proxy_in_flight
-    if in_flight.get(slug, 0) >= MAX_IN_FLIGHT:
+    timeout_s, stream_read_s = TIMEOUT_S, STREAM_READ_TIMEOUT_S
+    release = _take(app.state.proxy_in_flight, slug, MAX_IN_FLIGHT)
+    if release is None:
         return _error(429, BUSY_MESSAGE)
-    in_flight[slug] = in_flight.get(slug, 0) + 1
-    released = False
-
-    def release() -> None:
-        nonlocal released
-        if not released:
-            released = True
-            left = in_flight.get(slug, 1) - 1
-            if left > 0:
-                in_flight[slug] = left
-            else:
-                in_flight.pop(slug, None)
 
     client = _client(app)
     upstream = client.build_request(
-        request.method, url, headers=headers, content=body, timeout=TIMEOUT_S
+        request.method, url, headers=headers, content=body, timeout=timeout_s
     )
+    deadline = asyncio.get_running_loop().time() + timeout_s
     try:
-        response = await client.send(upstream, stream=True)
-    except httpx.TimeoutException:
+        async with asyncio.timeout_at(deadline):
+            response = await client.send(upstream, stream=True)
+    except (httpx.TimeoutException, TimeoutError):
         release()
         return _error(504, TIMEOUT_MESSAGE)
     except httpx.TransportError:
@@ -382,8 +389,19 @@ async def agent_proxy(slug: str, path: str, request: Request):
 
     try:
         raw_headers = _response_headers(response, slug)
+        if _is_event_stream(raw_headers):
+            # Long-lived: off the in-flight budget, onto the streams one; no total limit.
+            release()
+            release = _take(app.state.proxy_streams, slug, MAX_STREAMS)
+            if release is None:
+                release = _nothing
+                await response.aclose()
+                return _error(429, BUSY_MESSAGE)
+            relay = _relay(response, release, idle=stream_read_s)
+        else:
+            relay = _relay(response, release, deadline=deadline)
         streaming = StreamingResponse(
-            _relay(response, release),
+            relay,
             status_code=response.status_code,
             background=BackgroundTask(done),
         )
@@ -394,12 +412,58 @@ async def agent_proxy(slug: str, path: str, request: Request):
     return streaming
 
 
-async def _relay(response: httpx.Response, release: Callable[[], None]):
+def _take(counts: dict[str, int], slug: str, cap: int) -> Callable[[], None] | None:
+    """A slot of `counts[slug]` (None when `cap` are taken), and the call that gives it
+    back (once, however often it is called)."""
+    if counts.get(slug, 0) >= cap:
+        return None
+    counts[slug] = counts.get(slug, 0) + 1
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            left = counts.get(slug, 1) - 1
+            if left > 0:
+                counts[slug] = left
+            else:
+                counts.pop(slug, None)
+
+    return release
+
+
+def _nothing() -> None:
+    pass
+
+
+def _is_event_stream(raw_headers: list[tuple[bytes, bytes]]) -> bool:
+    return any(k == b"content-type" and v.startswith(b"text/event-stream") for k, v in raw_headers)
+
+
+async def _relay(
+    response: httpx.Response,
+    release: Callable[[], None],
+    *,
+    deadline: float | None = None,
+    idle: float | None = None,
+):
+    """The agent's body as it comes: by `deadline` (loop time) in all, or with at most
+    `idle` seconds between chunks. Past either, the stream just stops."""
+    chunks = response.aiter_raw()
     try:
-        async for chunk in response.aiter_raw():
+        while True:
+            limit = asyncio.timeout_at(deadline) if deadline is not None else asyncio.timeout(idle)
+            try:
+                async with limit:
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                break
             yield chunk
     except httpx.HTTPError:
         log.info("an agent stream ended early")  # the client sees the stream stop
+    except TimeoutError:
+        log.info("an agent answer took too long; cut off")
     finally:
         release()
         await response.aclose()  # also when the client goes away mid-stream

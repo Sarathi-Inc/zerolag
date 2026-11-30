@@ -680,3 +680,194 @@ async def test_zerolags_own_errors_are_sandboxed_too(app, agent, case):
     assert r.status_code in (404, 413, 429, 503)
     for name, value in SECURITY.items():
         assert r.headers.get(name) == value, name
+
+
+# --- long-running agents: task bodies and event streams --------------------------------------
+
+
+async def test_a_task_body_may_be_larger_than_a_run_body(app, agent):
+    body = b"x" * (1536 * 1024)  # 1.5 MB
+    async with public_client(app) as pub:
+        task = await pub.post("/agents/echo/v1/tasks", content=body)
+        run = await pub.post("/agents/echo/v1/runs", content=body)
+        read = await pub.put("/agents/echo/v1/tasks", content=body)  # only POST creates
+        over = await pub.post("/agents/echo/v1/tasks", content=b"x" * (proxy.MAX_TASK_BODY + 1))
+        edge = await pub.post("/agents/echo/v1/tasks/", content=b"x" * proxy.MAX_TASK_BODY)
+    assert proxy.MAX_TASK_BODY == 2 * 1024 * 1024 + 64 * 1024
+    assert task.status_code == 200 and edge.status_code == 200
+    assert run.status_code == 413 and run.json() == {
+        "detail": "The request body is larger than 1 MB."
+    }
+    assert read.status_code == 413
+    assert over.status_code == 413
+    assert over.json() == {"detail": "The request body is larger than 2 MB."}
+    assert [len(b) for b in agent.bodies] == [len(body), proxy.MAX_TASK_BODY]
+
+
+class Ticking(httpx.AsyncByteStream):
+    """An SSE body: keep-alive comments every `every` seconds for `ticks` ticks, then an
+    event; waits for `release` first when given."""
+
+    def __init__(self, ticks: int, every: float, release: asyncio.Event | None = None) -> None:
+        self.ticks, self.every, self.release = ticks, every, release
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self.release is not None:
+            await self.release.wait()
+        for _ in range(self.ticks):
+            yield b": keep-alive\n\n"
+            await asyncio.sleep(self.every)
+        yield b'event: status\ndata: {"status": "succeeded"}\n\n'
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def _call(app, path: str) -> tuple[asyncio.Task, asyncio.Queue, asyncio.Event]:
+    """Call the app straight over ASGI (httpx's ASGI transport would buffer the body)."""
+    sent: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    done = asyncio.Event()
+    request_sent = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await done.wait()
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"test"), (b"accept", b"text/event-stream")],
+        "client": ("1.2.3.4", 1234),
+        "server": ("test", 80),
+    }
+    return asyncio.create_task(app(scope, receive, sent.put)), sent, done
+
+
+async def _body(sent: asyncio.Queue) -> bytes:
+    out = b""
+    while True:
+        m = await asyncio.wait_for(sent.get(), 5)
+        out += m.get("body", b"")
+        if not m.get("more_body"):
+            return out
+
+
+def _sse(stream: httpx.AsyncByteStream):
+    return lambda r: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, stream=stream
+    )
+
+
+async def test_an_event_stream_outlives_the_total_timeout_and_frees_its_slot(
+    app, agent, monkeypatch
+):
+    monkeypatch.setattr(proxy, "TIMEOUT_S", 0.2)
+    monkeypatch.setattr(proxy, "STREAM_READ_TIMEOUT_S", 0.5)
+    release = asyncio.Event()
+    agent.respond = _sse(Ticking(ticks=8, every=0.1, release=release))  # 0.8 s: 4x TIMEOUT_S
+    call, sent, done = await _call(app, "/agents/echo/v1/tasks/t1/events")
+    start = await asyncio.wait_for(sent.get(), 5)
+    assert start["status"] == 200
+    # Headers are in: the in-flight slot is back, a stream slot is taken.
+    assert app.state.proxy_in_flight == {} and app.state.proxy_streams == {"echo": 1}
+    release.set()
+    body = await _body(sent)
+    assert body.count(b": keep-alive") == 8 and b'"succeeded"' in body
+    done.set()
+    await asyncio.wait_for(call, 5)
+    assert app.state.proxy_streams == {} and app.state.proxy_in_flight == {}
+
+
+async def test_a_quiet_event_stream_is_cut_after_the_read_timeout(app, agent, monkeypatch):
+    monkeypatch.setattr(proxy, "STREAM_READ_TIMEOUT_S", 0.2)
+    agent.respond = _sse(Ticking(ticks=2, every=1.0))  # silent for 1 s after a keep-alive
+    call, sent, done = await _call(app, "/agents/echo/v1/tasks/t1/events")
+    assert (await asyncio.wait_for(sent.get(), 5))["status"] == 200
+    body = await _body(sent)
+    assert body == b": keep-alive\n\n"  # then cut: nothing came for longer than 0.2 s
+    done.set()
+    await asyncio.wait_for(call, 5)
+    assert app.state.proxy_streams == {}
+
+
+async def test_any_other_answer_has_the_total_timeout(app, agent, monkeypatch):
+    monkeypatch.setattr(proxy, "TIMEOUT_S", 0.3)
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for _ in range(10):
+                yield b"x"
+                await asyncio.sleep(0.1)
+
+    agent.respond = lambda r: httpx.Response(
+        200, headers={"Content-Type": "application/json"}, stream=Trickle()
+    )
+    call, sent, done = await _call(app, "/agents/echo/v1/runs")
+    assert (await asyncio.wait_for(sent.get(), 5))["status"] == 200
+    assert len(await _body(sent)) < 10  # cut at 0.3 s in all
+    done.set()
+    await asyncio.wait_for(call, 5)
+    assert app.state.proxy_in_flight == {}
+
+
+async def test_an_agent_slow_to_answer_is_504(app, fake_target, agent, monkeypatch):
+    monkeypatch.setattr(proxy, "TIMEOUT_S", 0.2)
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(2)
+        return httpx.Response(200)
+
+    app.state.proxy_http = proxy.make_client(httpx.MockTransport(slow))
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/tasks/t1/events")
+    assert r.status_code == 504 and r.json() == {"detail": "The agent didn't answer in time."}
+    assert app.state.proxy_in_flight == {}
+
+
+async def test_the_51st_stream_is_429(app, agent):
+    assert proxy.MAX_STREAMS == 50
+    app.state.proxy_streams["echo"] = proxy.MAX_STREAMS
+    stream = Ticking(ticks=0, every=0)
+    agent.respond = _sse(stream)
+    async with public_client(app) as pub:
+        r = await pub.get("/agents/echo/v1/tasks/t1/events")
+        assert r.status_code == 429
+        assert r.json() == {"detail": "This agent is busy — try again shortly."}
+        assert stream.closed  # the agent's stream was closed, not left open
+        # Other requests don't use the stream budget.
+        agent.respond = lambda r: httpx.Response(200, json={"ok": True})
+        assert (await pub.get("/agents/echo/v1/tasks")).status_code == 200
+    assert app.state.proxy_in_flight == {}
+    assert app.state.proxy_streams == {"echo": proxy.MAX_STREAMS}  # untouched
+
+
+async def test_open_streams_never_take_in_flight_slots(app, agent, monkeypatch):
+    monkeypatch.setattr(proxy, "MAX_IN_FLIGHT", 2)
+    gates = []
+    calls = []
+    for _ in range(4):  # more streams than in-flight slots
+        gate = asyncio.Event()
+        gates.append(gate)
+        agent.respond = _sse(Ticking(ticks=1, every=0, release=gate))
+        call, sent, done = await _call(app, "/agents/echo/v1/tasks/t1/events")
+        assert (await asyncio.wait_for(sent.get(), 5))["status"] == 200
+        calls.append((call, sent, done))
+    assert app.state.proxy_streams == {"echo": 4} and app.state.proxy_in_flight == {}
+    for gate, (call, sent, done) in zip(gates, calls, strict=True):
+        gate.set()
+        await _body(sent)
+        done.set()
+        await asyncio.wait_for(call, 5)
+    assert app.state.proxy_streams == {}

@@ -44,6 +44,10 @@ NANO_CPUS = 1_000_000_000
 PIDS_LIMIT = 256
 RESTART = {"preview": "no", "deployed": "unless-stopped"}
 STOP_TIMEOUT_S = 10
+# A deployed long-running (`task`) agent drains its tasks on SIGTERM: it gets 30 s, and it is
+# always stopped (never killed outright) before it is replaced or removed.
+TASK_STOP_TIMEOUT_S = 30
+TEMPLATE = "zerolag.template"  # label: the agent's template, when it changes how it runs
 BUILD_TIMEOUT_S = 300
 # Agents bind 8000 as a non-root user and need no Linux capabilities. The root filesystem
 # stays writable: the agent keeps its run history in SQLite under /agent/data.
@@ -110,6 +114,14 @@ def preview_volume_name(ref: str) -> str:
 def _check_role(role: str) -> None:
     if role not in ROLES:
         raise ValueError(f"unknown container role: {role!r}")
+
+
+def stop_timeout(labels: Mapping[str, str] | None) -> int:
+    """Seconds a container gets between SIGTERM and SIGKILL, by its role and template."""
+    labels = labels or {}
+    if labels.get("zerolag.role") == "deployed" and labels.get(TEMPLATE) == "task":
+        return TASK_STOP_TIMEOUT_S
+    return STOP_TIMEOUT_S
 
 
 def _labels(labels: dict[str, str], role: str) -> dict[str, str]:
@@ -344,7 +356,7 @@ class LocalDocker:
         for volume in mounts:
             self._ensure_volume(client, volume, _volume_labels(all_labels))
         if (old := self._get(client, name)) is not None:
-            _ignore_missing(old.remove, force=True)
+            _discard(old)
         extra: dict[str, Any] = {}
         if mounts:
             extra["volumes"] = {v: {"bind": path, "mode": "rw"} for v, path in mounts.items()}
@@ -379,11 +391,11 @@ class LocalDocker:
 
     def _stop(self, client: Any, name: str) -> None:
         if (c := self._get(client, name)) is not None:
-            _ignore_missing(c.stop, timeout=STOP_TIMEOUT_S)
+            _ignore_missing(c.stop, timeout=stop_timeout(c.labels))
 
     def _remove(self, client: Any, name: str) -> None:
         if (c := self._get(client, name)) is not None:
-            _ignore_missing(c.remove, force=True)
+            _discard(c)
 
     def _status(self, client: Any, name: str) -> Status:
         c = self._get(client, name)
@@ -456,6 +468,15 @@ def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
         fn(**kw)
     except docker.errors.NotFound:
         pass
+
+
+def _discard(container: Any) -> None:
+    """Remove a container. One with a longer stop timeout (a deployed task agent) is stopped
+    with it first, so it can drain its tasks instead of being killed."""
+    timeout = stop_timeout(container.labels)
+    if timeout != STOP_TIMEOUT_S:
+        _ignore_missing(container.stop, timeout=timeout)
+    _ignore_missing(container.remove, force=True)
 
 
 def default_target(network: str) -> "DeployTarget":

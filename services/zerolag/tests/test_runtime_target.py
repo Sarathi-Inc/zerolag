@@ -753,3 +753,47 @@ async def test_a_preview_never_mounts_a_volume_labelled_for_another_role() -> No
     client.volumes.items["zl-pdata-a"] = StubVolume("zl-pdata-a", VOLUME_LABELS)  # deployed
     with pytest.raises(RunFailed, match="another agent"):
         await local(client).run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
+
+
+# --- stop timeouts: a deployed long-running agent gets 30 s to drain ------------------------
+
+TASK_LABELS = {**LABELS, "zerolag.template": "task"}
+
+
+def test_stop_timeout_is_thirty_seconds_for_deployed_task_agents() -> None:
+    deployed = {"zerolag.role": "deployed"}
+    assert target.STOP_TIMEOUT_S == 10 and target.TASK_STOP_TIMEOUT_S == 30
+    assert target.stop_timeout({**deployed, "zerolag.template": "task"}) == 30
+    assert target.stop_timeout(deployed) == 10
+    assert target.stop_timeout({"zerolag.role": "preview", "zerolag.template": "task"}) == 10
+    assert target.stop_timeout({}) == 10
+
+
+async def test_local_task_container_stops_with_thirty_seconds() -> None:
+    client = StubClient()
+    docker_target = local(client)
+    await docker_target.run("zl-deployed-a", "img", {}, TASK_LABELS, "deployed")
+    assert client.containers.run_kwargs["labels"]["zerolag.template"] == "task"
+    [c] = client.containers.items
+    await docker_target.stop("zl-deployed-a")
+    assert ("stop", {"timeout": 30}) in c.calls
+    # Replaced (a redeploy) or removed (undeploy): stopped with its timeout first, never
+    # killed outright.
+    c.calls.clear()
+    await docker_target.run("zl-deployed-a", "img2", {}, TASK_LABELS, "deployed")
+    assert c.calls == [("stop", {"timeout": 30}), ("remove", {"force": True})]
+    [_, c2] = client.containers.items
+    client.containers.items.remove(c)  # the stub keeps what was removed
+    await docker_target.remove("zl-deployed-a")
+    assert c2.calls == [("stop", {"timeout": 30}), ("remove", {"force": True})]
+
+
+async def test_local_other_containers_keep_ten_seconds() -> None:
+    client = StubClient()
+    docker_target = local(client)
+    await docker_target.run("zl-deployed-a", "img", {}, LABELS, "deployed")
+    # docker-py's `run` takes no stop timeout: it is given on every stop instead.
+    assert "stop_timeout" not in client.containers.run_kwargs
+    [c] = client.containers.items
+    await docker_target.remove("zl-deployed-a")
+    assert c.calls == [("remove", {"force": True})]  # as before: no graceful stop first
