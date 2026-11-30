@@ -52,11 +52,14 @@ SECURITY_OPT = ["no-new-privileges"]
 REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
 # A deployed agent's run history lives on a named volume of its own, kept across redeploys
 # and undeploys (Level 1 never removes one). A chat or io preview gets none: its history is
-# ephemeral. A `task` preview gets one (`zl-data-preview-<slug or project>`), so its tasks
-# survive the "simulate a restart" button.
+# ephemeral. A `task` preview gets one (`zl-pdata-<slug or project>`), so its tasks survive
+# the "simulate a restart" button. The two prefixes never overlap (a deployed slug may start
+# with `preview-`), and every volume is labelled with its role: only a `preview` one is ever
+# removed.
 AGENT_DATA = "/agent/data"
 VOLUME_PREFIX = "zl-data-"
-PREVIEW_VOLUME_PREFIX = f"{VOLUME_PREFIX}preview-"
+PREVIEW_VOLUME_PREFIX = "zl-pdata-"
+ROLE = "zerolag.role"
 VOLUME_UNMANAGED_MESSAGE = "A volume that Zerolag didn't create already uses the name {name}."
 VOLUME_OTHER_AGENT_MESSAGE = (
     "The volume {name} holds another agent's run history, so Zerolag won't attach it."
@@ -99,6 +102,11 @@ def volume_name(slug: str) -> str:
     return f"{VOLUME_PREFIX}{slug}"
 
 
+def preview_volume_name(ref: str) -> str:
+    """A task preview's data volume (never a name a deployed agent's volume can have)."""
+    return f"{PREVIEW_VOLUME_PREFIX}{ref}"
+
+
 def _check_role(role: str) -> None:
     if role not in ROLES:
         raise ValueError(f"unknown container role: {role!r}")
@@ -115,16 +123,14 @@ def _labels(labels: dict[str, str], role: str) -> dict[str, str]:
 
 
 def _volumes(volumes: Volumes | None, role: str) -> dict[str, str]:
-    """Only Zerolag's `zl-data-*` volumes, at absolute paths; a preview may have only a
-    `zl-data-preview-*` one (never a deployed agent's data)."""
+    """Only Zerolag's volumes, at absolute paths: a deployed agent's `zl-data-*`, a
+    preview's `zl-pdata-*` (never a deployed agent's data)."""
+    _check_role(role)
+    prefix = PREVIEW_VOLUME_PREFIX if role == "preview" else VOLUME_PREFIX
     out = dict(volumes or {})
     for name, path in out.items():
-        if not name.startswith(VOLUME_PREFIX) or len(name) == len(VOLUME_PREFIX):
-            raise ValueError(f"volume names start with {VOLUME_PREFIX!r}: {name!r}")
-        if role == "preview" and (
-            not name.startswith(PREVIEW_VOLUME_PREFIX) or len(name) == len(PREVIEW_VOLUME_PREFIX)
-        ):
-            raise ValueError(f"a test session's volume starts with {PREVIEW_VOLUME_PREFIX!r}")
+        if not name.startswith(prefix) or len(name) == len(prefix):
+            raise ValueError(f"a {role} volume's name starts with {prefix!r}: {name!r}")
         if not path.startswith("/"):
             raise ValueError(f"volumes mount at absolute paths: {path!r}")
     return out
@@ -136,7 +142,22 @@ def _check_preview_volume(name: str) -> None:
 
 
 def _volume_labels(labels: dict[str, str]) -> dict[str, str]:
-    return {MANAGED: "true", **{k: labels[k] for k in REQUIRED_LABELS}}
+    """The labels a volume is made with: managed, the agent's, and the container's role."""
+    return {MANAGED: "true", **{k: labels[k] for k in REQUIRED_LABELS}, ROLE: labels[ROLE]}
+
+
+def _volume_mismatch(have: dict[str, str], want: dict[str, str]) -> bool:
+    """Another agent's volume, or one of another role. A volume made before roles were
+    labelled (a deployed agent's) has none: it may still be used as a deployed one."""
+    if any(have.get(k) != want[k] for k in REQUIRED_LABELS):
+        return True
+    return have.get(ROLE, "deployed") != want[ROLE]
+
+
+def _removable(labels: dict[str, str] | None) -> bool:
+    """Only a volume Zerolag made for a preview is ever removed."""
+    labels = labels or {}
+    return labels.get(MANAGED) == "true" and labels.get(ROLE) == "preview"
 
 
 class DeployTarget(Protocol):
@@ -147,7 +168,8 @@ class DeployTarget(Protocol):
         volumes: Volumes | None = None,
     ) -> str:  # fmt: skip
         """Start `name` (replacing a managed container of that name). `volumes` (deployed,
-        or a task preview's `zl-data-preview-*`) are created, labelled, on first use and reused after; never removed."""
+        or a task preview's `zl-pdata-*`) are created, labelled, on first use and reused
+        after; only a preview's is ever removed (`remove_volume`)."""
         ...
 
     async def stop(self, name: str) -> None: ...
@@ -161,8 +183,9 @@ class DeployTarget(Protocol):
     async def remove_orphans(self, role: str, keep: set[str]) -> None: ...
 
     async def remove_volume(self, name: str) -> None:
-        """Delete a task preview's `zl-data-preview-*` volume (a fresh session starts with
-        none; a restart keeps it). Missing is fine; only Zerolag's own are ever removed."""
+        """Delete a task preview's `zl-pdata-*` volume (a fresh session starts with none; a
+        restart keeps it). Missing is fine; only one labelled as Zerolag's preview volume is
+        ever removed."""
         ...
 
     async def env(self, name: str) -> dict[str, str] | None:
@@ -308,7 +331,7 @@ class LocalDocker:
         have = (volume.attrs or {}).get("Labels") or {}
         if have.get(MANAGED) != "true":
             raise RunFailed(VOLUME_UNMANAGED_MESSAGE.format(name=name))
-        if any(have.get(k) != labels[k] for k in REQUIRED_LABELS):
+        if _volume_mismatch(have, labels):
             raise RunFailed(VOLUME_OTHER_AGENT_MESSAGE.format(name=name))
 
     def _run(
@@ -382,8 +405,8 @@ class LocalDocker:
             volume = client.volumes.get(name)
         except docker.errors.NotFound:
             return
-        if ((volume.attrs or {}).get("Labels") or {}).get(MANAGED) != "true":
-            return  # never one Zerolag didn't make
+        if not _removable((volume.attrs or {}).get("Labels")):
+            return  # never one Zerolag didn't make for a preview
         _ignore_missing(volume.remove, force=True)
 
     def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
@@ -493,7 +516,7 @@ class FakeTarget:
         want = _volume_labels(all_labels)
         for volume in mounts:
             have = self.volumes.setdefault(volume, want)
-            if any(have.get(k) != want[k] for k in REQUIRED_LABELS):
+            if _volume_mismatch(have, want):
                 raise RunFailed(VOLUME_OTHER_AGENT_MESSAGE.format(name=volume))
         return mounts
 
@@ -518,7 +541,8 @@ class FakeTarget:
 
     async def remove_volume(self, name: str) -> None:
         _check_preview_volume(name)
-        if self.volumes.pop(name, None) is not None:
+        if name in self.volumes and _removable(self.volumes[name]):
+            del self.volumes[name]
             self.volumes_removed.append(name)
 
     async def env(self, name: str) -> dict[str, str] | None:

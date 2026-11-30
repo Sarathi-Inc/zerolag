@@ -30,6 +30,7 @@ from zerolag.runtime.target import (
     _check_preview_volume,
     _check_role,
     _labels,
+    _removable,
 )
 
 log = logging.getLogger(__name__)
@@ -90,6 +91,8 @@ class InProcessTarget(FakeTarget):
 
     async def remove_volume(self, name: str) -> None:
         _check_preview_volume(name)
+        if name in self.volumes and not _removable(self.volumes[name]):
+            return  # never one made for anything but a preview
         self.volumes.pop(name, None)
         self.volumes_removed.append(name)
         shutil.rmtree(self.volume_dir(name), ignore_errors=True)

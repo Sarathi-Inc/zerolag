@@ -182,14 +182,24 @@ async def test_a_preview_volume_keeps_its_data_across_runs():
     t = InProcessTarget()
     files, _ = package()
     await t.build("img:1", files)
-    vol = {"zl-data-preview-a": "/agent/data"}
+    vol = {"zl-pdata-a": "/agent/data"}
     await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview", volumes=vol)
     async with t.client() as c:
         await c.get("http://zl-preview-a:8000/health")
-    where = t.volume_dir("zl-data-preview-a")
+    where = t.volume_dir("zl-pdata-a")
     assert (where / "runs.db").exists()
     await t.remove("zl-preview-a")
     assert (where / "runs.db").exists()  # kept: the next run finds it again
     await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview", volumes=vol)
     assert t.containers["zl-preview-a"].app.data_dir == where
     await t.aclose()
+
+
+async def test_remove_volume_keeps_a_volume_not_made_for_a_preview(tmp_path):
+    t = InProcessTarget(volume_root=tmp_path)
+    t.volumes["zl-pdata-a"] = {**LABELS, "zerolag.managed": "true", "zerolag.role": "deployed"}
+    t.volume_dir("zl-pdata-a").mkdir()
+    await t.remove_volume("zl-pdata-a")
+    assert t.volume_dir("zl-pdata-a").exists() and t.volumes_removed == []
+    with pytest.raises(ValueError):
+        await t.remove_volume("zl-data-preview-a")  # a deployed agent's (slug `preview-a`)

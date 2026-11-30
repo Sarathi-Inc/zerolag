@@ -304,7 +304,12 @@ async def test_local_run_applies_labels_and_limits(role: str, restart: str) -> N
 
 
 DATA = {"zl-data-a": "/agent/data"}
-VOLUME_LABELS = {"zerolag.managed": "true", "zerolag.owner": "usr_1", "zerolag.project": "prj_1"}
+VOLUME_LABELS = {
+    "zerolag.managed": "true",
+    "zerolag.owner": "usr_1",
+    "zerolag.project": "prj_1",
+    "zerolag.role": "deployed",
+}
 
 
 async def test_local_run_without_volumes_mounts_nothing() -> None:
@@ -371,19 +376,19 @@ async def test_run_refuses_volumes_it_does_not_manage(role: str, volumes: dict) 
     assert client.volumes.created == [] and client.containers.run_kwargs == {}
 
 
-PREVIEW_DATA = {"zl-data-preview-a": "/agent/data"}
+PREVIEW_DATA = {"zl-pdata-a": "/agent/data"}
 
 
 async def test_a_preview_may_keep_its_own_preview_volume() -> None:
     client = StubClient()
     await local(client).run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
-    assert client.volumes.created[0][0] == "zl-data-preview-a"
+    assert client.volumes.created[0][0] == "zl-pdata-a"
     fake = FakeTarget(app=agent_app())
     await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
     assert fake.containers["zl-preview-a"].volumes == PREVIEW_DATA
-    assert set(fake.volumes) == {"zl-data-preview-a"}
+    assert set(fake.volumes) == {"zl-pdata-a"}
     await fake.remove("zl-preview-a")
-    assert "zl-data-preview-a" in fake.volumes  # kept, so a restart finds the data again
+    assert "zl-pdata-a" in fake.volumes  # kept, so a restart finds the data again
     with pytest.raises(ValueError):  # a preview never gets a deployed agent's volume
         await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=DATA)
 
@@ -685,11 +690,66 @@ def test_runtime_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_remove_volume_only_removes_preview_volumes_zerolag_made() -> None:
     fake = FakeTarget(app=agent_app())
     await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
-    await fake.remove_volume("zl-data-preview-a")
-    await fake.remove_volume("zl-data-preview-a")  # gone already: fine
-    assert fake.volumes == {} and fake.volumes_removed == ["zl-data-preview-a"]
-    for name in ("zl-data-a", "other", "zl-data-preview-"):
+    await fake.remove_volume("zl-pdata-a")
+    await fake.remove_volume("zl-pdata-a")  # gone already: fine
+    assert fake.volumes == {} and fake.volumes_removed == ["zl-pdata-a"]
+    for name in ("zl-data-a", "other", "zl-pdata-"):
         with pytest.raises(ValueError):
             await fake.remove_volume(name)
     with pytest.raises(ValueError):
         await local(StubClient()).remove_volume("zl-data-a")  # a deployed agent's: never
+
+
+async def test_preview_volumes_never_share_a_name_with_a_deployed_agents() -> None:
+    # A deployed agent may have the slug `preview-x`: its volume is `zl-data-preview-x`,
+    # which must never be the preview volume of an agent whose ref is `x`.
+    assert target.preview_volume_name("x") == "zl-pdata-x"
+    assert target.volume_name("preview-x") != target.preview_volume_name("x")
+    fake = FakeTarget(app=agent_app())
+    await fake.run("zl-deployed-preview-x", "img", {}, LABELS, "deployed",
+                   volumes={"zl-data-preview-x": "/agent/data"})  # fmt: skip
+    with pytest.raises(ValueError):
+        await fake.remove_volume("zl-data-preview-x")
+    await fake.remove_volume(target.preview_volume_name("x"))
+    assert "zl-data-preview-x" in fake.volumes and fake.volumes_removed == []
+    client = StubClient()
+    client.volumes.items["zl-data-preview-x"] = StubVolume("zl-data-preview-x", VOLUME_LABELS)
+    with pytest.raises(ValueError):
+        await local(client).remove_volume("zl-data-preview-x")
+    assert not client.volumes.items["zl-data-preview-x"].removed
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        VOLUME_LABELS,  # a deployed agent's, whatever its name
+        {k: v for k, v in VOLUME_LABELS.items() if k != "zerolag.role"},  # no role label
+        {**VOLUME_LABELS, "zerolag.role": "preview", "zerolag.managed": "false"},
+    ],
+)
+async def test_remove_volume_refuses_a_volume_not_labelled_as_a_preview(labels: dict) -> None:
+    client = StubClient()
+    client.volumes.items["zl-pdata-a"] = StubVolume("zl-pdata-a", labels)
+    await local(client).remove_volume("zl-pdata-a")
+    assert not client.volumes.items["zl-pdata-a"].removed
+    fake = FakeTarget(app=agent_app())
+    fake.volumes["zl-pdata-a"] = dict(labels)
+    await fake.remove_volume("zl-pdata-a")
+    assert "zl-pdata-a" in fake.volumes and fake.volumes_removed == []
+
+
+async def test_preview_volumes_are_labelled_with_their_role() -> None:
+    client = StubClient()
+    await local(client).run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
+    assert client.volumes.created == [
+        ("zl-pdata-a", {"labels": {**VOLUME_LABELS, "zerolag.role": "preview"}})
+    ]
+    await local(client).remove_volume("zl-pdata-a")
+    assert client.volumes.items["zl-pdata-a"].removed
+
+
+async def test_a_preview_never_mounts_a_volume_labelled_for_another_role() -> None:
+    client = StubClient()
+    client.volumes.items["zl-pdata-a"] = StubVolume("zl-pdata-a", VOLUME_LABELS)  # deployed
+    with pytest.raises(RunFailed, match="another agent"):
+        await local(client).run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)

@@ -8,7 +8,7 @@ minutes (35 for a `task` agent's long-running token), so a session is capped at 
 the person starts again). A reaper stops sessions past that cap or idle for 30 minutes,
 every 60 seconds.
 
-A `task` agent's preview also gets a data volume (`zl-data-preview-<slug or project id>`),
+A `task` agent's preview also gets a data volume (`zl-pdata-<slug or project id>`),
 so "Simulate a restart" can run the same agent again over the same tasks and checkpoints.
 
 Assumes a single API process (sessions live in this process's memory); on startup every
@@ -46,7 +46,7 @@ from zerolag.runtime.target import (
     RunFailed,
     RuntimeUnavailable,
     container_name,
-    volume_name,
+    preview_volume_name,
 )
 from zerolag.scoped import OwnerScope, owner_scope
 
@@ -178,7 +178,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     tag = await agents.ensure_image(app, ref, build_id)
     if task:  # a new session starts with no data: only a restart keeps the volume
         await target.remove(name)
-        await target.remove_volume(volume_name(f"preview-{ref}"))
+        await target.remove_volume(preview_volume_name(ref))
     async with app.state.sessionmaker() as s:
         # Issued after the image build, so the session gets the token's full lifetime.
         plaintext, token = await issue_token(
@@ -194,7 +194,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
         await s.commit()
     started = token.created_at
     lifetime = token_ttl("preview", long_running=task is not None) or SESSION_LIMIT
-    volumes = {volume_name(f"preview-{ref}"): AGENT_DATA} if task else {}
+    volumes = {preview_volume_name(ref): AGENT_DATA} if task else {}
     session = PreviewSession(
         name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
         task=task is not None, tag=tag, volumes=volumes,

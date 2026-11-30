@@ -408,6 +408,7 @@ async def test_the_deployed_agent_gets_its_data_volume(
             "zerolag.managed": "true",
             "zerolag.owner": owner,
             "zerolag.project": pid,
+            "zerolag.role": "deployed",
         }
     }
     # Previews keep no history across sessions: no volume.

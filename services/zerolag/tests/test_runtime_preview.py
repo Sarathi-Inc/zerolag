@@ -667,7 +667,7 @@ async def test_a_task_preview_has_a_volume_a_long_token_and_a_long_session(app, 
     expires = datetime.fromisoformat(r.json()["expiresAt"])
     assert timedelta(minutes=34) < expires - datetime.now(UTC) <= timedelta(minutes=35)
     container = fake_target.containers[f"zl-preview-{pid}"]
-    assert container.volumes == {f"zl-data-preview-{pid}": "/agent/data"}
+    assert container.volumes == {f"zl-pdata-{pid}": "/agent/data"}
     assert "WEBHOOK_SECRET" not in container.env
     [token] = await _tokens(app, owner)
     assert token.long_running is True
@@ -1028,7 +1028,7 @@ async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypat
 async def test_a_fresh_session_starts_with_no_data_and_a_restart_keeps_it(app, fake_target, stub):
     c, owner = await _login(app)
     pid, _ = await _ready_task_project(app, owner)
-    vol = f"zl-data-preview-{pid}"
+    vol = f"zl-pdata-{pid}"
     await c.post(f"/api/projects/{pid}/preview", json={})
     assert vol in fake_target.volumes and fake_target.volumes_removed == []
     assert (await c.post(f"/api/projects/{pid}/preview/restart", json={})).status_code == 200
@@ -1049,7 +1049,7 @@ async def test_the_in_process_data_dir_is_fresh_per_session_but_kept_on_restart(
     app.state.agent_http = t.client()
     c, owner = await _login(app)
     pid, _ = await _ready_task_project(app, owner)
-    vol = t.volume_dir(f"zl-data-preview-{pid}")
+    vol = t.volume_dir(f"zl-pdata-{pid}")
     try:
         await c.post(f"/api/projects/{pid}/preview", json={})
         (vol / "marker").write_text("old session")
