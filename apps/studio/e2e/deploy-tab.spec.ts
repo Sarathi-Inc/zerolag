@@ -256,7 +256,8 @@ test.describe("the Deploy tab", () => {
     expect(secret2).toMatch(/^whsec_/);
     expect(secret2).not.toBe(secret1);
     await rotated.getByRole("button", { name: "I've saved it" }).click();
-    await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeVisible({
+    // The note is only for the restart; once the agent runs again it goes away.
+    await expect(page.getByText("The agent restarts with the new secret. Check its status above.")).toBeHidden({
       timeout: 60_000,
     });
     expect(await page.content()).not.toContain(secret2);

@@ -276,6 +276,13 @@ can catch up: **Rebuild on the latest template**
 from the builder, and checks the result. When the template's major version changed, the answer
 also carries `warning: "Tasks still running will be stopped."`.
 
+**In Studio.** The **Test** tab runs a task and shows its live progress, with **Stop** and
+**Simulate a restart**. **Activity** lists the agent's tasks (the Failed filter also shows
+stopped, cancelled and interrupted tasks) and opens one with its plan, events and report. The
+**Deploy** tab shows the webhook secret once, when the agent is deployed, with a **Rotate webhook
+secret** button, and notes how to call it over the tasks API, MCP and A2A. **Rebuild on the latest
+template** is on the **Versions** tab.
+
 **Costs.** Everything counts toward the same daily cap: **$20 by default**, of which deployed
 agents may use 60% ($12), so a long task can never spend more than that. A non-streamed gateway
 reply carries `x-zerolag-cost-usd`, the recorded cost of that call.

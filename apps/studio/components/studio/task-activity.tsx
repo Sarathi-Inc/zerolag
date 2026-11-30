@@ -23,7 +23,7 @@ const FILTERS = [
   { label: "All", status: null },
   { label: "Running", status: "running" },
   { label: "Finished", status: "succeeded" },
-  { label: "Failed", status: "failed" },
+  { label: "Failed", status: "problem" },
 ] as const;
 
 const fullTime = (iso: string) =>
@@ -36,6 +36,11 @@ function seconds(s: number): string {
 }
 
 const taskTitle = (t: Task) => (t.shape === "batch" ? "Batch task" : t.shape === "research" ? "Research task" : "Task");
+
+// The agent filters on one status, so "Failed" fetches all tasks and keeps the ones that ended with a problem.
+const PROBLEM = ["failed", "stopped", "cancelled", "interrupted"];
+const apiStatus = (f: string | null) => (f === "problem" ? null : f);
+const matches = (f: string | null, t: Task) => f !== "problem" || PROBLEM.includes(t.status ?? "");
 
 function TaskStatusChip({ status }: { status: Task["status"] }) {
   const s = status ? STATUS_CHIP[status] : null;
@@ -281,11 +286,11 @@ export function TaskActivity({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     let live = true;
-    listProjectTasks(projectId, { status: filter }).then(
+    listProjectTasks(projectId, { status: apiStatus(filter) }).then(
       (p) => {
         if (!live) return;
         setSource(p.source);
-        setTasks(p.tasks);
+        setTasks(p.tasks.filter((t) => matches(filter, t)));
         setCursor(p.nextCursor);
         setUnreadable(p.error ?? null);
         setFailed(null);
@@ -304,8 +309,8 @@ export function TaskActivity({ projectId }: { projectId: string }) {
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const p = await listProjectTasks(projectId, { cursor, status: filter });
-      setTasks((all) => [...all, ...p.tasks.filter((t) => !all.some((x) => x.id === t.id))]);
+      const p = await listProjectTasks(projectId, { cursor, status: apiStatus(filter) });
+      setTasks((all) => [...all, ...p.tasks.filter((t) => matches(filter, t) && !all.some((x) => x.id === t.id))]);
       setCursor(p.nextCursor);
     } catch (e) {
       setMoreError(errorMessage(e, "Couldn't load more tasks — try again."));

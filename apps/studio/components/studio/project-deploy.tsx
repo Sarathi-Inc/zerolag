@@ -176,8 +176,12 @@ function Deployment({ projectId, isTask }: { projectId: string; isTask: boolean 
       pendingRef.current = "secret";
       setPending("secret");
       setD(rest);
-      setSecretRotated(true);
-      if (webhookSecret) setNewSecret(webhookSecret);
+      if (webhookSecret) {
+        setSecretRotated(true);
+        setNewSecret(webhookSecret);
+      } else {
+        setError("Zerolag made a new webhook secret but couldn't show it — rotate it again.");
+      }
     } catch (e) {
       setError(errorMessage(e, "Zerolag couldn't make a new webhook secret — try again."));
       await load();
@@ -469,7 +473,7 @@ function Running({
             The last deploy didn&apos;t finish: {d.error} Your agent still runs its previous version, with its key.
           </p>
         ) : null}
-        {secretRotated && !busy ? (
+        {secretRotated && !busy && d.status === "deploying" ? (
           <p role="status" className="mt-3 text-[13px] text-muted">
             The agent restarts with the new secret. Check its status above.
           </p>
@@ -643,8 +647,8 @@ function TaskCalls({ t }: { t: ReturnType<typeof taskSnippets> }) {
       <TabsContent value="a2a" className="flex flex-col gap-3">
         <p className="text-[13px] text-muted">
           Send <code className="font-mono">message/send</code> to the A2A endpoint with the key. The message text is the
-          task&apos;s input, and the A2A task id is the task id. Responses stream, and an A2A push notification URL
-          becomes the task&apos;s webhook, signed with the webhook secret.
+          task&apos;s input, and the A2A task id is the task id. <code className="font-mono">message/send</code> answers at once with the task; <code className="font-mono">message/stream</code> streams it;{" "}
+          <code className="font-mono">tasks/get</code> reads it. An A2A push notification URL becomes the task&apos;s webhook, signed with the webhook secret.
         </p>
       </TabsContent>
     </Tabs>
