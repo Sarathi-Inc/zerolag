@@ -1117,6 +1117,48 @@ async def test_a_secret_split_across_chunks_never_leaks(app, fake_target):
     await c.aclose()
 
 
+async def test_a_read_timeout_ends_the_event_stream_cleanly(app, fake_target):
+    """The agent keeps the stream alive every 15 s; if it goes silent the read times out
+    after 60 s and the stream just ends: no error, and the agent's side is closed."""
+    seen: dict[str, Any] = {}
+    closed = asyncio.Event()
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"id: 1\ndata: {}\n\n"
+            raise httpx.ReadTimeout("silent")
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    class Silent(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            seen["timeout"] = request.extensions["timeout"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+
+    async def healthy(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    fake_target.app_factory = lambda env: healthy
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    await app.state.agent_http.aclose()
+    app.state.agent_http = httpx.AsyncClient(transport=Silent())
+    front = httpx.AsyncClient(transport=StreamingTransport(app), base_url="http://test")
+    front.cookies.update(c.cookies)
+    async with asyncio.timeout(10):
+        r = await front.get(f"/api/projects/{pid}/preview/tasks/t_1/events")
+        await closed.wait()
+    assert r.status_code == 200 and r.content == b"id: 1\ndata: {}\n\n"
+    assert seen["timeout"]["read"] == 60.0
+    await front.aclose()
+    await c.aclose()
+
+
 async def test_the_agents_stream_is_closed_when_the_client_never_reads_it():
     closed: list[bool] = []
 

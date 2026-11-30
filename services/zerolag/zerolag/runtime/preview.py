@@ -54,6 +54,7 @@ log = logging.getLogger(__name__)
 
 SESSION_LIMIT = PREVIEW_TOKEN_TTL  # the model token's lifetime caps the session
 TASK_TIME_CAP_MINUTES = 15  # a task preview's time limit, whatever the Test tab asks for
+TASK_STREAM_READ_TIMEOUT_S = 60.0  # the agent sends a keep-alive every 15 s
 SSE_IDLE_TOUCH_S = 30.0
 LAST_EVENT_ID_MAX = 256
 IDLE_LIMIT = timedelta(minutes=30)
@@ -644,7 +645,10 @@ async def preview_task_events(task_id: AgentId, request: Request, project: Owned
         url = f"{await app.state.target.url(session.container)}/v1/tasks/{task_id}/events"
         upstream = await client.send(
             client.build_request(
-                "GET", url, headers=headers, timeout=httpx.Timeout(10.0, read=None)
+                "GET",
+                url,
+                headers=headers,
+                timeout=httpx.Timeout(10.0, read=TASK_STREAM_READ_TIMEOUT_S),
             ),
             stream=True,
         )

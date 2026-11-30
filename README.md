@@ -271,8 +271,10 @@ like any other call.
 
 **Rebuild on the latest template.** When Zerolag's templates improve, an agent built earlier
 can catch up: **Rebuild on the latest template**
-(`POST /api/projects/{id}/rebuild-template`) renders the approved plan's prompt and test cases
-again on the current template, with no model call from the builder, and checks the result.
+(`POST /api/projects/{id}/rebuild-template`) renders the latest build's stored `prompt.md` and
+`tests/cases.yaml`, with the approved plan, again on the current template, with no model call
+from the builder, and checks the result. When the template's major version changed, the answer
+also carries `warning: "Tasks still running will be stopped."`.
 
 **Costs.** Everything counts toward the same daily cap: **$20 by default**, of which deployed
 agents may use 60% ($12), so a long task can never spend more than that. A non-streamed gateway
@@ -282,8 +284,8 @@ reply carries `x-zerolag-cost-usd`, the recorded cost of that call.
 
 Approving a plan starts a build. The model never writes code: it writes only two files, the
 agent's instructions (`prompt.md`, up to 8,000 characters) and its test cases
-(`tests/cases.yaml`). Everything else is rendered from a template (`templates/chat` or
-`templates/io`, chosen by the plan) and the plan itself.
+(`tests/cases.yaml`). Everything else is rendered from a template (`templates/chat`,
+`templates/io` or `templates/task`, chosen by the plan) and the plan itself.
 
 The build shows six stages: Writing the agent's instructions, Writing test cases, Checking the
 package, Starting the agent, Running test cases, Ready. Zerolag runs the checks itself, in order:
@@ -369,7 +371,8 @@ docker compose up --build
 
 What Zerolag can build today (the same text as `GET /api/capabilities`):
 
-- Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules.
+- Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules;
+  and long research and batch tasks, up to 4 hours, with progress, stop and webhooks.
 - Agents that search the web, read pages, fetch public data, calculate and know the date
 - Every agent is tested against example cases from its plan before it's marked ready.
 - Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key.
@@ -380,9 +383,9 @@ the table below.
 
 ### What Level 1 covers, and what's beyond it
 
-Level 1 builds chat agents and one-shot input → output agents, each driven by one prompt and a
-set of rules. Ask for more (Gmail, documents, schedules…) and the builder says "I can't build that
-yet", lists what it can build, and offers the closest Level 1 version. `GET /api/capabilities`
+Zerolag builds chat agents, one-shot input → output agents and long-running task agents. Ask for
+more (Gmail, documents, schedules…) and the builder says "I can't build that yet", lists what it
+can build, and offers the closest version it can. `GET /api/capabilities`
 is the source of truth. Not yet:
 
 | Feature | Arrives in |
