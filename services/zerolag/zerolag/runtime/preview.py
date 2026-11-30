@@ -4,8 +4,12 @@ A preview runs the project's latest ready build as `zl-preview-<slug or project 
 `AGENT_API_KEY` is made per session and held in memory only (`app.state.preview_keys`):
 Zerolag calls the agent server-side with it, so it never reaches the browser or the
 database. Its model token is a `preview` token, which the gateway refuses after 15
-minutes, so a session is capped at 15 minutes (then the person starts again). A reaper
-stops sessions past that cap or idle for 30 minutes, every 60 seconds.
+minutes (35 for a `task` agent's long-running token), so a session is capped at that (then
+the person starts again). A reaper stops sessions past that cap or idle for 30 minutes,
+every 60 seconds.
+
+A `task` agent's preview also gets a data volume (`zl-data-preview-<slug or project id>`),
+so "Simulate a restart" can run the same agent again over the same tasks and checkpoints.
 
 Assumes a single API process (sessions live in this process's memory); on startup every
 preview container is removed, since no session survives a restart.
@@ -13,9 +17,11 @@ preview container is removed, since no session survives a restart.
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
-from collections.abc import Coroutine
+import time
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -23,27 +29,32 @@ from typing import Annotated, Any
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import select, update
 
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
-from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token
+from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token, token_ttl
 from zerolag.runtime import agents
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import (
+    AGENT_DATA,
     BuildFailed,
     NameConflict,
     RunFailed,
     RuntimeUnavailable,
     container_name,
+    volume_name,
 )
 from zerolag.scoped import OwnerScope, owner_scope
 
 log = logging.getLogger(__name__)
 
 SESSION_LIMIT = PREVIEW_TOKEN_TTL  # the model token's lifetime caps the session
+TASK_TIME_CAP_MINUTES = 15  # a task preview's time limit, whatever the Test tab asks for
+SSE_IDLE_TOUCH_S = 30.0
+LAST_EVENT_ID_MAX = 256
 IDLE_LIMIT = timedelta(minutes=30)
 REAP_INTERVAL_S = 60.0
 HEALTH_TIMEOUT_S = 60.0
@@ -62,6 +73,9 @@ UNREADABLE_MESSAGE = "Your agent sent a reply Zerolag couldn't read."
 REJECTED_MESSAGE = "The agent rejected Zerolag's test session — start it again."
 HIDDEN_MESSAGE = "The agent's reply couldn't be shown."
 TOO_MANY_MESSAGE = "You already have two test sessions running — end one first."
+NOT_A_TASK_MESSAGE = "This agent doesn't run long tasks, so there is nothing to show here."
+TASK_BODY_MESSAGE = "Send the task as a JSON object."
+TASK_LIMITS_MESSAGE = "The task's limits must be a JSON object."
 
 
 @dataclass(eq=False)
@@ -76,6 +90,11 @@ class PreviewSession:
     started_at: datetime
     expires_at: datetime
     model_token: str = field(repr=False, default="")  # memory only, for the reply check
+    task: bool = False  # a long-running agent: task routes, a volume, a restart
+    # What a restart runs again (memory only: the env holds the session's keys).
+    tag: str = ""
+    env: dict[str, str] = field(repr=False, default_factory=dict)
+    volumes: dict[str, str] = field(default_factory=dict)
 
 
 class _NotReady(Exception):
@@ -141,6 +160,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
         owner_id, build_id, runtime_id = project.owner_id, build.id, runtime.id
         model = await agents.model_of(s, build)
         tools = await agents.tools_of(s, build)
+        task = await agents.task_of(s, build)
         await s.commit()  # no connection held from here while the agent starts
 
     current = _live(app, project_id, _now())
@@ -158,19 +178,32 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     async with app.state.sessionmaker() as s:
         # Issued after the image build, so the session gets the token's full lifetime.
         plaintext, token = await issue_token(
-            s, owner_id, "preview", TOKEN_NAME, agent_id=runtime_id, tools=tools
+            s,
+            owner_id,
+            "preview",
+            TOKEN_NAME,
+            agent_id=runtime_id,
+            tools=tools,
+            max_tool_calls=agents.tool_call_limit(task) if task else None,
+            long_running=task is not None,
         )
         await s.commit()
     started = token.created_at
+    lifetime = token_ttl("preview", long_running=task is not None) or SESSION_LIMIT
+    volumes = {volume_name(f"preview-{ref}"): AGENT_DATA} if task else {}
     session = PreviewSession(
-        name, token.id, build_id, owner_id, started, started + SESSION_LIMIT, plaintext
-    )
+        name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
+        task=task is not None, tag=tag, volumes=volumes,
+    )  # fmt: skip
     key = secrets.token_urlsafe(32)
     app.state.previews[project_id] = session
     app.state.preview_keys[project_id] = key
     try:
         env = agents.agent_env(app, model, plaintext, key)
-        await agents.run_image(app, name, tag, env, agents.labels(owner_id, project_id), "preview")
+        session.env = env
+        await agents.run_image(
+            app, name, tag, env, agents.labels(owner_id, project_id), "preview", volumes=volumes
+        )
         await agents.wait_healthy(app, name, HEALTH_TIMEOUT_S)
         async with app.state.sessionmaker() as s:
             await s.execute(
@@ -271,6 +304,12 @@ async def _stop_locked(app: FastAPI, project_id: str, expected: Any = ANY) -> No
         await s.commit()
 
 
+def _limit_of(app: FastAPI, project_id: str) -> timedelta:
+    """How long this project's session may last (a task agent's token lives longer)."""
+    session = app.state.previews.get(project_id)
+    return session.expires_at - session.started_at if session else SESSION_LIMIT
+
+
 async def reap(app: FastAPI, now: datetime | None = None) -> None:
     """Stop sessions past their 15-minute cap or idle for 30 minutes, and preview records
     this process has no session for. Each stop names the session it saw, so a session
@@ -292,7 +331,7 @@ async def reap(app: FastAPI, now: datetime | None = None) -> None:
             if (
                 pid not in app.state.previews
                 or (last is not None and now - last >= IDLE_LIMIT)
-                or (started is not None and now - started >= SESSION_LIMIT)
+                or (started is not None and now - started >= _limit_of(app, pid))
             ):
                 due.setdefault(pid, app.state.previews.get(pid))
     for pid, seen in due.items():
@@ -432,9 +471,11 @@ async def end_preview(request: Request, _json: Json, project: Owned) -> dict[str
     return _state("stopped")
 
 
-async def _proxy(
-    request: Request, project: Project, method: str, path: str, body: Any = None
-) -> JSONResponse:
+async def _open_session(
+    request: Request, project: Project, *, task: bool = False
+) -> tuple[PreviewSession, str]:
+    """The project's live session and its key, counted as used. `task`: the agent must be
+    a long-running one (404 with a sentence when it isn't)."""
     app = request.app
     session: PreviewSession | None = app.state.previews.get(project.id)
     key: str | None = app.state.preview_keys.get(project.id)
@@ -444,13 +485,37 @@ async def _proxy(
     if now >= session.expires_at:
         await stop_preview(app, project.id, session)
         raise HTTPException(status_code=409, detail=ENDED_MESSAGE)
+    if task and not session.task:
+        raise HTTPException(status_code=404, detail=NOT_A_TASK_MESSAGE)
+    await _touch(app, project.id, now)
+    return session, key
+
+
+async def _touch(app: FastAPI, project_id: str, now: datetime) -> None:
     async with app.state.sessionmaker() as s:  # a short session: none held during the call
         await s.execute(
             update(AgentRuntime)
-            .where(AgentRuntime.project_id == project.id)
+            .where(AgentRuntime.project_id == project_id)
             .values(preview_last_used_at=now)
         )
         await s.commit()
+
+
+def _hides_secret(text: str, session: PreviewSession, key: str) -> bool:
+    return key in text or bool(session.model_token and session.model_token in text)
+
+
+async def _proxy(
+    request: Request,
+    project: Project,
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    task: bool = False,
+) -> JSONResponse:
+    app = request.app
+    session, key = await _open_session(request, project, task=task)
     try:
         r = await agents.call_agent(app, session.container, key, method, path, body)
     except httpx.TimeoutException:
@@ -461,8 +526,7 @@ async def _proxy(
     if r.status_code in (401, 403):  # never passed on: the studio would read it as a logout
         log.warning("preview agent of %s refused its key (%s)", project.id, r.status_code)
         raise HTTPException(status_code=502, detail=REJECTED_MESSAGE)
-    text = r.text
-    if key in text or (session.model_token and session.model_token in text):
+    if _hides_secret(r.text, session, key):
         log.warning("preview agent of %s echoed a session secret; reply withheld", project.id)
         raise HTTPException(status_code=502, detail=HIDDEN_MESSAGE)
     try:
@@ -493,3 +557,184 @@ async def preview_message(
 ) -> JSONResponse:
     path = f"/v1/conversations/{conversation_id}/messages"
     return await _proxy(request, project, "POST", path, {"message": body.message})
+
+
+# --- task agents ----------------------------------------------------------------------------
+
+
+def _with_query(request: Request, path: str) -> str:
+    q = request.url.query
+    return f"{path}?{q}" if q else path
+
+
+class BadTask(Exception):
+    """A task request Zerolag won't forward; the message is the sentence to show."""
+
+
+def clamp_task_body(body: Any) -> dict[str, Any]:
+    """The task request with `limits.time_minutes` at most TASK_TIME_CAP_MINUTES: lowered
+    when above, inserted when missing, replaced when it isn't a number (so a string the
+    agent might coerce can't slip past). Raises `BadTask` with a sentence for a body or
+    limits that is not an object."""
+    if not isinstance(body, dict):
+        raise BadTask(TASK_BODY_MESSAGE)
+    limits = body.get("limits")
+    if limits is None:
+        limits = {}
+    elif not isinstance(limits, dict):
+        raise BadTask(TASK_LIMITS_MESSAGE)
+    given = limits.get("time_minutes")
+    numeric = isinstance(given, int | float) and not isinstance(given, bool)
+    if not numeric or not given <= TASK_TIME_CAP_MINUTES:  # also catches NaN
+        given = TASK_TIME_CAP_MINUTES
+    return {**body, "limits": {**limits, "time_minutes": given}}
+
+
+@router.post("/{project_id}/preview/tasks")
+async def preview_start_task(request: Request, _json: Json, project: Owned) -> JSONResponse:
+    try:
+        body = clamp_task_body(await request.json())
+    except BadTask as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    except ValueError:  # not JSON
+        raise HTTPException(status_code=400, detail=TASK_BODY_MESSAGE) from None
+    return await _proxy(request, project, "POST", "/v1/tasks", body, task=True)
+
+
+@router.get("/{project_id}/preview/tasks")
+async def preview_list_tasks(request: Request, project: Owned) -> JSONResponse:
+    path = _with_query(request, "/v1/tasks")
+    return await _proxy(request, project, "GET", path, task=True)
+
+
+@router.get("/{project_id}/preview/tasks/{task_id}")
+async def preview_get_task(task_id: AgentId, request: Request, project: Owned) -> JSONResponse:
+    return await _proxy(request, project, "GET", f"/v1/tasks/{task_id}", task=True)
+
+
+@router.get("/{project_id}/preview/tasks/{task_id}/items")
+async def preview_task_items(task_id: AgentId, request: Request, project: Owned) -> JSONResponse:
+    path = _with_query(request, f"/v1/tasks/{task_id}/items")
+    return await _proxy(request, project, "GET", path, task=True)
+
+
+@router.post("/{project_id}/preview/tasks/{task_id}/cancel")
+async def preview_cancel_task(
+    task_id: AgentId, request: Request, _json: Json, project: Owned
+) -> JSONResponse:
+    return await _proxy(request, project, "POST", f"/v1/tasks/{task_id}/cancel", task=True)
+
+
+@router.get("/{project_id}/preview/tasks/{task_id}/events")
+async def preview_task_events(task_id: AgentId, request: Request, project: Owned) -> Any:
+    """The agent's event stream, relayed as it arrives and for as long as the agent keeps
+    it open; the agent's stream closes when the client goes."""
+    app = request.app
+    session, key = await _open_session(request, project, task=True)
+    headers = {"Authorization": f"Bearer {key}", "Accept": "text/event-stream"}
+    last = request.headers.get("last-event-id", "")
+    if last and len(last) <= LAST_EVENT_ID_MAX and last.isprintable():
+        headers["Last-Event-ID"] = last
+    client: httpx.AsyncClient = app.state.agent_http
+    try:
+        url = f"{await app.state.target.url(session.container)}/v1/tasks/{task_id}/events"
+        upstream = await client.send(
+            client.build_request(
+                "GET", url, headers=headers, timeout=httpx.Timeout(10.0, read=None)
+            ),
+            stream=True,
+        )
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
+    except (httpx.TransportError, RuntimeUnavailable):
+        await stop_preview(app, project.id, session)
+        raise HTTPException(status_code=409, detail=ENDED_MESSAGE) from None
+    if upstream.status_code != 200:  # the agent's own answer (not found, ...), as JSON
+        try:
+            raw = await upstream.aread()
+        except httpx.HTTPError:
+            raw = b""
+        finally:
+            await upstream.aclose()
+        if upstream.status_code in (401, 403):
+            log.warning("preview agent of %s refused its key", project.id)
+            raise HTTPException(status_code=502, detail=REJECTED_MESSAGE)
+        try:
+            content = json.loads(raw)
+        except ValueError:
+            raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
+        if _hides_secret(raw.decode(errors="replace"), session, key):
+            raise HTTPException(status_code=502, detail=HIDDEN_MESSAGE)
+        return JSONResponse(content, status_code=upstream.status_code)
+
+    secrets_ = [x.encode() for x in (key, session.model_token) if x]
+    keep = max((len(x) for x in secrets_), default=1) - 1
+
+    async def relay() -> AsyncIterator[bytes]:
+        tail = b""
+        touched = time.monotonic()
+        try:
+            async for chunk in upstream.aiter_raw():
+                window = tail + chunk
+                if any(x in window for x in secrets_):
+                    log.warning(
+                        "preview agent of %s echoed a session secret; stream cut", project.id
+                    )
+                    return
+                tail = window[len(window) - keep :] if keep else b""
+                yield chunk
+                if time.monotonic() - touched >= SSE_IDLE_TOUCH_S:  # a watched task isn't idle
+                    touched = time.monotonic()
+                    await _touch(app, project.id, _now())
+        except httpx.HTTPError:
+            return  # the agent went away: the stream just ends
+        finally:
+            await asyncio.shield(upstream.aclose())
+
+    return StreamingResponse(
+        relay(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def restart_preview(app: FastAPI, project_id: str, session: PreviewSession) -> None:
+    """Kill the agent and run it again with the same image, env and volume: the session,
+    its keys and its token stay. A failed restart ends the session."""
+    async with _lock(app, project_id):
+        if app.state.previews.get(project_id) is not session:
+            raise _Gone
+        try:
+            await app.state.target.remove(session.container)
+            await agents.run_image(
+                app,
+                session.container,
+                session.tag,
+                session.env,
+                agents.labels(session.owner_id, project_id),
+                "preview",
+                volumes=session.volumes,
+            )
+            await agents.wait_healthy(app, session.container, HEALTH_TIMEOUT_S)
+        except BaseException:
+            await _shielded(_stop_locked(app, project_id, session))
+            raise
+
+
+class _Gone(Exception):
+    pass
+
+
+@router.post("/{project_id}/preview/restart")
+async def restart(request: Request, _json: Json, project: Owned) -> dict[str, Any]:
+    session, _key = await _open_session(request, project, task=True)
+    try:
+        await restart_preview(request.app, project.id, session)
+    except _Gone:
+        raise HTTPException(status_code=409, detail=ENDED_MESSAGE) from None
+    except (RuntimeUnavailable, RunFailed) as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+    except agents.AgentDidNotStart as e:
+        log.warning("preview of %s didn't come back: %s", project.id, e)
+        raise HTTPException(status_code=502, detail=DID_NOT_START_MESSAGE) from None
+    return _state("running", session)

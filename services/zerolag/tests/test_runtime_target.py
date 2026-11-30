@@ -371,6 +371,23 @@ async def test_run_refuses_volumes_it_does_not_manage(role: str, volumes: dict) 
     assert client.volumes.created == [] and client.containers.run_kwargs == {}
 
 
+PREVIEW_DATA = {"zl-data-preview-a": "/agent/data"}
+
+
+async def test_a_preview_may_keep_its_own_preview_volume() -> None:
+    client = StubClient()
+    await local(client).run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
+    assert client.volumes.created[0][0] == "zl-data-preview-a"
+    fake = FakeTarget(app=agent_app())
+    await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=PREVIEW_DATA)
+    assert fake.containers["zl-preview-a"].volumes == PREVIEW_DATA
+    assert set(fake.volumes) == {"zl-data-preview-a"}
+    await fake.remove("zl-preview-a")
+    assert "zl-data-preview-a" in fake.volumes  # kept, so a restart finds the data again
+    with pytest.raises(ValueError):  # a preview never gets a deployed agent's volume
+        await fake.run("zl-preview-a", "img", {}, LABELS, "preview", volumes=DATA)
+
+
 async def test_fake_target_records_volumes() -> None:
     fake = FakeTarget(app=agent_app())
     await fake.run("zl-deployed-a", "img", {}, LABELS, "deployed", volumes=DATA)

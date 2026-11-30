@@ -176,3 +176,20 @@ async def test_a_deployed_volume_keeps_run_history_across_replacements(upstream_
         await t.aclose()
         await gateway.aclose()
     assert t.volume_dir("zl-data-a").exists()  # closing agents never removes a volume
+
+
+async def test_a_preview_volume_keeps_its_data_across_runs():
+    t = InProcessTarget()
+    files, _ = package()
+    await t.build("img:1", files)
+    vol = {"zl-data-preview-a": "/agent/data"}
+    await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview", volumes=vol)
+    async with t.client() as c:
+        await c.get("http://zl-preview-a:8000/health")
+    where = t.volume_dir("zl-data-preview-a")
+    assert (where / "runs.db").exists()
+    await t.remove("zl-preview-a")
+    assert (where / "runs.db").exists()  # kept: the next run finds it again
+    await t.run("zl-preview-a", "img:1", ENV, LABELS, "preview", volumes=vol)
+    assert t.containers["zl-preview-a"].app.data_dir == where
+    await t.aclose()

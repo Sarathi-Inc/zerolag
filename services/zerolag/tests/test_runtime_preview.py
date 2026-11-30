@@ -587,3 +587,435 @@ async def test_shutdown_cancels_a_start_in_flight_and_cleans_up(
     with contextlib.suppress(BaseException):
         await request
     await c.aclose()
+
+
+# --- task agents: the Test tab for long-running work ----------------------------------------
+
+
+class StubTaskAgent:
+    """An agent's HTTP face: records every request and answers the task routes."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        body = b""
+        while True:
+            msg = await receive()
+            body += msg.get("body", b"")
+            if not msg.get("more_body"):
+                break
+        headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+        path = scope["path"]
+        self.calls.append(
+            {
+                "method": scope["method"],
+                "path": path,
+                "query": scope["query_string"].decode(),
+                "body": json.loads(body) if body else None,
+                "headers": headers,
+            }
+        )
+        if path.endswith("/events"):
+            after = int(headers.get("last-event-id", "0"))
+            text = "".join(
+                f'id: {i}\nevent: note\ndata: {{"n": {i}}}\n\n' for i in (1, 2, 3) if i > after
+            )
+            kind, out = b"text/event-stream", text.encode()
+        else:
+            kind, out = b"application/json", json.dumps({"path": path}).encode()
+        await send(
+            {"type": "http.response.start", "status": 200, "headers": [(b"content-type", kind)]}
+        )
+        await send({"type": "http.response.body", "body": out})
+
+
+async def _ready_task_project(app, owner_id: str) -> tuple[str, str]:
+    from test_generate_task_runner import TASK, cases, task_package
+
+    files, _ = task_package(cases())
+    data = PrdView.model_validate(
+        {**copy.deepcopy(PRD), "template": "task", "task": TASK, "tools": ["calculator"]}
+    ).model_dump(by_alias=True, mode="json")
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner_id, title=data["name"], prompt="A task bot", status="ready")
+        s.add(p)
+        await s.flush()
+        s.add(PrdVersion(project_id=p.id, owner_id=owner_id, version=1, data=data))
+        b = Build(project_id=p.id, owner_id=owner_id, prd_version=1, status="ready")
+        s.add(b)
+        await s.flush()
+        s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
+        await s.commit()
+        return p.id, b.id
+
+
+@pytest.fixture
+def stub(fake_target: FakeTarget) -> StubTaskAgent:
+    agent = StubTaskAgent()
+    fake_target.app_factory = lambda env: agent
+    return agent
+
+
+async def test_a_task_preview_has_a_volume_a_long_token_and_a_long_session(app, fake_target, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    r = await c.post(f"/api/projects/{pid}/preview", json={})
+    assert r.status_code == 200, r.text
+    expires = datetime.fromisoformat(r.json()["expiresAt"])
+    assert timedelta(minutes=34) < expires - datetime.now(UTC) <= timedelta(minutes=35)
+    container = fake_target.containers[f"zl-preview-{pid}"]
+    assert container.volumes == {f"zl-data-preview-{pid}": "/agent/data"}
+    assert "WEBHOOK_SECRET" not in container.env
+    [token] = await _tokens(app, owner)
+    assert token.long_running is True
+    assert token.max_tool_calls == 40  # the plan's limit
+    assert token.tools == ["calculator"]
+    await c.aclose()
+
+
+async def test_a_chat_preview_has_no_volume_and_a_plain_token(
+    app, upstream_mock, fake_target, agents
+):
+    c, owner = await _login(app)
+    pid, _ = await _ready_project(app, owner)
+    assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+    assert fake_target.containers[f"zl-preview-{pid}"].volumes == {}
+    [token] = await _tokens(app, owner)
+    assert token.long_running is False and token.max_tool_calls is None
+    await c.aclose()
+
+
+@pytest.mark.parametrize(
+    ("sent", "forwarded"),
+    [
+        ({"input": "x", "limits": {"time_minutes": 30}}, 15),
+        ({"input": "x"}, 15),
+        ({"input": "x", "limits": {}}, 15),
+        ({"input": "x", "limits": {"time_minutes": 5, "tool_calls": 9}}, 5),
+        ({"input": "x", "limits": {"time_minutes": 15}}, 15),
+        ({"input": "x", "limits": {"time_minutes": 14.5}}, 14.5),
+        ({"input": "x", "limits": {"time_minutes": None}}, 15),
+        ({"input": "x", "limits": {"time_minutes": "30"}}, 15),
+        ({"input": "x", "limits": {"time_minutes": True}}, 15),
+    ],
+)
+async def test_the_task_time_limit_is_clamped_to_fifteen_minutes(app, stub, sent, forwarded):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    r = await c.post(f"/api/projects/{pid}/preview/tasks", json=sent)
+    assert r.status_code == 200, r.text
+    call = stub.calls[-1]
+    assert (call["method"], call["path"]) == ("POST", "/v1/tasks")
+    assert call["body"]["limits"]["time_minutes"] == forwarded
+    assert call["body"]["input"] == "x"
+    if "tool_calls" in sent.get("limits", {}):
+        assert call["body"]["limits"]["tool_calls"] == 9  # the rest is untouched
+    key = app.state.preview_keys[pid]
+    assert call["headers"]["authorization"] == f"Bearer {key}"
+    await c.aclose()
+
+
+@pytest.mark.parametrize("sent", [[1, 2], "text", 5])
+async def test_a_task_body_that_is_not_an_object_is_refused(app, stub, sent):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    r = await c.post(f"/api/projects/{pid}/preview/tasks", json=sent)
+    assert r.status_code == 400
+    assert r.json()["detail"] == "Send the task as a JSON object."
+    bad_limits = await c.post(
+        f"/api/projects/{pid}/preview/tasks", json={"input": "x", "limits": [1]}
+    )
+    assert bad_limits.status_code == 400
+    broken = await c.post(
+        f"/api/projects/{pid}/preview/tasks",
+        content=b"{nope",
+        headers={"content-type": "application/json"},
+    )
+    assert broken.status_code == 400
+    null = await c.post(
+        f"/api/projects/{pid}/preview/tasks",
+        content=b"null",
+        headers={"content-type": "application/json"},
+    )
+    assert null.status_code == 400
+    assert not [x for x in stub.calls if x["path"] == "/v1/tasks"]
+    await c.aclose()
+
+
+async def test_the_task_routes_forward_to_the_agent(app, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    base = f"/api/projects/{pid}/preview/tasks"
+    assert (await c.get(base, params={"status": "running", "limit": "5"})).status_code == 200
+    assert stub.calls[-1]["path"] == "/v1/tasks"
+    assert stub.calls[-1]["query"] in ("status=running&limit=5", "limit=5&status=running")
+    assert (await c.get(f"{base}/task_1")).json() == {"path": "/v1/tasks/task_1"}
+    assert (await c.get(f"{base}/task_1/items", params={"limit": "2"})).status_code == 200
+    assert (stub.calls[-1]["path"], stub.calls[-1]["query"]) == (
+        "/v1/tasks/task_1/items",
+        "limit=2",
+    )
+    assert (await c.post(f"{base}/task_1/cancel", json={})).status_code == 200
+    assert (stub.calls[-1]["method"], stub.calls[-1]["path"]) == ("POST", "/v1/tasks/task_1/cancel")
+    assert (await c.get(f"{base}/bad.id")).status_code == 422  # never reaches the agent
+    await c.aclose()
+
+
+async def test_the_task_event_stream_passes_last_event_id(app, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    url = f"/api/projects/{pid}/preview/tasks/task_1/events"
+    r = await c.get(url)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    assert r.headers["cache-control"] == "no-cache"
+    assert [ln for ln in r.text.splitlines() if ln.startswith("id:")] == ["id: 1", "id: 2", "id: 3"]
+    assert "last-event-id" not in stub.calls[-1]["headers"]
+    key = app.state.preview_keys[pid]
+    assert stub.calls[-1]["headers"]["authorization"] == f"Bearer {key}"
+    again = await c.get(url, headers={"Last-Event-ID": "2"})
+    assert [ln for ln in again.text.splitlines() if ln.startswith("id:")] == ["id: 3"]
+    assert stub.calls[-1]["headers"]["last-event-id"] == "2"
+    await c.aclose()
+
+
+class StreamingTransport(httpx.AsyncBaseTransport):
+    """Like ASGITransport, but hands the body over as the app produces it, and cancels the
+    app when the client closes the response (the way a server sees a disconnect)."""
+
+    def __init__(self, asgi: Any) -> None:
+        self.asgi = asgi
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        start: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        sent = False
+
+        async def receive() -> dict:
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": await request.aread(), "more_body": False}
+            await asyncio.Event().wait()  # no disconnect message: closing cancels the app
+            return {}
+
+        async def send(m: dict) -> None:
+            if m["type"] == "http.response.start":
+                start.set_result(m)
+            elif m.get("body"):
+                await queue.put(m["body"])
+
+        async def run() -> None:
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "method": request.method,
+                "scheme": "http",
+                "path": request.url.path,
+                "raw_path": request.url.raw_path.split(b"?")[0],
+                "query_string": request.url.query,
+                "root_path": "",
+                "headers": [(k.lower(), v) for k, v in request.headers.raw],
+                "client": ("test", 1),
+                "server": ("test", 80),
+                "state": {},
+            }
+            try:
+                await self.asgi(scope, receive, send)
+            except Exception as e:  # noqa: BLE001  surface to the waiting request
+                if not start.done():
+                    start.set_exception(e)
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(run())
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                while (chunk := await queue.get()) is not None:
+                    yield chunk
+
+            async def aclose(self) -> None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+        m = await start
+        return httpx.Response(m["status"], headers=m["headers"], stream=Body())
+
+
+async def test_the_event_stream_is_not_buffered_and_ends_with_the_client(app, fake_target):
+    """The first event reaches the client while the agent still holds the stream open, and
+    the agent's stream is closed once the client goes."""
+    opened, closed, gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def agent(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            return
+        if not scope["path"].endswith("/events"):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}"})
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/event-stream")],
+            }
+        )
+        await send(
+            {"type": "http.response.body", "body": b"id: 1\ndata: {}\n\n", "more_body": True}
+        )
+        opened.set()
+        try:
+            await gate.wait()  # held open
+        finally:
+            closed.set()
+
+    fake_target.app_factory = lambda env: agent
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    await app.state.agent_http.aclose()
+    app.state.agent_http = httpx.AsyncClient(transport=StreamingTransport(fake_agents(fake_target)))
+    front = httpx.AsyncClient(transport=StreamingTransport(app), base_url="http://test")
+    front.cookies.update(c.cookies)
+    async with asyncio.timeout(10):
+        async with front.stream("GET", f"/api/projects/{pid}/preview/tasks/t_1/events") as r:
+            assert r.status_code == 200
+            assert await r.aiter_raw().__anext__() == b"id: 1\ndata: {}\n\n"
+            assert opened.is_set() and not gate.is_set()
+        await closed.wait()  # the agent's side was closed with the client
+    await front.aclose()
+    await c.aclose()
+
+
+def fake_agents(fake: FakeTarget) -> Any:
+    """One ASGI app that routes by container host, as FakeTarget's transport does."""
+
+    async def route(scope: Any, receive: Any, send: Any) -> None:
+        host = dict(scope["headers"])[b"host"].decode().split(":")[0]
+        await fake.containers[host].app(scope, receive, send)
+
+    return route
+
+
+async def test_the_task_routes_need_a_task_agent_and_a_session(app, upstream_mock, agents):
+    c, owner = await _login(app)
+    pid, _ = await _ready_project(app, owner)  # a chat agent
+    early = await c.get(f"/api/projects/{pid}/preview/tasks")
+    assert early.status_code == 409 and early.json()["detail"] == preview.NOT_STARTED_MESSAGE
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    base = f"/api/projects/{pid}/preview"
+    for method, path in [
+        ("GET", "/tasks"),
+        ("POST", "/tasks"),
+        ("GET", "/tasks/task_1"),
+        ("GET", "/tasks/task_1/items"),
+        ("POST", "/tasks/task_1/cancel"),
+        ("GET", "/tasks/task_1/events"),
+        ("POST", "/restart"),
+    ]:
+        r = await c.request(method, base + path, json={} if method == "POST" else None)
+        assert r.status_code == 404, (method, path, r.text)
+        assert r.json()["detail"] == preview.NOT_A_TASK_MESSAGE
+    assert preview.NOT_A_TASK_MESSAGE.endswith(".")
+    # and another person's project is still just not found
+    other, _ = await _login(app)
+    assert (await other.get(f"{base}/tasks")).status_code == 404
+    await other.aclose()
+    await c.aclose()
+
+
+async def test_restart_runs_the_same_agent_on_the_same_volume(app, fake_target, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    started = (await c.post(f"/api/projects/{pid}/preview", json={})).json()
+    name = f"zl-preview-{pid}"
+    before = fake_target.containers[name]
+    session = app.state.previews[pid]
+    key = app.state.preview_keys[pid]
+    r = await c.post(f"/api/projects/{pid}/preview/restart", json={})
+    assert r.status_code == 200, r.text
+    assert r.json() == started  # the same session, the same expiry
+    after = fake_target.containers[name]
+    assert after.id != before.id  # a new container ...
+    assert after.volumes == before.volumes  # ... on the same data
+    assert after.env == before.env and app.state.preview_keys[pid] == key
+    assert app.state.previews[pid] is session
+    assert len(await _tokens(app, owner)) == 1 and (await _tokens(app, owner))[0].revoked_at is None
+    assert len(fake_target.volumes) == 1
+    await c.aclose()
+
+
+async def test_restart_needs_a_session(app, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    r = await c.post(f"/api/projects/{pid}/preview/restart", json={})
+    assert r.status_code == 409 and r.json()["detail"] == preview.NOT_STARTED_MESSAGE
+    await c.aclose()
+
+
+async def test_a_restart_that_does_not_come_back_ends_the_session(app, fake_target, stub):
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    fake_target.app_factory = lambda env: None  # nothing answers /health any more
+    real = preview.HEALTH_TIMEOUT_S
+    preview.HEALTH_TIMEOUT_S = 0.2
+    try:
+        r = await c.post(f"/api/projects/{pid}/preview/restart", json={})
+    finally:
+        preview.HEALTH_TIMEOUT_S = real
+    assert r.status_code in (502, 503)
+    assert pid not in app.state.previews and pid not in app.state.preview_keys
+    assert f"zl-preview-{pid}" not in fake_target.containers
+    await c.aclose()
+
+
+async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypatch):
+    """The real task agent, in-process: a task made before /preview/restart is still there
+    after it, because the agent's data lives on the preview's volume."""
+    from test_generate_task_runner import Script
+
+    from zerolag.runtime.inprocess import InProcessTarget
+
+    Script(upstream_mock)
+    gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
+    target_ = InProcessTarget(model_http=gateway)
+    app.state.target = target_
+    await app.state.agent_http.aclose()
+    app.state.agent_http = target_.client()
+    c, owner = await _login(app)
+    pid, _ = await _ready_task_project(app, owner)
+    try:
+        assert (await c.post(f"/api/projects/{pid}/preview", json={})).status_code == 200
+        base = f"/api/projects/{pid}/preview/tasks"
+        made = await c.post(base, json={"input": "Work out 6*7 and 1+1"})
+        assert made.status_code in (200, 201, 202), made.text
+        task_id = made.json()["id"]
+        for _ in range(100):
+            got = (await c.get(f"{base}/{task_id}")).json()
+            if got["status"] in ("succeeded", "failed", "cancelled"):
+                break
+            await asyncio.sleep(0.1)
+        assert got["status"] == "succeeded", got
+        assert task_id in [t["id"] for t in (await c.get(base)).json()["tasks"]]
+
+        assert (await c.post(f"/api/projects/{pid}/preview/restart", json={})).status_code == 200
+        listed = await c.get(base)
+        assert task_id in [t["id"] for t in listed.json()["tasks"]]
+        assert (await c.get(f"{base}/{task_id}")).json()["status"] == "succeeded"
+    finally:
+        await c.delete(f"/api/projects/{pid}/preview")
+        await target_.aclose()
+        await gateway.aclose()
+        await c.aclose()

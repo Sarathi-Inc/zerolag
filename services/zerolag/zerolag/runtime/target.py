@@ -51,9 +51,12 @@ CAP_DROP = ["ALL"]
 SECURITY_OPT = ["no-new-privileges"]
 REQUIRED_LABELS = ("zerolag.owner", "zerolag.project")
 # A deployed agent's run history lives on a named volume of its own, kept across redeploys
-# and undeploys (Level 1 never removes one). Previews get none: their history is ephemeral.
+# and undeploys (Level 1 never removes one). A chat or io preview gets none: its history is
+# ephemeral. A `task` preview gets one (`zl-data-preview-<slug or project>`), so its tasks
+# survive the "simulate a restart" button.
 AGENT_DATA = "/agent/data"
 VOLUME_PREFIX = "zl-data-"
+PREVIEW_VOLUME_PREFIX = f"{VOLUME_PREFIX}preview-"
 VOLUME_UNMANAGED_MESSAGE = "A volume that Zerolag didn't create already uses the name {name}."
 VOLUME_OTHER_AGENT_MESSAGE = (
     "The volume {name} holds another agent's run history, so Zerolag won't attach it."
@@ -112,14 +115,16 @@ def _labels(labels: dict[str, str], role: str) -> dict[str, str]:
 
 
 def _volumes(volumes: Volumes | None, role: str) -> dict[str, str]:
-    """Only deployed containers get volumes, only Zerolag's `zl-data-*` ones, at absolute
-    paths."""
+    """Only Zerolag's `zl-data-*` volumes, at absolute paths; a preview may have only a
+    `zl-data-preview-*` one (never a deployed agent's data)."""
     out = dict(volumes or {})
-    if out and role != "deployed":
-        raise ValueError("only deployed agents get a data volume")
     for name, path in out.items():
         if not name.startswith(VOLUME_PREFIX) or len(name) == len(VOLUME_PREFIX):
             raise ValueError(f"volume names start with {VOLUME_PREFIX!r}: {name!r}")
+        if role == "preview" and (
+            not name.startswith(PREVIEW_VOLUME_PREFIX) or len(name) == len(PREVIEW_VOLUME_PREFIX)
+        ):
+            raise ValueError(f"a test session's volume starts with {PREVIEW_VOLUME_PREFIX!r}")
         if not path.startswith("/"):
             raise ValueError(f"volumes mount at absolute paths: {path!r}")
     return out
@@ -136,8 +141,8 @@ class DeployTarget(Protocol):
         self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
         volumes: Volumes | None = None,
     ) -> str:  # fmt: skip
-        """Start `name` (replacing a managed container of that name). `volumes` (deployed
-        only) are created, labelled, on first use and reused after; never removed."""
+        """Start `name` (replacing a managed container of that name). `volumes` (deployed,
+        or a task preview's `zl-data-preview-*`) are created, labelled, on first use and reused after; never removed."""
         ...
 
     async def stop(self, name: str) -> None: ...

@@ -62,6 +62,22 @@ async def tools_of(db: AsyncSession, build: Build) -> list[str]:
     return [t for t in tools if isinstance(t, str)] if isinstance(tools, list) else []
 
 
+async def task_of(db: AsyncSession, build: Build) -> dict[str, Any] | None:
+    """The plan's `task` settings when the build is a long-running agent, else None."""
+    plan = await _plan_of(db, build)
+    task = plan.get("task")
+    if plan.get("template") != "task" or not isinstance(task, dict):
+        return None
+    return task
+
+
+def tool_call_limit(task: dict[str, Any]) -> int:
+    """The plan's `limits.toolCalls` (150 when it names none): the cap on its tokens."""
+    limits = task.get("limits")
+    value = limits.get("toolCalls", limits.get("tool_calls")) if isinstance(limits, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else 150
+
+
 async def runtime_for(db: AsyncSession, project: Project) -> AgentRuntime:
     """The project's runtime record, created (not committed) on first use."""
     row = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
@@ -77,7 +93,12 @@ def labels(owner_id: str, project_id: str) -> dict[str, str]:
 
 
 def agent_env(
-    app: FastAPI, model: str, model_token: str, agent_key: str, public_url: str | None = None
+    app: FastAPI,
+    model: str,
+    model_token: str,
+    agent_key: str,
+    public_url: str | None = None,
+    webhook_secret: str | None = None,
 ) -> dict[str, str]:
     """DATABASE_URL stays unset: the agent keeps its run history in SQLite in the container."""
     env = {
@@ -89,6 +110,8 @@ def agent_env(
     }
     if public_url:
         env["PUBLIC_URL"] = public_url
+    if webhook_secret:
+        env["WEBHOOK_SECRET"] = webhook_secret
     return env
 
 
