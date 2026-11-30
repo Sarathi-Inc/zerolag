@@ -110,9 +110,15 @@ class Settings:
         if not 1 <= item_concurrency <= 8:
             raise ValueError("The agent's item concurrency must be between 1 and 8.")
         out = self.spec.get("output") or {}
+        shape = t.get("shape", "research")
+        output = t.get("output", out.get("format", "text"))
+        if shape not in ("research", "batch"):
+            raise ValueError("The agent's task shape must be research or batch.")
+        if output not in ("text", "json"):
+            raise ValueError("The agent's task output must be text or json.")
         return TaskSpec(
-            shape=t.get("shape", "research"),
-            output=t.get("output", out.get("format", "text")),
+            shape=shape,
+            output=output,
             output_schema=out.get("schema"),
             limits=limits,
             concurrency=concurrency,

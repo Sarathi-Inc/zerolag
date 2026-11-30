@@ -27,6 +27,6 @@ task:
   concurrency: {{ prd.task.concurrency }}
   item_concurrency: {{ prd.task.itemConcurrency }}
   summary: {{ prd.task.summary | tojson }}
-build: {{ build | default("local") }}
+build: {{ build | default("local") | tojson }}
 prices: {{ model_prices | default(none) | tojson }}
 plan_version: {{ prd.version }}
