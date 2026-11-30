@@ -984,10 +984,16 @@ async def test_a_restart_that_does_not_come_back_ends_the_session(app, fake_targ
 async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypatch):
     """The real task agent, in-process: a task made before /preview/restart is still there
     after it, because the agent's data lives on the preview's volume."""
+    from concurrent.futures import ThreadPoolExecutor
+
     from test_generate_task_runner import Script
 
     from zerolag.runtime.inprocess import InProcessTarget
 
+    # DBOS makes its own pool this loop's default executor and shuts it down when the agent
+    # stops; the loop outlives this test, so give it a fresh one back afterwards.
+    loop = asyncio.get_running_loop()
+    saved_executor = loop._default_executor  # type: ignore[attr-defined]
     Script(upstream_mock)
     gateway = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE_URL)
     target_ = InProcessTarget(model_http=gateway)
@@ -1019,3 +1025,4 @@ async def test_a_task_survives_a_simulated_restart(app, upstream_mock, monkeypat
         await target_.aclose()
         await gateway.aclose()
         await c.aclose()
+        loop.set_default_executor(saved_executor or ThreadPoolExecutor())
