@@ -117,6 +117,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
             429, "rate_limit_error", refusal, headers={"x-should-retry": "false"}
         )
 
+    # long_running is per token, the count per agent: an agent's tokens must share the flag.
     if (
         token.purpose == "agent"
         and token.agent_id is not None

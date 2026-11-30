@@ -31,6 +31,9 @@ PREVIEW_TOKEN_TTL = BUILDER_TOKEN_TTL
 _TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL}
 
 
+MAX_TOOL_CALLS = 1000
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -83,6 +86,14 @@ async def issue_token(
     max_tool_calls: int | None = None,
     long_running: bool = False,
 ) -> tuple[str, ModelToken]:
+    """Issue a token. All of one agent's tokens must carry the same long_running flag: the
+    limit is read per token but the per-minute counts are per agent."""
+    if max_tool_calls is not None and (
+        isinstance(max_tool_calls, bool)
+        or not isinstance(max_tool_calls, int)
+        or not 1 <= max_tool_calls <= MAX_TOOL_CALLS
+    ):
+        raise ValueError(f"max_tool_calls must be a whole number from 1 to {MAX_TOOL_CALLS}.")
     plaintext = PREFIX + secrets.token_urlsafe(32)
     row = ModelToken(
         owner_id=owner_id,

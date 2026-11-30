@@ -1,6 +1,7 @@
 import httpx
 from sqlalchemy import select
 
+from zerolag.accounts.models import User
 from zerolag.proxy import tokens
 from zerolag.proxy.tokens import ModelToken
 
@@ -137,3 +138,19 @@ async def test_at_most_ten_active_dev_tokens(app):
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_issue_token_rejects_bad_tool_caps(app):
+    import pytest
+
+    from zerolag.proxy.tokens import issue_token
+
+    async with app.state.sessionmaker() as s:
+        user = User(email="v@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        for bad in (0, -1, 1001, True, 1.5):
+            with pytest.raises(ValueError, match="whole number from 1 to 1000"):
+                await issue_token(s, user.id, "dev", "t", max_tool_calls=bad)
+        for ok in (None, 1, 1000):
+            await issue_token(s, user.id, "dev", "t", max_tool_calls=ok)

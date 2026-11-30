@@ -155,6 +155,7 @@ async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settin
     run_cap = token.max_tool_calls if token.max_tool_calls is not None else RUN_LIMIT
     if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= run_cap:
         return run_used_up(run_cap)
+    # long_running is per token, the count per agent: an agent's tokens must share the flag.
     minute_cap = settings.task_tool_rpm_limit if token.long_running else MINUTE_LIMIT
     if await tool_calls_last_minute(db, token, now) >= minute_cap:
         return TOO_FAST
