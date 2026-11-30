@@ -12,13 +12,12 @@ import httpx2
 import pytest
 import yaml
 from dbos import DBOS
+from test_generate_static import CASES, PRD, PROMPT
 
 from zerolag.builder.prd import PrdView
 from zerolag.config import REPO_ROOT
 from zerolag.generate import templates
 from zerolag.models_catalog.catalog import Catalog
-
-from test_generate_static import CASES, PRD, PROMPT
 
 TASK = {
     "shape": "research",
