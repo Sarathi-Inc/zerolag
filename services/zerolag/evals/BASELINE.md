@@ -55,3 +55,12 @@ Turns, cost, template, tools and tier come from each run's results JSON (git-ign
 about 7% of the cost, but this suite doesn't yet test the part where Sonnet's quality
 should matter most (writing the agent). That needs more build cases before the default
 changes.
+
+## Level 3 check (2026-11-30)
+
+After the builder learned long-running (`task`) agents (plan 2), Sonnet 5.5, plans only,
+29 cases: **27/29 (93%), all 9 declines pass, $0.69.** All new Level 3 cases pass
+(deep-research, company-batch, url-batch, one-shot-summary-stays-io, and the three new
+declines). Failures: `onboarding-guide` (the known `datetime_now` habit, as in the first
+baseline) and `quick-question-stays-chat` ("stuck": the builder kept asking instead of
+planning — one run, may be noise; re-run before treating it as a regression).
