@@ -1052,6 +1052,8 @@ async def test_the_in_process_data_dir_is_fresh_per_session_but_kept_on_restart(
     vol = t.volume_dir(f"zl-pdata-{pid}")
     try:
         await c.post(f"/api/projects/{pid}/preview", json={})
+        # DBOS keeps its checkpoints on the volume too, so a restarted task resumes
+        assert (vol / "dbos.sqlite").exists()
         (vol / "marker").write_text("old session")
         await c.post(f"/api/projects/{pid}/preview/restart", json={})
         assert (vol / "marker").exists()

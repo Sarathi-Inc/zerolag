@@ -309,6 +309,10 @@ class InProcessAgent:
                 main = _import_main(self._module, package)
                 data = self.data_dir or self._tmp
                 data.mkdir(parents=True, exist_ok=True)
+                if self.data_dir is not None and not (package / "data").exists():
+                    # the package's own `data/` (a task agent's DBOS checkpoints) is the
+                    # volume too, as `/agent/data` is in a container
+                    (package / "data").symlink_to(self.data_dir, target_is_directory=True)
                 settings = main.Settings(
                     agent_api_key=self.env.get("AGENT_API_KEY", ""),
                     model_api_key=self.env.get("MODEL_API_KEY", ""),
