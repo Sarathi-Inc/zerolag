@@ -17,6 +17,20 @@ export async function listNotifications(): Promise<Notification[]> {
   return [];
 }
 
+/** Today's spend against the cap (GET /api/usage/today; amounts are decimal strings). */
+export interface UsageToday {
+  spent_usd: string;
+  cap_usd: string;
+  agent_spent_usd: string;
+  agent_cap_usd: string;
+  remaining_usd: string;
+  resets_at: string;
+}
+
+export async function getUsageToday(): Promise<UsageToday> {
+  return api<UsageToday>("/api/usage/today");
+}
+
 /** What deployed agents have used of their share of today's cap. */
 export function agentShareLine(today: UsageReport["today"]): string {
   return `Deployed agents: ${formatUsd(today.agentSpentUsd)} of ${formatUsd(today.agentCapUsd)} today.`;

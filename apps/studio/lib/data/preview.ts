@@ -120,9 +120,13 @@ export async function listPreviewTaskItems(
   id: string,
   taskId: string,
   cursor?: string | null,
+  limit?: number,
 ): Promise<{ items: PreviewTaskItem[]; next_cursor: string | null }> {
-  const q = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-  return api(`${taskPath(id, taskId)}/items${q}`);
+  const q = new URLSearchParams();
+  if (cursor) q.set("cursor", cursor);
+  if (limit) q.set("limit", String(limit));
+  const qs = q.toString();
+  return api(`${taskPath(id, taskId)}/items${qs ? `?${qs}` : ""}`);
 }
 
 export async function cancelPreviewTask(id: string, taskId: string): Promise<PreviewTask> {

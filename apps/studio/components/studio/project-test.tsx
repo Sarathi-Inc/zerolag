@@ -27,6 +27,7 @@ import { Composer } from "./composer";
 import { Message } from "./message";
 import { StatusChip } from "./status-chip";
 import { TestResults } from "./project-overview";
+import { TaskTest } from "./task-test";
 
 const ENDED = "Your test session ended — start again.";
 
@@ -37,9 +38,14 @@ export function ProjectTest({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   if (draft.status !== "ready" || build?.status !== "ready") return <NotReady project={project} />;
   const name = draft.prd?.name ?? draft.title;
+  const template = draft.prd?.template ?? "chat";
   return (
     <div className="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <Session projectId={draft.id} name={name} template={draft.prd?.template ?? "chat"} />
+      {template === "task" ? (
+        <TaskTest projectId={draft.id} name={name} plan={draft.prd?.task} />
+      ) : (
+        <Session projectId={draft.id} name={name} template={template} />
+      )}
       <section aria-labelledby="test-cases-h" className="min-w-0">
         <div className="flex items-center justify-between gap-3">
           <h2 id="test-cases-h" className="text-xl font-semibold text-text">

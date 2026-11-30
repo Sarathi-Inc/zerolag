@@ -62,6 +62,9 @@ test.describe("the Test tab", () => {
     await expect(cases.getByRole("listitem").first()).toContainText("How long does shipping take?");
 
     await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
+    // a chat agent shows none of a long-running agent's Test tab
+    await expect(page.getByText("Test tasks stop after 15 minutes.")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start task" })).toHaveCount(0);
     await startButton(page).click();
     await expect(page.getByRole("status").filter({ hasText: "Starting your agent…" })).toBeVisible();
     await expect(chatBox(page)).toBeVisible({ timeout: 30_000 });

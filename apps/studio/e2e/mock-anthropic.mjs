@@ -165,6 +165,88 @@ function researchReply(last, body) {
   return [tool("web_search", { query: last || "open-source AI agent frameworks", num_results: 3 })];
 }
 
+// --- A long-running (task) research agent: its plan, its build and its task turns ----------
+// e2e/task-agent.spec.ts. Its build runs whole tasks (generate/task_runner.py), one of them
+// with a restart; the Test tab then runs tasks on the preview. Each task turn is rebuilt from
+// the tool exchanges so far (templates/task/skeleton/app/context.py), so the mock reads them
+// to pick the next step: update_plan → web_search → write_note → update_plan (all done) → finish.
+const TASK_NAME = "Framework Report Writer";
+/** The first message that gets the task plan, exactly as e2e/task-agent.spec.ts types it. */
+const TASK_PROMPT =
+  "Build a long-running agent that researches open-source AI agent frameworks and writes a report with sources.";
+
+function taskPrd(mark = "") {
+  return {
+    name: TASK_NAME,
+    job: "Researches open-source AI agent frameworks and writes a report with its sources." + (mark ? ` ${mark}` : ""),
+    template: "task",
+    input: "A research question about open-source AI agent frameworks.",
+    output: "A Markdown report that ends with its sources.",
+    rules: ["Search the web before writing.", "Cite the URLs you used."],
+    outOfScope: ["Writing code for the person"],
+    tone: "Clear and neutral",
+    tools: ["web_search"],
+    task: { shape: "research", limits: { timeMinutes: 10, toolCalls: 20, costUsd: 0.5 } },
+    examples: [
+      { input: "Which open-source agent frameworks came out recently?", checks: ["uses: web_search", "cites a source"] },
+      { input: "What's new in agent frameworks this month?", checks: ["finishes after a restart"] },
+      { input: "Is there a framework for multi-agent apps?", checks: ["cites a source"] },
+    ],
+    complexity: { multiStep: true },
+  };
+}
+
+/** Its test cases, one per example; the second restarts the agent after the plan (generate/cases.py TaskCase). */
+const TASK_CASES = `- example: 0
+  task:
+    input: Which open-source agent frameworks came out recently?
+  expect: succeeded
+  checks:
+    - kind: used_tool
+      tool: web_search
+    - kind: cites_url
+- example: 1
+  task:
+    input: What's new in agent frameworks this month?
+  expect: succeeded
+  kill_after_events: 2
+- example: 2
+  task:
+    input: Is there a framework for multi-agent apps?
+  expect: succeeded
+  checks:
+    - kind: cites_url
+`;
+
+/** The tool_use blocks the task's context holds so far, oldest first. */
+function toolUses(body) {
+  return (body.messages ?? [])
+    .filter((m) => m.role === "assistant" && Array.isArray(m.content))
+    .flatMap((m) => m.content.filter((b) => b.type === "tool_use"));
+}
+
+const TASK_PLAN = ["Search for recent frameworks", "Write the report"];
+
+function taskReply(body) {
+  const used = toolUses(body).map((b) => b.name);
+  const count = (n) => used.filter((u) => u === n).length;
+  const all = (body.messages ?? []).map((m) => JSON.stringify(m.content)).join("\n");
+  const url = /https?:\/\/[^\s"'\\)\]]+/.exec(all)?.[0] ?? SEARCH_RESULTS[0].url;
+  if (count("update_plan") === 0)
+    return [tool("update_plan", { items: TASK_PLAN.map((text, i) => ({ text, status: i ? "todo" : "doing" })) })];
+  if (count("web_search") === 0)
+    return [tool("web_search", { query: "open-source AI agent frameworks", num_results: 3 })];
+  if (count("write_note") === 0)
+    return [tool("write_note", { text: "A round-up lists this year's open-source agent frameworks.", sources: [url] })];
+  if (count("update_plan") === 1)
+    return [tool("update_plan", { items: TASK_PLAN.map((text) => ({ text, status: "done" })) })];
+  return [
+    tool("finish", {
+      report: `## Findings\nSeveral open-source agent frameworks shipped this year.\n\n## Sources\n- ${url}`,
+    }),
+  ];
+}
+
 // --- The build (services/zerolag/zerolag/generate/build.py) ---------------------------------
 // The generation turn offers `write_slot` + `report_done`; the case runs then call the agent's
 // model through the gateway with the generated prompt.md as the system prompt.
@@ -211,6 +293,20 @@ function generationReply(body) {
   }
   const broken = (mark?.flags.has("fail-once") && build === 1) || (mark?.flags.has("fix-round") && round === 0);
   const placeholder = mark?.flags.has("bad-package") && build === 1;
+  if (systemText(body).includes(TASK_NAME)) {
+    const prompt = [
+      `You are the ${TASK_NAME}. Research open-source AI agent frameworks and write a report.`,
+      "Search the web first, save notes with their sources, and end with a Sources section.",
+      "",
+      `MOCK_AGENT_TASK ${mark?.raw ?? ""}`.trim(),
+    ].join("\n");
+    return [
+      ...text("I'll write the agent's instructions and test cases, one with a restart."),
+      tool("write_slot", { path: "prompt.md", content: prompt }),
+      tool("write_slot", { path: "tests/cases.yaml", content: TASK_CASES }),
+      tool("report_done", {}),
+    ];
+  }
   if (systemText(body).includes(RESEARCH_NAME)) {
     const research = [
       `You are the ${RESEARCH_NAME}. Answer questions about recent open-source AI agent frameworks.`,
@@ -255,6 +351,7 @@ function agentReply(last, body) {
   const mark = marker(sys);
   if (sys.includes("MOCK_AGENT_BROKEN")) return text(BROKEN_ANSWER);
   if (sys.includes("MOCK_AGENT_RESEARCH")) return researchReply(last, body);
+  if (sys.includes("MOCK_AGENT_TASK")) return taskReply(body);
   if (mark?.flags.has("flaky") && /return a sale item/i.test(last)) {
     const seen = (flakySeen.get(mark.token) ?? 0) + 1;
     flakySeen.set(mark.token, seen);
@@ -273,7 +370,9 @@ export const SCRIPTS = [
   {
     name: "agent-call",
     when: (_last, body) => isAgentCall(body),
-    delayMs: (body) => (marker(systemText(body))?.flags.has("slow") ? 1200 : 0),
+    // a test task typed with "[slow]" takes a while per turn, so Stop and a restart land mid-task
+    delayMs: (body) =>
+      firstUserText(body).includes("[slow]") ? 3000 : marker(systemText(body))?.flags.has("slow") ? 1200 : 0,
     reply: agentReply,
   },
   {
@@ -317,6 +416,14 @@ export const SCRIPTS = [
     reply: (_last, body) => [
       ...text("A research agent that searches the web and cites what it finds. Here's the plan."),
       tool("submit_prd", researchPrd(marker(firstUserText(body))?.raw)),
+    ],
+  },
+  {
+    name: "task-start",
+    when: (_last, body) => body.messages.length === 1 && firstUserText(body).startsWith(TASK_PROMPT),
+    reply: (_last, body) => [
+      ...text("A long-running agent that researches and writes a report. Here's the plan."),
+      tool("submit_prd", taskPrd(marker(firstUserText(body))?.raw)),
     ],
   },
   {
