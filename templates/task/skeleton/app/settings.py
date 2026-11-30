@@ -137,7 +137,8 @@ class Settings:
 
     def plan_snapshot(self, limits: Limits) -> dict[str, Any]:
         """What a task keeps from the plan when it is created, so a redeploy never changes
-        it halfway (spec §6.3): prompt text, shape, tool names, limits, output and schema."""
+        it halfway (spec §6.3): prompt text, shape, tool names, limits, output and schema,
+        and whether a batch ends with a summary."""
         task = self.task
         return {
             "shape": task.shape,
@@ -146,6 +147,7 @@ class Settings:
             "limits": asdict(limits),
             "output": task.output,
             "output_schema": task.output_schema,
+            "summary": task.summary,
         }
 
 

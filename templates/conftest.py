@@ -204,19 +204,34 @@ class FakeModel:
     """Answers each Messages call with the next scripted reply: a text, `(status, message)`
     for an upstream error (a third element sets its response headers), `{"text": …, "stop_reason": …}`, or `{"content": [blocks…],
     "stop_reason": …}`; a dict reply may add `"delay": seconds` to answer late. Records
-    every request."""
+    every request. `respond(body)`, when set, picks the reply instead (for requests that
+    arrive in no fixed order); `max_in_flight` is the most requests answered at once."""
 
     replies: list[Reply] = field(default_factory=list)
     default: str = "Hello from the fake model."
     requests: list[dict[str, Any]] = field(default_factory=list)
+    respond: Callable[[dict[str, Any]], Reply] | None = None
+    in_flight: int = 0
+    max_in_flight: int = 0
 
     async def handler(self, request: httpx2.Request) -> httpx2.Response:
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            return await self._answer(request)
+        finally:
+            self.in_flight -= 1
+
+    async def _answer(self, request: httpx2.Request) -> httpx2.Response:
         import asyncio
 
         assert request.url.path.endswith("/v1/messages"), request.url
         body = json.loads(request.content)
         self.requests.append({"body": body, "headers": dict(request.headers)})
-        reply = self.replies.pop(0) if self.replies else self.default
+        if self.respond is not None:
+            reply = self.respond(body)
+        else:
+            reply = self.replies.pop(0) if self.replies else self.default
         if isinstance(reply, dict) and reply.get("delay"):
             await asyncio.sleep(reply["delay"])
         if isinstance(reply, tuple):

@@ -255,3 +255,60 @@ async def test_old_database_gets_event_counter(tmp_path):
         await s2.stop()
     finally:
         await s.stop()
+
+
+async def test_finished_items_are_final(store):
+    task = await make(store, input=None, items=["a", "b", "c"])
+    assert await store.set_item(task.id, 0, status="succeeded", result="ok")
+    assert not await store.set_item(task.id, 0, status="skipped")
+    assert (await store.item(task.id, 0)).status == "succeeded"
+    await store.set_item(task.id, 1, status="running")
+    assert await store.skip_unfinished_items(task.id) == 2
+    assert await store.item_counts(task.id) == {"succeeded": 1, "skipped": 2}
+    usage = await store.add_item_usage(task.id, 1, running_s=1.5, cost_usd=0.1)
+    usage = await store.add_item_usage(task.id, 1, running_s=1.0)
+    assert usage == {"running_s": 2.5, "cost_usd": 0.1}
+
+
+async def test_failed_items_and_results(store):
+    task = await make(store, input=None, items=["a", "b", "c"])
+    await store.set_item(task.id, 0, status="succeeded", result={"x": 1})
+    await store.set_item(task.id, 2, status="failed", error="It broke.")
+    assert await store.failed_items(task.id) == [{"index": 2, "error": "It broke."}]
+    rows = await store.item_results(task.id, 10_000)
+    assert rows[0] == {"index": 0, "status": "succeeded", "result": {"x": 1}}
+    assert rows[2] == {"index": 2, "status": "failed", "error": "It broke."}
+    assert len(await store.item_results(task.id, 60)) == 1
+
+
+async def test_overlapping_windows_count_once(store):
+    task = await make(store)
+    base = 1_000_000.0
+    for start, end in ((base, base + 10), (base + 5, base + 12), (base + 20, base + 21)):
+        usage = await store.add_usage(
+            task.id,
+            tokens_in=0,
+            tokens_out=0,
+            cost_usd=0,
+            tool_calls=0,
+            running_s=99,
+            window=(start, end),
+        )
+    assert usage.running_s == pytest.approx(13)
+
+
+async def test_exchanges_load_full_content_only_for_the_newest(store):
+    task = await make(store)
+    for i in range(9):
+        use = {"id": f"t{i}", "name": "web_search", "input": {"query": f"q{i}"}}
+        record = {"kind": "tool", "tool_use": use, "ok": i != 1, "content": f"result {i}"}
+        await store.save_turn(task.id, f"turn{i}:tool0", record)
+        await store.save_turn(task.id, f"turn{i}", {"kind": "model", "content": []})
+    await store.save_turn(task.id, "item1:turn0:tool0", {"kind": "tool", "tool_use": use})
+    got = await store.exchanges(task.id, "turn", 6)
+    assert len(got) == 9
+    assert got[0] == {"tool_use": {"name": "web_search", "input": {"query": "q0"}}, "ok": True}
+    assert got[1]["ok"] is False and "content" not in got[2]
+    assert [g["content"] for g in got[3:]] == [f"result {i}" for i in range(3, 9)]
+    assert len(await store.exchanges(task.id, "item1:", 6)) == 1
+    assert await store.exchanges(task.id, "item2:", 6) == []

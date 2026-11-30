@@ -5,6 +5,8 @@ tools, run in the agent itself, never metered and never counted toward the tool-
 - `write_note{text, sources}` saves a note (2,000 characters each, 200 per task);
 - `finish{report}` (text output) or `finish{result}` (JSON output, checked against the
   output schema) ends the task.
+
+A batch item is offered only `finish{result}` (a string, or JSON as above).
 """
 
 from dataclasses import dataclass
@@ -70,6 +72,16 @@ FINISH_REPORT: dict[str, Any] = {
         "additionalProperties": False,
     },
 }
+FINISH_ITEM: dict[str, Any] = {
+    "name": "finish",
+    "description": "End this item with your result for it.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"result": {"type": "string", "minLength": 1}},
+        "required": ["result"],
+        "additionalProperties": False,
+    },
+}
 SPECS: list[dict[str, Any]] = [UPDATE_PLAN, WRITE_NOTE, FINISH_REPORT]
 NAMES = frozenset(s["name"] for s in SPECS)
 
@@ -98,6 +110,11 @@ def specs_for(output: str, schema: dict[str, Any] | None) -> list[dict[str, Any]
     if output != "json":
         return list(SPECS)
     return [UPDATE_PLAN, WRITE_NOTE, finish_result(schema)]
+
+
+def item_specs(output: str, schema: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """A batch item's internal tools: only `finish` (no plan or notes)."""
+    return [finish_result(schema) if output == "json" else FINISH_ITEM]
 
 
 @dataclass(frozen=True)

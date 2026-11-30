@@ -13,6 +13,12 @@ modules that declare workflows before `launch()` (main.py imports workflows.py a
 DBOS is one per process: `launch()` raises RuntimeError while another instance is live, and
 `shutdown()` destroys it. Launch DBOS from the app's event loop: workflows then run on that
 loop, next to the task store's connections.
+
+Batch items run as child workflows on one queue, `items`, partitioned by task ID with
+`partition_concurrency = item_concurrency`: each task runs at most that many items at once,
+whatever other tasks do. (DBOS 3.7.0 can register a queue per task after launch, but each
+queue gets a polling thread that lives until the queue is deleted; one partitioned queue
+gives the same per-task limit with one thread.)
 """
 
 import asyncio
@@ -23,7 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import dbos._dbos as _dbos_internal  # its live-instance slot: DBOS() would hand it back
-from dbos import DBOS, SetWorkflowID
+from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 
 from . import messages
 from .limits import expired
@@ -31,6 +37,7 @@ from .settings import Settings
 from .taskstore import TaskStore
 
 QUEUE = "tasks"
+ITEMS_QUEUE = "items"
 WAITING = ("PENDING", "ENQUEUED")  # DBOS statuses of a workflow that hasn't finished
 
 _workflows: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}  # declared
@@ -96,6 +103,28 @@ def step_attempt() -> int:
     return status.current_attempt + 1
 
 
+async def run_children(workflow: str, task_id: str, count: int) -> None:
+    """Inside a workflow: queue `workflow(task_id, i)` for each i below `count` on the items
+    queue (at most `item_concurrency` of one task run at once), then wait for them all. A
+    child that fails or is cancelled is waited for like any other: children keep their own
+    state in the task store. Child IDs derive from the calling workflow's ID, so a re-run
+    starts none twice and a fork (a new ID) starts its own."""
+    d = current()
+    parent = DBOS.workflow_id
+    handles = []
+    for i in range(count):
+        with (
+            SetWorkflowID(f"{parent}:item{i}"),
+            SetEnqueueOptions(queue_partition_key=task_id),
+        ):
+            handles.append(await d._items.enqueue_async(_live[workflow], task_id, i))
+    for handle in handles:
+        try:
+            await handle.get_result()
+        except Exception:  # noqa: BLE001, S110  (its outcome is in the task store)
+            pass
+
+
 def _declare(table: dict[str, Callable[..., Any]], fn: Callable[..., Any]) -> None:
     """Record `fn` under its name. The same function declared again (its module imported
     again) replaces itself; another function with that name is refused, since DBOS's journal
@@ -142,6 +171,7 @@ class Durable:
         self.draining = False
         self._launched = False
         self._queue: Any = None
+        self._items: Any = None
         self._running_steps = 0
         self._tasks: set[asyncio.Task[Any]] = set()  # this process's running workflows
 
@@ -172,6 +202,12 @@ class Durable:
                 QUEUE,
                 worker_concurrency=self.settings.task.concurrency,
                 polling_interval_sec=0.5,
+                on_conflict="always_update",
+            )
+            self._items = await DBOS.register_queue_async(
+                ITEMS_QUEUE,
+                partition_concurrency=self.settings.task.item_concurrency,
+                polling_interval_sec=0.2,
                 on_conflict="always_update",
             )
         except BaseException:
@@ -280,7 +316,7 @@ class Durable:
             )
             if expired(task.created_at, self.now()):
                 if status is not None and status.status in WAITING:
-                    await DBOS.cancel_workflow_async(task.workflow_id)
+                    await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 if await self.store.set_status(task.id, "interrupted", error=messages.EXPIRED):
                     interrupted += 1
                 continue
@@ -298,10 +334,14 @@ class Durable:
                 continue
             if status.status not in WAITING:
                 continue
-            await DBOS.cancel_workflow_async(task.workflow_id)
+            await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
             shape = (task.plan_snapshot or {}).get("shape")
             if version.startswith(major) and shape == self.settings.task.shape:
-                start_step = await self._first_unfinished_step(task.workflow_id)
+                # a batch starts over: its children belong to the old workflow, and items
+                # already done return at once from the task store
+                start_step = (
+                    1 if shape == "batch" else await self._first_unfinished_step(task.workflow_id)
+                )
                 with SetWorkflowID(fork_id):
                     handle = await DBOS.fork_workflow_async(
                         task.workflow_id,

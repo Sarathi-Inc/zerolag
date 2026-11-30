@@ -12,15 +12,24 @@ counts, a short sentence); turns, tool results and notes live in the task store,
 event a step writes carries a key derived from the step's key, so a step run again after a
 crash writes no event twice.
 
-The batch workflow arrives in a later step.
+The step bodies `run_turn` and `run_tool` are shared with the batch shape (`batch.py`):
+a `Scope` says whose turns they run (the research task, or one batch item) and how that
+one's context, tools, limits and ending differ.
+
+Re-runs after a crash: a saved turn under the step's key is reused (no second model call);
+a saved tool exchange under the step's key means the call happened (it is not made again);
+for a tool that isn't safe to repeat, a `marker` event `started:{key}` written before the
+call, found without the exchange, means the outcome is unknown (UNKNOWN_OUTCOME). `marker`
+events are internal: the event stream leaves them out.
 """
 
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import internal_tools, messages
-from .context import build_context
+from .context import FULL_EXCHANGES, build_context
 from .durable import current, step, workflow
 from .limits import Limits, stop_reason
 from .model import ModelError, Usage, text_of
@@ -29,7 +38,7 @@ from .taskstore import TERMINAL, Task, TaskNote, TaskUsage
 from .tools import MAX_RESULT_CHARS, SYSTEM_SUFFIX, TRUNCATED, Outcome, source_urls
 from .zltools import registry
 
-ALL_TURNS = 100_000  # every stored turn: the context keeps only a few in full
+PAST_LIMITS = frozenset({"finish", "write_note"})  # still run once a limit is reached
 MAX_CALLS_PER_TURN = 12  # tool calls run from one model turn (keeps step outputs small)
 MAX_NAME = 64
 FINALISE = (
@@ -49,28 +58,55 @@ async def research_task(task_id: str) -> str:
     begun = await research_begin(task_id)
     if "halt" in begun:
         return begun["halt"]
+    end = await turn_loop(
+        "",
+        lambda key: research_turn(task_id, key),
+        lambda turn_id, key, i: research_tool(task_id, turn_id, key, i),
+    )
+    if "halt" in end:
+        return await _stop(task_id, end)
+    if "ended" in end:
+        return end["ended"]
+    if "failed" in end:
+        return await research_fail(task_id, end["failed"])
+    return "succeeded"
+
+
+async def turn_loop(
+    base: str,
+    turn: Callable[[str], Awaitable[dict[str, Any]]],
+    tool: Callable[[int, str, int], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """The loop of a research task or a batch item (called from its workflow body): one
+    `turn` step, then one `tool` step per tool call it asked for, until one of them ends
+    it. Step keys are `{base}turn{n}`, `{base}turn{n}:retry` and `{base}turn{n}:tool{i}`.
+    Returns `{halt}` (a limit, a cancel...), `{ended}` (ended inside a step),
+    `{finished: true}` or `{failed: sentence}` (no usable reply, twice)."""
     n, retry = 0, False
     while True:
-        key = f"turn{n}:retry" if retry else f"turn{n}"
-        turn = await research_turn(task_id, key)
-        if "halt" in turn:
-            return await _stop(task_id, turn)
-        if "ended" in turn:
-            return turn["ended"]
-        if "empty" in turn:  # no text and no tool call: tried once more as a new step
+        key = f"{base}turn{n}:retry" if retry else f"{base}turn{n}"
+        out = await turn(key)
+        if "halt" in out or "ended" in out:
+            return out
+        if "empty" in out:  # no text and no tool call: tried once more as a new step
             if retry:
-                return await research_fail(task_id, turn["empty"])
+                return {"failed": out["empty"]}
             retry = True
             continue
         retry = False
-        if turn["finished"]:
-            return "succeeded"
-        for i in range(len(turn["tool_calls"])):
-            out = await research_tool(task_id, turn["turn_id"], f"turn{n}:tool{i}", i)
-            if "halt" in out:
-                return await _stop(task_id, out)
-            if out.get("finished"):
-                return "succeeded"
+        if out["finished"]:
+            return {"finished": True}
+        limit: dict[str, Any] | None = None
+        for i in range(len(out["tool_calls"])):
+            done = await tool(out["turn_id"], f"{base}turn{n}:tool{i}", i)
+            if done.get("finished"):
+                return {"finished": True}
+            if "halt" in done:
+                if done["halt"] != "limit":
+                    return done
+                limit = done  # the turn's later `finish` (or note) still runs
+        if limit:
+            return limit
         n += 1
 
 
@@ -82,45 +118,105 @@ async def _stop(task_id: str, halt: dict[str, Any]) -> str:
     return halt["halt"]
 
 
+# ---- whose turns a step runs
+
+
+class Scope:
+    """The research task's turns. `batch.Item` is a batch item's: same steps, its own
+    context, tools, limits and ending."""
+
+    index: int | None = None  # a batch item's index
+    base = ""  # its step keys' prefix
+
+    def __init__(self, task: Task) -> None:
+        self.task = task
+
+    async def halt(self, name: str | None = None) -> dict[str, Any] | None:
+        """Why no model call (or call of tool `name`) may start now: the task ended, or a
+        limit is reached. `finish` and `write_note` still run past a limit, so an answer
+        given in the turn that crossed it is kept."""
+        task = self.task
+        if task.status in TERMINAL:
+            return {"halt": task.status}
+        if name in PAST_LIMITS:
+            return None
+        reason = _limit(task)
+        return {"halt": "limit", "reason": reason} if reason else None
+
+    def own_tools(self) -> list[dict[str, Any]]:
+        schema = _snapshot(self.task).get("output_schema", current().settings.task.output_schema)
+        return internal_tools.specs_for(_output(self.task), schema)
+
+    async def context(self) -> tuple[str, list[dict[str, Any]]]:
+        store, task = current().store, self.task
+        plan = await store.plan(task.id)
+        notes = _as_dicts(await store.notes(task.id))
+        turns = await store.exchanges(task.id, "turn", FULL_EXCHANGES)
+        addendum, msgs = build_context(_task_text(task), plan, notes, turns)
+        return f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}", msgs
+
+    async def finished(self, result: Any) -> None:
+        await _end(self.task.id, "succeeded", result=result)
+
+    async def model_failed(self, e: ModelError) -> str:
+        return await _model_failed(self.task, e)
+
+    def event(self, data: dict[str, Any]) -> dict[str, Any]:
+        return data if self.index is None else {"item": self.index} | data
+
+
 # ---- steps
 
 
 @step
 async def research_begin(task_id: str) -> dict[str, Any]:
-    store = current().store
-    task = await _task(task_id)
-    if task.status in TERMINAL or not await store.set_status(task_id, "running"):
-        return {"halt": (await _task(task_id)).status}  # e.g. cancelled while queued
-    await store.append_event(task_id, "status", {"status": "running"}, key="status:running")
-    return {}
+    return await begin(task_id)
 
 
 @step
 async def research_turn(task_id: str, key: str) -> dict[str, Any]:
-    """One model turn. Returns `{turn_id, tool_calls: [{id, name}], finished}`, or `halt`
-    (checked before calling), `empty` (a reply with nothing usable) or `ended` (the task
-    ended here: a text answer, or a model error)."""
-    d = current()
+    return await run_turn(Scope(await _task(task_id)), key)
+
+
+@step
+async def research_tool(task_id: str, turn_id: int, key: str, index: int) -> dict[str, Any]:
+    return await run_tool(Scope(await _task(task_id)), turn_id, key, index)
+
+
+async def begin(task_id: str) -> dict[str, Any]:
+    """Set the task `running` (once). `halt` when it already ended (cancelled while queued)."""
+    store = current().store
     task = await _task(task_id)
-    if halt := _halt(task):
+    if task.status in TERMINAL or not await store.set_status(task_id, "running"):
+        return {"halt": (await _task(task_id)).status}
+    await store.append_event(task_id, "status", {"status": "running"}, key="status:running")
+    return {}
+
+
+async def run_turn(scope: Scope, key: str) -> dict[str, Any]:
+    """One model turn (a step's body). Returns `{turn_id, tool_calls: [{id, name}],
+    finished}`, or `halt` (checked before calling), `empty` (a reply with nothing usable)
+    or `ended` (it ended here: a model error)."""
+    d, task = current(), scope.task
+    if halt := await scope.halt():
         return halt
-    saved = await d.store.find_turn(task_id, key)
+    saved = await d.store.find_turn(task.id, key)
     if saved is not None:  # an earlier run of this step got the reply (and counted it)
         turn_id, blocks, stop = saved.id, saved.messages["content"], saved.messages["stop"]
     else:
-        plan_tools, own = _offered(task)
-        system, msgs = await _context(task)
-        started = time.monotonic()
+        system, msgs = await scope.context()
+        offered = _plan_tools(task) + scope.own_tools()
+        started = time.time()
         try:
             blocks, usage, stop = await with_model_retries(
-                lambda: d.model.complete(system, msgs, tools=plan_tools + own)
+                lambda: d.model.complete(system, msgs, tools=offered)
             )
         except ModelError as e:
-            await _add(task_id, started)
-            return {"ended": await _model_failed(task, e)}
-        await _add(task_id, started, usage)
+            await add(scope, started)
+            return {"ended": await scope.model_failed(e)}
+        await add(scope, started, usage)
         turn_id = await d.store.save_turn(
-            task_id, key, {"kind": "model", "content": blocks, "stop": stop}
+            task.id, key, {"kind": "model", "content": blocks, "stop": stop}
         )
     uses = [b for b in blocks if b["type"] == "tool_use"][:MAX_CALLS_PER_TURN]
     if not uses:
@@ -130,50 +226,52 @@ async def research_turn(task_id: str, key: str) -> dict[str, Any]:
             return {"empty": str(e)[:300]}
         if _output(task) == "json":  # JSON is only ever taken from `finish`
             return {"empty": messages.NO_FINISH}
-        await _end(task_id, "succeeded", result=text)
+        await scope.finished(text)
         return {"turn_id": turn_id, "tool_calls": [], "finished": True}
     calls = [{"id": str(b["id"])[:MAX_NAME], "name": str(b["name"])[:MAX_NAME]} for b in uses]
     return {"turn_id": turn_id, "tool_calls": calls, "finished": False}
 
 
-@step
-async def research_tool(task_id: str, turn_id: int, key: str, index: int) -> dict[str, Any]:
-    """Run the turn's `index`-th tool call (`key` is `turn{n}:tool{i}`). Returns `{ok}`,
+async def run_tool(scope: Scope, turn_id: int, key: str, index: int) -> dict[str, Any]:
+    """Run the turn's `index`-th tool call (a step's body). Returns `{ok}`,
     `{finished: true}` or `halt`."""
-    d = current()
-    task = await _task(task_id)
-    if halt := _halt(task):
-        return halt
+    d, task = current(), scope.task
     turn = await d.store.turn(turn_id)
     assert turn is not None
     use = [b for b in turn.messages["content"] if b["type"] == "tool_use"][index]
-    plan_tools, own = _offered(task)
-    started = time.monotonic()
-    if use["name"] in internal_tools.NAMES:
+    if halt := await scope.halt(str(use["name"])):
+        return halt
+    own = scope.own_tools()
+    started = time.time()
+    if use["name"] in {s["name"] for s in own}:
         finish_spec = next(s for s in own if s["name"] == "finish")
         done = await internal_tools.run(
-            d.store, task_id, key, use["name"], use["input"], finish_spec
+            d.store, task.id, key, use["name"], use["input"], finish_spec
         )
-        await _exchange(task_id, key, use, done.ok, done.content)
-        await _add(task_id, started)
+        await _exchange(task.id, key, use, done.ok, done.content)
+        await add(scope, started)
         if done.finished:
-            await _end(task_id, "succeeded", result=done.result)
+            await scope.finished(done.result)
             return {"finished": True}
         return {"ok": done.ok}
-    if await d.store.event_seq(task_id, key) is not None:  # an earlier run finished it
-        saved = await d.store.find_turn(task_id, key)
-        return {"ok": bool(saved and saved.messages.get("ok"))}
-    out = await _call_tool(task, key, use, {t["name"] for t in plan_tools})
+    name = str(use["name"])[:MAX_NAME]
+    saved = await d.store.find_turn(task.id, key)
+    if saved is not None:  # an earlier run of this step saved the exchange: it happened
+        ok = bool(saved.messages.get("ok"))
+        data = scope.event({"name": name, "ok": ok})
+        await d.store.append_event(task.id, "tool_call", data, key=key)
+        return {"ok": ok}
+    out = await _call_tool(task, key, use, {t["name"] for t in _plan_tools(task)})
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
     if len(content) > MAX_RESULT_CHARS:
         content = content[:MAX_RESULT_CHARS] + TRUNCATED
-    await _exchange(task_id, key, use, out.ok, content)
-    await _add(task_id, started, tool_calls=int(out.called), cost=out.cost_usd)
-    data: dict[str, Any] = {"name": str(use["name"])[:MAX_NAME], "ok": out.ok}
+    await _exchange(task.id, key, use, out.ok, content)
+    await add(scope, started, tool_calls=int(out.called), cost=out.cost_usd)
+    data: dict[str, Any] = {"name": name, "ok": out.ok}
     if out.error is not None:
         data["error"] = out.error
     data["urls"] = source_urls(use["name"], use["input"], out) if out.ok else []
-    await d.store.append_event(task_id, "tool_call", data, key=key)
+    await d.store.append_event(task.id, "tool_call", scope.event(data), key=key)
     return {"ok": out.ok}
 
 
@@ -190,18 +288,18 @@ async def research_finalise(task_id: str, reason: str) -> str:
     _, msgs = build_context(_task_text(task), await d.store.plan(task_id), _as_dicts(notes), [])
     json_output = _output(task) == "json"
     msgs[0]["content"].append({"type": "text", "text": FINALISE + (FINALISE_JSON * json_output)})
-    started = time.monotonic()
+    started = time.time()
     result: Any
     try:
         blocks, usage, stop = await with_model_retries(
             lambda: d.model.complete(_prompt(task) + SYSTEM_SUFFIX, msgs)
         )
-        await _add(task_id, started, usage)
+        await add(Scope(task), started, usage)
         result = text_of(blocks, stop)
         if json_output:
             result = _json_or_text(result)
     except ModelError:
-        await _add(task_id, started)
+        await add(Scope(task), started)
         result = notes_report(notes)
     await _end(task_id, "stopped", error=reason, result=result)
     return "stopped"
@@ -225,16 +323,12 @@ async def _task(task_id: str) -> Task:
     return task
 
 
-def _halt(task: Task) -> dict[str, Any] | None:
-    """Why no model or tool call may start now: the task ended (cancelled by the API, or
-    interrupted), or a limit is reached."""
-    if task.status in TERMINAL:
-        return {"halt": task.status}
+def _limit(task: Task) -> str | None:
+    """The sentence of the task's first limit reached, else None."""
     usage = TaskUsage(
         task.tokens_in, task.tokens_out, task.cost_usd, task.tool_calls, task.running_s
     )
-    reason = stop_reason(usage, _limits(task))
-    return {"halt": "limit", "reason": reason} if reason else None
+    return stop_reason(usage, _limits(task))
 
 
 def _snapshot(task: Task) -> dict[str, Any]:
@@ -258,29 +352,18 @@ def _task_text(task: Task) -> str:
     return task.input if isinstance(task.input, str) else json.dumps(task.input)
 
 
-def _offered(task: Task) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(the plan's tools, the internal tools). The plan's tools are the snapshot's that the
-    current build still has (spec §6.3): its gateway token follows the deployed build."""
+def _plan_tools(task: Task) -> list[dict[str, Any]]:
+    """The plan's tools: the snapshot's that the current build still has (spec §6.3): its
+    gateway token follows the deployed build."""
     settings = current().settings
     snap = _snapshot(task)
     current_tools = [t for t in settings.tools if t["name"] not in internal_tools.NAMES]
     allowed = set(snap.get("tools", [t["name"] for t in current_tools]))
-    plan_tools = [
+    return [
         {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
         for t in current_tools
         if t["name"] in allowed
     ]
-    schema = snap.get("output_schema", settings.task.output_schema)
-    return plan_tools, internal_tools.specs_for(_output(task), schema)
-
-
-async def _context(task: Task) -> tuple[str, list[dict[str, Any]]]:
-    store = current().store
-    plan = await store.plan(task.id)
-    notes = _as_dicts(await store.notes(task.id))
-    turns = [t.messages for t in await store.turns(task.id, ALL_TURNS)]
-    addendum, msgs = build_context(_task_text(task), plan, notes, turns)
-    return f"{_prompt(task).rstrip()}\n\n{addendum}{SYSTEM_SUFFIX}", msgs
 
 
 def _as_dicts(notes: list[TaskNote]) -> list[dict[str, Any]]:
@@ -302,7 +385,7 @@ async def _call_tool(task: Task, key: str, use: dict[str, Any], allowed: set[str
         if await store.event_seq(task.id, f"started:{key}") is not None:
             return Outcome(ok=False, error=messages.UNKNOWN_OUTCOME, called=False)
         data = {"name": name[:MAX_NAME], "status": "started"}
-        await store.append_event(task.id, "tool_call", data, key=f"started:{key}")
+        await store.append_event(task.id, "marker", data, key=f"started:{key}")
     return await current().tools.invoke(name, use["input"], task.id)
 
 
@@ -312,26 +395,41 @@ async def _exchange(task_id: str, key: str, use: dict[str, Any], ok: bool, conte
     await current().store.save_turn(task_id, key, record)
 
 
-async def _add(
-    task_id: str,
+async def add(
+    scope: Scope,
     started: float,
     usage: Usage | None = None,
     *,
     tool_calls: int = 0,
     cost: float = 0.0,
 ) -> None:
-    """Add a step's running time, and a model call's tokens and cost (priced per call)."""
+    """Add a step's running time (from `started`, epoch seconds), and a model call's tokens
+    and cost (priced per call), to the task; a batch item's also to the item. Items run at
+    once, so the task counts their overlapping time once."""
     d = current()
     if usage is not None:
         cost += cost_of(usage, d.settings.spec.get("prices"))
+    tokens_in, tokens_out = (usage.input_tokens, usage.output_tokens) if usage else (0, 0)
+    end = time.time()
     await d.store.add_usage(
-        task_id,
-        tokens_in=usage.input_tokens if usage else 0,
-        tokens_out=usage.output_tokens if usage else 0,
+        scope.task.id,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
         cost_usd=cost,
         tool_calls=tool_calls,
-        running_s=time.monotonic() - started,
+        running_s=end - started,
+        window=None if scope.index is None else (started, end),
     )
+    if scope.index is not None:
+        await d.store.add_item_usage(
+            scope.task.id,
+            scope.index,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost,
+            tool_calls=tool_calls,
+            running_s=end - started,
+        )
 
 
 async def _model_failed(task: Task, e: ModelError) -> str:

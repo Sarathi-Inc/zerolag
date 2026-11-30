@@ -7,7 +7,7 @@ from typing import Any
 import httpx2
 from fastapi import FastAPI
 
-from . import workflows  # noqa: F401  (declares the workflows before DBOS launches)
+from . import batch, workflows  # noqa: F401  (declare the workflows before DBOS launches)
 from .auth import BearerAuth
 from .durable import Durable
 from .model import Model

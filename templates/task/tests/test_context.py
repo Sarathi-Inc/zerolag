@@ -84,7 +84,7 @@ STATES = {
                 "text": f"Note {i}: " + ("shop policy detail " * 22),
                 "sources": [f"https://shop{i}.example/p"],
             }
-            for i in range(300)
+            for i in range(200)  # the most a task may have
         ],
         "turns": [],
     },
@@ -105,8 +105,8 @@ def test_context_golden(pkg, state):
     assert json.loads(path.read_text()) == got
 
 
-def test_context_version_is_1(pkg):
-    assert pkg[0].CONTEXT_VERSION == 1
+def test_context_version_is_2(pkg):
+    assert pkg[0].CONTEXT_VERSION == 2
 
 
 def test_notes_wrapped_untrusted(pkg):
@@ -164,3 +164,37 @@ def test_long_results_are_cut_to_fit_the_budget(pkg):
     system, messages = context.build_context(TASK, [], [], turns, budget_chars=60_000)
     assert len(system) + len(json.dumps(messages)) <= 60_000
     assert messages[2]["content"][0]["content"].endswith(tools.TRUNCATED)
+
+
+def test_many_older_calls_stay_within_budget(pkg):
+    context, _ = pkg
+    # older calls as the store loads them: name, input and ok only
+    older = [
+        {"tool_use": {"name": "web_search", "input": {"query": f"q{i} " + "w" * 50}}, "ok": True}
+        for i in range(1000)
+    ]
+    turns = older + [dict(_exchange(i), content="x" * 20_000) for i in range(6)]
+    budget = 120_000
+    system, messages = context.build_context(TASK, [], [], turns, budget_chars=budget)
+    assert len(system) + len(json.dumps(messages)) <= budget
+    summary = messages[-1]["content"][-1]["text"]
+    lines = summary.splitlines()
+    dropped = int(lines[2].removeprefix("…and ").removesuffix(" more earlier calls."))
+    shown = [line for line in lines if line.startswith("- ")]
+    assert dropped + len(shown) == 1000
+    assert '"q999 ' in shown[-1]  # the newest are kept
+    assert len(summary) <= budget * context.OLDER_SHARE + 200
+
+
+def test_item_context(pkg):
+    context, _ = pkg
+    item = {"company": "Shop 1", "url": "https://shop1.example"}
+    system, messages = context.build_item_context("Find the refund window.", item, [])
+    assert system == context.ITEM_ADDENDUM
+    text = messages[0]["content"][0]["text"]
+    assert text.index("Find the refund window.") < text.index('"company": "Shop 1"')
+    assert "plan" not in text.lower() and "notes" not in text.lower()
+    turns = [_exchange(i) for i in range(8)]
+    _, messages = context.build_item_context(None, "Shop 2", turns)
+    assert messages[0]["content"][0]["text"].endswith("Shop 2")
+    assert len(messages) == 13 and "→" in messages[-1]["content"][-1]["text"]

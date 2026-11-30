@@ -403,7 +403,7 @@ async def test_unknown_outcome_guard(tmp_path, db):
         async def start_after_marker(task_id, workflow):
             # as if a first run of the step had started the tool and then crashed
             await a.store.append_event(
-                task_id, "tool_call", {"name": "send_message"}, key="started:turn0:tool0"
+                task_id, "marker", {"name": "send_message"}, key="started:turn0:tool0"
             )
             return await original(task_id, workflow)
 
@@ -431,8 +431,12 @@ async def test_non_repeatable_tool_records_a_marker_before_running(tmp_path):
         task = await a.finished(await a.start())
         assert task.status == "succeeded"
         assert calls == [{"text": "hi"}]
-        keys = [e.key for e in await a.events(task.id)]
+        events = await a.events(task.id)
+        keys = [e.key for e in events]
         assert keys.index("started:turn0:tool0") < keys.index("turn0:tool0")
+        marker = events[keys.index("started:turn0:tool0")]
+        assert marker.type == "marker"  # not a tool_call: the event stream leaves it out
+        assert [e.type for e in events].count("tool_call") == 1
 
 
 async def test_repeatable_tools_write_no_marker(tmp_path):
@@ -499,3 +503,44 @@ async def test_rerun_tool_step_after_its_event_does_not_call_again(tmp_path):
         assert task.status == "succeeded"
         assert a.gateway.requests == []
         assert [e.type for e in await a.events(task.id)].count("tool_call") == 1
+
+
+async def test_finish_in_the_turn_that_reaches_a_limit_is_kept(tmp_path):
+    reply = wants(
+        tool_use("web_search", {"query": "a"}),
+        tool_use("web_search", {"query": "b"}),
+        tool_use("finish", {"report": "Found it."}),
+    )
+    async with agent(tmp_path, [reply, "never asked"]) as a:
+        task = await a.finished(await a.start(limits={"tool_calls": 1}))
+        assert task.status == "succeeded" and task.result == "Found it."
+        assert len(a.gateway.requests) == 1  # the 2nd search is past the limit
+        assert len(a.model.requests) == 1  # no finalise call
+
+
+async def test_rerun_after_saved_exchange_is_not_unknown_outcome(tmp_path):
+    calls: list = []
+    async with agent(
+        tmp_path,
+        [finish("Done.")],
+        tools=[SEND_SPEC],
+        standalone=True,
+        before_start=lambda pkg: _send_tool(pkg, calls),
+    ) as a:
+        block = tool_use("send_message", {"text": "hi"})
+
+        async def cut_after_exchange(task_id):
+            # an earlier run called the tool and saved the exchange, then crashed
+            turn = {"kind": "model", "content": [block], "stop": "tool_use"}
+            await a.store.save_turn(task_id, "turn0", turn)
+            await a.store.append_event(task_id, "marker", {}, key="started:turn0:tool0")
+            exchange = {"kind": "tool", "tool_use": block, "ok": True, "content": "{}"}
+            await a.store.save_turn(task_id, "turn0:tool0", exchange)
+
+        _before(a, cut_after_exchange)
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded"
+        assert calls == []
+        assert a.messages.UNKNOWN_OUTCOME not in json.dumps(a.model.requests[0]["body"])
+        done = [e for e in await a.events(task.id) if e.key == "turn0:tool0"]
+        assert done[0].type == "tool_call" and done[0].data["ok"] is True

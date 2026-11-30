@@ -37,6 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from . import messages
 
 TERMINAL = ("succeeded", "failed", "cancelled", "stopped", "interrupted")
+ITEM_DONE = ("succeeded", "failed", "skipped")  # an item's final statuses
 MAX_NOTE_CHARS = 2000
 MAX_NOTES = 200
 
@@ -92,6 +93,9 @@ class Task(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     tool_calls: Mapped[int] = mapped_column(Integer, default=0)
     running_s: Mapped[float] = mapped_column(Float, default=0.0)  # accumulated running time
+    # the end (epoch seconds) of the running time counted so far: steps running at once
+    # (batch items) count their overlap once
+    counted_until: Mapped[float | None] = mapped_column(Float, nullable=True)
     event_seq: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     result: Mapped[Any] = mapped_column(_json(), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -338,20 +342,27 @@ class TaskStore:
         cost_usd: float,
         tool_calls: int,
         running_s: float,
+        window: tuple[float, float] | None = None,
     ) -> TaskUsage:
-        """Add to the task's totals; returns the new totals."""
+        """Add to the task's totals; returns the new totals. With a `window` (a step's
+        start and end, epoch seconds) the running time added is the part of it after the
+        time already counted, so steps that ran at once count their overlap once
+        (`running_s` is then ignored)."""
+        values: dict[str, Any] = {
+            "tokens_in": Task.tokens_in + tokens_in,
+            "tokens_out": Task.tokens_out + tokens_out,
+            "cost_usd": Task.cost_usd + cost_usd,
+            "tool_calls": Task.tool_calls + tool_calls,
+            "running_s": Task.running_s + running_s,
+        }
+        if window is not None:
+            most = func.greatest if self.engine.dialect.name == "postgresql" else func.max
+            until = func.coalesce(Task.counted_until, 0.0)
+            start, end = window
+            values["running_s"] = Task.running_s + most(0.0, end - most(start, until))
+            values["counted_until"] = most(until, end)
         async with self.sessions.begin() as s:
-            await s.execute(
-                update(Task)
-                .where(Task.id == task_id)
-                .values(
-                    tokens_in=Task.tokens_in + tokens_in,
-                    tokens_out=Task.tokens_out + tokens_out,
-                    cost_usd=Task.cost_usd + cost_usd,
-                    tool_calls=Task.tool_calls + tool_calls,
-                    running_s=Task.running_s + running_s,
-                )
-            )
+            await s.execute(update(Task).where(Task.id == task_id).values(values))
             t = (await s.execute(select(Task).where(Task.id == task_id))).scalar_one()
         return TaskUsage(t.tokens_in, t.tokens_out, t.cost_usd, t.tool_calls, t.running_s)
 
@@ -431,20 +442,85 @@ class TaskStore:
         result: Any = None,
         error: str | None = None,
         usage: Any = None,
-    ) -> None:
+    ) -> bool:
+        """An item's final statuses (succeeded, failed, skipped) are final: a change to a
+        finished item is ignored. True when the item changed."""
         values = {
             k: v
             for k, v in {"status": status, "result": result, "error": error, "usage": usage}.items()
             if v is not None
         }
         if not values:
-            return
+            return False
         async with self.sessions.begin() as s:
-            await s.execute(
+            res = await s.execute(
                 update(TaskItem)
-                .where(TaskItem.task_id == task_id, TaskItem.index == index)
+                .where(
+                    TaskItem.task_id == task_id,
+                    TaskItem.index == index,
+                    TaskItem.status.notin_(ITEM_DONE),
+                )
                 .values(values)
             )
+            return res.rowcount > 0
+
+    async def add_item_usage(self, task_id: str, index: int, **deltas: float) -> dict[str, float]:
+        """Add to an item's own usage (`cost_usd`, `tool_calls`, `running_s`, ...); returns
+        the new totals. An item's steps run one at a time, so read-then-write is safe."""
+        async with self.sessions.begin() as s:
+            q = select(TaskItem).where(TaskItem.task_id == task_id, TaskItem.index == index)
+            item = (await s.execute(q)).scalar_one()
+            usage = dict(item.usage or {})
+            for k, v in deltas.items():
+                usage[k] = usage.get(k, 0) + v
+            item.usage = usage
+        return usage
+
+    async def skip_unfinished_items(self, task_id: str) -> int:
+        """Every item not finished yet becomes `skipped`; returns how many."""
+        async with self.sessions.begin() as s:
+            res = await s.execute(
+                update(TaskItem)
+                .where(TaskItem.task_id == task_id, TaskItem.status.notin_(ITEM_DONE))
+                .values(status="skipped")
+            )
+            return res.rowcount
+
+    async def item_counts(self, task_id: str) -> dict[str, int]:
+        """How many of the task's items are in each status."""
+        async with self.sessions() as s:
+            q = (
+                select(TaskItem.status, func.count())
+                .where(TaskItem.task_id == task_id)
+                .group_by(TaskItem.status)
+            )
+            return {status: n for status, n in (await s.execute(q)).all()}
+
+    async def failed_items(self, task_id: str) -> list[dict[str, Any]]:
+        """`{index, error}` for every failed item, in order."""
+        async with self.sessions() as s:
+            q = (
+                select(TaskItem.index, TaskItem.error)
+                .where(TaskItem.task_id == task_id, TaskItem.status == "failed")
+                .order_by(TaskItem.index)
+            )
+            return [{"index": i, "error": e} for i, e in (await s.execute(q)).all()]
+
+    async def item_results(self, task_id: str, max_chars: int) -> list[dict[str, Any]]:
+        """`{index, status, result | error}` for the items, in order, while their JSON fits
+        in `max_chars` (for the batch's summary)."""
+        out: list[dict[str, Any]] = []
+        size = 0
+        async with self.sessions() as s:
+            q = select(TaskItem).where(TaskItem.task_id == task_id).order_by(TaskItem.index)
+            for item in (await s.execute(q)).scalars():
+                row: dict[str, Any] = {"index": item.index, "status": item.status}
+                row |= {"error": item.error} if item.error else {"result": item.result}
+                size += len(json.dumps(row, ensure_ascii=False))
+                if size > max_chars:
+                    break
+                out.append(row)
+        return out
 
     async def items_page(
         self, task_id: str, cursor: int | None, limit: int
@@ -504,6 +580,36 @@ class TaskStore:
                 .limit(last_n)
             )
             return list(reversed(list((await s.execute(q)).scalars())))
+
+    async def exchanges(self, task_id: str, prefix: str, full: int) -> list[dict[str, Any]]:
+        """The tool exchanges saved under step keys starting with `prefix`, oldest first:
+        the newest `full` as saved, the older ones as `{tool_use: {name, input}, ok}` (their
+        results are never loaded)."""
+        msgs = TaskTurn.messages
+        where = (
+            TaskTurn.task_id == task_id,
+            TaskTurn.step_key.like(prefix + "%"),
+            msgs["kind"].as_string() == "tool",
+        )
+        async with self.sessions() as s:
+            q = select(TaskTurn.id, msgs).where(*where).order_by(TaskTurn.id.desc()).limit(full)
+            newest = list(reversed((await s.execute(q)).all()))
+            if not newest:
+                return []
+            q = (
+                select(
+                    msgs[("tool_use", "name")].as_string(),
+                    msgs[("tool_use", "input")].as_json(),
+                    msgs["ok"].as_boolean(),
+                )
+                .where(*where, TaskTurn.id < newest[0][0])
+                .order_by(TaskTurn.id)
+            )
+            older = [
+                {"tool_use": {"name": name, "input": input}, "ok": bool(ok)}
+                for name, input, ok in (await s.execute(q)).all()
+            ]
+        return older + [m for _, m in newest]
 
     async def set_plan(self, task_id: str, items: list[dict[str, Any]]) -> None:
         """Replace the plan: to-do items `{text, status}`."""
