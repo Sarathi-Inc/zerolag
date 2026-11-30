@@ -5,6 +5,7 @@ import { Activity } from "lucide-react";
 import { listActivity, type Run } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
 import { ProjectActivity } from "@/components/studio/project-activity";
+import { TaskActivity } from "@/components/studio/task-activity";
 import { EmptyState } from "@/components/studio/empty-state";
 import { RunRow } from "@/components/studio/run-row";
 import { Button } from "@/components/ui/button";
@@ -73,5 +74,7 @@ function SamplePage() {
 export default function Page() {
   // a real agent's runs come from its own history; sample agents (UI kit, sweep) keep their fixtures
   const project = useProject();
-  return project ? <ProjectActivity projectId={project.draft.id} /> : <SamplePage />;
+  if (!project) return <SamplePage />;
+  // a long-running agent keeps tasks, not runs; chat and io agents keep their runs list
+  return project.draft.prd?.template === "task" ? <TaskActivity projectId={project.draft.id} /> : <ProjectActivity projectId={project.draft.id} />;
 }

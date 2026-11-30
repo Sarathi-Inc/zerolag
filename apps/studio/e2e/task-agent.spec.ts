@@ -79,4 +79,25 @@ test("a long-running agent: live progress, a cited report, Stop, leaving and com
   await expect(page.getByRole("region", { name: "Report" }).getByRole("link", { name: SOURCE })).toBeVisible();
   await expect(page.getByText("Lost the live view. Refresh to see the latest.")).toHaveCount(0);
   await expectNoA11yViolations(page);
+
+  // 4. Activity lists those tasks, and a task's detail has its timeline and report
+  await tabs.getByRole("link", { name: "Activity" }).click();
+  await page.waitForURL(new RegExp(`/agents/${id}/activity$`));
+  const tasks = page.getByRole("list", { name: "Tasks" });
+  await expect(tasks.getByRole("listitem")).toHaveCount(3);
+  await expect(tasks.getByText("Cancelled", { exact: true })).toHaveCount(1);
+  await expect(tasks.getByText("Finished", { exact: true })).toHaveCount(2);
+  await page.getByRole("group", { name: "Filter tasks" }).getByRole("button", { name: "Finished" }).click();
+  await expect(tasks.getByRole("listitem")).toHaveCount(2);
+  await tasks.getByRole("button").first().click();
+  const detail = page.getByRole("dialog", { name: "Task details" });
+  const events = detail.getByRole("list", { name: "Timeline" });
+  await expect(events).toContainText("Running");
+  await expect(events).toContainText("Searched the web");
+  await expect(events).toContainText(NOTE);
+  await expect(events).toContainText("Finished");
+  await expect(detail.getByRole("list", { name: "Plan" }).getByRole("listitem")).toHaveCount(2);
+  await expect(detail.getByRole("region", { name: "Report" }).getByRole("link", { name: SOURCE })).toHaveAttribute("href", SOURCE);
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+  await expectNoA11yViolations(page);
 });
