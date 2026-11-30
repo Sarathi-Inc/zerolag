@@ -89,6 +89,7 @@ async def agent(
     spec_changes=None,
     before_start=None,
     db="sqlite",
+    **settings_kw,
 ):
     tools = copy.deepcopy(_c.TOOLS if tools is None else tools)
     package = _c.render(
@@ -108,6 +109,7 @@ async def agent(
     fake = FakeModel(replies=list(replies))
     gw = gateway or FakeGateway()
     extra: dict[str, Any] = {} if standalone else {"zerolag_tools_url": _c.TOOLS_URL}
+    extra.update(settings_kw)
     if db == "postgres":
         extra["database_url"] = await _fresh_postgres()
     settings = main.Settings(

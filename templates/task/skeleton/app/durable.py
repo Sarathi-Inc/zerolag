@@ -22,8 +22,9 @@ gives the same per-task limit with one thread.)
 """
 
 import asyncio
+import contextvars
 import inspect
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -103,6 +104,16 @@ def step_attempt() -> int:
     return status.current_attempt + 1
 
 
+async def sleep(seconds: float) -> None:
+    """Inside a workflow: wait `seconds`, durably (a restart carries on with the rest of
+    the wait, not a new one). Tests may set `Durable.sleeper` to skip the wait."""
+    d = current()
+    if d.sleeper is not None:
+        await d.sleeper(seconds)
+    else:
+        await DBOS.sleep_async(seconds)
+
+
 async def run_children(workflow: str, task_id: str, count: int) -> None:
     """Inside a workflow: queue `workflow(task_id, i)` for each i below `count` on the items
     queue (at most `item_concurrency` of one task run at once), then wait for them all. A
@@ -169,6 +180,9 @@ class Durable:
         self.model = model
         self.tools = tools
         self.draining = False
+        self.webhook_resolver: Any = None  # DNS for webhook destinations (None: the OS's)
+        self.webhook_client: Callable[[], Any] | None = None  # tests: the HTTP client
+        self.sleeper: Callable[[float], Awaitable[None]] | None = None  # tests: skip waits
         self._launched = False
         self._queue: Any = None
         self._items: Any = None
@@ -290,6 +304,23 @@ class Durable:
         await self.store.set_workflow(task_id, workflow_id, self.settings.app_version)
         return workflow_id
 
+    async def start_webhook(self, task_id: str, event: str) -> None:
+        """Start the `deliver_webhook` workflow for a task that has just ended with status
+        `event`, when the task has a webhook URL. Every path that ends a task calls this;
+        the workflow's ID makes a second call (a repeated ending, a step run again) start
+        nothing new."""
+        task = await self.store.get(task_id)
+        if task is None or not task.webhook_url:
+            return
+
+        async def start() -> None:
+            with SetWorkflowID(f"{task_id}:webhook:{event}"):
+                await DBOS.start_workflow_async(_live["deliver_webhook"], task_id, event)
+
+        # DBOS refuses to start a workflow from inside a step (the ending paths run in
+        # steps); an empty context makes this a top-level start, which it allows.
+        await asyncio.create_task(start(), context=contextvars.Context())
+
     async def cancel(self, task_id: str) -> None:
         """Cancel the task's workflow. DBOS 3.7.0 interrupts the step that is running (it
         cancels that step's asyncio task), so the step's work may be cut off mid-way, and no
@@ -385,6 +416,7 @@ class Durable:
         await self.store.append_event(task.id, "status", data, key="status:end")
         if task.shape == "batch":
             await self.store.end_batch_items(task.id)
+        await self.start_webhook(task.id, "interrupted")
         return changed
 
     async def _first_unfinished_step(self, workflow_id: str) -> int:

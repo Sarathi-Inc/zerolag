@@ -26,11 +26,12 @@ events are internal: the event stream leaves them out.
 import json
 import time
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Any
 
-from . import internal_tools, messages
+from . import internal_tools, messages, webhooks
 from .context import FULL_EXCHANGES, build_context
-from .durable import current, step, workflow
+from .durable import current, sleep, step, workflow
 from .limits import Limits, stop_reason
 from .model import ModelError, Usage, text_of
 from .retry import cost_of, with_model_retries
@@ -313,6 +314,61 @@ async def research_fail(task_id: str, error: str) -> str:
     return "failed"
 
 
+# ---- webhooks
+
+
+@workflow
+async def deliver_webhook(task_id: str, event: str) -> str:
+    """Tell the caller the task ended `event`: up to 7 attempts, the first at once, then
+    after 30 s, 2 min, 10 min, 1 h, 6 h and 24 h, until one is answered 2xx. Started once
+    per ending by `Durable.start_webhook` (workflow ID `{task_id}:webhook:{event}`).
+    Returns `done`, `gone` (nothing to send to) or `gave_up`."""
+    for attempt in range(1, webhooks.ATTEMPTS + 1):
+        outcome = await webhook_attempt(task_id, event, attempt)
+        if outcome != "retry":
+            return outcome
+        if attempt < webhooks.ATTEMPTS:
+            await sleep(webhooks.BACKOFF_S[attempt - 1])
+    return "gave_up"
+
+
+@step
+async def webhook_attempt(task_id: str, event: str, attempt: int) -> str:
+    """One attempt, recorded in `webhook_deliveries`. The destination is checked again
+    each time (a name can start to resolve to a private address): a refused attempt sends
+    nothing and is recorded with no status. `done`, `retry` or `gone`."""
+    d = current()
+    task = await d.store.get(task_id)
+    secret = d.settings.webhook_secret
+    if task is None or not task.webhook_url or not secret:
+        return "gone"
+    webhook_id = f"{task_id}:{event}"
+    body = webhooks.body_of(task, d.settings.public_url)
+    timestamp = int(time.time())
+    try:
+        signature = webhooks.sign(secret, webhook_id, timestamp, body)
+    except ValueError:  # the secret isn't base64: nothing can be signed
+        await d.store.add_delivery(task_id, event, webhook_id, attempt, None, None)
+        return "gone"
+    headers = {
+        "webhook-id": webhook_id,
+        "webhook-timestamp": str(timestamp),
+        "webhook-signature": signature,
+    }
+    sent = await webhooks.post(
+        task.webhook_url,
+        body,
+        headers,
+        resolver=d.webhook_resolver,
+        client_factory=d.webhook_client,
+    )
+    ok = sent.status_code is not None and 200 <= sent.status_code < 300
+    last = attempt >= webhooks.ATTEMPTS
+    next_at = None if ok or last else d.now() + timedelta(seconds=webhooks.BACKOFF_S[attempt - 1])
+    await d.store.add_delivery(task_id, event, webhook_id, attempt, sent.status_code, next_at)
+    return "done" if ok else "retry"
+
+
 # ---- helpers (called inside steps only)
 
 
@@ -452,6 +508,7 @@ async def _end(task_id: str, status: str, *, error: str | None = None, result: A
     if (await _task(task_id)).status == status:
         data = {"status": status} | ({"error": error} if error else {})
         await store.append_event(task_id, "status", data, key="status:end")
+        await current().start_webhook(task_id, status)
 
 
 def notes_report(notes: list[TaskNote]) -> str:

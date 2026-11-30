@@ -67,8 +67,9 @@ class Served:
 
 @asynccontextmanager
 async def served(tmp_path, replies=(), *, spec_changes=None, db="sqlite", **kw):
+    kw.setdefault("webhook_secret", "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")
     async with agent(tmp_path, list(replies), spec_changes=spec_changes, db=db, **kw) as a:
-        a.app.state.webhook_resolver = lambda host: [PUBLIC]
+        a.app.state.durable.webhook_resolver = lambda host: [PUBLIC]
         port = H.free_port()
         server = uvicorn.Server(
             uvicorn.Config(a.app, host="127.0.0.1", port=port, lifespan="off", log_level="error")
@@ -285,12 +286,12 @@ async def test_webhook_url_checked(tmp_path):
         ):
             r = await s.client.post("/v1/tasks", json={"input": "q", "webhook_url": url})
             assert (r.status_code, r.json()) == (400, {"detail": m.BAD_WEBHOOK_URL}), url
-        s.app.state.webhook_resolver = lambda host: ["10.0.0.5"]
+        s.app.state.durable.webhook_resolver = lambda host: ["10.0.0.5"]
         r = await s.client.post(
             "/v1/tasks", json={"input": "q", "webhook_url": "https://hooks.example.com/x"}
         )
         assert (r.status_code, r.json()) == (400, {"detail": m.BAD_WEBHOOK_URL})
-        s.app.state.webhook_resolver = lambda host: [PUBLIC]
+        s.app.state.durable.webhook_resolver = lambda host: [PUBLIC]
         await s.create({"input": "q", "webhook_url": "https://hooks.example.com/x"})
 
 

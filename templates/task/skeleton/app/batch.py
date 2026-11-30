@@ -218,6 +218,7 @@ async def batch_end(task_id: str) -> str:
     result = await store.batch_result(task_id)
     if task.status in TERMINAL:  # cancelled, interrupted, or stopped by the daily cap
         await store.set_result(task_id, result)
+        await current().start_webhook(task_id, task.status)  # a no-op: its ending started it
         return task.status
     counts = await store.item_counts(task_id)
     if counts.get("skipped"):

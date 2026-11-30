@@ -1,7 +1,6 @@
 """The REST tasks API (spec §6.6), behind the agent API key like every route.
 
-Test hooks live on `app.state`: `queue_cap` (default 100), `webhook_resolver` (the
-webhook destination check's DNS resolver) and, for events_api.py, `keepalive_s` and
+Test hooks live on `app.state`: `queue_cap` (default 100) and, for events_api.py, `keepalive_s` and
 `poll_s`.
 """
 
@@ -163,11 +162,14 @@ async def _check(request: Request, settings: Settings, body: dict[str, Any]) -> 
     if body.get("instruction") is not None and not isinstance(body["instruction"], str):
         raise HTTPException(400, messages.BAD_INSTRUCTION)
     if body.get("webhook_url") is not None:
-        resolver = getattr(request.app.state, "webhook_resolver", None)
         try:
-            await webhooks.check_destination(body["webhook_url"], resolver)
+            await webhooks.check_destination(
+                body["webhook_url"], request.app.state.durable.webhook_resolver
+            )
         except webhooks.BadWebhookUrl as e:
             raise HTTPException(400, str(e)) from None
+        if not settings.webhook_secret:
+            raise HTTPException(400, messages.NO_WEBHOOK_SECRET)
 
 
 # ---- routes
@@ -269,6 +271,7 @@ async def cancel_task(request: Request, task_id: str) -> dict[str, Any]:
             await store.end_batch_items(task_id)  # its workflow stops before batch_end
         if changed and task.shape != "batch":
             await durable.cancel(task_id)
+        await durable.start_webhook(task_id, "cancelled")
         task = await _found(store, task_id)
     return await task_json(store, task)
 

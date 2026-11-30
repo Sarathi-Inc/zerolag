@@ -92,7 +92,6 @@ def create_app(
         return {"status": "ok"}
 
     app.state.queue_cap = tasks_api.QUEUE_CAP
-    app.state.webhook_resolver = None  # the OS resolver
     app.include_router(tasks_api.router)
     app.include_router(events_api.router)
 

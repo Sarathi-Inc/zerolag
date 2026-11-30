@@ -426,6 +426,45 @@ class TaskStore:
             )
             return list((await s.execute(q)).scalars())
 
+    # ---- webhook deliveries
+
+    async def add_delivery(
+        self,
+        task_id: str,
+        event: str,
+        webhook_id: str,
+        attempt: int,
+        status_code: int | None,
+        next_at: datetime | None,
+    ) -> None:
+        """Record one attempt (once: a step run again after a crash adds nothing)."""
+        async with self.sessions.begin() as s:
+            q = select(WebhookDelivery.id).where(
+                WebhookDelivery.task_id == task_id,
+                WebhookDelivery.event == event,
+                WebhookDelivery.attempt == attempt,
+            )
+            if (await s.execute(q)).first() is None:
+                s.add(
+                    WebhookDelivery(
+                        task_id=task_id,
+                        event=event,
+                        webhook_id=webhook_id,
+                        attempt=attempt,
+                        status_code=status_code,
+                        next_at=next_at,
+                    )
+                )
+
+    async def deliveries(self, task_id: str) -> list[WebhookDelivery]:
+        async with self.sessions() as s:
+            q = (
+                select(WebhookDelivery)
+                .where(WebhookDelivery.task_id == task_id)
+                .order_by(WebhookDelivery.id)
+            )
+            return list((await s.execute(q)).scalars())
+
     # ---- batch items
 
     async def put_items(self, task_id: str, items: list[Any]) -> None:
