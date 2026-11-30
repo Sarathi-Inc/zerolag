@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bot, Copy, Download, Hourglass, KeyRound, LoaderCircle, Network, RefreshCw, Rocket, Square, Workflow } from "lucide-react";
+import { Bot, Copy, Download, Hourglass, KeyRound, Webhook, LoaderCircle, Network, RefreshCw, Rocket, Square, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   deployProject,
   getProjectDeployment,
+  rotateWebhookSecret,
   packageUrl,
   undeployProject,
   type Endpoints,
@@ -28,7 +29,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { relativeTime } from "./agent-row";
 import { CodeSnippet } from "./code-snippet";
 import { ConfirmDialog } from "./confirm-dialog";
-import { deploySnippets, KEY_VAR, MASKED_KEY } from "./deploy-snippets";
+import { deploySnippets, KEY_VAR, MASKED_KEY, taskSnippets, VERIFY_SNIPPET } from "./deploy-snippets";
 import { StatusChip } from "./status-chip";
 
 /** While a deploy is in flight (this page's or another tab's), re-read this often… */
@@ -49,7 +50,7 @@ async function copyText(text: string, what: string) {
 export function ProjectDeploy({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   if (draft.status !== "ready" || build?.status !== "ready") return <NotReady project={project} />;
-  return <Deployment projectId={draft.id} />;
+  return <Deployment projectId={draft.id} isTask={draft.prd?.template === "task"} />;
 }
 
 function NotReady({ project }: { project: ProjectAgent }) {
@@ -78,16 +79,19 @@ function NotReady({ project }: { project: ProjectAgent }) {
   );
 }
 
-type Busy = "deploy" | "redeploy" | "rotate" | null;
+type Busy = "deploy" | "redeploy" | "rotate" | "secret" | null;
 
-function Deployment({ projectId }: { projectId: string }) {
+function Deployment({ projectId, isTask }: { projectId: string; isTask: boolean }) {
   const [d, setD] = useState<ProjectDeployment | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   // the key made by the last deploy: held only until its dialog closes
   const [newKey, setNewKey] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<"redeploy" | "rotate" | "stop" | null>(null);
+  // a long-running agent's webhook secret, made by the first deploy or a rotation: same rules as the key
+  const [newSecret, setNewSecret] = useState<string | null>(null);
+  const [secretRotated, setSecretRotated] = useState(false);
+  const [confirm, setConfirm] = useState<"redeploy" | "rotate" | "secret" | "stop" | null>(null);
   // the deploy this page started, until it settles (the POST answers before the agent is up)
   const [pending, setPending] = useState<Exclude<Busy, null> | null>(null);
   const pendingRef = useRef<Exclude<Busy, null> | null>(null);
@@ -147,15 +151,36 @@ function Deployment({ projectId }: { projectId: string }) {
     setError(null);
     try {
       const next = await deployProject(projectId, { rotateKey: kind === "rotate" });
-      const { apiKey, ...rest } = next;
+      const { apiKey, webhookSecret, ...rest } = next;
       setConfirm(null); // never two dialogs: the confirm goes before the key shows
+      setSecretRotated(false);
       pendingRef.current = kind;
       setPending(kind);
       setD(rest);
       if (apiKey) setNewKey(apiKey);
+      if (webhookSecret) setNewSecret(webhookSecret);
     } catch (e) {
       setError(errorMessage(e, "Zerolag couldn't deploy your agent — try again."));
       await load(); // a failed deploy may have changed what is running
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rotateSecret() {
+    setBusy("secret");
+    setError(null);
+    try {
+      const { webhookSecret, ...rest } = await rotateWebhookSecret(projectId);
+      setConfirm(null);
+      pendingRef.current = "secret";
+      setPending("secret");
+      setD(rest);
+      setSecretRotated(true);
+      if (webhookSecret) setNewSecret(webhookSecret);
+    } catch (e) {
+      setError(errorMessage(e, "Zerolag couldn't make a new webhook secret — try again."));
+      await load();
     } finally {
       setBusy(null);
     }
@@ -193,7 +218,7 @@ function Deployment({ projectId }: { projectId: string }) {
   }
 
   // A redeploy or rotation keeps the live page up (the old agent serves until the new one does).
-  const restarting = d.status === "deploying" && (pending === "redeploy" || pending === "rotate");
+  const restarting = d.status === "deploying" && (pending === "redeploy" || pending === "rotate" || pending === "secret");
   const deploying = busy === "deploy" || (d.status === "deploying" && !restarting);
   const errorLine = error ? (
     <p role="alert" className="mt-3 max-w-md text-[13px] text-danger">
@@ -215,6 +240,8 @@ function Deployment({ projectId }: { projectId: string }) {
         stalled={restarting && stalled}
         error={errorLine}
         onConfirm={setConfirm}
+        isTask={isTask}
+        secretRotated={secretRotated}
       />
     );
   } else if (d.status === "stopped" || d.status === "failed") {
@@ -247,7 +274,23 @@ function Deployment({ projectId }: { projectId: string }) {
   return (
     <>
       {body}
-      <KeyDialog apiKey={newKey} onDone={() => setNewKey(null)} />
+      <KeyDialog
+        apiKey={newKey}
+        webhookSecret={newSecret}
+        onDone={() => {
+          setNewKey(null);
+          setNewSecret(null);
+        }}
+      />
+      <ConfirmDialog
+        open={confirm === "secret"}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title="Rotate the webhook secret?"
+        description="Zerolag makes a new secret and restarts the agent with it. Webhooks are signed with the new secret straight away, so update your receiver."
+        confirmLabel="Rotate secret"
+        destructive
+        onConfirm={rotateSecret}
+      />
       <ConfirmDialog
         open={confirm === "redeploy"}
         onOpenChange={(o) => !o && setConfirm(null)}
@@ -365,6 +408,8 @@ function Running({
   stalled,
   error,
   onConfirm,
+  isTask,
+  secretRotated,
 }: {
   d: ProjectDeployment;
   endpoints: Endpoints;
@@ -373,9 +418,12 @@ function Running({
   busy: Busy;
   stalled: boolean;
   error: ReactNode;
-  onConfirm: (c: "redeploy" | "rotate" | "stop") => void;
+  onConfirm: (c: "redeploy" | "rotate" | "secret" | "stop") => void;
+  isTask: boolean;
+  secretRotated: boolean;
 }) {
   const s = deploySnippets(slug, endpoints);
+  const t = taskSnippets(endpoints);
   const working = busy !== null;
   return (
     <div className="flex flex-col gap-6">
@@ -407,18 +455,23 @@ function Running({
             </Button>
           </div>
         </div>
-        {busy === "redeploy" || busy === "rotate" ? (
+        {busy === "redeploy" || busy === "rotate" || busy === "secret" ? (
           <p role="status" className="mt-3 text-[13px] text-muted">
             {stalled
               ? STILL_DEPLOYING
-              : busy === "rotate"
-                ? "Making a new key and restarting your agent…"
+              : busy === "rotate" || busy === "secret"
+                ? `Making a new ${busy === "secret" ? "webhook secret" : "key"} and restarting your agent…`
                 : "Redeploying your agent…"}
           </p>
         ) : null}
         {d.status === "running" && d.error ? (
           <p role="alert" className="mt-3 max-w-md text-[13px] text-danger">
             The last deploy didn&apos;t finish: {d.error} Your agent still runs its previous version, with its key.
+          </p>
+        ) : null}
+        {secretRotated && !busy ? (
+          <p role="status" className="mt-3 text-[13px] text-muted">
+            The agent restarts with the new secret. Check its status above.
           </p>
         ) : null}
         {error}
@@ -466,6 +519,23 @@ function Running({
             Rotate key
           </Button>
         </div>
+        {isTask ? (
+          <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
+            <Webhook className="size-4 shrink-0 text-muted" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium text-text">Webhook secret</p>
+              <p className="mt-0.5 text-[13px] text-muted">
+                <span aria-hidden="true" className="mr-2 font-mono">
+                  whsec_••••••••
+                </span>
+                Hidden — shown once, when it was made
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" disabled={working} onClick={() => onConfirm("secret")}>
+              Rotate webhook secret
+            </Button>
+          </div>
+        ) : null}
       </section>
 
       <section aria-labelledby="call-h" className="rounded-card border border-border bg-surface p-5">
@@ -476,6 +546,9 @@ function Running({
           Keep the key in the <code className="font-mono">{KEY_VAR}</code> environment variable on your server — never in
           browser code.
         </p>
+        {isTask ? (
+          <TaskCalls t={t} />
+        ) : (
         <Tabs defaultValue="rest" className="mt-4 gap-4">
           <TabsList className="h-10 w-full sm:w-fit">
             <TabsTrigger value="rest" className="sm:px-6">
@@ -511,15 +584,87 @@ function Running({
             <CodeSnippet code={s.a2a} language="bash" label="message/send" />
           </TabsContent>
         </Tabs>
+        )}
       </section>
     </div>
   );
 }
 
-/** Shows a newly made key once. It can only be closed on purpose, after copying. */
-function KeyDialog({ apiKey, onDone }: { apiKey: string | null; onDone: () => void }) {
+/** How to run tasks on a deployed long-running agent, and check its webhooks. */
+function TaskCalls({ t }: { t: ReturnType<typeof taskSnippets> }) {
   return (
-    <Dialog open={apiKey !== null} onOpenChange={(o) => !o && onDone()}>
+    <Tabs defaultValue="rest" className="mt-4 gap-4">
+      <TabsList className="h-10 w-full sm:w-fit">
+        <TabsTrigger value="rest" className="sm:px-6">
+          REST
+        </TabsTrigger>
+        <TabsTrigger value="webhooks" className="sm:px-6">
+          Webhooks
+        </TabsTrigger>
+        <TabsTrigger value="mcp" className="sm:px-6">
+          MCP
+        </TabsTrigger>
+        <TabsTrigger value="a2a" className="sm:px-6">
+          A2A
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="rest" className="flex flex-col gap-3">
+        <p className="text-[13px] text-muted">
+          Start a task and the agent answers at once with a task id. It keeps working, and you poll for the result or
+          watch it live.
+        </p>
+        <CodeSnippet code={t.startResearch} language="bash" label="Start a task" />
+        <CodeSnippet code={t.startBatch} language="bash" label="Start a batch" />
+        <CodeSnippet code={t.poll} language="bash" label="Check on it" />
+        <CodeSnippet code={t.stream} language="bash" label="Watch it live" />
+        <p className="text-[13px] text-muted">
+          If the connection drops, send the id of the last event you saw as <code className="font-mono">Last-Event-ID</code>{" "}
+          to carry on from there.
+        </p>
+        <CodeSnippet code={t.cancel} language="bash" label="Stop it" />
+      </TabsContent>
+      <TabsContent value="webhooks" className="flex flex-col gap-3">
+        <p className="text-[13px] text-muted">
+          Add a <code className="font-mono">webhook_url</code> (a public https address) when you start a task, and the
+          agent calls it when the task ends. Check each message&apos;s signature with the webhook secret before you trust
+          it.
+        </p>
+        <CodeSnippet code={VERIFY_SNIPPET} language="python" label="Verify a webhook" />
+      </TabsContent>
+      <TabsContent value="mcp" className="flex flex-col gap-3">
+        <p className="text-[13px] text-muted">
+          The MCP server has three tools: <code className="font-mono">start_task</code>,{" "}
+          <code className="font-mono">get_task</code> and <code className="font-mono">cancel_task</code>.{" "}
+          <code className="font-mono">start_task</code> answers at once with a task id; poll it with{" "}
+          <code className="font-mono">get_task</code>. Point an MCP client at the MCP endpoint above with the key as a
+          bearer token.
+        </p>
+      </TabsContent>
+      <TabsContent value="a2a" className="flex flex-col gap-3">
+        <p className="text-[13px] text-muted">
+          Send <code className="font-mono">message/send</code> to the A2A endpoint with the key. The message text is the
+          task&apos;s input, and the A2A task id is the task id. Responses stream, and an A2A push notification URL
+          becomes the task&apos;s webhook, signed with the webhook secret.
+        </p>
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+/** Shows a newly made key and/or webhook secret once. It can only be closed on purpose, after copying. */
+function KeyDialog({
+  apiKey,
+  webhookSecret,
+  onDone,
+}: {
+  apiKey: string | null;
+  webhookSecret: string | null;
+  onDone: () => void;
+}) {
+  const open = apiKey !== null || webhookSecret !== null;
+  const title = apiKey !== null ? "Your agent's API key" : "Your agent's webhook secret";
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onDone()}>
       <DialogContent
         className="sm:max-w-lg"
         showCloseButton={false}
@@ -527,27 +672,37 @@ function KeyDialog({ apiKey, onDone }: { apiKey: string | null; onDone: () => vo
         onEscapeKeyDown={(e) => e.preventDefault()}
       >
         <DialogHeader>
-          <DialogTitle className="text-xl font-semibold">Your agent&apos;s API key</DialogTitle>
+          <DialogTitle className="text-xl font-semibold">{title}</DialogTitle>
           <DialogDescription>
-            Copy it now — you won&apos;t see it again. Send it as a bearer token; if you lose it, rotate the key.
+            Copy {apiKey !== null && webhookSecret !== null ? "them" : "it"} now — you won&apos;t see{" "}
+            {apiKey !== null && webhookSecret !== null ? "them" : "it"} again.
+            {apiKey !== null ? " Send the key as a bearer token; if you lose it, rotate the key." : ""}
+            {webhookSecret !== null ? " The secret signs the webhooks the agent sends; if you lose it, rotate it." : ""}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex gap-2">
-          <Input
-            readOnly
-            aria-label="API key"
-            value={apiKey ?? ""}
-            className="font-mono text-[13px]"
-            onFocus={(e) => e.currentTarget.select()}
-          />
-          <Button variant="secondary" onClick={() => apiKey && void copyText(apiKey, "API key")}>
-            <Copy aria-hidden="true" /> Copy
-          </Button>
-        </div>
+        {apiKey !== null ? <SecretRow label="API key" value={apiKey} /> : null}
+        {webhookSecret !== null ? <SecretRow label="Webhook secret" value={webhookSecret} /> : null}
         <DialogFooter>
-          <Button onClick={onDone}>I&apos;ve saved it</Button>
+          <Button onClick={onDone}>I&apos;ve saved {apiKey !== null && webhookSecret !== null ? "them" : "it"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function SecretRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex gap-2">
+      <Input
+        readOnly
+        aria-label={label}
+        value={value}
+        className="font-mono text-[13px]"
+        onFocus={(e) => e.currentTarget.select()}
+      />
+      <Button variant="secondary" onClick={() => void copyText(value, label)}>
+        <Copy aria-hidden="true" /> Copy
+      </Button>
+    </div>
   );
 }

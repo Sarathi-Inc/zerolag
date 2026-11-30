@@ -38,3 +38,40 @@ export function deploySnippets(slug: string, e: Endpoints) {
       `  -d '${JSON.stringify(A2A_SEND)}'`,
   };
 }
+
+/** The agent's own address: its REST endpoint is `<base>/v1/runs`, and a task agent also answers at `<base>/v1/tasks`. */
+const baseOf = (e: Endpoints) => e.rest.replace(/\/v1\/runs$/, "");
+
+/** Copyable ways to run tasks on a deployed long-running agent. `TASK_ID` is the id the start call answers with. */
+export function taskSnippets(e: Endpoints) {
+  const base = baseOf(e);
+  const auth = `-H "Authorization: Bearer $${KEY_VAR}"`;
+  return {
+    startResearch:
+      `curl -X POST ${base}/v1/tasks \\\n` +
+      `  ${auth} \\\n` +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"input": "Which open-source agent frameworks came out recently?"}'`,
+    startBatch:
+      `curl -X POST ${base}/v1/tasks \\\n` +
+      `  ${auth} \\\n` +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"items": ["first item", "second item"], "instruction": "What to do with each item"}'`,
+    poll: `curl ${base}/v1/tasks/TASK_ID \\\n  ${auth}`,
+    stream: `curl -N ${base}/v1/tasks/TASK_ID/events \\\n  ${auth} \\\n  -H "Last-Event-ID: 0"`,
+    cancel: `curl -X POST ${base}/v1/tasks/TASK_ID/cancel \\\n  ${auth}`,
+  };
+}
+
+/** Checks a webhook's Standard Webhooks signature. The same code as the agent package's README. */
+export const VERIFY_SNIPPET = `import base64, hashlib, hmac, time
+
+def verify(secret, headers, body):  # body: the raw bytes you received
+    raw = secret.removeprefix("whsec_")
+    key = base64.b64decode(raw + "=" * (-len(raw) % 4))
+    stamp = headers["webhook-timestamp"]
+    if abs(time.time() - int(stamp)) > 300:
+        return False
+    signed = f"{headers['webhook-id']}.{stamp}.".encode() + body
+    good = "v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    return any(hmac.compare_digest(good, s) for s in headers["webhook-signature"].split())`;
