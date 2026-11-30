@@ -197,6 +197,87 @@ docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)   # 
 
 The **Versions** tab lists an agent's plan versions (`GET /api/projects/{id}/versions`).
 
+### Long-running agents (Level 3)
+
+Some jobs take minutes or hours: researching a topic across many sources, or working through
+a list of a few hundred items. Describe one and the plan gets a **Kind of task**: **research**
+(you send a question; the agent searches, reads and writes a report with sources) or **batch**
+(you send a list of items and an instruction; the agent works through each item). Zerolag
+builds it as a `task` agent. You start a task and it answers at once with a task id; the agent
+keeps working in the background, and tasks survive a restart of the agent (they carry on from
+the last step that finished).
+
+**Limits.** Each task has limits so it can't run away. The plan sets the agent's limits, and
+a task can ask for lower ones, never higher. A task that hits a limit ends as `stopped`, with
+what it found so far.
+
+| Limit | Default | Maximum |
+| --- | --- | --- |
+| Running time | 30 minutes | 240 minutes |
+| Tool calls | 150 | 1,000 |
+| Cost | $2.00 | $20.00 |
+| Tasks at once (`concurrency`) | 3 | 10 |
+| Batch items at once (`itemConcurrency`) | 4 | 8 |
+
+A batch has up to 1,000 items, each with 5 minutes. A task still unfinished 24 hours after it
+was created is ended. Tool calls go through the tool gateway, which gives a long-running
+agent a higher allowance than other agents: 300 model calls and 600 tool calls a minute (60
+and 120 for the others), and a per-run tool cap taken from the plan's tool-call limit
+(10 when a token has none). A task agent's build gets longer time limits (30 minutes in
+all, 10 minutes per test case).
+
+**The tasks API.** A deployed long-running agent answers under its public address. Use your
+slug and key, as for any deployed agent:
+
+```bash
+BASE=http://localhost:8000/agents/<slug>
+# Start a task: 202 with {"id": "task_…", "status": "queued", …}. A batch sends
+# {"items": [...], "instruction": "…"} instead of "input". Optional: "limits", "webhook_url".
+curl -s $BASE/v1/tasks -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -H 'Idempotency-Key: my-first-task' -d '{"input": "Compare recent open-source agent frameworks"}'
+curl -s $BASE/v1/tasks/task_… -H "Authorization: Bearer $KEY"             # status, progress, result
+curl -s "$BASE/v1/tasks/task_…/items?limit=50" -H "Authorization: Bearer $KEY"   # a batch's items
+curl -sN $BASE/v1/tasks/task_…/events -H "Authorization: Bearer $KEY" \
+  -H 'Last-Event-ID: 12'                                                   # live progress (SSE)
+curl -s -X POST $BASE/v1/tasks/task_…/cancel -H "Authorization: Bearer $KEY"
+```
+
+`GET /v1/tasks?status=running&limit=20&cursor=…` lists tasks, newest first. A task is `queued`,
+`running`, then ends as `succeeded`, `failed`, `cancelled`, `stopped` (a limit) or
+`interrupted` (an update stopped it; start it again). Events (`status`, `plan`, `note`,
+`tool_call`, `item_done`, `limit`, `cost`) each have an id; reconnect with `Last-Event-ID` and
+the stream carries on from there. The same `Idempotency-Key` returns the same task, so a retry
+never starts a second one. Bodies up to 2 MB are accepted for starting a task (1 MB elsewhere).
+The agent also has MCP (`start_task`, `get_task`, `cancel_task`) and A2A, as above.
+
+**Webhooks.** Give a task a `webhook_url` (a public `https` address) and the agent calls it
+when the task ends, as a [Standard Webhooks](https://www.standardwebhooks.com) message
+(`webhook-id`, `webhook-timestamp`, `webhook-signature`) with the task and a `result_url`.
+Failed attempts are retried (7 in all, over 24 hours). The signing secret (`whsec_…`) is
+**shown once**, when the agent is first deployed. Redeploying keeps it. If you lose it, or it
+leaks, `POST /api/projects/{id}/deployment/webhook-secret` makes a new one (the agent is
+deployed again with it; the API key stays) and shows it once, again.
+
+**Test before you deploy.** The Test tab runs tasks too (`POST /api/projects/{id}/preview/tasks`,
+with the same status, items, events and cancel routes beside it). A preview task's time limit
+is capped at 15 minutes. **Simulate a restart** (`POST /api/projects/{id}/preview/restart`)
+stops the test container mid-task and starts it again, so you can see the task resume. Each new
+test session starts with fresh data; only a simulated restart keeps it.
+
+**Activity** lists a long-running agent's tasks (`GET /api/projects/{id}/tasks`, with `status`,
+`limit` and `cursor`; one task with its items and events at `/tasks/{task_id}`), from the
+deployed agent, or from the test session when none is deployed. Their spend shows on **Usage**
+like any other call.
+
+**Rebuild on the latest template.** When Zerolag's templates improve, an agent built earlier
+can catch up: **Rebuild on the latest template**
+(`POST /api/projects/{id}/rebuild-template`) renders the approved plan's prompt and test cases
+again on the current template, with no model call from the builder, and checks the result.
+
+**Costs.** Everything counts toward the same daily cap: **$20 by default**, of which deployed
+agents may use 60% ($12), so a long task can never spend more than that. A non-streamed gateway
+reply carries `x-zerolag-cost-usd`, the recorded cost of that call.
+
 ### How a build works
 
 Approving a plan starts a build. The model never writes code: it writes only two files, the
@@ -294,7 +375,7 @@ What Zerolag can build today (the same text as `GET /api/capabilities`):
 - Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key.
 - Every run is recorded with its cost.
 
-**Level 2 adds tools and web search** (see "Tool agents" above). The rest of the roadmap is in
+**Level 2 adds tools and web search** (see "Tool agents" above). **Level 3 adds long-running agents** (see "Long-running agents"). The rest of the roadmap is in
 the table below.
 
 ### What Level 1 covers, and what's beyond it
@@ -306,7 +387,6 @@ is the source of truth. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Long-running tasks | Level 3 |
 | Documents and knowledge | Level 4 |
 | App integrations (Gmail, Slack…), schedules and approvals | Level 5 |
 | Memory across conversations | Level 6 |
@@ -389,7 +469,9 @@ the gateway at `api:8000`) and needs `ZEROLAG_DOCKER=1` as well as `ZEROLAG_LIVE
 `test_live_tools` (the tool gateway against real SearXNG and public pages; no model calls) and
 `test_live_build_research_agent` (a research agent: the plan has `web_search` and `read_page`,
 every case passes, a Test-session run answers with a URL, Activity shows its tool calls; under
-$0.50).
+$0.50). `test_live_build_task_agents` (a research and a batch agent: run a task on each in the
+Test tab, simulate a restart mid-task and check it resumes, Activity lists the tasks, Usage shows
+their spend; under $2) needs both too.
 
 Give live runs their own database (`ZEROLAG_TEST_DATABASE_URL`, as above) so they never share
 `zerolag_test` with a default run going on at the same time.
@@ -449,7 +531,7 @@ metered and counts toward the same daily cap as model calls.
 | `calculator` | `expression` (up to 200 chars) | `result` |
 | `datetime_now` | optional `timezone` (IANA name), or `convert` (`time`, `from`, `to`) | `now`, `timezone` or `converted`, `timezone` |
 
-Limits: 10 tool calls per run (a run is the `X-Zerolag-Run-Id` header, 1–64 characters of
+Limits (for most agents; long-running agents get more, see "Long-running agents"): 10 tool calls per run (a run is the `X-Zerolag-Run-Id` header, 1–64 characters of
 `A-Za-z0-9_-`; without it each call is its own run), 120 calls per minute (per agent for agent tokens, per token for dev and
 preview tokens), 20 seconds per call. `read_page` fetches at most 5 MB and returns at most 100 KB of text; `fetch_json`
 accepts at most 256 KB; at most 3 redirects are followed. Past a limit the gateway answers 429,

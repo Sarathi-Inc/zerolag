@@ -504,3 +504,112 @@ async def test_live_build_research_agent():
         finally:  # best effort: never leave the preview running
             with contextlib.suppress(Exception):
                 await api.delete(f"/api/projects/{project_id}/preview")
+
+
+BATCH_PROMPT = (
+    "An agent that takes a list of company names and, for each one, writes a one-line "
+    "description of what the company does, working through the list item by item"
+)
+_ENDED = {"succeeded", "failed", "cancelled", "stopped", "interrupted"}
+
+
+async def _build_task_agent(api: httpx.AsyncClient, prompt: str, shape: str) -> str:
+    project = (await api.post("/api/projects", json={"prompt": prompt})).json()
+    project_id = project["id"]
+    turns = 1
+    while project["status"] != "prd" and turns < 4:
+        answer = _next_answer(project)
+        assert answer is not None, f"no question and no PRD: {project['messages'][-1]}"
+        r = await api.post(f"/api/projects/{project_id}/messages", json={"text": answer})
+        assert r.status_code == 200, r.text
+        project = r.json()
+        turns += 1
+    assert project["status"] == "prd", f"no PRD after {turns} turns"
+    assert PrdView.model_validate(project["prd"]).task.shape == shape, project["prd"]
+    r = await api.post(f"/api/projects/{project_id}/approve", json={})
+    assert r.status_code == 200, r.text
+    build: dict = {}
+    for _ in range(900):  # up to 30 min
+        await asyncio.sleep(2)
+        build = (await api.get(f"/api/projects/{project_id}/build")).json()
+        if build["status"] != "building":
+            break
+    assert build["status"] == "ready", build
+    assert all(c["passed"] for c in build["cases"]), build["cases"]
+    return project_id
+
+
+async def _run_task_through_restart(api: httpx.AsyncClient, project_id: str, body: dict) -> dict:
+    base = f"/api/projects/{project_id}/preview"
+    r = await api.post(base, json={})
+    assert r.status_code == 200 and r.json()["status"] == "running", r.text
+    r = await api.post(f"{base}/tasks", json=body)
+    assert r.status_code in (200, 202), r.text
+    task_id = r.json()["id"]
+    await asyncio.sleep(10)  # let it get going, then kill the container mid-task
+    r = await api.post(f"{base}/restart", json={})
+    assert r.status_code == 200 and r.json()["status"] == "running", r.text
+    task: dict = {}
+    for _ in range(300):  # up to 10 min
+        await asyncio.sleep(2)
+        task = (await api.get(f"{base}/tasks/{task_id}")).json()
+        if task["status"] in _ENDED:
+            break
+    assert task["status"] == "succeeded", task
+    return task
+
+
+@pytest.mark.skipif(os.environ.get("ZEROLAG_DOCKER") != "1", reason="set ZEROLAG_DOCKER=1")
+async def test_live_build_task_agents():
+    """A research task agent and a batch task agent end to end against the Docker stack
+    (`docker compose -p zerolag up -d --build`, SearXNG included): each is built through the
+    real builder, a task runs on each in the Test tab, the container is killed mid-task with
+    `/preview/restart` and the task still succeeds, Activity lists both tasks and Usage shows
+    their spend. Real model calls and searches; cap $2."""
+    base = os.environ.get("ZEROLAG_API_URL", "http://localhost:8000")
+    email = f"live-tasks-{secrets.token_hex(4)}@example.com"
+    ids: list[str] = []
+    async with httpx.AsyncClient(base_url=base, timeout=180) as api:
+        r = await api.post("/api/auth/signup", json={"email": email, "password": "correct horse"})
+        assert r.status_code == 201, r.text
+        try:
+            research_id = await _build_task_agent(
+                api, RESEARCH_PROMPT + ", as a long report", "research"
+            )
+            ids.append(research_id)
+            research = await _run_task_through_restart(
+                api,
+                research_id,
+                {"input": "Which open-source AI agent frameworks had a release recently?"},
+            )
+            assert research.get("result"), research
+
+            batch_id = await _build_task_agent(api, BATCH_PROMPT, "batch")
+            ids.append(batch_id)
+            batch = await _run_task_through_restart(
+                api,
+                batch_id,
+                {
+                    "items": ["Stripe", "Shopify", "Notion"],
+                    "instruction": "Describe what the company does in one line.",
+                },
+            )
+            assert batch.get("result") is not None, batch
+            items = (
+                await api.get(f"/api/projects/{batch_id}/preview/tasks/{batch['id']}/items")
+            ).json()
+            assert len(items["items"]) == 3, items
+
+            for project_id, task in ((research_id, research), (batch_id, batch)):
+                page = await api.get(f"/api/projects/{project_id}/tasks")
+                assert page.status_code == 200, page.text
+                assert task["id"] in {t["id"] for t in page.json()["tasks"]}, page.json()
+
+            usage = (await api.get("/api/usage?days=1")).json()
+            spend = Decimal(str(usage["totals"]["costUsd"]))
+            assert Decimal(0) < spend < Decimal("2.00"), spend
+            assert any(s["source"] == "test" and s["calls"] > 0 for s in usage["bySource"]), usage
+        finally:  # best effort: never leave a preview running
+            for project_id in ids:
+                with contextlib.suppress(Exception):
+                    await api.delete(f"/api/projects/{project_id}/preview")
