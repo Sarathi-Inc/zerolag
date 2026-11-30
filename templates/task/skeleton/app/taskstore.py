@@ -294,6 +294,21 @@ class TaskStore:
         async with self.sessions() as s:
             return (await s.execute(query)).scalar_one()
 
+    async def unfinished(self) -> list[Task]:
+        """Every task not in a terminal status, oldest first."""
+        async with self.sessions() as s:
+            q = select(Task).where(Task.status.notin_(TERMINAL)).order_by(Task.seq)
+            return list((await s.execute(q)).scalars())
+
+    async def set_workflow(self, task_id: str, workflow_id: str, app_version: str) -> None:
+        """The durable workflow now running the task, and the version it runs on."""
+        async with self.sessions.begin() as s:
+            await s.execute(
+                update(Task)
+                .where(Task.id == task_id)
+                .values(workflow_id=workflow_id, app_version=app_version)
+            )
+
     async def set_status(
         self, task_id: str, status: str, *, error: str | None = None, result: Any = None
     ) -> bool:
