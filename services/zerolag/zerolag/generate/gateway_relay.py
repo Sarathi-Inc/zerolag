@@ -132,10 +132,10 @@ class GatewayRelay:
             self.tool_calls.append(call)
         query = scope.get("query_string", b"").decode("latin-1")
         url = path + (f"?{query}" if query else "")
-        request = self._client.build_request(
-            scope["method"], url, headers=headers, content=bytes(body)
-        )
         try:
+            request = self._client.build_request(
+                scope["method"], url, headers=headers, content=bytes(body)
+            )
             response = await self._client.send(request, stream=True)
         except Exception:
             log.warning("the gateway relay couldn't forward a call", exc_info=True)
@@ -168,8 +168,8 @@ def _allowed(path: str) -> bool:
     """Only the two gateways, and only paths that stay inside them: `scope["path"]` is
     percent-decoded but keeps dot segments, which the forwarding client would resolve
     (`/gateway/../api/...` must never reach the rest of the app)."""
-    if "\\" in path or "\x00" in path:
-        return False
+    if any(c in "\\?#%" or ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return False  # backslashes, a query or fragment, still-encoded text, control chars
     if any(seg in (".", "..") for seg in path.split("/")):
         return False
     return path.startswith(PREFIXES) and posixpath.normpath(path).startswith(PREFIXES)

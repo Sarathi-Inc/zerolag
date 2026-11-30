@@ -322,6 +322,10 @@ async def test_relay_refuses_paths_that_leave_the_gateways(app):
             "/tools/%2E%2E%2Fapi%2Fsecret",
             "/gateway/./../api/secret",
             "/tools/..%5Capi/secret",
+            "/gateway/x%3F/api/secret",
+            "/gateway/x%23/../api",
+            "/gateway/%252e%252e/api/secret",
+            "/gateway/..%09/api/secret",
         ):
             assert await _raw_get(url, probe) == 404, probe
         assert hits == []
