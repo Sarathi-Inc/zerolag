@@ -281,6 +281,9 @@ class Durable:
             raise Draining
         if workflow not in _workflows:
             raise LookupError(f"There is no workflow called {workflow}.")
+        task = await self.store.get(task_id)
+        if task is not None and task.workflow_id:  # started already: never a second run
+            return task.workflow_id
         with SetWorkflowID(task_id):  # starting the same task twice starts it once
             handle = await self._queue.enqueue_async(_live[workflow], task_id)
         workflow_id = handle.get_workflow_id()
@@ -303,8 +306,10 @@ class Durable:
         """Run at startup, before serving (spec §6.3). For every unfinished task:
         - past 24 hours: cancel its workflow; the task ends `interrupted` (EXPIRED);
         - its workflow is from this version: DBOS resumes it itself;
-        - from an older build of the same template major, with the same shape: cancel it and
-          fork it onto this version from its first unfinished step;
+        - from an older build of the same template major, with the same shape: fork it onto
+          this version from its first unfinished step, then cancel the old one (a recover
+          cut short finishes on the next start: an existing fork is adopted, and a
+          cancelled old workflow with no fork is forked);
         - anything else still waiting: cancel it; the task ends `interrupted`
           (INTERRUPTED_UPDATE)."""
         resumed = forked = interrupted = 0
@@ -317,9 +322,8 @@ class Durable:
             if expired(task.created_at, self.now()):
                 if status is not None and status.status in WAITING:
                     await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
-                if await self.store.set_status(task.id, "interrupted", error=messages.EXPIRED):
+                if await self.interrupt(task, messages.EXPIRED):
                     interrupted += 1
-                    await self._ended(task)
                 continue
             if status is None:
                 continue
@@ -328,14 +332,18 @@ class Durable:
                 resumed += int(status.status in WAITING)
                 continue
             fork_id = f"{task.id}@{current_version}"
-            if status.status == "CANCELLED" and await DBOS.get_workflow_status_async(fork_id):
-                # a fork made by a recover that stopped before storing it
+            if await DBOS.get_workflow_status_async(fork_id) is not None:
+                # forked by a recover that stopped before it cancelled the old workflow
+                # or stored the fork: finish that recover's work
+                if status.status in WAITING:
+                    await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 await self.store.set_workflow(task.id, fork_id, current_version)
                 forked += 1
                 continue
-            if status.status not in WAITING:
+            # CANCELLED with no fork: a recover stopped between cancelling and forking
+            # (older builds cancelled first), so it still needs one
+            if status.status not in (*WAITING, "CANCELLED"):
                 continue
-            await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
             shape = (task.plan_snapshot or {}).get("shape")
             if version.startswith(major) and shape == self.settings.task.shape:
                 # a batch starts over: its children belong to the old workflow, and items
@@ -343,6 +351,8 @@ class Durable:
                 start_step = (
                     1 if shape == "batch" else await self._first_unfinished_step(task.workflow_id)
                 )
+                # fork first, then cancel the old one, then store the fork: a stop
+                # between any two leaves the fork for the next recover to adopt
                 with SetWorkflowID(fork_id):
                     handle = await DBOS.fork_workflow_async(
                         task.workflow_id,
@@ -350,20 +360,29 @@ class Durable:
                         application_version=current_version,
                         queue_name=QUEUE,
                     )
+                if status.status in WAITING:
+                    await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 await self.store.set_workflow(task.id, handle.get_workflow_id(), current_version)
                 forked += 1
-            elif await self.store.set_status(
-                task.id, "interrupted", error=messages.INTERRUPTED_UPDATE
-            ):
-                interrupted += 1
-                await self._ended(task)
+            else:
+                if status.status in WAITING:
+                    await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
+                if await self.interrupt(task, messages.INTERRUPTED_UPDATE):
+                    interrupted += 1
         return RecoverReport(resumed=resumed, forked=forked, interrupted=interrupted)
 
-    async def _ended(self, task: Any) -> None:
-        """A task recover ended: a batch's unfinished items become `skipped` (their
-        workflows were cancelled with it), and its result counts the items."""
+    async def interrupt(self, task: Any, error: str) -> bool:
+        """End a task `interrupted` from outside its workflow (whose workflow was
+        cancelled, or never started), with its final `status` event; a batch's unfinished
+        items become `skipped` and its result counts the items. False when it had
+        already ended."""
+        if not await self.store.set_status(task.id, "interrupted", error=error):
+            return False
+        data = {"status": "interrupted", "error": error}
+        await self.store.append_event(task.id, "status", data, key="status:end")
         if task.shape == "batch":
             await self.store.end_batch_items(task.id)
+        return True
 
     async def _first_unfinished_step(self, workflow_id: str) -> int:
         """Where a fork starts, from DBOS's own record of the steps (which numbers more

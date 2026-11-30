@@ -203,6 +203,66 @@ async def test_recover_counts_and_forks_in_process(tmp_path):
         assert await steps_of(d.store, task.id) == [0, 1, 2, 3]
 
 
+async def test_recover_cut_short_after_the_fork_is_finished_next_time(tmp_path):
+    """A recover that stops after forking (before cancelling the old workflow and storing
+    the fork) is finished by the next one: the fork is adopted, nothing runs twice."""
+    f = Facade(tmp_path)
+    async with f.running() as d:
+        task = await new_task(d, {"steps": 4, "delay": 0.3})
+        old = await d.start(task.id, "noop_task")
+        await wait_for(lambda: steps_of(d.store, task.id))
+        await d.shutdown(5)
+    async with f.running(build="v2") as d:
+        real_cancel = DBOS.cancel_workflow_async
+
+        async def crash(*args, **kwargs):
+            raise RuntimeError("stopped mid-recover")
+
+        DBOS.cancel_workflow_async = crash
+        try:
+            with pytest.raises(RuntimeError):
+                await d.recover()
+        finally:
+            DBOS.cancel_workflow_async = real_cancel
+        assert (await d.store.get(task.id)).workflow_id == old  # the fork isn't stored yet
+        report = await d.recover()
+        assert report.forked == 1
+        assert (await DBOS.get_workflow_status_async(old)).status == "CANCELLED"
+        done = await finished(d.store, task.id)
+        assert done.status == "succeeded" and done.workflow_id == f"{task.id}@task@1.0+v2"
+        assert await steps_of(d.store, task.id) == [0, 1, 2, 3]
+
+
+async def test_recover_forks_an_old_workflow_cancelled_without_a_fork(tmp_path):
+    """An older recover cancelled first and stopped before forking: the next one still
+    forks it, so the task resumes."""
+    f = Facade(tmp_path)
+    async with f.running() as d:
+        task = await new_task(d, {"steps": 4, "delay": 0.3})
+        old = await d.start(task.id, "noop_task")
+        await wait_for(lambda: steps_of(d.store, task.id))
+        await d.shutdown(5)
+    async with f.running(build="v2") as d:
+        await DBOS.cancel_workflow_async(old)
+        report = await d.recover()
+        assert report.forked == 1
+        done = await finished(d.store, task.id)
+        assert done.status == "succeeded" and done.workflow_id == f"{task.id}@task@1.0+v2"
+        assert await steps_of(d.store, task.id) == [0, 1, 2, 3]
+
+
+async def test_recover_writes_the_final_status_event(tmp_path):
+    f = Facade(tmp_path)
+    later = datetime.now(UTC) + timedelta(hours=25)
+    async with f.running(now=lambda: later) as d:
+        task = await new_task(d, None)
+        await d.recover()
+        events = await d.store.events_after(task.id, 0)
+        assert [(e.type, e.key, e.data) for e in events] == [
+            ("status", "status:end", {"status": "interrupted", "error": f.messages.EXPIRED})
+        ]
+
+
 async def test_expired_interrupts(tmp_path):
     f = Facade(tmp_path)
     later = datetime.now(UTC) + timedelta(hours=25)

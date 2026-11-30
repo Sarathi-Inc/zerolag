@@ -1,4 +1,4 @@
-"""Builds the agent's app. Skeleton: /health only; the task API arrives in later steps."""
+"""Builds the agent's app: /health and the tasks API (tasks_api.py, events_api.py)."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -7,7 +7,7 @@ from typing import Any
 import httpx2
 from fastapi import FastAPI
 
-from . import batch, workflows  # noqa: F401  (declare the workflows before DBOS launches)
+from . import batch, events_api, tasks_api, workflows  # noqa: F401  (workflows: declared before DBOS launches)
 from .auth import BearerAuth
 from .durable import Durable
 from .model import Model
@@ -62,6 +62,7 @@ def create_app(
         await store.start()
         await durable.launch()
         await durable.recover()  # before serving: redeployed tasks move to this build
+        await tasks_api.start_orphans(store, durable, settings)  # stored, never queued
         try:
             yield
         finally:
@@ -85,6 +86,11 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    app.state.queue_cap = tasks_api.QUEUE_CAP
+    app.state.webhook_resolver = None  # the OS resolver
+    app.include_router(tasks_api.router)
+    app.include_router(events_api.router)
 
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app

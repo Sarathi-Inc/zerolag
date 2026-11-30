@@ -272,6 +272,12 @@ class TaskStore:
             raise IdempotencyConflict
         return old
 
+    async def has_key(self, idempotency_key: str) -> bool:
+        """True when a task was already created with this Idempotency-Key."""
+        async with self.sessions() as s:
+            q = select(Task.id).where(Task.idempotency_key == idempotency_key)
+            return (await s.execute(q)).first() is not None
+
     async def get(self, task_id: str) -> Task | None:
         async with self.sessions() as s:
             return (await s.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
