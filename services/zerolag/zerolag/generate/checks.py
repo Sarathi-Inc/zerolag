@@ -78,7 +78,7 @@ def _cases(prd: PrdView, files: dict[str, str]) -> str:
     if text is None or not text.strip():
         return "tests/cases.yaml is missing or empty"
     try:
-        cases = parse_cases(text, tools=prd.tools)
+        cases = parse_cases(text, tools=prd.tools, template=prd.template, task=prd.task)
     except ValueError as e:
         return str(e)
     want = len(prd.examples)

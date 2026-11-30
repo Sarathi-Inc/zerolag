@@ -951,3 +951,15 @@ def test_tool_checks_count_only_calls_that_ran() -> None:
     assert tool_fails(chk(kind="max_tool_calls", n=1), "hi", [ran, ran]) != []
     # an old agent's record has no `called`: it ran
     assert tool_fails(chk(kind="max_tool_calls", n=1), "hi", [trace("web_search")] * 2) != []
+
+
+def test_task_case_rules_apply_only_to_task_packages() -> None:
+    # A chat package's cases.yaml is never read as task cases: the task shape is refused.
+    task_cases = (
+        '- example: 0\n  task: {input: "q"}\n  expect: succeeded\n  kill_after_events: 2\n'
+        "  checks: [{kind: contains, value: x}]\n"
+    )
+    detail = checks._cases(prd(), {"tests/cases.yaml": task_cases})
+    assert detail.startswith("Test case 1 is invalid at 'input'")
+    # and a chat package needs no kill case
+    assert checks._cases(prd(), {"tests/cases.yaml": CASES}) == ""

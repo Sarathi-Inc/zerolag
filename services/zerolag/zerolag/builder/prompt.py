@@ -7,6 +7,14 @@ from pydantic import BaseModel
 import zerolag.tools  # noqa: F401  (importing registers every tool)
 from zerolag.builder.prd import TOOL_WORDS, TaskLimits, TaskPlan
 from zerolag.builder.tools import OUT_OF_SCOPE_OPENER
+from zerolag.generate.cases import (
+    CASE_MAX_COST_USD,
+    CASE_MAX_MINUTES,
+    CASE_MAX_TOOL_CALLS,
+    MAX_BATCH_ITEMS,
+    MAX_TASK_CASES,
+    MIN_BATCH_ITEMS,
+)
 from zerolag.generate.schema import (
     ALLOWED_KEYWORDS,
     MAX_PATTERN,
@@ -192,7 +200,7 @@ and steer back to its job.
 Call write_slot with path "tests/cases.yaml": a YAML list with exactly one case per \
 example in the plan, in the same order. Each case has:
 - example: the example's position in the plan, counting from 0.
-- input: the example's input, as a string.<chat_input>
+<case_input>
 - checks: 1 to 10 checks that turn the example's plain-language checks into these kinds \
 (nothing else is allowed):
   - {kind: contains, value: "9am"}: the reply contains the text (case-insensitive).
@@ -205,7 +213,7 @@ JSON matching the schema. <schema_rules>
   - {kind: json_path_equals, path: "category", value: "billing"}: a dotted path into the \
 reply's JSON has exactly this value (use numbers for list positions, like items.0.name).
 <pattern_syntax>
-<tool_checks>Pick checks that a good reply passes every time and a bad one fails. Check the meaning \
+<tool_checks><task_rules>Pick checks that a good reply passes every time and a bad one fails. Check the meaning \
 with words the reply must or must not use, not exact sentences.
 
 ## 3. Call report_done
@@ -226,6 +234,33 @@ _CHAT_INPUT = (
     " For a case that needs earlier turns, use a list of {role: user|assistant, content} "
     "messages that ends with a user message."
 )
+_CASE_INPUT = "- input: the example's input, as a string."
+_RESEARCH_START = '{input: "the example\'s question"}'
+_BATCH_START = (
+    '{{items: ["…", "…"], instruction: "…"}} with {min_items} to {max_items} of the '
+    "example's items (instruction is optional)"
+)
+_TASK_INPUT = """\
+- task: what the case sends to start the task: {start}.
+- expect: how the task must end: succeeded, stopped (it hit a limit) or cancelled.
+- limits (optional): {{time_minutes: 5, tool_calls: 20, cost_usd: 0.30}}. They may only \
+lower the plan's limits, and a case may allow at most {minutes} minutes, {calls} tool calls \
+and ${cost:.2f}.
+- kill_after_events (optional): Zerolag kills the agent after this many task events and \
+restarts it; the task must resume and still pass. This is how Zerolag checks that \
+the agent survives a restart, so at least one case needs it (a case that expects \
+succeeded, with a small number like 3).
+- cancel_after_events (optional): Zerolag cancels the task after this many task events; \
+such a case expects cancelled and may have checks: []. A case can restart the agent or \
+cancel the task, not both."""
+_TASK_RULES = """\
+For this long-running agent, the checks run on the task's result when it ends: its text \
+(or JSON), or for a batch the JSON {{items, succeeded, failed: [{{index, error}}], skipped, \
+summary}}, so use json_path_equals (like succeeded: 2) and json_schema_valid on it. Write \
+at most {max_cases} cases, and keep each one small and quick: each case may allow at most \
+{minutes} minutes, {calls} tool calls and ${cost:.2f}, and its limits may only lower the \
+plan's limits, never raise them.
+"""
 
 
 _TOOL_GUIDANCE = """\
@@ -251,13 +286,35 @@ headline). Check which tools were used, that sources are cited, the format, and 
 """
 
 _PLACEHOLDER = re.compile(
-    r"<(output|chat_input|schema_rules|pattern_syntax|fits|prd|tool_guidance|tool_checks)>"
+    r"<(output|case_input|schema_rules|pattern_syntax|fits|prd|tool_guidance|tool_checks"
+    r"|task_rules)>"
 )
 _SCHEMA_RULES = (
     "A schema may use only these keywords: {keywords}. additionalProperties must be true "
     "or false, a pattern is at most {pattern} characters, and schemas nest at most "
     "{depth} levels deep."
 )
+
+
+_TASK_CAPS = {
+    "max_cases": MAX_TASK_CASES,
+    "minutes": CASE_MAX_MINUTES,
+    "calls": CASE_MAX_TOOL_CALLS,
+    "cost": CASE_MAX_COST_USD,
+}
+
+
+def _case_input(prd: dict[str, Any]) -> str:
+    template = prd.get("template")
+    if template != "task":
+        return _CASE_INPUT + (_CHAT_INPUT if template == "chat" else "")
+    shape = (prd.get("task") or {}).get("shape")
+    start = (
+        _BATCH_START.format(min_items=MIN_BATCH_ITEMS, max_items=MAX_BATCH_ITEMS)
+        if shape == "batch"
+        else _RESEARCH_START
+    )
+    return _TASK_INPUT.format(start=start, **_TASK_CAPS)
 
 
 def generation_prompt(prd: dict[str, Any], fits: str) -> str:
@@ -270,13 +327,14 @@ def generation_prompt(prd: dict[str, Any], fits: str) -> str:
     )
     values = {
         "output": _JSON_OUTPUT if prd.get("outputFormat") == "json" else "",
-        "chat_input": _CHAT_INPUT if prd.get("template") == "chat" else "",
+        "case_input": _case_input(prd),
         "schema_rules": schema_rules,
         "pattern_syntax": PATTERN_SYNTAX,
         "fits": fits.strip() + "\n",
         "prd": json.dumps(prd, indent=2, ensure_ascii=False),
         "tool_guidance": _TOOL_GUIDANCE.format(names=names) if names else "",
         "tool_checks": _TOOL_CHECKS.format(names=names) if names else "",
+        "task_rules": _TASK_RULES.format(**_TASK_CAPS) if prd.get("template") == "task" else "",
     }
     # One pass: substituted text is never scanned again for placeholders.
     return _PLACEHOLDER.sub(lambda m: values[m.group(1)], _GENERATION)

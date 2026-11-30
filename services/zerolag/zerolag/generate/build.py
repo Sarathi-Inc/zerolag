@@ -470,7 +470,13 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
         return "Saved prompt.md.", False
     try:
         # CPU-bound: off the event loop. The plan's tools decide which tool checks are allowed.
-        await asyncio.to_thread(parse_cases, slot.content, tools=state.prd.tools)
+        await asyncio.to_thread(
+            parse_cases,
+            slot.content,
+            tools=state.prd.tools,
+            template=state.prd.template,
+            task=state.prd.task,
+        )
     except ValueError as e:
         return f"{e}. Fix it and write tests/cases.yaml again.", True
     state.slots["tests/cases.yaml"] = slot.content
@@ -522,7 +528,11 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     state.set(START, "in_progress")
     await _save(app, state)
     cases = await asyncio.to_thread(
-        parse_cases, state.slots["tests/cases.yaml"], list(state.prd.tools)
+        parse_cases,
+        state.slots["tests/cases.yaml"],
+        list(state.prd.tools),
+        state.prd.template,
+        state.prd.task,
     )
 
     async def on_started() -> None:  # /health answered

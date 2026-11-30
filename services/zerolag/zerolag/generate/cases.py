@@ -4,13 +4,16 @@ import json
 import re
 import time
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import jsonschema
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zerolag.builder.prd import ToolName
+
+if TYPE_CHECKING:
+    from zerolag.builder.prd import TaskPlan
 from zerolag.generate import schema as safe_schema
 from zerolag.generate.schema import (
     MAX_PATTERN,
@@ -138,9 +141,124 @@ class Case(_Strict):
         return self
 
 
-def parse_cases(text: str, tools: Sequence[str] = ()) -> list[Case]:
+# ---- test cases for `task` (long-running) agents
+
+# Per-case caps, so a task build's test spend stays at about $1.
+CASE_MAX_MINUTES = 10
+CASE_MAX_TOOL_CALLS = 40
+CASE_MAX_COST_USD = 0.50
+MAX_TASK_CASES = 5
+MIN_BATCH_ITEMS = 2
+MAX_BATCH_ITEMS = 5
+MAX_AFTER_EVENTS = 100
+NO_KILL_CASE = "A long-running agent's tests need one case that restarts it (kill_after_events)."
+
+
+class ResearchTask(_Strict):
+    input: Annotated[str, Field(min_length=1)]
+
+
+class BatchTask(_Strict):
+    items: list[Any]
+    instruction: Annotated[str, Field(min_length=1)] | None = None
+
+
+class CaseLimits(_Strict):
+    """A case's limits; each may only lower the plan's (checked in parse_cases)."""
+
+    time_minutes: Annotated[float, Field(gt=0)] | None = None
+    tool_calls: Annotated[int, Field(ge=1)] | None = None
+    cost_usd: Annotated[float, Field(gt=0)] | None = None
+
+
+class TaskCase(_Strict):
+    example: Annotated[int, Field(ge=0)]
+    task: ResearchTask | BatchTask
+    limits: CaseLimits | None = None
+    expect: Literal["succeeded", "stopped", "cancelled"]
+    kill_after_events: Annotated[int, Field(ge=1, le=MAX_AFTER_EVENTS)] | None = None
+    cancel_after_events: Annotated[int, Field(ge=1, le=MAX_AFTER_EVENTS)] | None = None
+    checks: Annotated[list[Check], Field(max_length=MAX_CHECKS)] = Field(default_factory=list)
+
+
+def _vet_task_case(i: int, case: TaskCase, task: "TaskPlan | None") -> None:
+    if case.kill_after_events is not None and case.cancel_after_events is not None:
+        raise ValueError(f"Test case {i} can restart the agent or cancel the task, not both.")
+    if case.cancel_after_events is not None and case.expect != "cancelled":
+        raise ValueError(f"Test case {i} cancels the task, so it must expect cancelled.")
+    if case.expect == "cancelled" and case.cancel_after_events is None:
+        raise ValueError(f"Test case {i} expects cancelled but never cancels the task.")
+    if isinstance(case.task, BatchTask):
+        if task is not None and task.shape != "batch":
+            raise ValueError(f"Test case {i} sends a list of items, but this agent does research.")
+        if not MIN_BATCH_ITEMS <= len(case.task.items) <= MAX_BATCH_ITEMS:
+            raise ValueError(f"Test case {i} needs {MIN_BATCH_ITEMS} to {MAX_BATCH_ITEMS} items.")
+    elif task is not None and task.shape != "research":
+        raise ValueError(f"Test case {i} sends a question, but this agent works on lists of items.")
+    limits = case.limits
+    if limits is None:
+        return
+    if limits.time_minutes is not None and limits.time_minutes > CASE_MAX_MINUTES:
+        raise ValueError(
+            f"Test case {i} allows {limits.time_minutes:g} minutes; a test case can run at "
+            f"most {CASE_MAX_MINUTES}."
+        )
+    if limits.tool_calls is not None and limits.tool_calls > CASE_MAX_TOOL_CALLS:
+        raise ValueError(
+            f"Test case {i} allows {limits.tool_calls} tool calls; a test case can use at "
+            f"most {CASE_MAX_TOOL_CALLS}."
+        )
+    if limits.cost_usd is not None and limits.cost_usd > CASE_MAX_COST_USD:
+        raise ValueError(
+            f"Test case {i} allows ${limits.cost_usd:.2f}; a test case can spend at most "
+            f"${CASE_MAX_COST_USD:.2f}."
+        )
+    if task is None:
+        return
+    plan = task.limits
+    for given, cap, words, shown in (
+        (limits.time_minutes, plan.time_minutes, "time", f"{plan.time_minutes} minutes"),
+        (limits.tool_calls, plan.tool_calls, "tool calls", str(plan.tool_calls)),
+        (limits.cost_usd, plan.cost_usd, "spend", f"${plan.cost_usd:.2f}"),
+    ):
+        if given is not None and given > cap:
+            raise ValueError(f"Test case {i} allows more {words} than the plan ({shown}).")
+
+
+def _parse_task_cases(
+    data: list[Any], tools: Sequence[str], task: "TaskPlan | None"
+) -> list[TaskCase]:
+    if len(data) > MAX_TASK_CASES:
+        raise ValueError(f"A long-running agent has at most {MAX_TASK_CASES} test cases.")
+    cases: list[TaskCase] = []
+    for i, item in enumerate(data, 1):
+        try:
+            cases.append(TaskCase.model_validate(item))
+        except ValidationError as e:
+            raise ValueError(_invalid(i, e)) from None
+        _vet_task_case(i, cases[-1], task)
+        _vet_tool_checks(i, cases[-1], tools)
+    if not any(c.kill_after_events is not None for c in cases):
+        raise ValueError(NO_KILL_CASE)
+    return cases
+
+
+def _invalid(i: int, e: ValidationError) -> str:
+    first = e.errors()[0]
+    where = ".".join(str(p) for p in first["loc"])
+    return f"Test case {i} is invalid at '{where}': {first['msg']}"
+
+
+def parse_cases(
+    text: str,
+    tools: Sequence[str] = (),
+    template: str | None = None,
+    task: "TaskPlan | None" = None,
+) -> list[Any]:
     """Parse a cases.yaml for an agent with `tools`; raises ValueError with a plain
-    message. Tool-trace checks need tools, and `used_tool` one the agent has."""
+    message. Tool-trace checks need tools, and `used_tool` one the agent has. A `task`
+    template's file holds TaskCase objects (its plan settings `task` check shape and
+    limits); every other template's holds Case objects."""
     if len(text.encode()) > MAX_CASES_BYTES:
         raise ValueError("tests/cases.yaml is too large (over 64 KB)")
     try:
@@ -149,14 +267,14 @@ def parse_cases(text: str, tools: Sequence[str] = ()) -> list[Case]:
         raise ValueError("tests/cases.yaml is not valid YAML") from None
     if not isinstance(data, list) or not data:
         raise ValueError("tests/cases.yaml must be a list of test cases")
+    if template == "task":
+        return _parse_task_cases(data, tools, task)
     cases: list[Case] = []
     for i, item in enumerate(data, 1):
         try:
             cases.append(Case.model_validate(item))
         except ValidationError as e:
-            first = e.errors()[0]
-            where = ".".join(str(p) for p in first["loc"])
-            raise ValueError(f"Test case {i} is invalid at '{where}': {first['msg']}") from None
+            raise ValueError(_invalid(i, e)) from None
         _vet_tool_checks(i, cases[-1], tools)
     return cases
 
@@ -164,7 +282,7 @@ def parse_cases(text: str, tools: Sequence[str] = ()) -> list[Case]:
 SOURCE_TOOLS = ("web_search", "read_page", "fetch_json")
 
 
-def _vet_tool_checks(i: int, case: Case, tools: Sequence[str]) -> None:
+def _vet_tool_checks(i: int, case: "Case | TaskCase", tools: Sequence[str]) -> None:
     for check in case.checks:
         if not isinstance(check, TOOL_KINDS):
             continue
@@ -325,11 +443,39 @@ def _check(check: Check, output: str) -> str | None:
 def evaluate(case: Case, output: str, tool_trace: list[dict[str, Any]] | None = None) -> list[str]:
     """Plain-sentence failures for one case; empty when every check passes. `tool_trace` is
     the tools the run (its last turn) called: [{name, ok, called, error, result_urls}]."""
+    return _failures(case.checks, output, tool_trace)
+
+
+def _failures(
+    checks: Sequence[Check], output: str, tool_trace: list[dict[str, Any]] | None
+) -> list[str]:
     if len(output) > MAX_OUTPUT_CHARS:
         return ["The reply is too long to check (over 100,000 characters)."]
     trace = list(tool_trace or [])
     return [
         f
-        for c in case.checks
+        for c in checks
         if (f := _tool_check(c, output, trace) if isinstance(c, TOOL_KINDS) else _check(c, output))
     ]
+
+
+def task_output(result: Any) -> str:
+    """The text a task's checks read: a text result as is; a JSON result (a batch's
+    {items, succeeded, failed, skipped, summary?}, or a research JSON report) as JSON."""
+    return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+
+
+def evaluate_task(
+    case: TaskCase, task_json: dict[str, Any], tool_trace: list[dict[str, Any]] | None = None
+) -> list[str]:
+    """Plain-sentence failures for one task case, from the task as GET /v1/tasks/{id}
+    returns it and the tools it called (shaped like runner.tool_trace)."""
+    status = task_json.get("status")
+    if status != case.expect:
+        return [f"The task ended {status}, expected {case.expect}."]
+    if not case.checks:
+        return []
+    result = task_json.get("result")
+    if result is None:
+        return ["The task has no result to check."]
+    return _failures(case.checks, task_output(result), tool_trace)
