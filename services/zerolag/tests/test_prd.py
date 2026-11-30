@@ -1,7 +1,16 @@
 import pytest
 from pydantic import ValidationError
 
-from zerolag.builder.prd import TOOL_WORDS, Prd, diff_fields, tier_for, tool_words
+from zerolag.builder.prd import (
+    TOOL_WORDS,
+    Prd,
+    TaskLimits,
+    TaskPlan,
+    diff_fields,
+    task_words,
+    tier_for,
+    tool_words,
+)
 from zerolag.tools.registry import REGISTRY
 
 
@@ -139,3 +148,113 @@ def test_diff_model_tier_only_when_picked_tier_moves():
 def test_prd_rejects_empty_strings(over):
     with pytest.raises(ValidationError):
         make(**over)
+
+
+def task_plan(**over):
+    return {"shape": "research", "limits": {}, **over}
+
+
+def task_prd(**over):
+    over.setdefault("task", task_plan())
+    return make(template="task", tools=["web_search"], **over)
+
+
+def test_task_plan_defaults():
+    plan = task_prd().task
+    assert plan == TaskPlan(shape="research")
+    assert plan.limits == TaskLimits(time_minutes=30, tool_calls=150, cost_usd=2.0)
+    assert (plan.concurrency, plan.item_concurrency, plan.summary) == (3, 4, False)
+    assert plan.model_dump(by_alias=True) == {
+        "shape": "research",
+        "limits": {"timeMinutes": 30, "toolCalls": 150, "costUsd": 2.0},
+        "concurrency": 3,
+        "itemConcurrency": 4,
+        "summary": False,
+    }
+
+
+def test_prd_without_task_still_validates():
+    assert make().task is None
+    assert make(template="task", tools=["web_search"], task={"shape": "batch"}).task.limits
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {"limits": {"timeMinutes": 0}},
+        {"limits": {"timeMinutes": 241}},
+        {"limits": {"toolCalls": 0}},
+        {"limits": {"toolCalls": 1001}},
+        {"limits": {"costUsd": 0.0}},
+        {"limits": {"costUsd": 20.01}},
+        {"concurrency": 0},
+        {"concurrency": 11},
+        {"itemConcurrency": 0},
+        {"itemConcurrency": 9},
+        {"shape": "other"},
+    ],
+)
+def test_task_plan_bounds(plan):
+    with pytest.raises(ValidationError):
+        task_prd(task=task_plan(**plan))
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {"limits": {"timeMinutes": 240, "toolCalls": 1000, "costUsd": 20.0}},
+        {"limits": {"timeMinutes": 1, "toolCalls": 1, "costUsd": 0.01}},
+        {"concurrency": 10, "itemConcurrency": 8},
+        {"concurrency": 1, "itemConcurrency": 1},
+    ],
+)
+def test_task_plan_accepts_the_edges(plan):
+    task_prd(task=task_plan(**plan))
+
+
+def test_a_task_template_needs_task_settings():
+    with pytest.raises(ValidationError, match="A long-running agent needs its task settings."):
+        make(template="task", tools=["web_search"])
+
+
+@pytest.mark.parametrize("template", ["chat", "io"])
+def test_only_a_task_template_has_task_settings(template):
+    with pytest.raises(ValidationError, match="Only a long-running agent has task settings."):
+        make(template=template, task=task_plan())
+
+
+def test_a_research_task_needs_a_tool():
+    with pytest.raises(ValidationError, match="A research task needs at least one tool."):
+        make(template="task", task=task_plan())
+    make(template="task", task=task_plan(shape="batch"))
+
+
+def test_task_words_for_research():
+    plan = TaskPlan(shape="research")
+    assert task_words(plan) == [
+        "Works on long tasks: research, writes a report",
+        "Stops after 30 minutes, 150 searches/reads or $2.00, whichever comes first",
+        "Tells you when it's done (webhook)",
+    ]
+
+
+def test_task_words_for_batch():
+    plan = TaskPlan(shape="batch", item_concurrency=4)
+    assert task_words(plan)[0] == "Works through a list, one item at a time (up to 4 at once)"
+
+
+def test_diff_fields_notices_a_limits_change():
+    old = task_prd()
+    new = task_prd(task=task_plan(limits={"costUsd": 5}))
+    assert diff_fields(old, new) == ["task"]
+    assert diff_fields(old, task_prd()) == []
+
+
+def test_submit_prd_schema_offers_the_task_plan():
+    from zerolag.builder.tools import TOOLS
+
+    [submit] = [t for t in TOOLS if t["name"] == "submit_prd"]
+    props = submit["input_schema"]["properties"]
+    assert "task" in props
+    assert "task" in props["template"]["enum"]
+    assert str(props["task"]).count("itemConcurrency") == 1

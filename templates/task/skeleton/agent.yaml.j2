@@ -8,7 +8,7 @@ input:
   format: text
 output:
   description: {{ prd.output | tojson }}
-  format: {{ prd.task.output }}
+  format: {{ prd.task.output | default(prd.outputFormat) }}
 {%- if output_schema %}
   schema: {{ output_schema | tojson }}
 {%- endif %}
@@ -19,7 +19,7 @@ tone: {{ prd.tone | tojson }}
 tools: {{ tools | default([]) | tojson }}
 task:
   shape: {{ prd.task.shape }}
-  output: {{ prd.task.output }}
+  output: {{ prd.task.output | default(prd.outputFormat) }}
   limits:
     time_minutes: {{ prd.task.limits.timeMinutes }}
     tool_calls: {{ prd.task.limits.toolCalls }}

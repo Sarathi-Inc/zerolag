@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from zerolag.generate.schema import vet_schema
@@ -35,6 +35,42 @@ def tool_words(tools: list[str]) -> list[str]:
     return [TOOL_WORDS[t] for t in tools]
 
 
+class TaskLimits(_Strict):
+    time_minutes: Annotated[int, Field(ge=1, le=240)] = 30
+    tool_calls: Annotated[int, Field(ge=1, le=1000)] = 150
+    cost_usd: Annotated[float, Field(ge=0.01, le=20.0)] = 2.0
+
+
+class TaskPlan(_Strict):
+    """A long-running agent's job settings."""
+
+    shape: Literal["research", "batch"]
+    limits: TaskLimits = Field(default_factory=TaskLimits)
+    concurrency: Annotated[int, Field(ge=1, le=10)] = 3
+    item_concurrency: Annotated[int, Field(ge=1, le=8)] = 4
+    summary: bool = False
+
+
+def task_words(plan: TaskPlan) -> list[str]:
+    first = (
+        "Works on long tasks: research, writes a report"
+        if plan.shape == "research"
+        else f"Works through a list, one item at a time (up to {plan.item_concurrency} at once)"
+    )
+    limits = plan.limits
+    words = [
+        first,
+        (
+            f"Stops after {limits.time_minutes} minutes, {limits.tool_calls} searches/reads "
+            f"or ${limits.cost_usd:.2f}, whichever comes first"
+        ),
+        "Tells you when it's done (webhook)",
+    ]
+    if plan.summary:
+        words.append("Adds a short summary to each result")
+    return words
+
+
 class Example(_Strict):
     input: Text
     checks: Annotated[list[Text], Field(min_length=1, max_length=4)]
@@ -64,8 +100,17 @@ class Prd(_Strict):
     output_format: Literal["text", "json"] = "text"
     output_schema: dict[str, Any] | None = None
     tools: list[ToolName] = Field(default_factory=list)
-    # A `task` plan's job settings (camelCase keys); Task 4 gives it a typed model.
-    task: dict[str, Any] | None = None
+    task: TaskPlan | None = None
+
+    @model_validator(mode="after")
+    def _task_settings(self) -> "Prd":
+        if self.template == "task" and self.task is None:
+            raise ValueError("A long-running agent needs its task settings.")
+        if self.template != "task" and self.task is not None:
+            raise ValueError("Only a long-running agent has task settings.")
+        if self.task is not None and self.task.shape == "research" and not self.tools:
+            raise ValueError("A research task needs at least one tool.")
+        return self
 
     @field_validator("tools")
     @classmethod
@@ -132,7 +177,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools",
+    "tools", "task",
 )  # fmt: skip
 
 

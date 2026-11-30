@@ -24,7 +24,6 @@ from zerolag.models_catalog.catalog import Catalog
 
 TASK = {
     "shape": "research",
-    "output": "text",
     "limits": {"timeMinutes": 30, "toolCalls": 150, "costUsd": 2.0},
     "concurrency": 3,
     "itemConcurrency": 4,
@@ -36,6 +35,7 @@ def _prd(template: str, **over: Any) -> PrdView:
     data = {**copy.deepcopy(PRD), "template": template, **over}
     if template == "task":
         data["task"] = TASK
+        data["tools"] = ["web_search"]
     return PrdView.model_validate(data)
 
 
