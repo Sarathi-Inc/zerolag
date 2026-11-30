@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import anthropic
+import yaml
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import delete, select, update
@@ -63,6 +64,8 @@ CASES_FAIL_MESSAGE = "Some test cases still fail."
 CHECKS_FAIL_MESSAGE = "The agent didn't pass its checks."
 GAVE_UP_MESSAGE = "Zerolag couldn't finish building this agent — try again."
 SLOT_PATH_MESSAGE = "You can only write prompt.md and tests/cases.yaml."
+LATEST_TEMPLATE_MESSAGE = "This agent is already on the latest template."
+MAJOR_BUMP_WARNING = "Tasks still running will be stopped."
 REBUILD_STATES = ("build_failed", "ready", "approved")  # approved: a plan approved pre-builds
 
 MAX_FIX_ROUNDS = 3
@@ -151,6 +154,66 @@ def summary(build: Build | None) -> dict[str, Any] | None:
     }
 
 
+def _major(version: str) -> str:
+    return version.partition(".")[0]
+
+
+async def _stored_files(db: AsyncSession, build_id: str, *paths: str) -> dict[str, str]:
+    rows = await db.scalars(
+        select(BuildFile).where(BuildFile.build_id == build_id, BuildFile.path.in_(paths))
+    )
+    return {f.path: f.content for f in rows}
+
+
+def _stamp_of(agent_yaml: str | None) -> str | None:
+    try:
+        stamp = (yaml.safe_load(agent_yaml or "") or {}).get("template")
+    except (yaml.YAMLError, AttributeError):
+        return None
+    return stamp if isinstance(stamp, str) and "@" in stamp else None
+
+
+async def build_summary(db: AsyncSession, project_id: str) -> dict[str, Any] | None:
+    """`summary` of the latest build, plus the template version it was built on and the
+    latest one (None for a build with no stored package)."""
+    build = await latest_build(db, project_id)
+    out = summary(build)
+    if out is None or build is None:
+        return out
+    stamp = _stamp_of((await _stored_files(db, build.id, "agent.yaml")).get("agent.yaml"))
+    out["templateVersion"] = out["latestTemplateVersion"] = None
+    if stamp is not None:
+        out["templateVersion"] = templates.stamp_version(stamp)
+        try:
+            out["latestTemplateVersion"] = templates.template_version(stamp.partition("@")[0])
+        except OSError:
+            pass
+    return out
+
+
+async def plan_template_rebuild(
+    db: AsyncSession, project_id: str, prd_data: dict[str, Any]
+) -> tuple[dict[str, str], str | None]:
+    """The stored slots to re-render and the warning to show (or None). Raises
+    `BuildConflict` when the agent has no stored package or is already on the latest
+    template."""
+    build = await latest_build(db, project_id)
+    if build is None:
+        raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
+    files = await _stored_files(db, build.id, "agent.yaml", *templates.SLOT_PATHS)
+    slots = {p: files[p] for p in templates.SLOT_PATHS if p in files}
+    stamp = _stamp_of(files.get("agent.yaml"))
+    if stamp is None or len(slots) != len(templates.SLOT_PATHS):
+        raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
+    name = PrdView.model_validate(prd_data).template
+    latest = templates.template_version(name)
+    if stamp == f"{name}@{latest}":
+        raise BuildConflict(LATEST_TEMPLATE_MESSAGE)
+    old = templates.stamp_version(stamp)
+    major_changed = stamp.partition("@")[0] != name or _major(old) != _major(latest)
+    return slots, MAJOR_BUMP_WARNING if major_changed else None
+
+
 async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
     return await db.scalar(
         select(Build)
@@ -160,9 +223,17 @@ async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
     )
 
 
-async def start_build(app: FastAPI, db: AsyncSession, project: Project, prd_version: int) -> Build:
+async def start_build(
+    app: FastAPI,
+    db: AsyncSession,
+    project: Project,
+    prd_version: int,
+    slots: dict[str, str] | None = None,
+) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
-    background. The caller holds the project row lock and has checked the state."""
+    background. The caller holds the project row lock and has checked the state. With
+    `slots`, the build re-renders them on the current template and makes no builder
+    model call."""
     if build_running(project.id):
         raise BuildConflict(BUILDING_MESSAGE)
     _running.add(project.id)
@@ -181,7 +252,8 @@ async def start_build(app: FastAPI, db: AsyncSession, project: Project, prd_vers
     except BaseException:
         _running.discard(project.id)
         raise
-    task = asyncio.create_task(run_build(app, project.id, build.id))
+    args = (app, project.id, build.id) if slots is None else (app, project.id, build.id, slots)
+    task = asyncio.create_task(run_build(*args))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build
@@ -276,7 +348,9 @@ async def _save(app: FastAPI, state: _State) -> None:
         await s.commit()
 
 
-async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
+async def run_build(
+    app: FastAPI, project_id: str, build_id: str, slots: dict[str, str] | None = None
+) -> None:
     """The background build. Never raises (except cancellation, after recording it)."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
@@ -284,7 +358,10 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
     try:
         state = await _load(app, project_id, build_id)
         async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
-            await _generate(app, state)
+            if slots is None:
+                await _generate(app, state)
+            else:
+                await _rebuild(app, state, slots)
         status, error = "ready", None
     except _Stop as stop:
         error = str(stop)
@@ -371,6 +448,14 @@ async def _finish(
             await s.commit()
     except Exception:
         log.exception("could not record the outcome of build %s", build_id)
+
+
+async def _rebuild(app: FastAPI, state: _State, slots: dict[str, str]) -> None:
+    """Re-render the stored slots and run the checks and test cases once: no model."""
+    state.slots = dict(slots)
+    passed, _ = await _report_done(app, state)
+    if not passed:
+        raise _Stop(state.last_failure or CASES_FAIL_MESSAGE)
 
 
 async def _generate(app: FastAPI, state: _State) -> None:

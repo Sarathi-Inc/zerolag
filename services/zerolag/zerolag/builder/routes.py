@@ -22,9 +22,8 @@ from zerolag.generate.build import (
     BUILDING_MESSAGE,
     BuildConflict,
     build_running,
-    latest_build,
+    build_summary,
     start_build,
-    summary,
 )
 from zerolag.generate.models import Build
 from zerolag.http import require_json
@@ -88,7 +87,7 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
         "prd": latest.data if latest else None,
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
-        "build": summary(await latest_build(db, project.id)),
+        "build": await build_summary(db, project.id),
     }
 
 

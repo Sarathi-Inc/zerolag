@@ -16,9 +16,10 @@ from zerolag.generate.build import (
     REBUILD_STATES,
     BuildConflict,
     build_running,
+    build_summary,
     latest_build,
+    plan_template_rebuild,
     start_build,
-    summary,
 )
 from zerolag.scoped import OwnerScope, owner_scope
 
@@ -33,7 +34,7 @@ async def get_build(project_id: str, scope: Scope) -> dict[str, Any]:
     build = await latest_build(scope.db, project.id)
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return {**summary(build), "round": build.round}
+    return {**(await build_summary(scope.db, project.id) or {}), "round": build.round}
 
 
 @router.post("/{project_id}/rebuild")
@@ -51,3 +52,26 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await draft(db, project)
+
+
+@router.post("/{project_id}/rebuild-template")
+async def rebuild_template(
+    project_id: str, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    """Re-render the latest build's prompt and test cases on the current template. No
+    builder model call."""
+    db = scope.db
+    project = await scope.get(Project, project_id)
+    await db.refresh(project, with_for_update=True)
+    if build_running(project.id) or project.status == "building":
+        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+    latest = await latest_version(db, project.id)
+    if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
+        raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
+    try:
+        slots, warning = await plan_template_rebuild(db, project.id, latest.data)
+        await start_build(request.app, db, project, latest.version, slots)
+    except BuildConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    out = await draft(db, project)
+    return {**out, "warning": warning} if warning else out

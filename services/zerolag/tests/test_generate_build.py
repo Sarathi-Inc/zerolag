@@ -220,7 +220,16 @@ async def test_happy_path_ready_with_stages_in_order(app, upstream_mock, snapsho
 
     assert await _status(app, pid) == "ready"
     b = (await c.get(f"/api/projects/{pid}/build")).json()
-    assert set(b) == {"status", "stages", "cases", "checks", "error", "round"}
+    assert set(b) == {
+        "status",
+        "stages",
+        "cases",
+        "checks",
+        "error",
+        "round",
+        "templateVersion",
+        "latestTemplateVersion",
+    }
     assert b["checks"] == []
     assert b["status"] == "ready" and b["error"] is None and b["round"] == 0
     assert [s["name"] for s in b["stages"]] == list(STAGE_NAMES)
@@ -239,7 +248,7 @@ async def test_happy_path_ready_with_stages_in_order(app, upstream_mock, snapsho
 
     draft = (await c.get(f"/api/projects/{pid}")).json()
     assert draft["status"] == "ready"
-    assert draft["build"] == {k: b[k] for k in ("status", "stages", "cases", "checks", "error")}
+    assert draft["build"] == {k: v for k, v in b.items() if k != "round"}
     assert draft["prd"]["name"] == "Refund helper"
 
     first = up.builder_bodies[0]
@@ -885,4 +894,91 @@ async def test_build_uses_task_runner_for_task_plans(app, upstream_mock, monkeyp
         assert build_mod.build_timeout("task") <= ttl.total_seconds()
         assert token_ttl(purpose) == timedelta(minutes=15)
     assert token_ttl("agent", long_running=True) is None
+    await c.aclose()
+
+
+# --- rebuild on the latest template (no builder model) ---
+
+LATEST_MESSAGE = "This agent is already on the latest template."
+
+
+async def _ready_agent(app, upstream_mock):
+    up = Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    assert await _status(app, pid) == "ready"
+    return up, c, pid
+
+
+async def _stamp(app, pid: str, set_to: str | None = None) -> str:
+    build = await _build(app, pid)
+    async with app.state.sessionmaker() as s:
+        f = await s.scalar(
+            select(BuildFile).where(BuildFile.build_id == build.id, BuildFile.path == "agent.yaml")
+        )
+        line = next(x for x in f.content.splitlines() if x.startswith("template:"))
+        if set_to is not None:
+            f.content = f.content.replace(line, f"template: {set_to}")
+            await s.commit()
+        return line.partition(": ")[2]
+
+
+async def test_rebuild_template_old_stamp_rerenders_without_builder(app, upstream_mock):
+    up, c, pid = await _ready_agent(app, upstream_mock)
+    calls = len(up.builder_bodies)
+    assert await _stamp(app, pid, "chat@1") == "chat@1.0"
+    d = (await c.get(f"/api/projects/{pid}")).json()["build"]
+    assert d["templateVersion"] == "1.0" and d["latestTemplateVersion"] == "1.0"
+
+    r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+    assert r.status_code == 200
+    assert r.json()["status"] == "building" and "warning" not in r.json()
+    await settle()
+    assert await _status(app, pid) == "ready"
+    assert len(up.builder_bodies) == calls  # no builder model call
+    assert await _stamp(app, pid) == "chat@1.0"
+    async with app.state.sessionmaker() as s:
+        assert len((await s.scalars(select(Build).where(Build.project_id == pid))).all()) == 2
+    new = await _build(app, pid)
+    assert new.status == "ready" and new.cases
+    await c.aclose()
+
+
+async def test_rebuild_template_same_version_is_409(app, upstream_mock):
+    _, c, pid = await _ready_agent(app, upstream_mock)
+    r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+    assert r.status_code == 409
+    assert r.json() == {"detail": LATEST_MESSAGE}
+    await c.aclose()
+
+
+async def test_rebuild_template_major_bump_warns(app, upstream_mock, monkeypatch):
+    from zerolag.generate import templates
+
+    up, c, pid = await _ready_agent(app, upstream_mock)
+    calls = len(up.builder_bodies)
+    real = templates.manifest
+    monkeypatch.setattr(templates, "manifest", lambda name: {**real(name), "version": "2.0"})
+    d = (await c.get(f"/api/projects/{pid}")).json()["build"]
+    assert d["templateVersion"] == "1.0" and d["latestTemplateVersion"] == "2.0"
+    r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+    assert r.status_code == 200
+    assert r.json()["warning"] == "Tasks still running will be stopped."
+    await settle()
+    assert len(up.builder_bodies) == calls
+    assert await _stamp(app, pid) == "chat@2.0"
+    await c.aclose()
+
+
+async def test_rebuild_template_needs_a_built_agent(app, upstream_mock):
+    c, owner = await _login(app)
+    pid = await _project(app, owner, status="prd")
+    r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+    assert r.status_code == 409
+    assert r.json() == {"detail": "This agent can't be rebuilt until its plan is approved."}
     await c.aclose()
