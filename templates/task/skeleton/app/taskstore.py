@@ -4,9 +4,7 @@ SQLite by default, Postgres when `DATABASE_URL` says so. Large data (transcripts
 item results) lives here, never in the durable-execution journal.
 """
 
-import asyncio
 import json
-import random
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -27,7 +25,6 @@ from sqlalchemy import (
     UniqueConstraint,
     delete,
     func,
-    insert,
     inspect,
     select,
     text,
@@ -42,7 +39,6 @@ from . import messages
 TERMINAL = ("succeeded", "failed", "cancelled", "stopped", "interrupted")
 MAX_NOTE_CHARS = 2000
 MAX_NOTES = 200
-SEQ_ATTEMPTS = 100  # an event's `seq` is retried while other writers take the same number
 
 
 class IdempotencyConflict(Exception):
@@ -96,6 +92,7 @@ class Task(Base):
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     tool_calls: Mapped[int] = mapped_column(Integer, default=0)
     running_s: Mapped[float] = mapped_column(Float, default=0.0)  # accumulated running time
+    event_seq: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     result: Mapped[Any] = mapped_column(_json(), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     workflow_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -111,12 +108,13 @@ class Task(Base):
 
 class TaskEvent(Base):
     __tablename__ = "task_events"
-    __table_args__ = (UniqueConstraint("task_id", "seq"),)
+    __table_args__ = (UniqueConstraint("task_id", "seq"), UniqueConstraint("task_id", "key"))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     seq: Mapped[int] = mapped_column(Integer)  # per task, from 1, gapless
     type: Mapped[str] = mapped_column(String(16))
+    key: Mapped[str | None] = mapped_column(String(200), nullable=True)  # dedupes replays
     data: Mapped[Any] = mapped_column(_json(), nullable=True)
     at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
 
@@ -186,7 +184,9 @@ def _same(a: Any, b: Any) -> bool:
 
 class TaskStore:
     def __init__(self, database_url: str) -> None:
-        self.engine: AsyncEngine = create_async_engine(database_url)
+        # SQLite serialises writers: wait for the lock instead of failing
+        args = {"timeout": 30} if database_url.startswith("sqlite") else {}
+        self.engine: AsyncEngine = create_async_engine(database_url, connect_args=args)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def start(self) -> None:
@@ -296,8 +296,9 @@ class TaskStore:
 
     async def set_status(
         self, task_id: str, status: str, *, error: str | None = None, result: Any = None
-    ) -> None:
-        """Terminal statuses are final: any status set on a finished task is ignored."""
+    ) -> bool:
+        """Terminal statuses are final: any status set on a finished task is ignored.
+        True when the task changed, False when it was ignored."""
         values: dict[str, Any] = {"status": status}
         if status == "running":
             values["started_at"] = func.coalesce(Task.started_at, _now())
@@ -308,9 +309,10 @@ class TaskStore:
         if result is not None:
             values["result"] = result
         async with self.sessions.begin() as s:
-            await s.execute(
+            res = await s.execute(
                 update(Task).where(Task.id == task_id, Task.status.notin_(TERMINAL)).values(values)
             )
+            return res.rowcount > 0
 
     async def add_usage(
         self,
@@ -340,32 +342,37 @@ class TaskStore:
 
     # ---- events
 
-    async def append_event(self, task_id: str, type: str, data: Any) -> int:
-        """Add an event; returns its per-task `seq` (1, 2, 3, ...: no gaps). The number is
-        `max(seq)+1` taken in the insert's own transaction; a clash on the unique
-        `(task_id, seq)` means another writer took it, so try again."""
-        for attempt in range(SEQ_ATTEMPTS):
-            next_seq = select(func.coalesce(func.max(TaskEvent.seq), 0) + 1).where(
-                TaskEvent.task_id == task_id
-            )
-            stmt = insert(TaskEvent).values(
-                task_id=task_id,
-                seq=next_seq.scalar_subquery(),
-                type=type,
-                data=data,
-                at=_now(),
-            )
-            try:
-                async with self.sessions.begin() as s:
-                    await s.execute(stmt)
-                    return (
-                        await s.execute(
-                            select(func.max(TaskEvent.seq)).where(TaskEvent.task_id == task_id)
-                        )
-                    ).scalar_one()
-            except (IntegrityError, OperationalError):
-                await asyncio.sleep(random.uniform(0, 0.01 * (attempt + 1)))
-        raise RuntimeError("Could not record the event.")
+    async def append_event(
+        self, task_id: str, type: str, data: Any, *, key: str | None = None
+    ) -> int:
+        """Add an event; returns its per-task `seq` (1, 2, 3, ...: no gaps). The number comes
+        from the task's own counter, bumped in the insert's transaction, so writers queue on
+        the task row. With a `key` already used on this task (a step run again after a
+        crash), nothing is written and the first event's `seq` comes back."""
+        if key and (seq := await self._event_seq(task_id, key)) is not None:
+            return seq
+        try:
+            async with self.sessions.begin() as s:
+                bump = (
+                    update(Task)
+                    .where(Task.id == task_id)
+                    .values(event_seq=Task.event_seq + 1)
+                    .returning(Task.event_seq)
+                )
+                seq = (await s.execute(bump)).scalar_one_or_none()
+                if seq is None:
+                    raise LookupError("That task doesn't exist.")
+                s.add(TaskEvent(task_id=task_id, seq=seq, type=type, key=key, data=data))
+        except IntegrityError:
+            if key and (seq := await self._event_seq(task_id, key)) is not None:
+                return seq  # the same step wrote it at the same moment
+            raise
+        return seq
+
+    async def _event_seq(self, task_id: str, key: str) -> int | None:
+        async with self.sessions() as s:
+            q = select(TaskEvent.seq).where(TaskEvent.task_id == task_id, TaskEvent.key == key)
+            return (await s.execute(q)).scalar_one_or_none()
 
     async def events_after(self, task_id: str, seq: int, limit: int = 500) -> list[TaskEvent]:
         async with self.sessions() as s:
@@ -517,7 +524,7 @@ class TaskStore:
 
 def _add_missing_columns(conn: Connection) -> None:
     """Tables made by an older version of the agent get the columns added since (no
-    migrations: a new column is always nullable)."""
+    migrations: a new column is nullable or has a default)."""
     for table in Base.metadata.sorted_tables:
         have = {c["name"] for c in inspect(conn).get_columns(table.name)}
         for column in table.columns:
@@ -528,6 +535,8 @@ def _add_missing_columns(conn: Connection) -> None:
 def _add_column(conn: Connection, table: Table, column: Column[Any]) -> None:
     """Add one column; another replica adding it at the same moment is fine."""
     kind = column.type.compile(dialect=conn.dialect)
+    if column.server_default is not None:
+        kind += f" NOT NULL DEFAULT {column.server_default.arg.text}"  # type: ignore[union-attr]
     if conn.dialect.name == "postgresql":
         conn.execute(
             text(f'ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS "{column.name}" {kind}')

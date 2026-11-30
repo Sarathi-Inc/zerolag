@@ -3,6 +3,7 @@ import importlib
 import importlib.util
 import os
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -114,15 +115,15 @@ async def test_event_seq_is_gapless_under_concurrency(store):
 
 async def test_terminal_status_is_final(store):
     task = await make(store)
-    await store.set_status(task.id, "running")
+    assert await store.set_status(task.id, "running") is True
     running = await store.get(task.id)
     assert running.started_at is not None and running.finished_at is None
-    await store.set_status(task.id, "succeeded", result={"report": "ok"})
+    assert await store.set_status(task.id, "succeeded", result={"report": "ok"}) is True
     done = await store.get(task.id)
     assert done.status == "succeeded" and done.result == {"report": "ok"}
     assert done.finished_at is not None
-    await store.set_status(task.id, "failed", error="boom")
-    await store.set_status(task.id, "running")
+    assert await store.set_status(task.id, "failed", error="boom") is False
+    assert await store.set_status(task.id, "running") is False
     again = await store.get(task.id)
     assert again.status == "succeeded" and again.error is None
     assert again.finished_at == done.finished_at
@@ -213,3 +214,44 @@ async def test_plan_and_turns(store):
     await store.save_turn(task.id, "turn-3", [])
     got = await store.turns(task.id, 2)
     assert [t.step_key for t in got] == ["turn-2", "turn-3"]
+
+
+async def test_event_for_missing_task_fails_fast(store):
+    started = time.monotonic()
+    with pytest.raises(LookupError):
+        await store.append_event("task_missing", "status", {})
+    assert time.monotonic() - started < 1
+
+
+async def test_event_key_makes_append_idempotent(store):
+    task = await make(store)
+    a = await store.append_event(task.id, "tool_call", {"n": 1}, key="step-1")
+    await store.append_event(task.id, "tool_call", {"n": 2})
+    again = await store.append_event(task.id, "tool_call", {"n": 1}, key="step-1")
+    assert again == a == 1
+    assert len(await store.events_after(task.id, 0)) == 2
+    assert await store.append_event(task.id, "status", {}, key="step-2") == 3
+    seqs = await asyncio.gather(
+        *(store.append_event(task.id, "cost", {}, key="same") for _ in range(10))
+    )
+    assert len(set(seqs)) == 1 and len(await store.events_after(task.id, 0)) == 4
+
+
+async def test_old_database_gets_event_counter(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE tasks (seq INTEGER PRIMARY KEY, id VARCHAR(40), shape VARCHAR(16))")
+    db.execute("INSERT INTO tasks (id, shape) VALUES ('task_old', 'research')")
+    db.commit()
+    db.close()
+    s = ts.TaskStore(f"sqlite+aiosqlite:///{path}")
+    await s.start()
+    try:
+        await s.engine.dispose()
+        s2 = ts.TaskStore(f"sqlite+aiosqlite:///{path}")
+        assert await s2.append_event("task_old", "status", {}) == 1
+        await s2.stop()
+    finally:
+        await s.stop()
