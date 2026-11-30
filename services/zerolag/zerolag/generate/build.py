@@ -39,8 +39,9 @@ from zerolag.generate.runner import (
     StartFailed,
     run_cases,
 )
+from zerolag.generate.task_runner import run_task_cases
 from zerolag.proxy.limits import effective_cap, spent_today
-from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, ModelToken
+from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +73,10 @@ MAX_TOKENS = 8000
 # timeout starts).
 BUILD_TIMEOUT = 15 * 60.0
 assert BUILD_TIMEOUT <= BUILDER_TOKEN_TTL.total_seconds()
+# A `task` (long-running) agent's build: its cases run whole tasks, with a restart. Its
+# tokens are long_running, which gives them the longer TTL.
+TASK_BUILD_TIMEOUT = 30 * 60.0
+assert TASK_BUILD_TIMEOUT <= TASK_BUILD_TOKEN_TTL.total_seconds()
 START_TEXT = "Build the agent from the approved plan."
 NUDGE_TEXT = "Write both files with write_slot, then call report_done."
 _SKIPPED = "Not run: report_done already ran in this turn."
@@ -107,6 +112,11 @@ GENERATION_TOOLS: list[dict[str, Any]] = [
 # projects with a build running in this process.
 _tasks: set[asyncio.Task[None]] = set()
 _running: set[str] = set()
+
+
+def build_timeout(template: str) -> float:
+    """Seconds a build of an agent with `template` may take."""
+    return TASK_BUILD_TIMEOUT if template == "task" else BUILD_TIMEOUT
 
 
 class BuildConflict(Exception):
@@ -273,7 +283,7 @@ async def run_build(app: FastAPI, project_id: str, build_id: str) -> None:
     deadline: asyncio.Timeout | None = None
     try:
         state = await _load(app, project_id, build_id)
-        async with asyncio.timeout(BUILD_TIMEOUT) as deadline:
+        async with asyncio.timeout(build_timeout(state.prd.template)) as deadline:
             await _generate(app, state)
         status, error = "ready", None
     except _Stop as stop:
@@ -378,7 +388,9 @@ async def _generate(app: FastAPI, state: _State) -> None:
     try:
         async with (
             app.state.sessionmaker() as db,
-            builder_client(app, db, state.owner_id) as client,
+            builder_client(
+                app, db, state.owner_id, long_running=state.prd.template == "task"
+            ) as client,
         ):
             for _ in range(MAX_CALLS):
                 response = await client.messages.create(
@@ -544,8 +556,9 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.cases = [*state.cases, result.to_dict()]
         await _save(app, state)
 
+    run = run_task_cases if state.prd.template == "task" else run_cases
     try:
-        results = await run_cases(
+        results = await run(
             app,
             state.owner_id,
             files,

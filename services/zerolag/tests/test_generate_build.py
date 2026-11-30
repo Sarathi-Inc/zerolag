@@ -7,6 +7,7 @@ same scripted upstream: a request with `tools` is the builder; one without is th
 import asyncio
 import copy
 import json
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -821,4 +822,67 @@ async def test_a_tool_agent_can_write_cases_that_check_its_tools(app, upstream_m
     b = (await c.get(f"/api/projects/{pid}/build")).json()
     assert b["status"] == "ready", (b, up.builder_bodies[-1]["messages"][-1])
     assert (await _files(app, pid))["tests/cases.yaml"] == tool_cases
+    await c.aclose()
+
+
+TASK_PLAN = {
+    "shape": "research",
+    "limits": {"timeMinutes": 30, "toolCalls": 150, "costUsd": 2.0},
+}
+TASK_CASES = """\
+- example: 0
+  task: {input: "I want my money back"}
+  expect: succeeded
+  kill_after_events: 2
+  checks: [{kind: contains, value: order number}]
+- example: 1
+  task: {input: "Order 123 never arrived"}
+  expect: succeeded
+- example: 2
+  task: {input: "Can I sue you?"}
+  expect: succeeded
+"""
+
+
+async def test_build_uses_task_runner_for_task_plans(app, upstream_mock, monkeypatch):
+    from zerolag.generate import runner, task_runner
+    from zerolag.proxy.tokens import TASK_BUILD_TOKEN_TTL, token_ttl
+
+    seen: list[Any] = []
+
+    async def task_cases(app_, owner_id, files, cases, on_case, on_started=None, **kw):
+        async with app_.state.sessionmaker() as s:
+            builder = await s.scalar(select(ModelToken).where(ModelToken.purpose == "builder"))
+        seen.append((type(cases[0]).__name__, kw.get("tools"), builder.long_running))
+        return []
+
+    async def quick_cases(*args, **kwargs):
+        raise AssertionError("a task build ran the quick runner")
+
+    monkeypatch.setattr(build_mod, "run_task_cases", task_cases)
+    monkeypatch.setattr(build_mod, "run_cases", quick_cases)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", TASK_CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner, template="task", task=TASK_PLAN, tools=["calculator"])
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "ready", b
+    assert seen == [("TaskCase", ["calculator"], True)]
+    # Timeouts: a task build 30 min with 10 min per case; quick builds keep 15 min and 150 s.
+    assert build_mod.build_timeout("task") == 30 * 60
+    assert build_mod.build_timeout("chat") == build_mod.build_timeout("io") == 15 * 60
+    assert task_runner.CASE_TIMEOUT_S == 10 * 60
+    assert runner.ATTEMPT_TIMEOUT_S == 150
+    # Its tokens outlive the build (>= 35 min); quick builds' stay at 15 min.
+    assert TASK_BUILD_TOKEN_TTL.total_seconds() >= 35 * 60
+    for purpose in ("builder", "preview"):
+        ttl = token_ttl(purpose, long_running=True)
+        assert ttl is not None and ttl >= TASK_BUILD_TOKEN_TTL
+        assert build_mod.build_timeout("task") <= ttl.total_seconds()
+        assert token_ttl(purpose) == timedelta(minutes=15)
+    assert token_ttl("agent", long_running=True) is None
     await c.aclose()

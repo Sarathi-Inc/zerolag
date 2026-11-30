@@ -130,6 +130,37 @@ async def _runtime_id(s: Any, project: Project) -> str:
     return row.id
 
 
+async def issue_preview_token(
+    app: FastAPI,
+    owner_id: str,
+    project_id: str | None,
+    tools: Sequence[str],
+    *,
+    max_tool_calls: int | None = None,
+    long_running: bool = False,
+) -> tuple[str, str]:
+    """A case run's `preview` token, committed at once: (plaintext, token id). It counts
+    toward the build's project when `project_id` is the owner's."""
+    async with app.state.sessionmaker() as s:
+        agent_id = None
+        if project_id is not None:  # so the build's test spend counts toward its project
+            project = await s.get(Project, project_id)
+            if project is not None and project.owner_id == owner_id:
+                agent_id = await _runtime_id(s, project)
+        plaintext, row = await issue_token(
+            s,
+            owner_id,
+            "preview",
+            TOKEN_NAME,
+            agent_id=agent_id,
+            tools=list(tools),
+            max_tool_calls=max_tool_calls,
+            long_running=long_running,
+        )
+        await s.commit()
+        return plaintext, row.id
+
+
 OnCase = Callable[[CaseResult], Awaitable[None] | None]
 OnStarted = Callable[[], Awaitable[None] | None]
 
@@ -155,17 +186,7 @@ async def run_cases(
     try:
         package = _write(tmp / "package", files)
         template = _template(files)
-        async with app.state.sessionmaker() as s:
-            agent_id = None
-            if project_id is not None:  # so the build's test spend counts toward its project
-                project = await s.get(Project, project_id)
-                if project is not None and project.owner_id == owner_id:
-                    agent_id = await _runtime_id(s, project)
-            plaintext, row = await issue_token(
-                s, owner_id, "preview", TOKEN_NAME, agent_id=agent_id, tools=list(tools)
-            )
-            token_id = row.id
-            await s.commit()
+        plaintext, token_id = await issue_preview_token(app, owner_id, project_id, tools)
         async with httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app), base_url=BASE_URL
         ) as gateway:

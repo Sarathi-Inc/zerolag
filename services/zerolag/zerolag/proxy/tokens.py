@@ -28,7 +28,19 @@ BUILDER_TOKEN_TTL = timedelta(minutes=15)
 # A preview token lives for one case run inside a build (revoked when the run ends) and a
 # build never outlasts BUILD_TIMEOUT, so it gets the same bound.
 PREVIEW_TOKEN_TTL = BUILDER_TOKEN_TTL
+# A `task` (long-running) agent's build runs up to 30 minutes on one builder token, and its
+# test runs on preview tokens. Its tokens carry `long_running` (all of a task agent's tokens
+# do), which is how the TTL tells the template apart.
+TASK_BUILD_TOKEN_TTL = timedelta(minutes=35)
 _TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL}
+
+
+def token_ttl(purpose: str, long_running: bool = False) -> timedelta | None:
+    """How long a token of `purpose` is accepted after it was issued (None: until revoked)."""
+    ttl = _TTL.get(purpose)
+    if ttl is not None and long_running:
+        return max(ttl, TASK_BUILD_TOKEN_TTL)
+    return ttl
 
 
 MAX_TOOL_CALLS = 1000
@@ -118,7 +130,7 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
     row = await db.scalar(select(ModelToken).where(ModelToken.token_hash == hash_token(plaintext)))
     if row is None or row.revoked_at is not None:
         return None
-    ttl = _TTL.get(row.purpose)
+    ttl = token_ttl(row.purpose, row.long_running)
     if ttl is not None and row.created_at < _now() - ttl:
         return None
     row.last_used_at = _now()
