@@ -14,3 +14,4 @@ IDEMPOTENCY_CONFLICT = "That Idempotency-Key was already used for a different ta
 BAD_WEBHOOK_URL = "The webhook URL must be a public https address."
 CANCELLED = "The task was cancelled."
 ALL_ITEMS_FAILED = "Every item failed."
+NOTE_LIMIT = "This task already has 200 notes."

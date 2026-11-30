@@ -1,0 +1,541 @@
+"""Tasks and everything that hangs off them, in the agent's own database.
+
+SQLite by default, Postgres when `DATABASE_URL` says so. Large data (transcripts, notes,
+item results) lives here, never in the durable-execution journal.
+"""
+
+import asyncio
+import json
+import random
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    Connection,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+    delete,
+    func,
+    insert,
+    inspect,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from . import messages
+
+TERMINAL = ("succeeded", "failed", "cancelled", "stopped", "interrupted")
+MAX_NOTE_CHARS = 2000
+MAX_NOTES = 200
+SEQ_ATTEMPTS = 100  # an event's `seq` is retried while other writers take the same number
+
+
+class IdempotencyConflict(Exception):
+    """The Idempotency-Key was used before, for a different task."""
+
+    def __init__(self) -> None:
+        super().__init__(messages.IDEMPOTENCY_CONFLICT)
+
+
+class NoteLimit(Exception):
+    """The task already has the most notes it may have."""
+
+    def __init__(self) -> None:
+        super().__init__(messages.NOTE_LIMIT)
+
+
+class UTCDateTime(TypeDecorator):
+    """A timezone-aware UTC time, also on SQLite (which gives back naive ones)."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _json() -> JSON:
+    return JSON(none_as_null=True)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    shape: Mapped[str] = mapped_column(String(16))  # research | batch
+    status: Mapped[str] = mapped_column(String(16), index=True, default="queued")
+    input: Mapped[Any] = mapped_column(_json(), nullable=True)
+    instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
+    limits: Mapped[Any] = mapped_column(_json(), nullable=True)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    tool_calls: Mapped[int] = mapped_column(Integer, default=0)
+    running_s: Mapped[float] = mapped_column(Float, default=0.0)  # accumulated running time
+    result: Mapped[Any] = mapped_column(_json(), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    workflow_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    app_version: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    webhook_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    # prompt text, shape, tool names, limits, output schema: taken at creation
+    plan_snapshot: Mapped[Any] = mapped_column(_json(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class TaskEvent(Base):
+    __tablename__ = "task_events"
+    __table_args__ = (UniqueConstraint("task_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)  # per task, from 1, gapless
+    type: Mapped[str] = mapped_column(String(16))
+    data: Mapped[Any] = mapped_column(_json(), nullable=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class TaskItem(Base):
+    __tablename__ = "task_items"
+
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
+    index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    input: Mapped[Any] = mapped_column(_json(), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    result: Mapped[Any] = mapped_column(_json(), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    usage: Mapped[Any] = mapped_column(_json(), nullable=True)
+
+
+class TaskTurn(Base):
+    __tablename__ = "task_turns"
+    __table_args__ = (UniqueConstraint("task_id", "step_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
+    step_key: Mapped[str] = mapped_column(String(200))
+    messages: Mapped[Any] = mapped_column(_json(), nullable=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class TaskNote(Base):
+    """A note the model wrote, or one to-do item of its plan (`kind`)."""
+
+    __tablename__ = "task_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(8), default="note")  # note | plan
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # plan items
+    sources: Mapped[Any] = mapped_column(_json(), nullable=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+
+
+class WebhookDelivery(Base):
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
+    event: Mapped[str] = mapped_column(String(32))
+    webhook_id: Mapped[str] = mapped_column(String(100))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=_now)
+    next_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+
+@dataclass(frozen=True)
+class TaskUsage:
+    tokens_in: int
+    tokens_out: int
+    cost_usd: float
+    tool_calls: int
+    running_s: float
+
+
+def _same(a: Any, b: Any) -> bool:
+    return json.loads(json.dumps(a)) == json.loads(json.dumps(b))
+
+
+class TaskStore:
+    def __init__(self, database_url: str) -> None:
+        self.engine: AsyncEngine = create_async_engine(database_url)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+
+    async def start(self) -> None:
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_add_missing_columns)
+
+    async def stop(self) -> None:
+        await self.engine.dispose()
+
+    # ---- tasks
+
+    async def create(
+        self,
+        input: Any,
+        items: list[Any] | None,
+        instruction: str | None,
+        limits: dict[str, Any],
+        webhook_url: str | None,
+        idempotency_key: str | None,
+        plan_snapshot: dict[str, Any],
+    ) -> tuple[Task, bool]:
+        """A new queued task, and True; or, for a repeated `idempotency_key` with an equal
+        body, the existing task and False. A different body raises IdempotencyConflict."""
+        body = {
+            "input": input,
+            "items": items,
+            "instruction": instruction,
+            "limits": limits,
+            "webhook_url": webhook_url,
+        }
+        if idempotency_key and (found := await self._same_key(idempotency_key, body)):
+            return found, False
+        task = Task(
+            id="task_" + uuid.uuid4().hex,
+            shape="batch" if items is not None else "research",
+            input=input,
+            instruction=instruction,
+            limits=limits,
+            webhook_url=webhook_url,
+            idempotency_key=idempotency_key or None,
+            plan_snapshot=plan_snapshot,
+        )
+        try:
+            async with self.sessions.begin() as s:
+                s.add(task)
+                await s.flush()
+                for i, item in enumerate(items or []):
+                    s.add(TaskItem(task_id=task.id, index=i, input=item))
+        except IntegrityError:
+            if idempotency_key and (found := await self._same_key(idempotency_key, body)):
+                return found, False  # another request with the key got there first
+            raise
+        return task, True
+
+    async def _same_key(self, key: str, body: dict[str, Any]) -> Task | None:
+        async with self.sessions() as s:
+            old = (
+                await s.execute(select(Task).where(Task.idempotency_key == key))
+            ).scalar_one_or_none()
+            if old is None:
+                return None
+            stored = (
+                await s.execute(
+                    select(TaskItem.input)
+                    .where(TaskItem.task_id == old.id)
+                    .order_by(TaskItem.index)
+                )
+            ).scalars()
+            old_items = list(stored) if old.shape == "batch" else None
+        have = {
+            "input": old.input,
+            "items": old_items,
+            "instruction": old.instruction,
+            "limits": old.limits,
+            "webhook_url": old.webhook_url,
+        }
+        if not _same(have, body):
+            raise IdempotencyConflict
+        return old
+
+    async def get(self, task_id: str) -> Task | None:
+        async with self.sessions() as s:
+            return (await s.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
+
+    async def page(
+        self, status: str | None, limit: int, cursor: int | None
+    ) -> tuple[list[Task], int | None]:
+        """Newest first. The cursor is the `seq` of the last task on the previous page."""
+        query = select(Task).order_by(Task.seq.desc()).limit(limit + 1)
+        if status:
+            query = query.where(Task.status == status)
+        if cursor is not None:
+            query = query.where(Task.seq < cursor)
+        async with self.sessions() as s:
+            rows = list((await s.execute(query)).scalars())
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return rows, (rows[-1].seq if more and rows else None)
+
+    async def count(self, status: str | None = None) -> int:
+        query = select(func.count()).select_from(Task)
+        if status:
+            query = query.where(Task.status == status)
+        async with self.sessions() as s:
+            return (await s.execute(query)).scalar_one()
+
+    async def set_status(
+        self, task_id: str, status: str, *, error: str | None = None, result: Any = None
+    ) -> None:
+        """Terminal statuses are final: any status set on a finished task is ignored."""
+        values: dict[str, Any] = {"status": status}
+        if status == "running":
+            values["started_at"] = func.coalesce(Task.started_at, _now())
+        if status in TERMINAL:
+            values["finished_at"] = _now()
+        if error is not None:
+            values["error"] = error
+        if result is not None:
+            values["result"] = result
+        async with self.sessions.begin() as s:
+            await s.execute(
+                update(Task).where(Task.id == task_id, Task.status.notin_(TERMINAL)).values(values)
+            )
+
+    async def add_usage(
+        self,
+        task_id: str,
+        *,
+        tokens_in: int,
+        tokens_out: int,
+        cost_usd: float,
+        tool_calls: int,
+        running_s: float,
+    ) -> TaskUsage:
+        """Add to the task's totals; returns the new totals."""
+        async with self.sessions.begin() as s:
+            await s.execute(
+                update(Task)
+                .where(Task.id == task_id)
+                .values(
+                    tokens_in=Task.tokens_in + tokens_in,
+                    tokens_out=Task.tokens_out + tokens_out,
+                    cost_usd=Task.cost_usd + cost_usd,
+                    tool_calls=Task.tool_calls + tool_calls,
+                    running_s=Task.running_s + running_s,
+                )
+            )
+            t = (await s.execute(select(Task).where(Task.id == task_id))).scalar_one()
+        return TaskUsage(t.tokens_in, t.tokens_out, t.cost_usd, t.tool_calls, t.running_s)
+
+    # ---- events
+
+    async def append_event(self, task_id: str, type: str, data: Any) -> int:
+        """Add an event; returns its per-task `seq` (1, 2, 3, ...: no gaps). The number is
+        `max(seq)+1` taken in the insert's own transaction; a clash on the unique
+        `(task_id, seq)` means another writer took it, so try again."""
+        for attempt in range(SEQ_ATTEMPTS):
+            next_seq = select(func.coalesce(func.max(TaskEvent.seq), 0) + 1).where(
+                TaskEvent.task_id == task_id
+            )
+            stmt = insert(TaskEvent).values(
+                task_id=task_id,
+                seq=next_seq.scalar_subquery(),
+                type=type,
+                data=data,
+                at=_now(),
+            )
+            try:
+                async with self.sessions.begin() as s:
+                    await s.execute(stmt)
+                    return (
+                        await s.execute(
+                            select(func.max(TaskEvent.seq)).where(TaskEvent.task_id == task_id)
+                        )
+                    ).scalar_one()
+            except (IntegrityError, OperationalError):
+                await asyncio.sleep(random.uniform(0, 0.01 * (attempt + 1)))
+        raise RuntimeError("Could not record the event.")
+
+    async def events_after(self, task_id: str, seq: int, limit: int = 500) -> list[TaskEvent]:
+        async with self.sessions() as s:
+            q = (
+                select(TaskEvent)
+                .where(TaskEvent.task_id == task_id, TaskEvent.seq > seq)
+                .order_by(TaskEvent.seq)
+                .limit(limit)
+            )
+            return list((await s.execute(q)).scalars())
+
+    # ---- batch items
+
+    async def put_items(self, task_id: str, items: list[Any]) -> None:
+        """Add the items that aren't stored yet (by position)."""
+        async with self.sessions.begin() as s:
+            have = set(
+                (await s.execute(select(TaskItem.index).where(TaskItem.task_id == task_id)))
+                .scalars()
+                .all()
+            )
+            for i, item in enumerate(items):
+                if i not in have:
+                    s.add(TaskItem(task_id=task_id, index=i, input=item))
+
+    async def item(self, task_id: str, index: int) -> TaskItem | None:
+        async with self.sessions() as s:
+            q = select(TaskItem).where(TaskItem.task_id == task_id, TaskItem.index == index)
+            return (await s.execute(q)).scalar_one_or_none()
+
+    async def set_item(
+        self,
+        task_id: str,
+        index: int,
+        *,
+        status: str | None = None,
+        result: Any = None,
+        error: str | None = None,
+        usage: Any = None,
+    ) -> None:
+        values = {
+            k: v
+            for k, v in {"status": status, "result": result, "error": error, "usage": usage}.items()
+            if v is not None
+        }
+        if not values:
+            return
+        async with self.sessions.begin() as s:
+            await s.execute(
+                update(TaskItem)
+                .where(TaskItem.task_id == task_id, TaskItem.index == index)
+                .values(values)
+            )
+
+    async def items_page(
+        self, task_id: str, cursor: int | None, limit: int
+    ) -> tuple[list[TaskItem], int | None]:
+        """In order. The cursor is the `index` of the last item on the previous page."""
+        query = (
+            select(TaskItem)
+            .where(TaskItem.task_id == task_id)
+            .order_by(TaskItem.index)
+            .limit(limit + 1)
+        )
+        if cursor is not None:
+            query = query.where(TaskItem.index > cursor)
+        async with self.sessions() as s:
+            rows = list((await s.execute(query)).scalars())
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return rows, (rows[-1].index if more and rows else None)
+
+    # ---- turns, plan and notes
+
+    async def save_turn(self, task_id: str, step_key: str, messages: Any) -> int:
+        """Store a model turn; saving the same `step_key` again (a replayed step) returns
+        the first one's ID."""
+        try:
+            async with self.sessions.begin() as s:
+                turn = TaskTurn(task_id=task_id, step_key=step_key, messages=messages)
+                s.add(turn)
+                await s.flush()
+                return turn.id
+        except IntegrityError:
+            async with self.sessions() as s:
+                q = select(TaskTurn.id).where(
+                    TaskTurn.task_id == task_id, TaskTurn.step_key == step_key
+                )
+                return (await s.execute(q)).scalar_one()
+
+    async def turns(self, task_id: str, last_n: int) -> list[TaskTurn]:
+        """The last `last_n` turns, oldest first."""
+        async with self.sessions() as s:
+            q = (
+                select(TaskTurn)
+                .where(TaskTurn.task_id == task_id)
+                .order_by(TaskTurn.id.desc())
+                .limit(last_n)
+            )
+            return list(reversed(list((await s.execute(q)).scalars())))
+
+    async def set_plan(self, task_id: str, items: list[dict[str, Any]]) -> None:
+        """Replace the plan: to-do items `{text, status}`."""
+        async with self.sessions.begin() as s:
+            await s.execute(
+                delete(TaskNote).where(TaskNote.task_id == task_id, TaskNote.kind == "plan")
+            )
+            for item in items:
+                s.add(
+                    TaskNote(
+                        task_id=task_id,
+                        kind="plan",
+                        text=str(item["text"]),
+                        status=str(item.get("status", "todo")),
+                    )
+                )
+
+    async def plan(self, task_id: str) -> list[dict[str, Any]]:
+        async with self.sessions() as s:
+            q = (
+                select(TaskNote)
+                .where(TaskNote.task_id == task_id, TaskNote.kind == "plan")
+                .order_by(TaskNote.id)
+            )
+            return [{"text": n.text, "status": n.status} for n in (await s.execute(q)).scalars()]
+
+    async def add_note(self, task_id: str, text: str, sources: list[str]) -> int:
+        """Add a note (cut to 2,000 characters); the 201st raises NoteLimit."""
+        async with self.sessions.begin() as s:
+            q = select(func.count()).where(TaskNote.task_id == task_id, TaskNote.kind == "note")
+            if (await s.execute(q)).scalar_one() >= MAX_NOTES:
+                raise NoteLimit
+            note = TaskNote(
+                task_id=task_id, kind="note", text=text[:MAX_NOTE_CHARS], sources=list(sources)
+            )
+            s.add(note)
+            await s.flush()
+            return note.id
+
+    async def notes(self, task_id: str) -> list[TaskNote]:
+        async with self.sessions() as s:
+            q = (
+                select(TaskNote)
+                .where(TaskNote.task_id == task_id, TaskNote.kind == "note")
+                .order_by(TaskNote.id)
+            )
+            return list((await s.execute(q)).scalars())
+
+
+def _add_missing_columns(conn: Connection) -> None:
+    """Tables made by an older version of the agent get the columns added since (no
+    migrations: a new column is always nullable)."""
+    for table in Base.metadata.sorted_tables:
+        have = {c["name"] for c in inspect(conn).get_columns(table.name)}
+        for column in table.columns:
+            if column.name not in have:
+                _add_column(conn, table, column)
+
+
+def _add_column(conn: Connection, table: Table, column: Column[Any]) -> None:
+    """Add one column; another replica adding it at the same moment is fine."""
+    kind = column.type.compile(dialect=conn.dialect)
+    if conn.dialect.name == "postgresql":
+        conn.execute(
+            text(f'ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS "{column.name}" {kind}')
+        )
+        return
+    try:
+        with conn.begin_nested():
+            conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{column.name}" {kind}'))
+    except OperationalError as e:
+        if "duplicate column" not in str(e).lower():
+            raise
