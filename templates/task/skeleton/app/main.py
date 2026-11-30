@@ -1,4 +1,4 @@
-"""Builds the agent's app: /health and the tasks API (tasks_api.py, events_api.py)."""
+"""Builds the agent's app: /health, the tasks API (tasks_api.py, events_api.py), MCP at /mcp and A2A at /a2a."""
 
 import signal
 import threading
@@ -10,8 +10,10 @@ import httpx2
 from fastapi import FastAPI
 
 from . import batch, events_api, tasks_api, workflows  # noqa: F401  (workflows: declared before DBOS launches)
+from .a2a import build_a2a
 from .auth import BearerAuth
 from .durable import Durable
+from .mcp_server import build_mcp
 from .model import Model
 from .settings import Settings
 from .taskstore import TaskStore
@@ -67,7 +69,8 @@ def create_app(
         await tasks_api.start_orphans(store, durable, settings)  # stored, never queued
         restore = _drain_on_signals(durable)
         try:
-            yield
+            async with mcp.session_manager.run():
+                yield
         finally:
             restore()
             await durable.shutdown(settings.grace_s)  # running steps finish first
@@ -94,6 +97,8 @@ def create_app(
     app.state.queue_cap = tasks_api.QUEUE_CAP
     app.include_router(tasks_api.router)
     app.include_router(events_api.router)
+    mcp, mcp_routes = build_mcp(app.state, spec["name"], spec["job"])
+    app.router.routes.extend([*mcp_routes, *build_a2a(app.state, settings)])
 
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app

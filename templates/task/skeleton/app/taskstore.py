@@ -355,6 +355,10 @@ class TaskStore:
             )
             return res.rowcount > 0
 
+    async def set_webhook_url(self, task_id: str, url: str | None) -> None:
+        async with self.sessions.begin() as s:
+            await s.execute(update(Task).where(Task.id == task_id).values(webhook_url=url))
+
     async def set_result(self, task_id: str, result: Any) -> None:
         """Set the task's result, also once it has ended (a batch's item counts, written
         after a cancel or a stop decided elsewhere)."""
