@@ -67,6 +67,17 @@ async def items_done(a, task_id, timeout=20.0):
     raise AssertionError("the items didn't finish")
 
 
+async def _when(a, task_id, check, timeout=20.0):
+    """The task, once `check(task)` holds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        task = await a.store.get(task_id)
+        if check(task):
+            return task
+        await asyncio.sleep(0.05)
+    raise AssertionError("the task never got there")
+
+
 ITEMS = [f"shop-{i}" for i in range(5)]
 
 
@@ -134,7 +145,9 @@ async def test_cancel_mid_batch_skips_rest(tmp_path):
         assert [i.status for i in items] == ["skipped"] * 5
         assert len(a.model.requests) == 1  # the running item stopped after its step
         assert a.gateway.requests == []
-        assert (await a.store.get(task_id)).status == "cancelled"
+        task = await _when(a, task_id, lambda t: t.result is not None)
+        assert task.status == "cancelled"
+        assert task.result == {"items": 5, "succeeded": 0, "failed": [], "skipped": 5}
 
 
 async def test_limit_mid_batch_skips_rest(tmp_path):
@@ -206,6 +219,8 @@ async def test_daily_cap_stops_the_batch(tmp_path):
         assert task.status == "stopped" and task.error == CAP
         assert [i.status for i in await items_done(a, task.id)] == ["skipped"] * 3
         assert len(a.model.requests) == 1
+        task = await _when(a, task.id, lambda t: t.result and t.result["skipped"] == 3)
+        assert task.result == {"items": 3, "succeeded": 0, "failed": [], "skipped": 3}
 
 
 def _batch_input():
@@ -249,3 +264,124 @@ def test_input_caps():
         bi.check_items([{"text": "y" * 15_000}] * 200)  # each fits, together over 2 MB
     assert str(e.value) == "The whole input is larger than 2 MB as JSON." == msgs.INPUT_TOO_LARGE
     bi.check_items([{"text": "y" * 15_000}] * 130)  # about 1.9 MB
+
+
+async def test_an_unexpected_error_fails_only_its_item(tmp_path):
+    def respond(body):
+        if _item_of(body) == "shop-0":
+            return wants(tool_use("web_search", {"query": "x"}))
+        return finish("ok")
+
+    async with agent(tmp_path, [], spec_changes=BATCH) as a:
+        a.model.respond = respond
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("a bug")
+
+        a.durable.tools.invoke = broken
+        task = await a.finished(await start(a, ITEMS[:2]))
+        assert task.status == "succeeded"
+        assert task.result["failed"] == [{"index": 0, "error": a.messages.ITEM_ERROR}]
+        assert a.messages.ITEM_ERROR == "This item hit an unexpected error."
+
+
+# ---- restarts (recover): the same package and data directory, started again
+
+
+def _respond_slow_for(slow):
+    def respond(body):
+        item = _item_of(body)
+        reply = finish(f"done {item}")
+        return {**reply, "delay": 1.0} if item in slow else reply
+
+    return respond
+
+
+def _asked(model):
+    return sorted(_item_of(r["body"]) for r in model.requests)
+
+
+async def _stop_while(a, task_id, check):
+    """Wait for `check(items)`, then leave: the agent stops while items are mid-way."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        items, _ = await a.store.items_page(task_id, None, 1000)
+        if check(items, a.model):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("never got there")
+
+
+@pytest.mark.parametrize("build", ["local", "v2"])
+async def test_restart_finishes_the_batch_without_asking_again(tmp_path, build):
+    """Same build: DBOS resumes the parent and its items. A new build: recover forks the
+    batch, which starts over; items already done, or whose turn was saved, aren't asked
+    again."""
+    changes = {"task": {"shape": "batch", "item_concurrency": 2}}
+    async with agent(tmp_path, [], spec_changes=changes) as a:
+        a.model.respond = _respond_slow_for({"shop-1", "shop-2"})
+        task_id = await start(a, ITEMS[:3])
+        old_workflow = (await a.store.get(task_id)).workflow_id
+        await _stop_while(
+            a,
+            task_id,
+            lambda items, model: items[0].status == "succeeded" and model.in_flight,
+        )
+        first = _asked(a.model)
+    assert "shop-0" in first
+    async with agent(tmp_path, [], spec_changes={**changes, "build": build}) as a:
+        a.model.respond = _respond_slow_for(set())
+        task = await a.finished(task_id)
+        assert task.status == "succeeded", task.error
+        assert task.result == {"items": 3, "succeeded": 3, "failed": [], "skipped": 0}
+        second = _asked(a.model)
+        assert (task.workflow_id == old_workflow) == (build == "local")
+    assert sorted(first + second) == ["shop-0", "shop-1", "shop-2"]  # each asked once
+    items = [i.result for i in (await _reopen_items(tmp_path, task_id))]
+    assert items == ["done shop-0", "done shop-1", "done shop-2"]
+
+
+async def _reopen_items(tmp_path, task_id):
+    async with agent(tmp_path, [], spec_changes=BATCH) as a:
+        items, _ = await a.store.items_page(task_id, None, 1000)
+        return items
+
+
+async def test_restart_on_another_shape_interrupts_and_skips_items(tmp_path):
+    changes = {"task": {"shape": "batch", "item_concurrency": 1}}
+    async with agent(tmp_path, [], spec_changes=changes) as a:
+        a.model.respond = _respond_slow_for({"shop-1"})
+        task_id = await start(a, ITEMS[:3])
+        await _stop_while(
+            a, task_id, lambda items, model: items[0].status == "succeeded" and model.in_flight
+        )
+    research = {"task": {"shape": "research"}, "build": "v2"}
+    async with agent(tmp_path, [], spec_changes=research) as a:
+        task = await a.store.get(task_id)
+        assert task.status == "interrupted"
+        assert task.error == a.messages.INTERRUPTED_UPDATE
+        items, _ = await a.store.items_page(task_id, None, 1000)
+        assert [i.status for i in items] == ["succeeded", "skipped", "skipped"]
+        assert task.result == {"items": 3, "succeeded": 1, "failed": [], "skipped": 2}
+        assert a.model.requests == []
+
+
+async def test_expired_batch_is_interrupted_with_items_skipped(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    changes = {"task": {"shape": "batch", "item_concurrency": 1}}
+    async with agent(tmp_path, [], spec_changes=changes) as a:
+        a.model.respond = _respond_slow_for({"shop-1"})
+        task_id = await start(a, ITEMS[:3])
+        await _stop_while(
+            a, task_id, lambda items, model: items[0].status == "succeeded" and model.in_flight
+        )
+        later = datetime.now(UTC) + timedelta(hours=25)
+        a.durable.now = lambda: later
+        report = await a.durable.recover()
+        assert report.interrupted == 1
+        task = await a.store.get(task_id)
+        assert task.status == "interrupted" and task.error == a.messages.EXPIRED
+        items, _ = await a.store.items_page(task_id, None, 1000)
+        assert [i.status for i in items] == ["succeeded", "skipped", "skipped"]
+        assert task.result == {"items": 3, "succeeded": 1, "failed": [], "skipped": 2}

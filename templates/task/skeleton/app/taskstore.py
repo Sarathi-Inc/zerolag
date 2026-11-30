@@ -333,6 +333,12 @@ class TaskStore:
             )
             return res.rowcount > 0
 
+    async def set_result(self, task_id: str, result: Any) -> None:
+        """Set the task's result, also once it has ended (a batch's item counts, written
+        after a cancel or a stop decided elsewhere)."""
+        async with self.sessions.begin() as s:
+            await s.execute(update(Task).where(Task.id == task_id).values(result=result))
+
     async def add_usage(
         self,
         task_id: str,
@@ -478,13 +484,38 @@ class TaskStore:
 
     async def skip_unfinished_items(self, task_id: str) -> int:
         """Every item not finished yet becomes `skipped`; returns how many."""
+        return await self.end_unfinished_items(task_id, "skipped")
+
+    async def end_unfinished_items(
+        self, task_id: str, status: str, error: str | None = None
+    ) -> int:
+        """Every item not finished yet gets this final status (and error); returns how
+        many."""
+        values: dict[str, Any] = {"status": status} | ({"error": error} if error else {})
         async with self.sessions.begin() as s:
             res = await s.execute(
                 update(TaskItem)
                 .where(TaskItem.task_id == task_id, TaskItem.status.notin_(ITEM_DONE))
-                .values(status="skipped")
+                .values(values)
             )
             return res.rowcount
+
+    async def batch_result(self, task_id: str) -> dict[str, Any]:
+        """A batch task's result: how many items ended how, and each failed item's
+        sentence. The items' own results are read page by page (`items_page`)."""
+        counts = await self.item_counts(task_id)
+        return {
+            "items": sum(counts.values()),
+            "succeeded": counts.get("succeeded", 0),
+            "failed": await self.failed_items(task_id),
+            "skipped": counts.get("skipped", 0),
+        }
+
+    async def end_batch_items(self, task_id: str) -> None:
+        """A batch task ended from outside its workflow (recover): its unfinished items
+        become `skipped`, and its result says how the items ended."""
+        await self.skip_unfinished_items(task_id)
+        await self.set_result(task_id, await self.batch_result(task_id))
 
     async def item_counts(self, task_id: str) -> dict[str, int]:
         """How many of the task's items are in each status."""

@@ -71,16 +71,19 @@ async def batch_task(task_id: str) -> str:
 async def batch_item(task_id: str, index: int) -> str:
     """One item's turns, until `finish`, its time limit, the task's limits, a cancel or an
     error. Returns the item's status."""
-    begun = await item_begin(task_id, index)
-    if begun.get("halt") == "limit":
-        return await item_skip(task_id, index)
-    if "halt" in begun:
-        return begun["halt"]
-    end = await turn_loop(
-        f"item{index}:",
-        lambda key: item_turn(task_id, index, key),
-        lambda turn_id, key, i: item_tool(task_id, index, turn_id, key, i),
-    )
+    try:
+        begun = await item_begin(task_id, index)
+        if begun.get("halt") == "limit":
+            return await item_skip(task_id, index)
+        if "halt" in begun:
+            return begun["halt"]
+        end = await turn_loop(
+            f"item{index}:",
+            lambda key: item_turn(task_id, index, key),
+            lambda turn_id, key, i: item_tool(task_id, index, turn_id, key, i),
+        )
+    except Exception:  # noqa: BLE001  (a bug or a broken store: the batch carries on)
+        return await item_fail(task_id, index, messages.ITEM_ERROR)
     if "failed" in end:
         return await item_fail(task_id, index, end["failed"])
     if end.get("halt") == "limit":
@@ -151,7 +154,7 @@ class Item(Scope):
         task_id = self.task.id
         if e.status_code == 429 and not e.retryable:
             sentence = str(e).partition("): ")[2] or str(e)
-            await _end(task_id, "stopped", error=sentence, result=await batch_result(task_id))
+            await _end(task_id, "stopped", error=sentence)  # batch_end writes the result
             await _item_end(task_id, self.index, "skipped")
             return "skipped"
         await _item_end(task_id, self.index, "failed", error=str(e))
@@ -207,12 +210,16 @@ async def batch_end(task_id: str) -> str:
     `skipped`, and the task ends. Returns its status, or "summary" when it succeeded and
     the plan asks for a summary (the next step writes it and ends the task)."""
     store = current().store
-    await store.skip_unfinished_items(task_id)
     task = await _task(task_id)
-    if task.status in TERMINAL:  # cancelled, or stopped by the daily cap
+    if task.status not in TERMINAL and not _limit(task):
+        # every item's workflow has returned: one left unfinished ended unexpectedly
+        await store.end_unfinished_items(task_id, "failed", messages.ITEM_ERROR)
+    await store.skip_unfinished_items(task_id)
+    result = await store.batch_result(task_id)
+    if task.status in TERMINAL:  # cancelled, interrupted, or stopped by the daily cap
+        await store.set_result(task_id, result)
         return task.status
     counts = await store.item_counts(task_id)
-    result = await batch_result(task_id)
     if counts.get("skipped"):
         reason = _limit(task)
         if reason:
@@ -245,7 +252,7 @@ async def batch_summary(task_id: str) -> str:
         ]
     )
     msgs = [{"role": "user", "content": [{"type": "text", "text": text}]}]
-    result = await batch_result(task_id)
+    result = await current().store.batch_result(task_id)
     started = time.time()
     try:
         blocks, usage, stop = await with_model_retries(
@@ -273,16 +280,3 @@ async def _item_end(
     if item is not None and item.status == status:
         data = {"index": index, "status": status} | ({"error": error} if error else {})
         await store.append_event(task_id, "item_done", data, key=f"item{index}:done")
-
-
-async def batch_result(task_id: str) -> dict[str, Any]:
-    """The task's result: how many items ended how, and each failed item's sentence. The
-    items' own results are read with GET /v1/tasks/{id}/items."""
-    store = current().store
-    counts = await store.item_counts(task_id)
-    return {
-        "items": sum(counts.values()),
-        "succeeded": counts.get("succeeded", 0),
-        "failed": await store.failed_items(task_id),
-        "skipped": counts.get("skipped", 0),
-    }

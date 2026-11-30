@@ -319,6 +319,7 @@ class Durable:
                     await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 if await self.store.set_status(task.id, "interrupted", error=messages.EXPIRED):
                     interrupted += 1
+                    await self._ended(task)
                 continue
             if status is None:
                 continue
@@ -355,7 +356,14 @@ class Durable:
                 task.id, "interrupted", error=messages.INTERRUPTED_UPDATE
             ):
                 interrupted += 1
+                await self._ended(task)
         return RecoverReport(resumed=resumed, forked=forked, interrupted=interrupted)
+
+    async def _ended(self, task: Any) -> None:
+        """A task recover ended: a batch's unfinished items become `skipped` (their
+        workflows were cancelled with it), and its result counts the items."""
+        if task.shape == "batch":
+            await self.store.end_batch_items(task.id)
 
     async def _first_unfinished_step(self, workflow_id: str) -> int:
         """Where a fork starts, from DBOS's own record of the steps (which numbers more
