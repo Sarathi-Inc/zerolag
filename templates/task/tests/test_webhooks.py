@@ -161,6 +161,7 @@ async def test_delivery_retries_then_succeeds(tmp_path):
         request = seen[-1]
         assert request.method == "POST" and request.url.host == PUBLIC  # pinned to the answer
         assert request.headers["host"] == "hooks.example.com"
+        assert request.extensions["sni_hostname"] == "hooks.example.com"  # verified as the name
         assert request.url.path == "/hook"
         assert request.headers["webhook-id"] == f"{task['id']}:succeeded"
         assert W(s).verify(SECRET, request.headers, request.content)
@@ -223,3 +224,18 @@ async def test_no_delivery_without_webhook_url(tmp_path):
         await s.done(task["id"])
         await asyncio.sleep(0.3)
         assert seen == [] and await s.store.deliveries(task["id"]) == []
+
+
+async def test_malformed_webhook_secret_fails_at_startup(tmp_path):
+    async with served(tmp_path) as s:
+        settings = s.a.app.state.settings
+        cls = type(settings)
+        for bad in ("whsec_", "plain secret", "whsec_not base64!", "whsec_#$%^"):
+            with pytest.raises(ValueError, match="WEBHOOK_SECRET must be whsec_"):
+                cls(
+                    agent_api_key="k",
+                    model_api_key="k",
+                    root=settings.root,
+                    spec=settings.spec,
+                    webhook_secret=bad,
+                )

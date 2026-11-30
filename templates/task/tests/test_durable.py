@@ -29,6 +29,30 @@ def _load(name: str, path: Path):
     return module
 
 
+SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+HOOK = "https://hooks.example.com/hook"
+
+
+class Hooks:
+    """A receiver that answers `statuses` in turn (then the last one), and what it saw."""
+
+    def __init__(self, *statuses):
+        import httpx
+
+        self.statuses, self.seen, self.n = list(statuses), [], 0
+        self.factory = lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(self._handle), trust_env=False
+        )
+
+    def _handle(self, request):
+        import httpx
+
+        self.seen.append(request)
+        status = self.statuses[min(self.n, len(self.statuses) - 1)]
+        self.n += 1
+        return httpx.Response(status)
+
+
 H = _load("task_durability_harness", HERE / "durability" / "harness.py")
 _c = _load("templates_conftest_durable", HERE.parents[1] / "conftest.py")
 
@@ -47,7 +71,7 @@ class Facade:
         self.taskstore = importlib.import_module(f"{self.pkg}.taskstore")
         self.messages = importlib.import_module(f"{self.pkg}.messages")
 
-    def settings(self, **spec_changes):
+    def settings(self, webhook_secret="", **spec_changes):
         spec = yaml.safe_load((self.package / "agent.yaml").read_text())
         for key, value in spec_changes.items():
             if key == "shape":
@@ -55,16 +79,22 @@ class Facade:
             else:
                 spec[key] = value
         return self.main.Settings(
-            agent_api_key="k", model_api_key="k", root=self.package, spec=spec
+            agent_api_key="k",
+            model_api_key="k",
+            root=self.package,
+            spec=spec,
+            webhook_secret=webhook_secret,
         )
 
     @asynccontextmanager
-    async def running(self, now=None, **spec_changes):
-        settings = self.settings(**spec_changes)
+    async def running(self, now=None, hooks=None, **spec_changes):
+        settings = self.settings(webhook_secret=SECRET, **spec_changes)
         store = self.taskstore.TaskStore(settings.database_url)
         await store.start()
         kwargs = {"now": now} if now else {}
         durable = self.durable_mod.Durable(settings, store, **kwargs)
+        durable.webhook_resolver = lambda host: ["93.184.216.34"]
+        durable.webhook_client = hooks.factory if hooks else None
         await durable.launch()
         try:
             yield durable
@@ -443,3 +473,74 @@ def test_a_duplicate_name_from_another_function_is_refused(tmp_path):
     noop_step.__module__, noop_step.__qualname__ = "somewhere_else", "noop_step"
     with pytest.raises(ValueError, match="noop_step"):
         f.durable_mod.step(noop_step)
+
+
+# ---- webhook deliveries across redeploys
+
+
+async def ended_task(d, status="succeeded", webhook_url=HOOK):
+    task, _ = await d.store.create(
+        input=None,
+        items=None,
+        instruction=None,
+        limits={},
+        webhook_url=webhook_url,
+        idempotency_key=None,
+        plan_snapshot={"shape": d.settings.task.shape},
+    )
+    await d.store.set_status(task.id, status)
+    return task
+
+
+async def test_webhook_delivery_survives_a_redeploy(tmp_path):
+    """A delivery waiting between attempts when the agent is rebuilt is forked onto the new
+    build: it finishes there, with the same webhook-id and no second 2xx."""
+    f = Facade(tmp_path)
+    hooks = Hooks(500, 200)
+    async with f.running(hooks=hooks) as d:
+
+        async def short(_seconds):
+            await DBOS.sleep_async(2)  # durable, but short enough for a test
+
+        d.sleeper = short
+        task = await ended_task(d)
+        await d.start_webhook(task.id, "succeeded")
+        await wait_for(lambda: d.store.deliveries(task.id))
+        await d.shutdown(5)
+    async with f.running(hooks=hooks, build="v2") as d:
+        report = await d.recover()
+        assert report.webhooks_forked == 1
+        rows = await wait_for(
+            lambda: d.store.deliveries(task.id) if hooks.n >= 2 else asyncio.sleep(0.05)
+        )
+        await asyncio.sleep(0.3)
+        rows = await d.store.deliveries(task.id)
+        assert [r.status_code for r in rows] == [500, 200]
+        assert {r.webhook_id for r in rows} == {f"{task.id}:succeeded"}
+        assert [r.headers["webhook-id"] for r in hooks.seen] == [f"{task.id}:succeeded"] * 2
+        await d.start_webhook(task.id, "succeeded")  # no second delivery
+        await asyncio.sleep(0.3)
+        assert hooks.n == 2
+        again = await d.recover()  # nothing left to move
+        assert again.webhooks_forked == 0
+
+
+async def test_startup_sweeps_endings_whose_delivery_never_started(tmp_path):
+    f = Facade(tmp_path)
+    hooks = Hooks(200)
+    async with f.running(hooks=hooks) as d:
+        lost = await ended_task(d)
+        plain = await ended_task(d, webhook_url=None)
+        old = await ended_task(d)
+    # 40 hours later the ending is outside the retry window: it is never sent
+    late = lambda: datetime.now(UTC) + timedelta(hours=40)
+    async with f.running(hooks=hooks, now=late) as d:
+        assert (await d.recover()).webhooks_started == 0
+        assert hooks.n == 0
+    async with f.running(hooks=hooks) as d:
+        report = await d.recover()
+        assert report.webhooks_started == 2  # lost and old (both just ended)
+        await wait_for(lambda: d.store.deliveries(lost.id))
+        await wait_for(lambda: d.store.deliveries(old.id))
+        assert await d.store.deliveries(plain.id) == []
+        assert (await d.recover()).webhooks_started == 0  # they have rows now

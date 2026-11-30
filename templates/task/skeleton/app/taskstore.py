@@ -310,6 +310,22 @@ class TaskStore:
             q = select(Task).where(Task.status.notin_(TERMINAL)).order_by(Task.seq)
             return list((await s.execute(q)).scalars())
 
+    async def ended_without_delivery(self, since: datetime) -> list[Task]:
+        """Tasks with a webhook URL that ended at or after `since` and have no delivery
+        attempt recorded."""
+        async with self.sessions() as s:
+            q = (
+                select(Task)
+                .where(
+                    Task.status.in_(TERMINAL),
+                    Task.webhook_url.is_not(None),
+                    Task.finished_at >= since,
+                    Task.id.notin_(select(WebhookDelivery.task_id)),
+                )
+                .order_by(Task.seq)
+            )
+            return list((await s.execute(q)).scalars())
+
     async def set_workflow(self, task_id: str, workflow_id: str, app_version: str) -> None:
         """The durable workflow now running the task, and the version it runs on."""
         async with self.sessions.begin() as s:

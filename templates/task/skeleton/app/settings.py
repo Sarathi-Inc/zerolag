@@ -1,5 +1,6 @@
 """Settings, read from the environment (see `.env.example`)."""
 
+import base64
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -21,6 +22,21 @@ class TaskSpec:
     concurrency: int
     item_concurrency: int
     summary: bool
+
+
+def _check_secret(secret: str) -> None:
+    """A webhook secret is `whsec_` plus base64 text (Standard Webhooks)."""
+    raw = secret.removeprefix("whsec_")
+    try:
+        ok = (
+            secret.startswith("whsec_")
+            and bool(raw)
+            and base64.b64decode(raw + "=" * (-len(raw) % 4), validate=True)
+        )
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError("WEBHOOK_SECRET must be whsec_ followed by base64 text.")
 
 
 @dataclass(frozen=True)
@@ -55,6 +71,8 @@ class Settings:
             raise ValueError("MODEL_API_KEY is required.")
         if self.search_provider not in ("searxng", "tavily"):
             raise ValueError("SEARCH_PROVIDER must be searxng or tavily.")
+        if self.webhook_secret:
+            _check_secret(self.webhook_secret)
         _ = self.task  # validate the task section now, not at the first task
 
     @classmethod

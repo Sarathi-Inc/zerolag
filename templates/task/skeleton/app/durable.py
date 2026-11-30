@@ -26,7 +26,7 @@ import contextvars
 import inspect
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dbos._dbos as _dbos_internal  # its live-instance slot: DBOS() would hand it back
@@ -36,6 +36,7 @@ from . import messages
 from .limits import expired
 from .settings import Settings
 from .taskstore import TaskStore
+from .webhooks import BACKOFF_S
 
 QUEUE = "tasks"
 ITEMS_QUEUE = "items"
@@ -59,6 +60,8 @@ class RecoverReport:
     resumed: int  # same version: DBOS carries on with them itself
     forked: int  # an older build of this template major: moved onto this build
     interrupted: int  # ended: another template major or shape, or past 24 hours
+    webhooks_forked: int = 0  # webhook deliveries of an older build, moved onto this one
+    webhooks_started: int = 0  # endings whose delivery was never started: started now
 
 
 def workflow[F: Callable[..., Coroutine[Any, Any, Any]]](fn: F) -> F:
@@ -312,6 +315,8 @@ class Durable:
         task = await self.store.get(task_id)
         if task is None or not task.webhook_url:
             return
+        if await DBOS.get_workflow_status_async(f"{task_id}:webhook:{event}") is not None:
+            return  # started already (maybe since forked onto a newer build)
 
         async def start() -> None:
             with SetWorkflowID(f"{task_id}:webhook:{event}"):
@@ -400,7 +405,53 @@ class Durable:
                     await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 if await self.interrupt(task, messages.INTERRUPTED_UPDATE):
                     interrupted += 1
-        return RecoverReport(resumed=resumed, forked=forked, interrupted=interrupted)
+        wh_forked = await self._recover_webhooks()
+        wh_started = await self._sweep_webhooks()
+        return RecoverReport(resumed, forked, interrupted, wh_forked, wh_started)
+
+    async def _recover_webhooks(self) -> int:
+        """Webhook deliveries (which wait up to 31 hours between attempts) of an older build
+        of this template major: fork each onto this build from its first unfinished step,
+        then cancel the old one (an existing fork is adopted, as for tasks). Attempts are
+        recorded once each and `webhook-id` doesn't depend on the workflow's ID, so the
+        replay sends nothing twice that a receiver wouldn't drop. Another major's are
+        cancelled: their steps may not replay."""
+        current_version = self.settings.app_version
+        major = current_version.partition("+")[0].partition(".")[0] + "."
+        forked = 0
+        for old in await DBOS.list_workflows_async(
+            name="deliver_webhook", status=list(WAITING), load_input=False, load_output=False
+        ):
+            if (old.app_version or "") == current_version:
+                continue
+            base = old.workflow_id.partition("@")[0]
+            fork_id = f"{base}@{current_version}"
+            if await DBOS.get_workflow_status_async(fork_id) is None:
+                if not (old.app_version or "").startswith(major):
+                    await DBOS.cancel_workflow_async(old.workflow_id)
+                    continue
+                start_step = await self._first_unfinished_step(old.workflow_id)
+                with SetWorkflowID(fork_id):
+                    await DBOS.fork_workflow_async(
+                        old.workflow_id,
+                        start_step,
+                        application_version=current_version,
+                    )
+            await DBOS.cancel_workflow_async(old.workflow_id)
+            forked += 1
+        return forked
+
+    async def _sweep_webhooks(self) -> int:
+        """Tasks that ended inside the retry window with a webhook URL and no delivery
+        attempt: the agent stopped between the ending and starting the delivery. Start it
+        (a no-op when one exists). Older endings are never sent."""
+        since = self.now() - timedelta(seconds=sum(BACKOFF_S))
+        started = 0
+        for task in await self.store.ended_without_delivery(since):
+            if await DBOS.get_workflow_status_async(f"{task.id}:webhook:{task.status}") is None:
+                await self.start_webhook(task.id, task.status)
+                started += 1
+        return started
 
     async def interrupt(self, task: Any, error: str) -> bool:
         """End a task `interrupted` from outside its workflow (whose workflow was
