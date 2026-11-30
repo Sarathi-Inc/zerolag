@@ -59,7 +59,7 @@ only the rules and the map.
 | `…/usage/` | Usage and history APIs. |
 | `…/evals/` | Builder eval suite (cases, scoring, runner). |
 | `services/zerolag/evals/` | Eval case file, baseline, results (git-ignored). |
-| `templates/` | Agent templates (`chat`, `io`): `template.yaml`, `skeleton/`, tests. `_shared/` holds tools vendored into packages. |
+| `templates/` | Agent templates (`chat`, `io`, `task`): `template.yaml`, `skeleton/`, tests. `_shared/` holds tools vendored into packages. |
 | `config/models.yaml` | Models, prices, tiers, enabled flags. |
 | `deploy/` | Postgres init, SearXNG settings. |
 | `docs/superpowers/` | Specs and plans, one per step. |

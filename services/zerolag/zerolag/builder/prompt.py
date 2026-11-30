@@ -2,8 +2,10 @@ import json
 import re
 from typing import Any
 
+from pydantic import BaseModel
+
 import zerolag.tools  # noqa: F401  (importing registers every tool)
-from zerolag.builder.prd import TOOL_WORDS
+from zerolag.builder.prd import TOOL_WORDS, TaskLimits, TaskPlan
 from zerolag.builder.tools import OUT_OF_SCOPE_OPENER
 from zerolag.generate.schema import (
     ALLOWED_KEYWORDS,
@@ -68,11 +70,12 @@ with tools, write example checks that a run can always meet, like "uses web sear
 companies, "for each of these 300 ..." or "go through this whole list", or anything that \
 can't finish in about 2 minutes or 10 tool calls. Short questions and one-shot jobs stay \
 "chat" or "io". Set shape to "research" for one big question the agent digs into and \
-writes up, or "batch" for the same job done on each item of a list. Leave limits (time, \
-tool calls, cost) at the defaults unless the request implies more, and never above the \
-maximums. Set summary to true only for a batch, when the person wants one short summary of \
-all the items. A research task needs at least one tool, such as web_search. Its test cases \
-come later, when Zerolag builds it, so don't plan for them here.
+writes up, or "batch" for the same job done on each item of a list. Leave limits at the defaults unless the request \
+implies more, and never above the maximums: {task_limits}. Set summary to true only for a \
+batch, when the person wants one short summary of all the items. A research task needs at \
+least one tool, such as web_search. A long-running plan still needs 3 to 5 small, realistic \
+examples with checks (short research jobs, or 2 to 5 items for a batch); only the restart \
+and stop test cases are added later in the build.
    - complexity: set each fact honestly (multiStep, longOrNuancedWriting, \
 strictStructuredOutput, longInput, highStakes, userFacing); it decides how capable (and \
 costly) a model the agent gets.
@@ -118,6 +121,25 @@ _WHEN = {
 }
 
 
+def _bounds(model: type[BaseModel], field: str, label: str) -> str:
+    info = model.model_fields[field]
+    low = next(m.ge for m in info.metadata if hasattr(m, "ge"))
+    high = next(m.le for m in info.metadata if hasattr(m, "le"))
+    return f"{label} {low:g} to {high:g} (default {info.default:g})"
+
+
+def task_limits() -> str:
+    """The limits' keys, ranges and defaults, read from the plan model so they can't drift."""
+    parts = [
+        _bounds(TaskLimits, "time_minutes", "limits.timeMinutes"),
+        _bounds(TaskLimits, "tool_calls", "limits.toolCalls"),
+        _bounds(TaskLimits, "cost_usd", "limits.costUsd"),
+        _bounds(TaskPlan, "concurrency", "concurrency"),
+        _bounds(TaskPlan, "item_concurrency", "itemConcurrency"),
+    ]
+    return "; ".join(parts)
+
+
 def tool_library() -> str:
     from zerolag.tools.registry import REGISTRY
 
@@ -129,7 +151,10 @@ def tool_library() -> str:
 
 def system_prompt(capability_text: str) -> str:
     return _PROMPT.format(
-        capabilities=capability_text, opener=OUT_OF_SCOPE_OPENER, tool_library=tool_library()
+        capabilities=capability_text,
+        opener=OUT_OF_SCOPE_OPENER,
+        tool_library=tool_library(),
+        task_limits=task_limits(),
     )
 
 

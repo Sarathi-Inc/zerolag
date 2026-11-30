@@ -663,6 +663,27 @@ def test_system_prompt_says_when_to_choose_task(app):
         "one short summary of all the items",
         "at least one tool",
         "never above the maximums",
-        "test cases come later",
+        "only the restart and stop test cases are added later",
     ):
         assert phrase in prompt, phrase
+
+
+def test_system_prompt_states_task_limits_from_the_plan_model(app):
+    from zerolag.builder.prd import TaskLimits, TaskPlan
+
+    caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
+    prompt = system_prompt(caps)
+    for model, field, key in (
+        (TaskLimits, "time_minutes", "limits.timeMinutes"),
+        (TaskLimits, "tool_calls", "limits.toolCalls"),
+        (TaskLimits, "cost_usd", "limits.costUsd"),
+        (TaskPlan, "concurrency", "concurrency"),
+        (TaskPlan, "item_concurrency", "itemConcurrency"),
+    ):
+        info = model.model_fields[field]
+        ge = next(m.ge for m in info.metadata if hasattr(m, "ge"))
+        le = next(m.le for m in info.metadata if hasattr(m, "le"))
+        assert f"{key} {ge:g} to {le:g} (default {info.default:g})" in prompt
+    assert "limits.timeMinutes 1 to 240 (default 30)" in prompt
+    assert "limits.costUsd 0.01 to 20 (default 2)" in prompt
+    assert "still needs 3 to 5 small, realistic examples" in prompt
