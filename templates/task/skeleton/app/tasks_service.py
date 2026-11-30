@@ -105,7 +105,7 @@ def request_limits(settings: Settings, given: Any) -> Limits:
     for name, value in given.items():
         # a float is finite here (the body refuses others); a huge int is simply too high
         if not isinstance(value, int | float) or isinstance(value, bool):
-            raise TaskError(400, messages.LIMIT_NOT_NUMBER.format(name=name))
+            raise TaskError(400, messages.limit_not_number(name))
     try:
         limits = settings.task.limits.lowered(given)
         limits.check_ceiling()  # cut to whole seconds or calls, a limit may reach zero

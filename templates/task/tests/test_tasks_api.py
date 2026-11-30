@@ -256,21 +256,26 @@ async def test_request_limits_can_only_lower(tmp_path):
         assert stored.plan_snapshot["limits"]["time_s"] == 300
         same = {"time_minutes": 30, "tool_calls": 150, "cost_usd": 2.0}
         assert (await s.create({"input": "q", "limits": same}))["limits"] == same
+        # plain words, never the request's field names
         cases = [
-            ({"time_minutes": 31}, m.LIMIT_TOO_HIGH.format(name="time_minutes", max=30)),
-            ({"tool_calls": 151}, m.LIMIT_TOO_HIGH.format(name="tool_calls", max=150)),
-            ({"cost_usd": 2.5}, m.LIMIT_TOO_HIGH.format(name="cost_usd", max=2.0)),
-            ({"tool_calls": 0}, m.LIMIT_NOT_POSITIVE.format(name="tool_calls")),
-            ({"tool_calls": 0.5}, m.LIMIT_NOT_POSITIVE.format(name="tool_calls")),
-            ({"time_minutes": 0.001}, m.LIMIT_NOT_POSITIVE.format(name="time_minutes")),
-            ({"tool_calls": True}, m.LIMIT_NOT_NUMBER.format(name="tool_calls")),
-            ({"cost_usd": "1"}, m.LIMIT_NOT_NUMBER.format(name="cost_usd")),
-            ({"tool_calls": 10**400}, m.LIMIT_TOO_HIGH.format(name="tool_calls", max=150)),
-            ({"tool_calls": -(10**400)}, m.LIMIT_NOT_POSITIVE.format(name="tool_calls")),
+            (
+                {"time_minutes": 31},
+                "A task can't raise the agent's time limit (at most 30 minutes).",
+            ),
+            ({"tool_calls": 151}, "A task can't raise the agent's tool call limit (at most 150)."),
+            ({"cost_usd": 2.5}, "A task can't raise the agent's cost limit (at most $2.00)."),
+            ({"tool_calls": 0}, "A task's tool call limit must be more than zero."),
+            ({"tool_calls": 0.5}, "A task's tool call limit must be more than zero."),
+            ({"time_minutes": 0.001}, "A task's time limit must be more than zero."),
+            ({"tool_calls": True}, "The tool call limit must be a number."),
+            ({"cost_usd": "1"}, "The cost limit must be a number."),
+            ({"tool_calls": 10**400}, m.limit_too_high("tool_calls", 150)),
+            ({"tool_calls": -(10**400)}, m.limit_not_positive("tool_calls")),
         ]
         for limits, sentence in cases:
             r = await s.client.post("/v1/tasks", json={"input": "q", "limits": limits})
             assert (r.status_code, r.json()) == (400, {"detail": sentence}), limits
+            assert "_" not in sentence, sentence
 
 
 async def test_webhook_url_checked(tmp_path):

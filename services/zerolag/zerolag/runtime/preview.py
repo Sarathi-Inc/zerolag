@@ -97,6 +97,8 @@ class PreviewSession:
     tag: str = ""
     env: dict[str, str] = field(repr=False, default_factory=dict)
     volumes: dict[str, str] = field(default_factory=dict)
+    # The built plan's task time limit in minutes (None: unreadable), for the task clamp.
+    plan_minutes: float | None = None
 
 
 class _NotReady(Exception):
@@ -199,6 +201,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     session = PreviewSession(
         name, token.id, build_id, owner_id, started, started + lifetime, plaintext,
         task=task is not None, tag=tag, volumes=volumes,
+        plan_minutes=plan_time_minutes(task) if task else None,
     )  # fmt: skip
     key = secrets.token_urlsafe(32)
     app.state.previews[project_id] = session
@@ -576,11 +579,27 @@ class BadTask(Exception):
     """A task request Zerolag won't forward; the message is the sentence to show."""
 
 
-def clamp_task_body(body: Any) -> dict[str, Any]:
-    """The task request with `limits.time_minutes` at most TASK_TIME_CAP_MINUTES: lowered
-    when above, inserted when missing, replaced when it isn't a number (a string the agent
-    might coerce, NaN or an infinity can't slip past). Raises `BadTask` with a sentence for a body or
-    limits that is not an object."""
+def _minutes(value: Any) -> float | None:
+    """A finite number of minutes, or None (a bool, a string, NaN or an infinity)."""
+    numeric = isinstance(value, int | float) and not isinstance(value, bool)
+    return value if numeric and math.isfinite(value) else None
+
+
+def plan_time_minutes(task: Any) -> float | None:
+    """The plan's `limits.timeMinutes`, or None when it can't be read."""
+    limits = task.get("limits") if isinstance(task, dict) else None
+    if not isinstance(limits, dict):
+        return None
+    return _minutes(limits.get("timeMinutes", limits.get("time_minutes")))
+
+
+def clamp_task_body(body: Any, plan_minutes: float | None = None) -> dict[str, Any]:
+    """The task request with `limits.time_minutes` at most TASK_TIME_CAP_MINUTES. The cap
+    is the plan's time when that is lower (so a task that names no time never asks for more
+    than the agent allows), else TASK_TIME_CAP_MINUTES. A given time is lowered to
+    TASK_TIME_CAP_MINUTES when above; a missing one, or one that isn't a finite number (a
+    string the agent might coerce, NaN or an infinity), becomes the cap. Raises `BadTask`
+    with a sentence for a body or limits that is not an object."""
     if not isinstance(body, dict):
         raise BadTask(TASK_BODY_MESSAGE)
     limits = body.get("limits")
@@ -588,17 +607,19 @@ def clamp_task_body(body: Any) -> dict[str, Any]:
         limits = {}
     elif not isinstance(limits, dict):
         raise BadTask(TASK_LIMITS_MESSAGE)
-    given = limits.get("time_minutes")
-    numeric = isinstance(given, int | float) and not isinstance(given, bool)
-    if not numeric or not math.isfinite(given) or given > TASK_TIME_CAP_MINUTES:
-        given = TASK_TIME_CAP_MINUTES
-    return {**body, "limits": {**limits, "time_minutes": given}}
+    plan = _minutes(plan_minutes)
+    cap = min(plan, TASK_TIME_CAP_MINUTES) if plan and plan > 0 else TASK_TIME_CAP_MINUTES
+    given = _minutes(limits.get("time_minutes"))
+    time = cap if given is None else min(given, TASK_TIME_CAP_MINUTES)
+    return {**body, "limits": {**limits, "time_minutes": time}}
 
 
 @router.post("/{project_id}/preview/tasks")
 async def preview_start_task(request: Request, _json: Json, project: Owned) -> JSONResponse:
+    session = request.app.state.previews.get(project.id)
+    plan_minutes = session.plan_minutes if session is not None else None
     try:
-        body = clamp_task_body(await request.json())
+        body = clamp_task_body(await request.json(), plan_minutes)
     except BadTask as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
     except ValueError:  # not JSON

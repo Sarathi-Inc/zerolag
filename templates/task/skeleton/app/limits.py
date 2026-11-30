@@ -49,15 +49,13 @@ class Limits:
             ("item_time_s", self.item_time_s),
         ):
             if value <= 0:
-                raise ValueError(messages.LIMIT_NOT_POSITIVE.format(name=name))
+                raise ValueError(messages.limit_not_positive(name))
         if self.time_s > MAX_TIME_MINUTES * 60:
-            raise ValueError(
-                messages.LIMIT_TOO_HIGH.format(name="time_minutes", max=MAX_TIME_MINUTES)
-            )
+            raise ValueError(messages.limit_too_high("time_minutes", MAX_TIME_MINUTES))
         if self.tool_calls > MAX_TOOL_CALLS:
-            raise ValueError(messages.LIMIT_TOO_HIGH.format(name="tool_calls", max=MAX_TOOL_CALLS))
+            raise ValueError(messages.limit_too_high("tool_calls", MAX_TOOL_CALLS))
         if self.cost_usd > MAX_COST_USD:
-            raise ValueError(messages.LIMIT_TOO_HIGH.format(name="cost_usd", max=MAX_COST_USD))
+            raise ValueError(messages.limit_too_high("cost_usd", MAX_COST_USD))
 
     def lowered(self, request: dict[str, Any] | None) -> "Limits":
         """This agent's limits, lowered by a task request (`time_minutes`, `tool_calls`,
@@ -73,10 +71,10 @@ class Limits:
                 continue
             value = request[key]
             if value <= 0:
-                raise ValueError(messages.LIMIT_NOT_POSITIVE.format(name=key))
+                raise ValueError(messages.limit_not_positive(key))
             if value * scale > mine:
                 shown = mine // 60 if key == "time_minutes" else mine
-                raise LimitTooHigh(messages.LIMIT_TOO_HIGH.format(name=key, max=shown))
+                raise LimitTooHigh(messages.limit_too_high(key, shown))
             changes[field] = type(mine)(value * scale)
         return replace(self, **changes)
 

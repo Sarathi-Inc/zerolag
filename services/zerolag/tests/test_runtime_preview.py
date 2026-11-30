@@ -632,12 +632,14 @@ class StubTaskAgent:
         await send({"type": "http.response.body", "body": out})
 
 
-async def _ready_task_project(app, owner_id: str) -> tuple[str, str]:
+async def _ready_task_project(
+    app, owner_id: str, task: dict[str, Any] | None = None
+) -> tuple[str, str]:
     from test_generate_task_runner import TASK, cases, task_package
 
     files, _ = task_package(cases())
     data = PrdView.model_validate(
-        {**copy.deepcopy(PRD), "template": "task", "task": TASK, "tools": ["calculator"]}
+        {**copy.deepcopy(PRD), "template": "task", "task": task or TASK, "tools": ["calculator"]}
     ).model_dump(by_alias=True, mode="json")
     async with app.state.sessionmaker() as s:
         p = Project(owner_id=owner_id, title=data["name"], prompt="A task bot", status="ready")
@@ -692,6 +694,7 @@ async def test_a_chat_preview_has_no_volume_and_a_plain_token(
     ("sent", "forwarded"),
     [
         ({"input": "x", "limits": {"time_minutes": 30}}, 15),
+        ({"input": "x", "limits": {"time_minutes": 20}}, 15),
         ({"input": "x"}, 15),
         ({"input": "x", "limits": {}}, 15),
         ({"input": "x", "limits": {"time_minutes": 5, "tool_calls": 9}}, 5),
@@ -717,6 +720,52 @@ async def test_the_task_time_limit_is_clamped_to_fifteen_minutes(app, stub, sent
     key = app.state.preview_keys[pid]
     assert call["headers"]["authorization"] == f"Bearer {key}"
     await c.aclose()
+
+
+@pytest.mark.parametrize(
+    ("sent", "forwarded"),
+    [
+        ({"input": "x"}, 10),
+        ({"input": "x", "limits": {}}, 10),
+        ({"input": "x", "limits": {"time_minutes": "30"}}, 10),
+        ({"input": "x", "limits": {"time_minutes": 5}}, 5),
+    ],
+)
+async def test_a_missing_time_limit_follows_a_plan_under_fifteen_minutes(
+    app, stub, sent, forwarded
+):
+    """The plan allows 10 minutes: a task that names no time gets 10, not the 15-minute
+    cap the agent would refuse as raising its limit."""
+    from test_generate_task_runner import TASK
+
+    c, owner = await _login(app)
+    task = {**TASK, "limits": {**TASK["limits"], "timeMinutes": 10}}
+    pid, _ = await _ready_task_project(app, owner, task)
+    await c.post(f"/api/projects/{pid}/preview", json={})
+    r = await c.post(f"/api/projects/{pid}/preview/tasks", json=sent)
+    assert r.status_code == 200, r.text
+    assert stub.calls[-1]["body"]["limits"]["time_minutes"] == forwarded
+    await c.aclose()
+
+
+@pytest.mark.parametrize(
+    ("given", "plan", "forwarded"),
+    [
+        (None, 10, 10),
+        (None, 30, 15),
+        (None, None, 15),
+        (20, 10, 15),
+        (20, 30, 15),
+        (7, 30, 7),
+        (float("nan"), 10, 10),
+        (float("-inf"), 30, 15),
+        (float("inf"), 10, 10),
+    ],
+)
+def test_clamp_task_body(given, plan, forwarded):
+    limits = {} if given is None else {"time_minutes": given}
+    body = preview.clamp_task_body({"input": "x", "limits": limits}, plan)
+    assert body["limits"]["time_minutes"] == forwarded
 
 
 @pytest.mark.parametrize("sent", [[1, 2], "text", 5])

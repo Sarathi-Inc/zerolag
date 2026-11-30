@@ -39,7 +39,7 @@ def test_lowered_only_lowers():
     lim = Limits()
     with pytest.raises(limits.LimitTooHigh) as e:
         lim.lowered({"cost_usd": 5})
-    assert str(e.value) == messages.LIMIT_TOO_HIGH.format(name="cost_usd", max=2.0)
+    assert str(e.value) == "A task can't raise the agent's cost limit (at most $2.00)."
     assert lim.lowered({"cost_usd": 1}).cost_usd == 1.0
     assert lim.lowered({"time_minutes": 10, "tool_calls": 5}) == Limits(time_s=600, tool_calls=5)
     assert lim.lowered(None) == lim
@@ -55,7 +55,8 @@ def test_lowered_only_lowers():
 def test_lowered_rejects_non_positive(key, value):
     with pytest.raises(ValueError) as e:
         Limits().lowered({key: value})
-    assert str(e.value) == messages.LIMIT_NOT_POSITIVE.format(name=key)
+    assert str(e.value) == messages.limit_not_positive(key)
+    assert key not in str(e.value)
     assert not isinstance(e.value, limits.LimitTooHigh)
 
 
