@@ -258,3 +258,15 @@ def test_submit_prd_schema_offers_the_task_plan():
     assert "task" in props
     assert "task" in props["template"]["enum"]
     assert str(props["task"]).count("itemConcurrency") == 1
+
+
+def test_task_words_for_a_batch_with_a_summary():
+    plan = TaskPlan(shape="batch", summary=True)
+    assert task_words(plan)[-1] == "Ends with one short summary of all the items"
+    assert "summary" not in " ".join(task_words(TaskPlan(shape="batch")))
+
+
+def test_only_a_batch_task_can_end_with_a_summary():
+    with pytest.raises(ValidationError, match="Only a batch task can end with a summary."):
+        task_prd(task=task_plan(summary=True))
+    make(template="task", task=task_plan(shape="batch", summary=True))

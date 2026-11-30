@@ -50,6 +50,12 @@ class TaskPlan(_Strict):
     item_concurrency: Annotated[int, Field(ge=1, le=8)] = 4
     summary: bool = False
 
+    @model_validator(mode="after")
+    def _summary_is_for_batches(self) -> "TaskPlan":
+        if self.summary and self.shape != "batch":
+            raise ValueError("Only a batch task can end with a summary.")
+        return self
+
 
 def task_words(plan: TaskPlan) -> list[str]:
     first = (
@@ -67,7 +73,7 @@ def task_words(plan: TaskPlan) -> list[str]:
         "Tells you when it's done (webhook)",
     ]
     if plan.summary:
-        words.append("Adds a short summary to each result")
+        words.append("Ends with one short summary of all the items")
     return words
 
 
