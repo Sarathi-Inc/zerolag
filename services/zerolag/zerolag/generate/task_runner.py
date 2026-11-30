@@ -65,9 +65,8 @@ TASK_REFUSED_MESSAGE = "The agent refused the task ({status}){detail}"
 NOT_KILLED_MESSAGE = (
     "The task ended after {seen} events, before the restart planned after event {kill}."
 )
-# A tool call made this many times in one task (same tool, same input) means a step that
-# had finished ran again: one repeat is allowed, for a call cut off by the kill itself.
-REDO_LIMIT = 2
+# A call finished before the kill may run again once after it (the call in flight).
+REDO_AFTER_KILL = 1
 _LOG_TAIL = 4000
 
 
@@ -132,15 +131,20 @@ async def run_task_cases(
                     await done
             return results
     finally:
+        # each step on its own: a second cancellation in one can't skip the next
         try:
             if agent is not None:
                 await agent.stop()
-            if relay is not None:
-                await relay.stop()
-            shutil.rmtree(tmp, ignore_errors=True)
         finally:
-            if token_id is not None:
-                await _revoke_shielded(app, token_id)
+            try:
+                if relay is not None:
+                    await relay.stop()
+            finally:
+                try:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                finally:
+                    if token_id is not None:
+                        await _revoke_shielded(app, token_id)
 
 
 def _task_plan(files: dict[str, str]) -> TaskPlan:
@@ -290,6 +294,7 @@ class _Followed:
     last_seq: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)  # tool_call event data
     killed: bool = False
+    kill_at: int | None = None  # the relay's tool-call count when the kill was sent
     failure: str | None = None
 
 
@@ -305,20 +310,28 @@ class _Run:
     ) -> None:
         self.app, self.owner_id, self.plan = app, owner_id, plan
         self.agent, self.relay, self.client = agent, relay, client
+        self.abandoned: list[str] = []  # tasks left behind by a failed restart
 
     async def case(self, index: int, case: TaskCase) -> CaseResult:
         shown = _shown(case)
         failures = await self._timed_attempt(case)
         if not failures:
             return CaseResult(index, shown, passed=True)
+        if NO_RESTART_MESSAGE in failures:  # not flakiness: say so now, not after a rerun
+            return CaseResult(index, shown, passed=False, failures=failures)
         if not await self._timed_attempt(case):
             return CaseResult(index, shown, passed=True, flaky=True)
         return CaseResult(index, shown, passed=False, failures=failures)
 
     async def _timed_attempt(self, case: TaskCase) -> list[str]:
         # a failed restart left it down: start it afresh
-        if not self.agent.alive() and not await self.agent.start(HEALTH_TIMEOUT_S):
-            raise StartFailed(self.agent.start_failure(HEALTH_TIMEOUT_S))
+        if not self.agent.alive():
+            if not await self.agent.start(HEALTH_TIMEOUT_S):
+                raise StartFailed(self.agent.start_failure(HEALTH_TIMEOUT_S))
+            # the same data: the abandoned task's workflow resumes, so stop it spending
+            for abandoned in self.abandoned:
+                await self._cancel_quietly(abandoned)
+            self.abandoned.clear()
         task_id: list[str] = []
         try:
             async with asyncio.timeout(CASE_TIMEOUT_S):
@@ -345,7 +358,10 @@ class _Run:
         out_id.append(task_id)
         seen = await self._follow(task_id, case)
         if seen.failure is not None:
-            await self._cancel_quietly(task_id)
+            if self.agent.alive():
+                await self._cancel_quietly(task_id)
+            else:
+                self.abandoned.append(task_id)
             return [seen.failure]
         r = await self.client.get(f"/v1/tasks/{task_id}")
         r.raise_for_status()
@@ -363,7 +379,11 @@ class _Run:
                 failures.append(
                     NOT_KILLED_MESSAGE.format(seen=seen.seen, kill=case.kill_after_events)
                 )
-            elif redid(self.relay.tool_calls[calls_before:], task_id):
+            elif seen.kill_at is not None and redid(
+                self.relay.tool_calls[calls_before : seen.kill_at],
+                self.relay.tool_calls[seen.kill_at :],
+                task_id,
+            ):
                 failures.append(REDID_MESSAGE)
         return failures
 
@@ -397,6 +417,7 @@ class _Run:
                     return seen
             if act:
                 seen.killed = True
+                seen.kill_at = len(self.relay.tool_calls)
                 self.agent.kill()
                 if not await self.agent.start(RESTART_WAIT_S, restart=True):
                     seen.failure = NO_RESTART_MESSAGE
@@ -461,19 +482,27 @@ def _note(seen: _Followed, seq: int, kind: str, data: Any) -> bool:
     return kind == "status" and isinstance(data, dict) and data.get("status") in _TERMINAL
 
 
-def redid(calls: Sequence[Any], run_id: str) -> bool:
-    """Whether a tool call ran more than REDO_LIMIT times in the run `run_id` (the task):
-    the same tool with the same input, as the relay saw it reach Zerolag."""
-    counts: Counter[tuple[str, str]] = Counter()
-    for c in calls:
-        if c.run_id != run_id:
-            continue
-        try:
-            body = json.dumps(json.loads(c.body), sort_keys=True)
-        except ValueError:
-            body = c.body.decode("utf-8", "replace")
-        counts[(c.name, body)] += 1
-    return any(n > REDO_LIMIT for n in counts.values())
+def redid(before: Sequence[Any], after: Sequence[Any], run_id: str) -> bool:
+    """Whether the restarted agent redid finished work in the run `run_id` (the task): a
+    tool call (same tool, same input) that Zerolag answered with a 2xx before the kill ran
+    again after it more than REDO_AFTER_KILL times. One rerun is allowed: the call in
+    flight when the kill landed may have been answered without the agent seeing it.
+    Calls repeated before the kill, or never answered, are the agent's own business."""
+    done = {_key(c) for c in before if c.run_id == run_id and _ok(c.status)}
+    again = Counter(_key(c) for c in after if c.run_id == run_id and _key(c) in done)
+    return any(n > REDO_AFTER_KILL for n in again.values())
+
+
+def _ok(status: int | None) -> bool:
+    return status is not None and 200 <= status < 300
+
+
+def _key(call: Any) -> tuple[str, str]:
+    try:
+        body = json.dumps(json.loads(call.body), sort_keys=True)
+    except ValueError:
+        body = call.body.decode("utf-8", "replace")
+    return call.name, body
 
 
 def _body(case: TaskCase, plan: TaskPlan) -> dict[str, Any]:

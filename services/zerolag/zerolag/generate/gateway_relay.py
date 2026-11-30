@@ -13,6 +13,7 @@ agent sent, the tool and its input) and how many calls Zerolag refused with a 42
 import asyncio
 import contextlib
 import logging
+import posixpath
 import socket
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -32,11 +33,12 @@ _DROP_RESPONSE = frozenset({"connection", "transfer-encoding", "keep-alive"})
 STOP_TIMEOUT_S = 5
 
 
-@dataclass(frozen=True)
+@dataclass
 class ToolCall:
     run_id: str | None
     name: str
     body: bytes
+    status: int | None = None  # Zerolag's answer; None while in flight (or never answered)
 
 
 class _Server(uvicorn.Server):
@@ -107,7 +109,7 @@ class GatewayRelay:
         if scope["type"] != "http":
             return
         path: str = scope["path"]
-        if not path.startswith(PREFIXES) or self._client is None:
+        if not _allowed(path) or self._client is None:
             await _plain(send, 404, b"Not found")
             return
         body = bytearray()
@@ -123,9 +125,11 @@ class GatewayRelay:
             for k, v in scope["headers"]
             if k.decode("latin-1").lower() not in _DROP_REQUEST
         ]
+        call: ToolCall | None = None
         if path.startswith("/tools/"):
             run_id = next((v for k, v in headers if k.lower() == "x-zerolag-run-id"), None)
-            self.tool_calls.append(ToolCall(run_id, path.removeprefix("/tools/"), bytes(body)))
+            call = ToolCall(run_id, path.removeprefix("/tools/"), bytes(body))
+            self.tool_calls.append(call)
         query = scope.get("query_string", b"").decode("latin-1")
         url = path + (f"?{query}" if query else "")
         request = self._client.build_request(
@@ -137,6 +141,8 @@ class GatewayRelay:
             log.warning("the gateway relay couldn't forward a call", exc_info=True)
             await _plain(send, 502, b"Zerolag couldn't take the call.")
             return
+        if call is not None:
+            call.status = response.status_code
         try:
             if response.status_code == 429:
                 self.refused += 1
@@ -156,6 +162,17 @@ class GatewayRelay:
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
             await response.aclose()
+
+
+def _allowed(path: str) -> bool:
+    """Only the two gateways, and only paths that stay inside them: `scope["path"]` is
+    percent-decoded but keeps dot segments, which the forwarding client would resolve
+    (`/gateway/../api/...` must never reach the rest of the app)."""
+    if "\\" in path or "\x00" in path:
+        return False
+    if any(seg in (".", "..") for seg in path.split("/")):
+        return False
+    return path.startswith(PREFIXES) and posixpath.normpath(path).startswith(PREFIXES)
 
 
 async def _plain(send: Any, status: int, text: bytes) -> None:

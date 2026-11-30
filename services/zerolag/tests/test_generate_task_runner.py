@@ -222,11 +222,27 @@ async def test_kill_case_without_restart_fails_plainly(app, upstream_mock, monke
     monkeypatch.setattr(
         tr, "_restart_argv", lambda port: [sys.executable, "-c", "import time; time.sleep(600)"]
     )
+    starts: list[bool] = []
+    real_start = tr.AgentProcess.start
+
+    async def start(self, wait_s, *, restart=False):
+        starts.append(restart)
+        began = time.monotonic()
+        ok = await real_start(self, wait_s, restart=restart)
+        if restart:
+            waits.append(time.monotonic() - began)
+        return ok
+
+    waits: list[float] = []
+    monkeypatch.setattr(tr.AgentProcess, "start", start)
     began = time.monotonic()
     [result] = await _run(app, owner, files, task_cases, tools=["calculator"])
     assert time.monotonic() - began < 90
-    assert not result.passed
+    assert not result.passed and not result.flaky
     assert result.failures == [NO_RESTART_MESSAGE]
+    # not rerun like flakiness: one start, one restart, one wait for it
+    assert starts == [False, True]
+    assert len(waits) == 1 and 2.0 <= waits[0] < 2.0 + 3
     assert NO_RESTART_MESSAGE == "The agent didn't come back after a restart."
 
 
@@ -254,17 +270,64 @@ async def test_cap_reached_mid_case(app, upstream_mock):
     assert script.calls == 0  # the gateway refused before upstream
 
 
-def test_redid_counts_one_tool_call_per_task():
+def test_redid_counts_finished_calls_run_again_after_the_kill():
     from zerolag.generate.gateway_relay import ToolCall
 
-    body = json.dumps({"expression": "6*7"}).encode()
-    twice = [ToolCall("t1", "calculator", body)] * 2
-    assert not tr.redid(twice, "t1")
-    assert tr.redid([*twice, ToolCall("t1", "calculator", body)], "t1")
-    assert not tr.redid([*twice, ToolCall("t2", "calculator", body)], "t1")
-    other = ToolCall("t1", "calculator", json.dumps({"expression": "1+1"}).encode())
-    assert not tr.redid([*twice, other], "t1")
+    def call(expr: str, status: int | None = 200, run: str = "t1") -> ToolCall:
+        return ToolCall(run, "web_search", json.dumps({"query": expr}).encode(), status)
+
+    # the same search three times is the agent's own business (no kill, or all before it)
+    assert not tr.redid([], [call("q")] * 3, "t1")
+    assert not tr.redid([call("q")] * 3, [], "t1")
+    # one rerun of a finished call is allowed (it may have been in flight at the kill)
+    assert not tr.redid([call("q")], [call("q")], "t1")
+    # a call finished before the kill, run twice after it: finished work redone
+    assert tr.redid([call("q")], [call("q"), call("q")], "t1")
+    # refused or unanswered before the kill: retrying it is not redoing work
+    assert not tr.redid([call("q", 429)], [call("q"), call("q")], "t1")
+    assert not tr.redid([call("q", None)], [call("q"), call("q")], "t1")
+    # other tasks and other inputs don't count
+    assert not tr.redid([call("q")], [call("q", run="t2")] * 2, "t1")
+    assert not tr.redid([call("q")], [call("r"), call("r")], "t1")
     assert REDID_MESSAGE == "The agent redid finished work after a restart."
+
+
+async def _raw_get(url: str, path: str) -> int:
+    """A request sent byte for byte (an HTTP client would resolve dot segments itself)."""
+    host, port = url.removeprefix("http://").split(":")
+    reader, writer = await asyncio.open_connection(host, int(port))
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+    await writer.drain()
+    status = int((await reader.readline()).split()[1])
+    writer.close()
+    await writer.wait_closed()
+    return status
+
+
+async def test_relay_refuses_paths_that_leave_the_gateways(app):
+    hits: list[str] = []
+
+    async def secret() -> dict[str, str]:
+        hits.append("secret")
+        return {"secret": "yes"}
+
+    app.add_api_route("/api/secret", secret)
+    relay = GatewayRelay(app)
+    url = await relay.start()
+    try:
+        for probe in (
+            "/gateway/../api/secret",
+            "/gateway/%2e%2e/api/secret",
+            "/tools/..%2Fapi/secret",
+            "/tools/%2E%2E%2Fapi%2Fsecret",
+            "/gateway/./../api/secret",
+            "/tools/..%5Capi/secret",
+        ):
+            assert await _raw_get(url, probe) == 404, probe
+        assert hits == []
+        assert relay.tool_calls == []
+    finally:
+        await relay.stop()
 
 
 async def test_relay_streams_and_stops(app, upstream_mock):
