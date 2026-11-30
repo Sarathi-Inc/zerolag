@@ -203,3 +203,62 @@ async def test_remove_volume_keeps_a_volume_not_made_for_a_preview(tmp_path):
     assert t.volume_dir("zl-pdata-a").exists() and t.volumes_removed == []
     with pytest.raises(ValueError):
         await t.remove_volume("zl-data-preview-a")  # a deployed agent's (slug `preview-a`)
+
+
+async def test_only_one_task_agent_runs_dbos_at_a_time(caplog):
+    """DBOS is one per process: starting a second task agent stops the first (its container
+    shows `exited`) instead of failing with "DBOS is already running in this process."."""
+    import asyncio
+
+    from test_generate_task_runner import cases, task_package
+
+    t = InProcessTarget()
+    files, _ = task_package(cases())
+    await t.build("img:task", files)
+    try:
+        async with t.client() as c:
+            await t.run("zl-deployed-a", "img:task", ENV, LABELS, "deployed")
+            assert (await c.get("http://zl-deployed-a:8000/health")).status_code == 200
+            first = t.containers["zl-deployed-a"].app
+            assert first._app is not None
+            await t.run("zl-preview-b", "img:task", ENV, LABELS, "preview")
+            assert first._app is None  # closed, so its DBOS is gone
+            assert await t.status("zl-deployed-a") == "exited"
+            assert "stopping task agent zl-deployed-a" in caplog.text
+            assert (await c.get("http://zl-preview-b:8000/health")).status_code == 200
+            with pytest.raises(httpx.ConnectError):
+                await c.get("http://zl-deployed-a:8000/health")
+    finally:
+        await t.aclose()
+    assert inprocess._dbos_owner is None
+    assert await asyncio.to_thread(lambda: "still works") == "still works"
+
+
+async def test_the_loop_executor_is_restored_before_a_task_agent_stops():
+    """DBOS shuts its pool (the loop's default executor while it runs) down at the start of
+    its shutdown: other work in the process must already be back on the old executor."""
+    import asyncio
+
+    from test_generate_task_runner import cases, task_package
+
+    t = InProcessTarget()
+    files, _ = task_package(cases())
+    await t.build("img:task", files)
+    seen: list[str] = []
+    try:
+        async with t.client() as c:
+            await t.run("zl-preview-a", "img:task", ENV, LABELS, "preview")
+            assert (await c.get("http://zl-preview-a:8000/health")).status_code == 200
+            agent = t.containers["zl-preview-a"].app
+            close = agent.aclose
+
+            async def aclose_then_use_a_thread():
+                await close()  # DBOS is down now, and its pool with it
+                seen.append(await asyncio.to_thread(lambda: "a thread"))
+
+            agent.aclose = aclose_then_use_a_thread
+            await t.remove("zl-preview-a")
+    finally:
+        await t.aclose()
+    assert seen == ["a thread"]
+    assert await asyncio.to_thread(lambda: "still works") == "still works"

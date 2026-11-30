@@ -309,10 +309,10 @@ class InProcessAgent:
                 main = _import_main(self._module, package)
                 data = self.data_dir or self._tmp
                 data.mkdir(parents=True, exist_ok=True)
-                if self.data_dir is not None and not (package / "data").exists():
+                if self.data_dir is not None:
                     # the package's own `data/` (a task agent's DBOS checkpoints) is the
                     # volume too, as `/agent/data` is in a container
-                    (package / "data").symlink_to(self.data_dir, target_is_directory=True)
+                    _mount_data(package / "data", self.data_dir)
                 settings = main.Settings(
                     agent_api_key=self.env.get("AGENT_API_KEY", ""),
                     model_api_key=self.env.get("MODEL_API_KEY", ""),
@@ -361,6 +361,24 @@ class InProcessAgent:
                 if self._tmp is not None:
                     shutil.rmtree(self._tmp, ignore_errors=True)
                     self._tmp = None
+
+
+def _mount_data(path: Path, volume: Path) -> None:
+    """Make the package's `data/` the volume. Rendered packages ship no `data/` today; if
+    one ever does, its files are copied onto the volume where it has none of that name yet
+    (as Docker seeds a new volume from the image) and the directory is replaced."""
+    if path.is_dir() and not path.is_symlink():
+        for src in sorted(path.rglob("*")):
+            dst = volume / src.relative_to(path)
+            if src.is_dir():
+                dst.mkdir(parents=True, exist_ok=True)
+            elif not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        shutil.rmtree(path)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+    path.symlink_to(volume, target_is_directory=True)
 
 
 def _tools_url(settings_cls: Any, url: str | None) -> dict[str, Any]:

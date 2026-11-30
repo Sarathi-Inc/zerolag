@@ -59,17 +59,24 @@ class InProcessTarget(FakeTarget):
         self, name: str, image: str, env: dict[str, str], labels: dict[str, str], role: str,
         volumes: Volumes | None = None,
     ) -> str:  # fmt: skip
+        global _dbos_owner
         all_labels = _labels(labels, role)
         mounts = self._ensure_volumes(volumes, role, all_labels)
         files = self.images.get(image)
         if files is None:
             raise ImageMissing(image)
         await self._close(name)
+        dbos = _runs_dbos(files)
+        if dbos:
+            await self._evict_dbos_owner(name)
         # Only the data mount means anything here: the template keeps SQLite under it.
         data_dir = next((self.volume_dir(v) for v, p in mounts.items() if p == AGENT_DATA), None)
         agent = InProcessAgent(files, env, http_client=self.model_http, data_dir=data_dir)
         loop = asyncio.get_running_loop()
+        # Recorded after any eviction above, so it is never a closed agent's DBOS pool.
         _executors[agent] = (loop, loop._default_executor)  # type: ignore[attr-defined]
+        if dbos:
+            _dbos_owner = agent
         cid = f"inproc{next(self._ids)}"
         self.containers[name] = FakeContainer(
             cid, image, dict(env), all_labels, role, agent, volumes=mounts
@@ -106,25 +113,58 @@ class InProcessTarget(FakeTarget):
         if (c := self.containers.pop(name, None)) is not None:
             await _aclose(c.app)
 
+    async def _evict_dbos_owner(self, starting: str) -> None:
+        """DBOS is one per process, so only one task agent can be live in it: the one that
+        holds DBOS is stopped (its container shows `exited`) before another starts."""
+        owner = _dbos_owner
+        if owner is None:
+            return
+        names = [n for n, c in self.containers.items() if c.app is owner]
+        log.warning(
+            "in-process runtime: stopping task agent %s so %s can start "
+            "(one task agent at a time in this process)",
+            ", ".join(names) or "(another target's)",
+            starting,
+        )
+        for n in names:
+            self.containers[n].status = "exited"
+        await _aclose(owner)
+
 
 # Each agent's loop and that loop's default executor from before it started. A task agent's
 # DBOS makes its own pool the loop's default executor and shuts it down when the agent stops:
 # without putting the old one back, every later `to_thread` or DNS lookup in this process fails.
 _executors: "weakref.WeakKeyDictionary[Any, tuple[Any, Any]]" = weakref.WeakKeyDictionary()
 
+# The task agent that holds this process's one DBOS instance (or will, on its first request).
+_dbos_owner: InProcessAgent | None = None
+
+
+def _runs_dbos(files: Mapping[str, str]) -> bool:
+    """A task-template package: it runs DBOS, one instance per process."""
+    return "app/durable.py" in files
+
 
 async def _aclose(app: Any) -> None:
+    global _dbos_owner
     if isinstance(app, InProcessAgent):
+        if _dbos_owner is app:
+            _dbos_owner = None
         try:
+            # Put the old executor back first: DBOS shuts its pool down at the start of its
+            # shutdown, and anything else in this process (a builder turn's `to_thread`)
+            # must never pick that pool up while the agent finishes stopping.
+            _restore_executor(app)
             await app.aclose()
         except Exception:
             log.exception("could not shut down an in-process agent")
         finally:
             _restore_executor(app)
+            _executors.pop(app, None)
 
 
 def _restore_executor(agent: Any) -> None:
-    loop, before = _executors.pop(agent, (None, None))
+    loop, before = _executors.get(agent, (None, None))
     if loop is None or loop is not asyncio.get_running_loop():
         return
     if loop._default_executor is not before:  # type: ignore[attr-defined]

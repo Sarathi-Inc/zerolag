@@ -844,3 +844,20 @@ async def test_each_turn_of_a_chat_case_gets_the_whole_attempt_budget(
     files, cases = package(cases_yaml)
     results, _ = await _run(app, owner, files, cases)
     assert results[0].passed, results[0].failures
+
+
+def test_a_package_data_dir_is_replaced_by_the_volume(tmp_path):
+    from zerolag.generate.runner import _mount_data
+
+    package, volume = tmp_path / "package", tmp_path / "volume"
+    (package / "data" / "sub").mkdir(parents=True)
+    (package / "data" / "seed.txt").write_text("from the package")
+    (package / "data" / "sub" / "keep.txt").write_text("from the package")
+    (volume / "sub").mkdir(parents=True)
+    (volume / "sub" / "keep.txt").write_text("already on the volume")
+    _mount_data(package / "data", volume)
+    assert (package / "data").is_symlink() and (package / "data").resolve() == volume.resolve()
+    assert (volume / "seed.txt").read_text() == "from the package"
+    assert (volume / "sub" / "keep.txt").read_text() == "already on the volume"
+    _mount_data(package / "data", volume)  # again: the symlink is simply remade
+    assert (package / "data").resolve() == volume.resolve()
