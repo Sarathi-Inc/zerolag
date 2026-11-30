@@ -7,7 +7,8 @@ from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routing import effective_route
 
 CAN_BUILD = (
-    "Chat agents and one-shot input → output agents, each driven by one prompt and a set of rules."
+    "Chat agents and one-shot input → output agents, each driven by one prompt and a set of "
+    "rules; and long research and batch tasks, up to 4 hours, with progress, stop and webhooks."
 )
 TOOLS = "Agents that search the web, read pages, fetch public data, calculate and know the date"
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
@@ -15,7 +16,6 @@ USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behi
 HISTORY = "Every run is recorded with its cost."
 
 NOT_YET = [
-    ("Long-running tasks", "Level 3"),
     ("Documents and knowledge", "Level 4"),
     ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
     ("Memory across conversations", "Level 6"),

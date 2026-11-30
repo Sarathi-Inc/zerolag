@@ -1,7 +1,6 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("Long-running tasks", "Level 3"),
     ("Documents and knowledge", "Level 4"),
     ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
     ("Memory across conversations", "Level 6"),
@@ -62,3 +61,11 @@ async def test_tools_moved_from_not_yet_to_can_build(app, client):
     assert "Tools and web search" not in text
     body = (await client.get("/api/capabilities")).json()
     assert body["tools"] == TOOLS_LINE
+
+
+def test_can_build_mentions_long_running_tasks(app):
+    text = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
+    assert "long research and batch tasks, up to 4 hours, with progress, stop and webhooks" in text
+    assert "Long-running tasks" not in text
+    for left in ("schedules", "approvals", "Documents", "Memory", "Teams", "Browser"):
+        assert left in text

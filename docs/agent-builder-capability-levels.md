@@ -7,7 +7,7 @@ For each level:
 
 ---
 
-## Level 1 — Simple prompt agent
+## Level 1 — Simple prompt agent (built)
 
 **Agent can**
 - Do one job from one prompt.
@@ -28,7 +28,7 @@ For each level:
 
 ---
 
-## Level 2 — Tool agent (includes research agent)
+## Level 2 — Tool agent (includes research agent) (built)
 
 **Agent can**
 - Use built-in tools: web search, read web pages, and others.
@@ -41,7 +41,7 @@ For each level:
 
 ---
 
-## Level 3 — Long-running agent
+## Level 3 — Long-running agent (built)
 
 **Agent can**
 - Work on one task for minutes or hours (for example, deep research or a large batch of documents).

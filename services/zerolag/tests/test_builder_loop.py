@@ -83,7 +83,7 @@ DECLINE = {
     "explanation": "I can't build that yet. Reading your Gmail needs an app connection.",
     "not_yet": [
         "App integrations (Gmail, Slack…), schedules and approvals",
-        "Long-running tasks",
+        "Documents and knowledge",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
     "Want that?",
@@ -447,7 +447,7 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     prompt = system_prompt(caps)
-    assert "Level 2" in prompt and "Level 1)" not in prompt
+    assert "Level 3" in prompt and "Level 2)" not in prompt
     for name, tool in REGISTRY.items():
         assert f"- {name} ({TOOL_WORDS[name]}): {tool.description}" in prompt
     assert "tools:" in prompt  # how to put them in the plan
@@ -556,9 +556,9 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 3 before Level 5)
-    assert rendered.index("Long-running tasks (Level 3)") < rendered.index("(Level 5)")
-    assert "Level 4" not in rendered and "Voice agents" not in rendered
+    # only the named items, in capabilities() order (Level 4 before Level 5)
+    assert rendered.index("Documents and knowledge (Level 4)") < rendered.index("(Level 5)")
+    assert "Level 6" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
 
@@ -605,7 +605,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     "over",
     [
         {"not_yet": []},
-        {"not_yet": ["Long-running tasks"] * 5},
+        {"not_yet": ["Documents and knowledge"] * 5},
         {"explanation": "Sorry, no."},
         {"closest_version": "I can build a drafting agent."},
     ],
@@ -648,3 +648,21 @@ async def test_decline_in_prd_state_keeps_plan_and_transcript_valid(app, upstrea
     }
     assert last["content"][-1] == {"type": "text", "text": "OK, the drafting version then"}
     assert p.messages[-1]["text"] == "Sure."
+
+
+def test_system_prompt_says_when_to_choose_task(app):
+    caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
+    prompt = system_prompt(caps)
+    for phrase in (
+        '"task" for work that is clearly long',
+        "deep research",
+        "for each of these",
+        "about 2 minutes or 10 tool calls",
+        "research",
+        "batch",
+        "one short summary of all the items",
+        "at least one tool",
+        "never above the maximums",
+        "test cases come later",
+    ):
+        assert phrase in prompt, phrase

@@ -144,3 +144,23 @@ def test_stuck_at_turn_cap_also_reports_turns() -> None:
     ]
     out = Outcome(kind="stuck", prd=None, turns=2, cost_usd=Decimal("0.05"))
     assert score(case(), out, built=False) == ["expected a plan, got stuck"]
+
+
+def test_template_task_expectation() -> None:
+    assert score(case(template="task"), plan(), built=False) == ["template was chat, expected task"]
+
+
+def test_template_not_and_shape() -> None:
+    assert score(case(template_not="chat"), plan(), built=False) == [
+        "template was chat, expected anything else"
+    ]
+    assert score(case(template_not="task"), plan(), built=False) == []
+    assert score(case(shape="batch"), plan(), built=False) == [
+        "task shape was None, expected batch"
+    ]
+    task = {"shape": "batch"}
+    tp = prd(template="task", task=task)
+    assert score(case(template="task", shape="batch"), plan(tp), built=False) == []
+    assert score(case(shape="research"), plan(tp), built=False) == [
+        "task shape was batch, expected research"
+    ]

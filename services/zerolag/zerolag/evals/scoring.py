@@ -36,6 +36,12 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
             return ["expected a plan, got no plan"]
         if expect.template is not None and prd.template != expect.template:
             fails.append(f"template was {prd.template}, expected {expect.template}")
+        if expect.template_not is not None and prd.template == expect.template_not:
+            fails.append(f"template was {prd.template}, expected anything else")
+        if expect.shape is not None:
+            shape = prd.task.shape if prd.task else None
+            if shape != expect.shape:
+                fails.append(f"task shape was {shape}, expected {expect.shape}")
         fails += [f"missing tool {t}" for t in expect.tools_include if t not in prd.tools]
         fails += [f"unexpected tool {t}" for t in expect.tools_exclude if t in prd.tools]
         if expect.tools_exact is not None and sorted(prd.tools) != sorted(expect.tools_exact):

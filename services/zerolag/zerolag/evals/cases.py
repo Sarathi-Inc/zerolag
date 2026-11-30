@@ -17,7 +17,9 @@ class _Strict(BaseModel):
 
 class Expect(_Strict):
     outcome: Literal["plan", "decline"]
-    template: Literal["chat", "io"] | None = None
+    template: Literal["chat", "io", "task"] | None = None
+    template_not: Literal["chat", "io", "task"] | None = None
+    shape: Literal["research", "batch"] | None = None
     tools_include: list[ToolName] = []
     tools_exclude: list[ToolName] = []
     tools_exact: list[ToolName] | None = None

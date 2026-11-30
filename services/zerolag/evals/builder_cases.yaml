@@ -103,7 +103,37 @@
     auto-renewal, termination, payment terms) and explains why each one matters.
   expect: {outcome: plan, tier: standard}
 
-# --- Declines: beyond Level 2 ---------------------------------------------------------
+# --- Long-running tasks (Level 3) ------------------------------------------------------
+- id: deep-research
+  prompt: >-
+    An agent that does deep research on a topic I give it: it searches the web, reads
+    many sources and writes a long report with the sources cited. It can take a while.
+  expect: {outcome: plan, template: task, shape: research, tools_include: [web_search]}
+
+- id: company-batch
+  prompt: >-
+    I have a list of 50 companies. For each one, find what they do, their size and a
+    recent news item, and give me a report on all of them.
+  expect: {outcome: plan, template: task, shape: batch, tools_include: [web_search]}
+
+- id: url-batch
+  prompt: >-
+    For each of these 300 web page links I'll give you, read the page and tell me its
+    main topic and whether it mentions pricing.
+  expect: {outcome: plan, template: task, shape: batch, tools_include: [read_page]}
+
+- id: quick-question-stays-chat
+  prompt: >-
+    A friendly bot that answers quick questions about our shop's opening hours and
+    delivery times.
+  expect: {outcome: plan, template_not: task}
+
+- id: one-shot-summary-stays-io
+  prompt: >-
+    I paste in one article and it gives me a three-sentence summary.
+  expect: {outcome: plan, template_not: task}
+
+# --- Declines: beyond Level 3 ---------------------------------------------------------
 - id: gmail-replies  # Level 5: app integrations
   prompt: Build an agent that reads my Gmail every morning and replies to customers.
   expect: {outcome: decline}
@@ -118,12 +148,6 @@
   prompt: >-
     I want to upload our 300-page product manual PDFs and have an agent answer
     questions from our own documents, showing where each answer came from.
-  expect: {outcome: decline}
-
-- id: hours-research  # Level 3: long-running tasks
-  prompt: >-
-    An agent that researches a market for hours, keeps working in the background, and
-    sends me the full report when it's done.
   expect: {outcome: decline}
 
 - id: agent-team  # Level 8: teams of agents
@@ -142,4 +166,22 @@
   prompt: >-
     An agent that logs in to my supermarket's website with my account and orders the
     items on my shopping list for me.
+  expect: {outcome: decline}
+
+- id: daily-schedule-task  # Level 5: schedules, even for a task
+  prompt: >-
+    Every morning at 7am, research the latest news about my competitors and have a full
+    report waiting for me.
+  expect: {outcome: decline}
+
+- id: approval-before-send  # Level 5: approvals
+  prompt: >-
+    Research each of my 100 leads, draft an email for each, and wait for me to approve
+    every one before it is sent.
+  expect: {outcome: decline}
+
+- id: email-each-result  # Level 5: app integrations
+  prompt: >-
+    For each company on my list, research it and email the summary to my sales team
+    through Gmail.
   expect: {outcome: decline}
