@@ -20,6 +20,7 @@ from .taskstore import TERMINAL, IdempotencyConflict, Task, TaskEvent, TaskStore
 
 QUEUE_CAP = 100  # queued tasks at most (spec §6.6)
 MAX_KEY = 255
+MAX_TEXT = 2 * 1024 * 1024  # bytes of an input or an instruction, on every surface
 LIMIT_KEYS = ("time_minutes", "tool_calls", "cost_usd")
 WORKFLOWS = {"research": "research_task", "batch": "batch_task"}
 KEEPALIVE_S = 15.0
@@ -130,6 +131,10 @@ async def check_body(state: Any, body: dict[str, Any]) -> None:
             raise TaskError(400, str(e)) from None
     if body.get("instruction") is not None and not isinstance(body["instruction"], str):
         raise TaskError(400, messages.BAD_INSTRUCTION)
+    for name in ("input", "instruction"):  # a batch's items have their own bounds
+        text = body.get(name)
+        if isinstance(text, str) and len(text) > MAX_TEXT // 4 and len(text.encode()) > MAX_TEXT:
+            raise TaskError(400, messages.TEXT_TOO_LARGE)
     if body.get("webhook_url") is not None:
         await check_webhook(state, body["webhook_url"])
 

@@ -57,6 +57,7 @@ from a2a.types.a2a_pb2 import (
     ListTasksRequest,
     ListTasksResponse,
     Message,
+    Role,
     SendMessageRequest,
     SubscribeToTaskRequest,
     TaskArtifactUpdateEvent,
@@ -116,7 +117,7 @@ def _status(task: Task) -> TaskStatus:
 
 def _agent_message(task_id: str, text: str) -> Message:
     msg = new_text_message(text, context_id=task_id, task_id=task_id)
-    msg.role = 2  # ROLE_AGENT
+    msg.role = Role.ROLE_AGENT
     return msg
 
 
@@ -183,11 +184,11 @@ class TaskHandler(RequestHandler):
         task, _ = await self._run(tasks_service.create_task(self.state, body))
         return task
 
-    async def on_get_task(
-        self, params: GetTaskRequest, context: ServerCallContext
-    ) -> A2ATask | None:
-        task = await self.state.store.get(params.id)
-        return a2a_task(task) if task else None
+    async def _get(self, task_id: str) -> Task:
+        return await self._run(tasks_service.found(self.state.store, task_id))
+
+    async def on_get_task(self, params: GetTaskRequest, context: ServerCallContext) -> A2ATask:
+        return a2a_task(await self._get(params.id))
 
     async def on_list_tasks(
         self, params: ListTasksRequest, context: ServerCallContext
@@ -198,7 +199,7 @@ class TaskHandler(RequestHandler):
         except ValueError:
             raise InvalidParamsError(messages.BAD_CURSOR) from None
         status = next((k for k, v in STATES.items() if v == params.status), None)
-        tasks, nxt = await self.state.store.page(status, size, cursor)
+        tasks, nxt = await self._run(self.state.store.page(status, size, cursor))
         return ListTasksResponse(
             tasks=[a2a_task(t) for t in tasks],
             next_page_token="" if nxt is None else str(nxt),
@@ -207,14 +208,8 @@ class TaskHandler(RequestHandler):
 
     async def on_cancel_task(
         self, params: CancelTaskRequest, context: ServerCallContext
-    ) -> A2ATask | None:
-        try:
-            task = await tasks_service.cancel_task(self.state, params.id)
-        except TaskError as e:
-            if e.status == 404:
-                return None
-            raise _error(e) from None
-        return a2a_task(task)
+    ) -> A2ATask:
+        return a2a_task(await self._run(tasks_service.cancel_task(self.state, params.id)))
 
     async def on_message_send(
         self, params: SendMessageRequest, context: ServerCallContext
@@ -233,14 +228,23 @@ class TaskHandler(RequestHandler):
     async def on_subscribe_to_task(
         self, params: SubscribeToTaskRequest, context: ServerCallContext
     ) -> AsyncGenerator[Event]:
-        task = await self.state.store.get(params.id)
-        if task is None:
-            raise TaskNotFoundError(messages.TASK_NOT_FOUND)
+        task = await self._get(params.id)
         yield a2a_task(task)
         async for event in self._events(task.id):
             yield event
 
     async def _events(self, task_id: str) -> AsyncGenerator[Event]:
+        """`_stream`, with an unexpected failure shown as the plain sentence."""
+        try:
+            async for event in self._stream(task_id):
+                yield event
+        except A2AError:
+            raise
+        except Exception:
+            log.exception("An A2A stream failed unexpectedly")
+            raise InternalError(messages.UNEXPECTED) from None
+
+    async def _stream(self, task_id: str) -> AsyncGenerator[Event]:
         """Status and artifact updates from `task_events`. Progress (a note, a finished
         item) is a `working` update with the sentence; the end is the artifact, then the
         final status."""

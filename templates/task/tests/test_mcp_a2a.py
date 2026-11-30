@@ -32,6 +32,7 @@ served, finish, search, wants, tool_use = (
 )
 _bare_task, BATCH, AUTH, PUBLIC = _api._bare_task, _api.BATCH, _api.AUTH, _api.PUBLIC
 HOOK = "https://hooks.example.com/hook"
+V1 = {"A2A-Version": "1.0"}
 REPORT = "# Report\n\nShop 0 is fairest."
 
 
@@ -57,8 +58,8 @@ def message(text=None, data=None):
     return {"role": "user", "messageId": "m-1", "parts": parts}
 
 
-async def call(s, method, params):
-    r = await s.client.post("/a2a", json=rpc(method, params))
+async def call(s, method, params, headers=None):
+    r = await s.client.post("/a2a", json=rpc(method, params), headers=headers or {})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -277,3 +278,74 @@ async def test_no_dbos_import(n):
     app = HERE.parent / "skeleton" / "app"
     for name in ("mcp_server.py", "a2a.py", "tasks_service.py"):
         assert "dbos" not in (app / name).read_text()
+
+
+# ---- bounds and plain errors
+
+
+async def test_text_is_bounded_on_every_surface(tmp_path):
+    big = "x" * (2 * 1024 * 1024 + 10)  # under REST's body cap, over the text bound
+    async with served(tmp_path) as s:
+        m = s.messages
+        r = await s.client.post("/v1/tasks", json={"input": big})
+        assert (r.status_code, r.json()["detail"]) == (400, m.TEXT_TOO_LARGE)
+        r = await s.client.post("/v1/tasks", json={"input": "q", "instruction": big})
+        assert (r.status_code, r.json()["detail"]) == (400, m.TEXT_TOO_LARGE)
+        async with mcp_session(s) as mcp:
+            bad = await mcp.call_tool("start_task", {"input": big})
+            assert bad.is_error and m.TEXT_TOO_LARGE in bad.content[0].text
+        sent = await call(s, "message/send", {"message": message(big)})
+        assert m.TEXT_TOO_LARGE in sent["error"]["message"]
+        assert await s.store.count() == 0
+
+
+async def test_a2a_errors_are_plain_sentences(tmp_path):
+    async with served(tmp_path) as s:
+        task = await _bare_task(s.store)
+        real = s.store.get
+
+        async def broken(task_id):
+            raise RuntimeError("secret-db-detail")
+
+        s.store.get = broken
+        try:
+            got = await call(s, "tasks/get", {"id": task.id})
+            sub = await _raw_stream(s, "tasks/resubscribe", {"id": task.id})
+            listed = await call(s, "tasks/list", {})
+        finally:
+            s.store.get = real
+        assert got["error"]["message"] == s.messages.UNEXPECTED
+        assert "secret-db-detail" not in json.dumps([got, sub, listed])
+        # a store failure after the first event of a stream
+        s.store.events_after = broken
+        events = await _raw_stream(s, "tasks/resubscribe", {"id": task.id})
+        assert "secret-db-detail" not in events
+        assert s.messages.UNEXPECTED in events
+
+
+async def _raw_stream(s, method, params):
+    out = ""
+    async with s.client.stream("POST", "/a2a", json=rpc(method, params)) as r:
+        async for line in r.aiter_lines():
+            out += line
+    return out
+
+
+async def test_a2a_unknown_task_says_so(tmp_path):
+    async with served(tmp_path) as s:
+        for method in ("tasks/get", "tasks/cancel"):
+            r = await call(s, method, {"id": "task_nope"})
+            assert r["error"]["message"] == s.messages.TASK_NOT_FOUND
+
+
+async def test_a2a_v1_binding_round_trip(tmp_path):
+    async with served(tmp_path, [search("shop 0"), finish(REPORT)]) as s:
+        msg = {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "Compare."}]}
+        sent = await call(s, "SendMessage", {"message": msg}, V1)
+        assert "result" in sent, sent
+        task = sent["result"]["task"]
+        assert task["status"]["state"] in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING")
+        await s.done(task["id"])
+        got = (await call(s, "GetTask", {"id": task["id"]}, V1))["result"]
+        assert got["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert got["artifacts"][0]["parts"][0]["text"] == REPORT
