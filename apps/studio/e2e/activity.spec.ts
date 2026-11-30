@@ -2,6 +2,7 @@
 // versions). Agents run in-process in e2e (ZEROLAG_RUNTIME=inprocess, playwright.config.ts).
 import { test, expect, expectNoA11yViolations } from "./fixtures";
 import { request as playwrightRequest, type APIRequestContext } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { builtProject, callAgent, deployedProject } from "./projects";
 
 let outside: APIRequestContext;
@@ -117,5 +118,23 @@ test.describe("Versions", () => {
 
     await page.getByRole("link", { name: "Overview" }).click();
     await expect(page.getByRole("region", { name: "Version" })).toContainText("v2");
+  });
+
+  test("an agent on an old template can be rebuilt on the latest one", async ({ page }) => {
+    const id = await builtProject(page);
+    // Age the stored package's stamp (no API for it): this agent now looks built on template 0.9.
+    execFileSync("psql", [
+      "postgresql://zerolag:zerolag@localhost:5432/zerolag_e2e",
+      "-c",
+      `UPDATE build_files SET content = regexp_replace(content, 'chat@[0-9.]+', 'chat@0.9')
+       WHERE path = 'agent.yaml' AND build_id = (SELECT id FROM builds WHERE project_id = '${id}' ORDER BY created_at DESC LIMIT 1)`,
+    ]);
+    await page.goto(`/agents/${id}/versions`);
+    await expect(page.getByText("Built on template 0.9.")).toBeVisible();
+    await expectNoA11yViolations(page);
+    await page.getByRole("button", { name: "Rebuild on the latest template" }).click();
+    await expect(page.getByText("Tasks still running will be stopped.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rebuild on the latest template" })).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.getByText("A newer template is available")).toHaveCount(0);
   });
 });

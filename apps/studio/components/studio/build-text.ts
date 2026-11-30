@@ -10,3 +10,10 @@ export function buildingText(build: Build): string {
   const what = casesFailed ? "Some test cases didn't pass" : "Some checks didn't pass";
   return `${what}, so I'm fixing them (fix ${round} of ${FIX_ROUNDS}).`;
 }
+
+/** The agent was built on an older template than the latest (and no build is running). */
+export function needsTemplateRebuild(build: Build | null): boolean {
+  if (!build || build.status === "building") return false;
+  const { templateVersion: had, latestTemplateVersion: latest } = build;
+  return !!had && !!latest && had !== latest;
+}
