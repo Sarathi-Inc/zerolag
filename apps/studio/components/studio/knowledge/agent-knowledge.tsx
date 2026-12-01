@@ -19,7 +19,7 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checklist } from "./checklist";
-import { optimistic, summarize, summaryLine, withConnection, withDocument } from "./checklist-math";
+import { InFlight, optimistic, summarize, summaryLine, withConnection, withDocument } from "./checklist-math";
 import { DocumentTable } from "./document-table";
 import { TrySearch } from "./try-search";
 import { UploadZone } from "./upload-zone";
@@ -32,6 +32,8 @@ export function AgentKnowledge() {
   const [attempt, setAttempt] = useState(0);
   const latest = useRef<Data | null>(null);
   const [tryKey, setTryKey] = useState(0);
+  const flight = useRef(new InFlight());
+  const [, setPendingTick] = useState(0);
 
   const put = useCallback((v: Data | null) => {
     latest.current = v;
@@ -41,7 +43,7 @@ export function AgentKnowledge() {
   useEffect(() => {
     let live = true;
     agentKnowledge(id).then(
-      (d) => live && put(d),
+      (d) => live && !flight.current.busy && put(d),
       () => live && setFailed(true),
     );
     return () => {
@@ -50,27 +52,38 @@ export function AgentKnowledge() {
   }, [id, attempt, put]);
 
   const refresh = useCallback(() => {
-    agentKnowledge(id).then(put, () => {});
+    if (flight.current.busy) return;
+    // A reply that lands while a switch request is pending would undo the switch, so drop it.
+    agentKnowledge(id).then((d) => !flight.current.busy && put(d), () => {});
   }, [id, put]);
   const allDocs = data ? [...(data.own?.documents ?? []), ...data.connected.flatMap((c) => c.documents)] : null;
   useDocumentPolling(allDocs, refresh);
 
-  /** Switches change what "Try it" finds, so a change clears the old answer (new key remounts it). */
-  async function change(next: (v: Data) => Data, call: () => Promise<unknown>) {
-    await optimistic<Data | null>(
+  /** A switch's change shows at once; only that field is undone on error. Its switch waits for the server. */
+  async function change(key: string, apply: (v: Data) => Data, revert: (v: Data) => Data, call: () => Promise<unknown>) {
+    if (!flight.current.start(key)) return;
+    setPendingTick((n) => n + 1);
+    const ok = await optimistic<Data | null>(
       () => latest.current,
       put,
-      (v) => (v ? next(v) : v),
+      (v) => (v ? apply(v) : v),
+      (v) => (v ? revert(v) : v),
       call,
       (err) => toast(errorMessage(err)),
     );
-    setTryKey((n) => n + 1);
+    flight.current.end(key);
+    setPendingTick((n) => n + 1);
+    // What "Try it" finds has changed, so clear the old answer (a new key remounts it).
+    if (ok) setTryKey((n) => n + 1);
   }
 
   const onDocument = (d: ChecklistDocument, on: boolean) =>
-    change((v) => withDocument(v, d.id, on), () => setDocumentSwitch(id, d.id, on));
+    change(`doc:${d.id}`, (v) => withDocument(v, d.id, on), (v) => withDocument(v, d.id, !on), () =>
+      setDocumentSwitch(id, d.id, on));
   const onBase = (kbId: string, on: boolean) =>
-    change((v) => withConnection(v, kbId, on), () => setConnection(id, kbId, on));
+    change(`kb:${kbId}`, (v) => withConnection(v, kbId, on), (v) => withConnection(v, kbId, !on), () =>
+      setConnection(id, kbId, on));
+  const pending = (key: string) => flight.current.has(key);
   async function onConnect(kbId: string) {
     try {
       await setConnection(id, kbId, true);
@@ -148,7 +161,9 @@ export function AgentKnowledge() {
           <DocumentTable
             documents={own}
             onChanged={refresh}
+            caption="This agent's documents"
             toggle={{
+              isPending: (d) => pending(`doc:${d.id}`),
               isOn: (d) => (d as ChecklistDocument).enabled,
               onChange: (d, on) => void onDocument(d as ChecklistDocument, on),
             }}
@@ -162,6 +177,7 @@ export function AgentKnowledge() {
         onBase={(k, on) => void onBase(k, on)}
         onDocument={(d, on) => void onDocument(d, on)}
         onConnect={(k) => void onConnect(k)}
+        pending={pending}
       />
 
       <TrySearch key={tryKey} search={(q) => searchAgent(id, q)} />

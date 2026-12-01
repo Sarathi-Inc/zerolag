@@ -18,13 +18,16 @@ export function DocumentTable({
   onChanged,
   toggle,
   kbId,
+  caption = "Documents in this knowledge base",
 }: {
   documents: KnowledgeDocument[];
   onChanged: () => void;
   /** Lets failed uploads (rows with no document) be dismissed. */
   kbId?: string;
+  /** Screen-reader caption for the table. */
+  caption?: string;
   /** Optional per-document switch column (agent checklist). */
-  toggle?: { isOn: (d: KnowledgeDocument) => boolean; onChange: (d: KnowledgeDocument, on: boolean) => void };
+  toggle?: { isOn: (d: KnowledgeDocument) => boolean; isPending?: (d: KnowledgeDocument) => boolean; onChange: (d: KnowledgeDocument, on: boolean) => void };
 }) {
   const [deleting, setDeleting] = useState<KnowledgeDocument | null>(null);
   const showCost = documents.some((d) => d.cost_usd > 0);
@@ -33,7 +36,7 @@ export function DocumentTable({
     <>
       <div className="overflow-x-auto rounded-card border border-border bg-surface">
         <table className="w-full min-w-[560px] text-left text-[14px]">
-          <caption className="sr-only">Documents in this knowledge base</caption>
+          <caption className="sr-only">{caption}</caption>
           <thead>
             <tr className="border-b border-border text-[13px] text-muted">
               {toggle ? (
@@ -62,7 +65,7 @@ export function DocumentTable({
                         <Switch
                           size="sm"
                           checked={toggle.isOn(d)}
-                          disabled={d.status !== "ready"}
+                          disabled={d.status !== "ready" || toggle.isPending?.(d)}
                           aria-label={`Use ${d.title}`}
                           onCheckedChange={(on) => toggle.onChange(d, on)}
                         />

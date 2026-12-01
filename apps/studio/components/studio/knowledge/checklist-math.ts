@@ -43,20 +43,45 @@ export function withConnection(k: AgentKnowledge, kbId: string, enabled: boolean
   return { ...k, connected: k.connected.map((c) => (c.id === kbId ? { ...c, enabled } : c)) };
 }
 
-/** Applies a change at once, then keeps it, or puts the old state back and reports the error. */
+/**
+ * Applies a change at once, then keeps it, or undoes only that change (`revert`, applied to the
+ * latest state so other switches' changes survive) and reports the error. Returns whether it stuck.
+ */
 export async function optimistic<T>(
   get: () => T,
   set: (v: T) => void,
-  next: (v: T) => T,
+  apply: (v: T) => T,
+  revert: (v: T) => T,
   call: () => Promise<unknown>,
   onError: (err: unknown) => void,
-): Promise<void> {
-  const before = get();
-  set(next(before));
+): Promise<boolean> {
+  set(apply(get()));
   try {
     await call();
+    return true;
   } catch (err) {
-    set(before);
+    set(revert(get()));
     onError(err);
+    return false;
+  }
+}
+
+/** Keys of switches whose request has not finished. A switch with a key here is disabled. */
+export class InFlight {
+  private keys = new Set<string>();
+  /** Returns false if the key is already pending. */
+  start(key: string): boolean {
+    if (this.keys.has(key)) return false;
+    this.keys.add(key);
+    return true;
+  }
+  end(key: string) {
+    this.keys.delete(key);
+  }
+  has(key: string) {
+    return this.keys.has(key);
+  }
+  get busy() {
+    return this.keys.size > 0;
   }
 }

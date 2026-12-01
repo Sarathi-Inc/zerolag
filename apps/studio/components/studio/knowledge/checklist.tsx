@@ -16,8 +16,10 @@ function ConnectedBase({
   kb,
   onBase,
   onDocument,
+  pending,
 }: {
   kb: Connected;
+  pending: (key: string) => boolean;
   onBase: (on: boolean) => void;
   onDocument: (d: ChecklistDocument, on: boolean) => void;
 }) {
@@ -44,7 +46,7 @@ function ConnectedBase({
             {ready} {ready === 1 ? "document" : "documents"} ready
           </p>
         </div>
-        <Switch checked={kb.enabled} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
+        <Switch checked={kb.enabled} disabled={pending(`kb:${kb.id}`)} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
       </div>
       {open ? (
         <ul id={listId} className="border-t border-border">
@@ -58,7 +60,7 @@ function ConnectedBase({
                   <Switch
                     size="sm"
                     checked={d.enabled}
-                    disabled={!kb.enabled || d.status !== "ready"}
+                    disabled={!kb.enabled || d.status !== "ready" || pending(`doc:${d.id}`)}
                     aria-label={`Use ${d.title}`}
                     onCheckedChange={(on) => onDocument(d, on)}
                   />
@@ -81,7 +83,9 @@ export function Checklist({
   onBase,
   onDocument,
   onConnect,
+  pending,
 }: {
+  pending: (key: string) => boolean;
   connected: Connected[];
   available: AgentKnowledge["available"];
   onBase: (kbId: string, on: boolean) => void;
@@ -140,7 +144,7 @@ export function Checklist({
       ) : (
         <ul className="mt-3 flex flex-col gap-3">
           {connected.map((kb) => (
-            <ConnectedBase key={kb.id} kb={kb} onBase={(on) => onBase(kb.id, on)} onDocument={onDocument} />
+            <ConnectedBase key={kb.id} kb={kb} onBase={(on) => onBase(kb.id, on)} onDocument={onDocument} pending={pending} />
           ))}
         </ul>
       )}
