@@ -12,7 +12,11 @@ dependencies = [
   "fastembed>=0.9.1",
   "openpyxl>=3.1.5",
   "pypdf>=7.2.0",
+  "httpx>=0.27",
 ]
+
+[project.scripts]
+zk = "zerolag_knowledge.cli:main"
 
 [dependency-groups]
 dev = [
