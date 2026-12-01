@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass, replace
+from datetime import date
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +11,9 @@ from zerolag_knowledge.scope import Scope
 RRF_K = 60
 
 _COLS = """c.id, c.document_id, d.title AS doc_title, c.header, c.text, c.unit_kind,
-           c.unit_label, c.page, c.tokens"""
+           c.unit_label, c.page, c.tokens, c.row_units,
+           COALESCE(c.effective_date, d.effective_date) AS eff_date,
+           c.effective_date IS NOT NULL AS own_date"""
 
 # The scope filter lives in the SQL of both queries: out-of-scope rows never leave the database.
 _VECTOR_SQL = text(
@@ -47,6 +50,10 @@ class Candidate:
     page: int | None
     tokens: int
     score: float = 0.0
+    row_units: dict | None = None
+    # The chunk's own effective date, else its document's latest one.
+    effective_date: date | None = None
+    own_date: bool = False  # the date comes from this chunk's text
 
 
 def _candidate(row) -> Candidate:
@@ -60,6 +67,9 @@ def _candidate(row) -> Candidate:
         unit_label=row.unit_label,
         page=row.page,
         tokens=row.tokens,
+        row_units=row.row_units,
+        effective_date=row.eff_date,
+        own_date=row.own_date,
     )
 
 

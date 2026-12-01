@@ -7,6 +7,7 @@ Spreadsheet rows (one chunk each), pypdf pages and plain text use the small bloc
 import math
 import re
 from dataclasses import dataclass
+from datetime import date
 
 from docling_core.transforms.chunker.hierarchical_chunker import ChunkingDocSerializer
 from docling_core.transforms.chunker.tokenizer.base import BaseTokenizer
@@ -15,6 +16,7 @@ from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
 from docling_core.types.doc import RefItem
 
 from zerolag_knowledge.config import KnowledgeSettings
+from zerolag_knowledge.ingest.dates import cap_dated, effective_date
 from zerolag_knowledge.ingest.parse import HEADING_SEP, Block, ParsedDoc
 
 CHARS_PER_TOKEN = 4
@@ -33,6 +35,9 @@ class ChunkDraft:
     page: int | None
     tokens: int
     ordinal: int = 0
+    effective_date: date | None = None
+    # Table chunks: data-row number (1-based, header excluded) -> the page that row is on.
+    row_units: dict[str, int] | None = None
 
 
 class _HeuristicTokenizer(BaseTokenizer):
@@ -85,7 +90,75 @@ def chunk(parsed: ParsedDoc, title: str, max_tokens: int | None = None) -> list[
     drafts = [d for d in drafts if d.text.strip()]
     for i, d in enumerate(drafts):
         d.ordinal = i
+        if d.row_units is None and d.unit_kind == "page" and d.page is not None:
+            d.row_units = _plain_row_units(d.text, d.page)
+    for d, when in zip(drafts, cap_dated([effective_date(d.text) for d in drafts]), strict=True):
+        d.effective_date = when
     return drafts
+
+
+_SEPARATOR = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
+
+
+def row_lines(text: str) -> list[tuple[str, int | None]]:
+    """Every line of the chunk with its data-row number (1-based) when it is a table data line:
+    each table's first line is its header and the separator lines are not data."""
+    out: list[tuple[str, int | None]] = []
+    in_table = False
+    n = 0
+    for line in text.split("\n"):
+        num = None
+        if not line.startswith("|"):
+            in_table = False
+        elif _SEPARATOR.fullmatch(line.strip()):
+            pass
+        elif not in_table:
+            in_table = True
+        else:
+            n += 1
+            num = n
+        out.append((line, num))
+    return out
+
+
+def data_rows(text: str) -> list[str]:
+    """The data lines of the Markdown tables in a chunk, in row order."""
+    return [line for line, num in row_lines(text) if num is not None]
+
+
+def _plain_row_units(text: str, page: int) -> dict[str, int] | None:
+    n = len(data_rows(text))
+    return {str(i): page for i in range(1, n + 1)} if n else None
+
+
+def row_pages(item, n_rows: int, default: int) -> list[int]:
+    """The page of each data row of a Docling table. A table on one page is simple. A table that
+    continues on the next page has one provenance entry per page, each with its box; a row is on
+    the page whose box holds the middle of its cells. Rows with no cell boxes follow the row
+    before them."""
+    prov = list(getattr(item, "prov", None) or [])
+    if len(prov) <= 1:
+        return [prov[0].page_no if prov else default] * n_rows
+    spans = []
+    for p in prov:
+        b = p.bbox
+        spans.append((min(b.t, b.b), max(b.t, b.b), p.page_no))
+    mids: dict[int, list[float]] = {}
+    for cell in getattr(getattr(item, "data", None), "table_cells", None) or []:
+        b = getattr(cell, "bbox", None)
+        if b is not None:
+            mids.setdefault(cell.start_row_offset_idx, []).append((b.t + b.b) / 2)
+    pages: list[int] = []
+    last = min(p.page_no for p in prov)
+    for i in range(n_rows):
+        ys = mids.get(i + 1)  # row 0 is the header
+        if ys:
+            y = sum(ys) / len(ys)
+            hit = [pg for lo, hi, pg in spans if lo <= y <= hi]
+            if hit:
+                last = hit[0]
+        pages.append(last)
+    return pages
 
 
 # --- Docling ----------------------------------------------------------------------------
@@ -93,6 +166,7 @@ def chunk(parsed: ParsedDoc, title: str, max_tokens: int | None = None) -> list[
 
 def _chunk_docling(parsed: ParsedDoc, title: str, budget: int) -> list[ChunkDraft]:
     from docling.chunking import HybridChunker
+    from docling_core.types.doc import TableItem
 
     doc = parsed.docling_doc
     chunker = HybridChunker(
@@ -114,20 +188,44 @@ def _chunk_docling(parsed: ParsedDoc, title: str, budget: int) -> list[ChunkDraf
         # A citation is one page. Items on different pages are cited separately, so a
         # table that continues on the next page becomes one chunk per page.
         by_page: dict[int, list[str]] = {}
+        row_page: dict[str, list[int]] = {}  # a table line -> the pages it was found on
         for ref in c.meta.doc_items:
             item = RefItem(cref=ref.self_ref).resolve(doc)  # meta items are bare stubs
             page = min((p.page_no for p in item.prov), default=1)
             text = _compact(serializer.serialize(item=item).text)
             if text.strip():
                 by_page.setdefault(page, []).append(text)
+                if isinstance(item, TableItem):
+                    rows = data_rows(text)
+                    for line, pg in zip(rows, row_pages(item, len(rows), page), strict=False):
+                        row_page.setdefault(line, []).append(pg)
         if len(by_page) <= 1:
             page = next(iter(by_page), 1)
-            out.append(ChunkDraft(ctext, hdr, "page", str(page), page, count_tokens(ctext)))
+            draft = ChunkDraft(ctext, hdr, "page", str(page), page, count_tokens(ctext))
+            draft.row_units = _row_units(ctext, row_page, page)
+            out.append(draft)
             continue
         for page in sorted(by_page):
             text = "\n".join(by_page[page])
-            out.append(ChunkDraft(text, hdr, "page", str(page), page, count_tokens(text)))
+            draft = ChunkDraft(text, hdr, "page", str(page), page, count_tokens(text))
+            draft.row_units = _row_units(text, row_page, page)
+            out.append(draft)
     return out
+
+
+def _row_units(text: str, row_page: dict[str, list[int]], default: int) -> dict[str, int] | None:
+    """Row number -> page for a chunk, from the pages found for each table line."""
+    rows = data_rows(text)
+    if not rows:
+        return None
+    seen: dict[str, int] = {}
+    units: dict[str, int] = {}
+    for i, line in enumerate(rows, start=1):
+        pages = row_page.get(line) or [default]
+        k = seen.get(line, 0)
+        seen[line] = k + 1
+        units[str(i)] = pages[min(k, len(pages) - 1)]
+    return units
 
 
 # --- blocks (spreadsheets, pypdf, text) -------------------------------------------------

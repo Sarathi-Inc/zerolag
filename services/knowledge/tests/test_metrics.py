@@ -151,7 +151,10 @@ def test_summarise_counts_uncited_and_errors():
 
 def test_stale_marker_must_be_tied_to_the_stale_value():
     acc, stale = ["86 lakh"], ["82.5 lakh"]
-    c = lambda a: m.answer_correct(a, acc, "superseded", stale)
+
+    def c(a):
+        return m.answer_correct(a, acc, "superseded", stale)
+
     assert not c("86 lakh and 82.5 lakh, effective from 1 Oct")
     assert c("now 86 lakh (earlier 82.5 lakh)")
     assert c(
@@ -186,3 +189,14 @@ def test_error_rows_only_count_in_errors_and_accuracy():
         and g["wrong_doc_rate"] == 0.0
         and g["refusal_correct"] == 1.0
     )
+
+
+def test_stale_value_after_a_change_verb_counts_as_replaced():
+    def c(a):
+        return m.answer_correct(a, ["86 lakh"], "superseded", ["82.5 lakh"])
+
+    assert c("The price is INR 86 lakh, up from INR 82.5 lakh.")
+    assert c("It was revised from 82.5 lakh to 86 lakh.")
+    assert c("Moved from 82.5 lakh to 86 lakh on 1 October.")
+    assert not c("It costs 86 lakh. Another list shows 82.5 lakh.")
+    assert not c("The price is 86 lakh; the list says from the brochure 82.5 lakh")

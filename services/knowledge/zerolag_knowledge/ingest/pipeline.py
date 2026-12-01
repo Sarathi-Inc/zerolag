@@ -1,13 +1,17 @@
 import asyncio
 import hashlib
+import inspect
 import mimetypes
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag_knowledge.ingest.chunk import chunk
+from zerolag_knowledge.ingest.dates import document_date
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.ingest.parse import ParseError, parse
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
@@ -33,6 +37,15 @@ class KnowledgeError(Exception):
 
 
 KB_GONE = "This knowledge base no longer exists."
+
+
+@dataclass(frozen=True)
+class ExtractionStats:
+    """What graph extraction did before anything is stored."""
+
+    extracted: int  # chunks whose extraction worked
+    failed: int  # chunks whose extraction failed
+    cost_usd: float
 
 
 class FileTooLargeError(Exception):
@@ -76,6 +89,8 @@ async def ingest(
     llm=None,
     extract_model: str | None = None,
     escalate_model: str | None = None,
+    abort_if: Callable[[ExtractionStats], "str | None"] | None = None,
+    on_supersede: Callable[[AsyncSession, str, str], object] | None = None,
 ) -> Document:
     """Parse, chunk, embed and store one file. Commits.
 
@@ -88,6 +103,11 @@ async def ingest(
     (`delete_document`), so a changed document leaves no stale facts. With `graph=True` and an
     ontology and llm, each chunk worth it is extracted and stored in the account graph; failed
     extractions are counted on the document (`graph_failed_chunks`), never raised.
+
+    `abort_if(stats)` (sync or async) runs under the account lock, before anything is replaced
+    or stored; a returned sentence raises KnowledgeError and commits nothing, so the previous
+    version stays current. `on_supersede(session, old_id, new_id)` (sync or async) runs in the
+    final transaction, just before the commit, when this version replaces an older one.
     """
     path = Path(path)
     size = path.stat().st_size
@@ -165,6 +185,8 @@ async def ingest(
             unit_label=d.unit_label,
             page=d.page,
             tokens=d.tokens,
+            effective_date=d.effective_date,
+            row_units=d.row_units,
             embedding=v,
         )
         for d, v in zip(drafts, vectors, strict=True)
@@ -196,6 +218,13 @@ async def ingest(
         await session.rollback()  # the same bytes are already in: this run's work is dropped
         await session.refresh(same)
         return same
+    if abort_if is not None:
+        verdict = abort_if(ExtractionStats(len(extracted), failed, cost))
+        if inspect.isawaitable(verdict):
+            verdict = await verdict
+        if verdict:
+            await session.rollback()
+            raise KnowledgeError(verdict)
     reuse_id = same.id if same is not None else None  # a failed copy: processed again in place
     previous = await _current_previous(session, kb_id, filename, sha)  # newest upload wins
     doc = await document_row(reuse_id, (previous.version + 1) if previous is not None else 1)
@@ -226,6 +255,11 @@ async def ingest(
         await embed_fact_sources(session, account_id, embedder, document_id=doc.id)
     doc.graph_failed_chunks, doc.graph_cost_usd = failed, round(cost, 6)
     doc.status, doc.quality, doc.error = "indexed", parsed.quality, None
+    doc.effective_date = document_date([d.effective_date for d in drafts])
+    if previous is not None and on_supersede is not None:
+        hook = on_supersede(session, previous.id, doc.id)
+        if inspect.isawaitable(hook):
+            await hook
     await session.commit()
     from zerolag_knowledge.graph.view import invalidate
 

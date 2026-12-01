@@ -25,6 +25,14 @@ class KnowledgeSettings(BaseSettings):
     extract_model: str = "anthropic/claude-haiku-5-5"
     escalate_model: str = "anthropic/claude-sonnet-5-5"
     retrieval_mode: str = "text"  # the graph did not clear the bar (BASELINE.md)
-    # Cross-encoder score below which no passage counts as relevant. Fitted on corpus 1 only;
-    # it never fires on corpus 2 (real 10-Ks score 2 to 9 even for unanswerable questions).
+    # Fallback cross-encoder floor, used only when a knowledge base has none of its own. Each
+    # knowledge base calibrates its floor from off-topic probes (retrieve/floor.py); this global
+    # value was fitted on corpus 1 and never fires on real documents (corpus 2 scores 2 to 9).
     relevance_floor: float = -3.0
+    # Second-pass retrieval for multi-step questions (retrieve/two_pass.py).
+    # Off: it did not improve corpus-1 multihop (BASELINE.md, Plan 2 Task 2). Set
+    # ZEROLAG_KNOWLEDGE_TWO_PASS=true to turn it on.
+    two_pass: bool = False
+    # Dated content (retrieve/dated.py): add the dated chunks a price question needs, newer
+    # first, and tag passages "(dated YYYY-MM-DD)". Plan 2 Task 3.
+    dated: bool = True

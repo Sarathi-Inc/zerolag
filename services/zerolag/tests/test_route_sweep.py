@@ -65,6 +65,57 @@ async def _create_project(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_kb(client: httpx.AsyncClient):
+    r = await client.post("/api/knowledge/bases", json={"name": "K"})
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/knowledge/bases")).json()
+        assert {k["id"]: k["name"] for k in listed}[rid] == "K"
+
+    return rid, verify
+
+
+async def _create_suggestion(client: httpx.AsyncClient):
+    from zerolag.knowledge.models import OntologySuggestion
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = OntologySuggestion(account_id=owner, kind="type", label="Vehicle", examples=[])
+        s.add(row)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/knowledge/ontology/suggestions")).json()
+        assert [x["status"] for x in listed if x["id"] == rid] == ["open"]
+
+    return rid, verify
+
+
+MULTIPART = {
+    ("POST", "/api/knowledge/bases/{kb_id}/documents"),
+    ("POST", "/api/knowledge/agents/{agent_id}/documents"),
+}
+
+
+def _attempt(method: str, path: str) -> dict:
+    """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
+    if (method, path) in MULTIPART:
+        return {"files": [("files", ("a.txt", b"x"))]}
+    if "/ontology/suggestions/" in path:
+        return {"json": {"action": "reject"}}
+    if path.endswith("/search"):
+        return {"json": {"query": "x"}}
+    if method == "PUT":
+        return {"json": {"enabled": True}}
+    if method == "PATCH":
+        return {"json": {"name": "x"}}
+    return {"json": {"text": "hi"}} if method == "POST" else {}
+
+
 # (method, path) -> async setup(client_of_user_A) -> (resource id, async verify(client_A))
 # verify asserts A's resource is intact after B's attempt.
 ISOLATION_CASES: dict[tuple[str, str], Callable] = {
@@ -103,6 +154,17 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/runs/{run_id}"): _create_project,
     ("GET", "/api/projects/{project_id}/tasks"): _create_project,
     ("GET", "/api/projects/{project_id}/tasks/{task_id}"): _create_project,
+    ("PATCH", "/api/knowledge/bases/{kb_id}"): _create_kb,
+    ("DELETE", "/api/knowledge/bases/{kb_id}"): _create_kb,
+    ("GET", "/api/knowledge/bases/{kb_id}/documents"): _create_kb,
+    ("POST", "/api/knowledge/bases/{kb_id}/documents"): _create_kb,
+    ("DELETE", "/api/knowledge/documents/{document_id}"): _create_kb,
+    ("GET", "/api/knowledge/agents/{agent_id}"): _create_project,
+    ("PUT", "/api/knowledge/agents/{agent_id}/connections/{kb_id}"): _create_project,
+    ("PUT", "/api/knowledge/agents/{agent_id}/documents/{document_id}"): _create_project,
+    ("POST", "/api/knowledge/agents/{agent_id}/documents"): _create_project,
+    ("POST", "/api/knowledge/agents/{agent_id}/search"): _create_project,
+    ("POST", "/api/knowledge/ontology/suggestions/{suggestion_id}"): _create_suggestion,
 }
 
 
@@ -122,7 +184,7 @@ async def test_route_sweep_requires_login(app):
             assert r.status_code == 401, f"{method} {path} -> {r.status_code}"
 
 
-async def test_route_sweep_isolation(app):
+async def test_route_sweep_isolation(app, kdb):
     parametrised = [r for r in _api_routes(app) if "{" in r[1]]
     missing = [r for r in parametrised if r not in ISOLATION_CASES]
     assert not missing, f"routes without an isolation case: {missing}"
@@ -133,7 +195,7 @@ async def test_route_sweep_isolation(app):
         for (method, path), setup in ISOLATION_CASES.items():
             rid, verify = await setup(a)
             url = _PARAM.sub(rid, path)
-            r = await b.request(method, url, json={"text": "hi"} if method == "POST" else None)
+            r = await b.request(method, url, **_attempt(method, path))
             assert r.status_code == 404, f"{method} {path} as B -> {r.status_code}"
             await verify(a)
     finally:
@@ -141,7 +203,7 @@ async def test_route_sweep_isolation(app):
         await b.aclose()
 
 
-async def test_route_sweep_body_routes_require_json(app):
+async def test_route_sweep_body_routes_require_json(app, kdb):
     """CSRF guard: every body-carrying /api route refuses a non-JSON content type."""
     routes = [r for r in _api_routes(app) if r[0] in {"POST", "PUT", "PATCH"}]
     assert ("POST", "/api/projects") in routes

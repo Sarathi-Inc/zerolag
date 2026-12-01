@@ -2,6 +2,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -14,6 +15,10 @@ from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
+from zerolag.knowledge.agent_routes import router as knowledge_agent_router
+from zerolag.knowledge.jobs import recover_jobs, stop_jobs
+from zerolag.knowledge.ontology_routes import router as knowledge_ontology_router
+from zerolag.knowledge.routes import router as knowledge_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
@@ -38,6 +43,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        Path(app.state.settings.knowledge_dir).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        log.exception("could not create the knowledge storage directory")
+    try:
+        await recover_jobs(app)  # running ingest jobs queue again; the runner drains the queue
+    except Exception:
+        log.exception("could not recover knowledge ingest jobs")
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     try:
@@ -51,6 +64,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             try:
                 await stop_builds()
+                await stop_jobs(app)
             finally:
                 try:
                     await extract_pool.shutdown()  # read_page's extraction workers
@@ -145,6 +159,9 @@ def create_app(
     app.include_router(preview.router)
     app.include_router(deploy.router)
     app.include_router(activity.router)
+    app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
+    app.include_router(knowledge_router)
+    app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
 

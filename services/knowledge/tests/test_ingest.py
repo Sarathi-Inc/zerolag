@@ -166,7 +166,10 @@ def test_fast_embedder_is_nomic_768():
     q = emb.embed_query("When is possession due?")
     assert len(d) == len(q) == 768
     unrelated = emb.embed_docs(["Annual leave carries forward up to twelve days."])[0]
-    dot = lambda a, b: sum(x * y for x, y in zip(a, b, strict=True))
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b, strict=True))
+
     assert dot(q, d) > dot(q, unrelated)
 
 

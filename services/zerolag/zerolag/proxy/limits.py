@@ -128,6 +128,8 @@ async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datet
         .where(
             ToolEvent.owner_id == token.owner_id,
             ToolEvent.status != "refused",
+            # Knowledge searches have their own budget (knowledge/agent_routes.py).
+            ToolEvent.tool != "knowledge",
             ToolEvent.created_at > now - timedelta(seconds=60),
         )
     )

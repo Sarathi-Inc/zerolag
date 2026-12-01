@@ -1,0 +1,6400 @@
+{
+  "corpus": "corpus2",
+  "mode": "text",
+  "answer_model": "openai/gpt-6.2-sol",
+  "grader_model": "anthropic/claude-haiku-5-5",
+  "floor": -3.0,
+  "rerank_model": "BAAI/bge-reranker-base",
+  "timestamp": "2026-12-01T17:21:46+00:00",
+  "total_cost_usd": 0.284789,
+  "graph": null,
+  "summary": {
+    "lookup": {
+      "n": 16,
+      "accuracy": 0.75,
+      "citation_precision": 0.6538,
+      "refusal_correct": 0.8125,
+      "hit_at_5": 0.8125,
+      "hit_at_ctx": 0.8125,
+      "citation_precision_strict": 0.6538,
+      "hit_at_ctx_strict": 0.8125,
+      "wrong_doc_rate": 0.0,
+      "uncited": 0,
+      "errors": 0,
+      "cost_usd": 0.10689
+    },
+    "multihop": {
+      "n": 8,
+      "accuracy": 0.25,
+      "citation_precision": 0.5,
+      "refusal_correct": 0.375,
+      "hit_at_5": 0.125,
+      "hit_at_ctx": 0.125,
+      "citation_precision_strict": 0.5,
+      "hit_at_ctx_strict": 0.125,
+      "wrong_doc_rate": 0.0,
+      "uncited": 0,
+      "errors": 0,
+      "cost_usd": 0.054175
+    },
+    "table": {
+      "n": 10,
+      "accuracy": 1.0,
+      "citation_precision": 0.75,
+      "refusal_correct": 1.0,
+      "hit_at_5": 0.8,
+      "hit_at_ctx": 1.0,
+      "citation_precision_strict": 0.75,
+      "hit_at_ctx_strict": 1.0,
+      "wrong_doc_rate": 0.0,
+      "uncited": 0,
+      "errors": 0,
+      "cost_usd": 0.073874
+    },
+    "unanswerable": {
+      "n": 7,
+      "accuracy": 1.0,
+      "citation_precision": null,
+      "refusal_correct": 1.0,
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "citation_precision_strict": null,
+      "hit_at_ctx_strict": null,
+      "wrong_doc_rate": null,
+      "uncited": 0,
+      "errors": 0,
+      "cost_usd": 0.04985
+    },
+    "all": {
+      "n": 41,
+      "accuracy": 0.7561,
+      "citation_precision": 0.6731,
+      "refusal_correct": 0.8049,
+      "hit_at_5": 0.6471,
+      "hit_at_ctx": 0.7059,
+      "citation_precision_strict": 0.6731,
+      "hit_at_ctx_strict": 0.7059,
+      "wrong_doc_rate": 0.0,
+      "uncited": 0,
+      "errors": 0,
+      "cost_usd": 0.284789
+    },
+    "latency_ms": {
+      "p50": 1221.5,
+      "p95": 1295.8,
+      "mean": 1228.2
+    }
+  },
+  "results": [
+    {
+      "id": "lookup-001",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), how many restaurants did Wingstop and its franchisees operate as of December 27, 2025?",
+      "reference": "Wingstop and its franchisees operated 3,056 restaurants as of December 27, 2025.",
+      "retrieval_ms": 2545.2,
+      "best_score": 10.303323745727539,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "5"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "8"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "5"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 4328.2,
+      "grader_cost_usd": 0.0,
+      "answer": "As of December 27, 2025, Wingstop and its franchisees operated 3,056 restaurants: 2,999 franchised and 57 company-owned.[1][2]",
+      "citations": [
+        1,
+        2
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.0,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": 0.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.0063
+    },
+    {
+      "id": "lookup-002",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), how many employees did Wingstop have as of December 27, 2025?",
+      "reference": "Wingstop employed 1,367 employees.",
+      "retrieval_ms": 1082.1,
+      "best_score": 9.121292114257812,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 3507.6,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.006266
+    },
+    {
+      "id": "lookup-003",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what royalty, as a percentage of gross sales net of discounts, does the current standard franchise agreement require franchisees to pay?",
+      "reference": "6.0% of gross sales net of discounts.",
+      "retrieval_ms": 1238.0,
+      "best_score": 7.546634674072266,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "89"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "8"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "8"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "89"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3804.3,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop\u2019s current standard franchise agreement requires franchisees to pay a royalty of **6.0% of gross sales net of discounts**.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006052
+    },
+    {
+      "id": "lookup-004",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), which accounting firm audited the consolidated financial statements?",
+      "reference": "KPMG LLP.",
+      "retrieval_ms": 1052.0,
+      "best_score": 8.968182563781738,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "75"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "82"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "82"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "82"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "81"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "75"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "82"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "82"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "82"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "81"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 3693.5,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.005592
+    },
+    {
+      "id": "lookup-005",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what quarterly dividend per share did the board declare on February 17, 2026?",
+      "reference": "A quarterly dividend of $0.30 per share.",
+      "retrieval_ms": 1073.5,
+      "best_score": 9.26848316192627,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "93"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "48"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "62"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "62"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "48"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "81"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "93"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "48"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "62"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "62"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "48"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "81"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3456.3,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop\u2019s board declared a quarterly dividend of **$0.30 per share of common stock** on February 17, 2026. [1][2]",
+      "citations": [
+        1,
+        2
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "93"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "48"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006776
+    },
+    {
+      "id": "lookup-006",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), how many franchisees made up the domestic franchise base as of December 27, 2025?",
+      "reference": "The domestic franchise base was 186 franchisees.",
+      "retrieval_ms": 1111.5,
+      "best_score": 9.5518217086792,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "8"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2584.1,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop\u2019s domestic franchise base consisted of 186 franchisees as of December 27, 2025.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006746
+    },
+    {
+      "id": "lookup-007",
+      "type": "lookup",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), how many employees did Crocs have globally as of December 31, 2025?",
+      "reference": "More than 8,010 employees.",
+      "retrieval_ms": 1221.5,
+      "best_score": 10.183844566345215,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "11"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "165"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "11"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "165"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3192.0,
+      "grader_cost_usd": 0.0,
+      "answer": "Crocs employed more than 8,010 people globally as of December 31, 2025.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "11"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00801
+    },
+    {
+      "id": "lookup-008",
+      "type": "lookup",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what is the address of Crocs's principal executive and administrative offices?",
+      "reference": "500 Eldorado Blvd., Building 5, Broomfield, CO 80021.",
+      "retrieval_ms": 1259.3,
+      "best_score": 8.488370895385742,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "59"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "165"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "113"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "59"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "165"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "113"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3209.5,
+      "grader_cost_usd": 0.0,
+      "answer": "Crocs\u2019s principal executive and administrative offices are at 500 Eldorado Blvd., Building 5, Broomfield, CO 80021. [1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "59"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00848
+    },
+    {
+      "id": "lookup-009",
+      "type": "lookup",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), which accounting firm audited the company's internal control over financial reporting?",
+      "reference": "Deloitte & Touche LLP.",
+      "retrieval_ms": 1137.5,
+      "best_score": 9.080080032348633,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "113"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "159"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "1"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "113"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "159"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "1"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2494.1,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.006024
+    },
+    {
+      "id": "lookup-010",
+      "type": "lookup",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), how much of its common stock did Crocs repurchase during the year?",
+      "reference": "Crocs repurchased $577.2 million of its common stock.",
+      "retrieval_ms": 1170.4,
+      "best_score": 8.9353609085083,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "148"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "81"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "65"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "64"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "119"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "119"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "119"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "148"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "81"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "65"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "64"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "119"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "119"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "119"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3050.3,
+      "grader_cost_usd": 0.0,
+      "answer": "In the year ended December 31, 2025, Crocs repurchased 6.5 million shares of its common stock for $577.2 million, including commissions.[2][3]",
+      "citations": [
+        2,
+        3
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "148"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "81"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.007832
+    },
+    {
+      "id": "lookup-011",
+      "type": "lookup",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), approximately how many monthly active users (MAUs) did Duolingo have for the three months ended December 31, 2025?",
+      "reference": "Approximately 133.1 million MAUs.",
+      "retrieval_ms": 1235.0,
+      "best_score": 10.070000648498535,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "81"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "102"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "86"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "81"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "102"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3012.7,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo had approximately 133.1 million monthly active users (MAUs) for the three months ended December 31, 2025.[1][2]",
+      "citations": [
+        1,
+        2
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006952
+    },
+    {
+      "id": "lookup-012",
+      "type": "lookup",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), approximately how many daily active users (DAUs) did Duolingo have for the three months ended December 31, 2025?",
+      "reference": "Approximately 52.7 million DAUs.",
+      "retrieval_ms": 1228.4,
+      "best_score": 10.193831443786621,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "81"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "102"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "86"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "81"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "102"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2934.8,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo had approximately 52.7 million daily active users (DAUs) for the three months ended December 31, 2025. [1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006768
+    },
+    {
+      "id": "lookup-013",
+      "type": "lookup",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), approximately how many paid subscribers did Duolingo have as of December 31, 2025?",
+      "reference": "Approximately 12.2 million paid subscribers.",
+      "retrieval_ms": 1088.8,
+      "best_score": 8.850610733032227,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "81"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "120"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "86"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "81"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "120"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2698.8,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo had approximately 12.2 million paid subscribers as of December 31, 2025.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00565
+    },
+    {
+      "id": "lookup-014",
+      "type": "lookup",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), how much were Duolingo's total bookings for the year ended December 31, 2025?",
+      "reference": "Total bookings were $1,158.4 million.",
+      "retrieval_ms": 1121.5,
+      "best_score": 9.926437377929688,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "146"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "122"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "146"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "122"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3004.4,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo\u2019s total bookings for the year ended December 31, 2025, were **$1,158,425,000**.[2][4]",
+      "citations": [
+        2,
+        4
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ]
+      ],
+      "grounded": true,
+      "correct": 0.0,
+      "citation_precision": 0.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006124
+    },
+    {
+      "id": "lookup-015",
+      "type": "lookup",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), who founded Duolingo?",
+      "reference": "Duolingo was founded by two engineers, Luis von Ahn and Severin Hacker.",
+      "retrieval_ms": 1056.0,
+      "best_score": 8.139423370361328,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "10"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "124"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "120"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "10"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "124"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "120"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2783.9,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo was founded by Luis von Ahn and Severin Hacker.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "10"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006044
+    },
+    {
+      "id": "lookup-016",
+      "type": "lookup",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what share of Wingstop's restaurants are owned and operated by independent franchisees?",
+      "reference": "Approximately 98%.",
+      "retrieval_ms": 1257.6,
+      "best_score": 8.838343620300293,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "5"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "5"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3044.4,
+      "grader_cost_usd": 0.0,
+      "answer": "As of December 27, 2025, approximately 98% of Wingstop\u2019s restaurants (2,999 of 3,056) were owned and operated by independent franchisees.[1][2]",
+      "citations": [
+        1,
+        2
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "5"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.007274
+    },
+    {
+      "id": "table-001",
+      "type": "table",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what was royalty revenue, franchise fees and other, in thousands of dollars?",
+      "reference": "$321,782 thousand.",
+      "retrieval_ms": 1209.4,
+      "best_score": 8.421199798583984,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "54"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "101"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "54"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "101"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3050.3,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop reported royalty revenue, franchise fees and other of **$321,782 thousand** for the fiscal year ended December 27, 2025.[1][7]",
+      "citations": [
+        1,
+        7
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.008164
+    },
+    {
+      "id": "table-002",
+      "type": "table",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what were advertising fees, in thousands of dollars?",
+      "reference": "$247,619 thousand.",
+      "retrieval_ms": 1193.4,
+      "best_score": 7.070283889770508,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "89"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "89"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "89"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "89"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2725.6,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop reported advertising fees of $247,619 thousand for the fiscal year ended December 27, 2025.[1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00757
+    },
+    {
+      "id": "table-003",
+      "type": "table",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what were company-owned restaurant sales, in thousands of dollars?",
+      "reference": "$127,452 thousand.",
+      "retrieval_ms": 1151.2,
+      "best_score": 8.951863288879395,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2904.6,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop\u2019s company-owned restaurant sales were $127,452 thousand for the fiscal year ended December 27, 2025.[3]",
+      "citations": [
+        3
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.007638
+    },
+    {
+      "id": "table-004",
+      "type": "table",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), what principal amount of 2022-1 Class A-2 Senior Secured Notes was outstanding at December 27, 2025, in thousands of dollars?",
+      "reference": "$248,125 thousand.",
+      "retrieval_ms": 1293.9,
+      "best_score": 9.380385398864746,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "104"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "60"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "104"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "95"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "106"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "106"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "104"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "60"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "104"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "95"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "106"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "106"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3221.4,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop had **$248,125 thousand** in principal outstanding on its 2022-1 Class A-2 Senior Secured Notes as of December 27, 2025.[3]",
+      "citations": [
+        3
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "104"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.0074
+    },
+    {
+      "id": "table-005",
+      "type": "table",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what were HEYDUDE Brand wholesale revenues, in thousands of dollars?",
+      "reference": "$336,325 thousand.",
+      "retrieval_ms": 1282.1,
+      "best_score": 9.389412879943848,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3291.3,
+      "grader_cost_usd": 0.0,
+      "answer": "HEYDUDE Brand wholesale revenues were **$336,325 thousand** for the year ended December 31, 2025. [5][7]",
+      "citations": [
+        5,
+        7
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006668
+    },
+    {
+      "id": "table-006",
+      "type": "table",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what were Crocs Brand direct-to-consumer revenues, in thousands of dollars?",
+      "reference": "$1,726,433 thousand.",
+      "retrieval_ms": 1281.9,
+      "best_score": 9.091843605041504,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "13"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "165"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "13"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "165"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2638.0,
+      "grader_cost_usd": 0.0,
+      "answer": "Crocs Brand direct-to-consumer revenues were $1,726,433 thousand for the year ended December 31, 2025.[4][6]",
+      "citations": [
+        4,
+        6
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.008418
+    },
+    {
+      "id": "table-007",
+      "type": "table",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what was the average footwear selling price (nominal basis) for the Crocs Brand?",
+      "reference": "$25.40.",
+      "retrieval_ms": 1306.6,
+      "best_score": 7.670604705810547,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2671.9,
+      "grader_cost_usd": 0.0,
+      "answer": "The Crocs Brand\u2019s average footwear selling price on a nominal basis was $25.40 for the year ended December 31, 2025.[5]",
+      "citations": [
+        5
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.008324
+    },
+    {
+      "id": "table-008",
+      "type": "table",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), how many HEYDUDE Brand footwear units were sold, in thousands?",
+      "reference": "22,457 thousand units.",
+      "retrieval_ms": 1288.3,
+      "best_score": 7.73175048828125,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "13"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "14"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "13"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "14"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3878.9,
+      "grader_cost_usd": 0.0,
+      "answer": "HEYDUDE Brand sold 22,457 thousand footwear units in the year ended December 31, 2025.[6]",
+      "citations": [
+        6
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.007398
+    },
+    {
+      "id": "table-009",
+      "type": "table",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), what were subscription revenues, in thousands of dollars?",
+      "reference": "$873,442 thousand.",
+      "retrieval_ms": 1107.9,
+      "best_score": 8.515706062316895,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "102"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "102"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3522.7,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo\u2019s subscription revenues for the year ended December 31, 2025, were $873,442 thousand.[3]",
+      "citations": [
+        3
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.005898
+    },
+    {
+      "id": "table-010",
+      "type": "table",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), what were total assets as of December 31, 2025, in thousands of dollars?",
+      "reference": "$1,992,182 thousand.",
+      "retrieval_ms": 1292.0,
+      "best_score": 7.7766337394714355,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "144"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "102"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "88"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "102"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "136"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "136"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "136"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "144"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "102"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "88"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "102"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "136"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "136"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "136"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 2919.5,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo\u2019s total assets as of December 31, 2025, were $1,992,182 thousand.[7][9]",
+      "citations": [
+        7,
+        9
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006396
+    },
+    {
+      "id": "multihop-001",
+      "type": "multihop",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), how large, in dollars, was the non-cash impairment of the indefinite-lived intangible asset that had a triggering event in the second quarter?",
+      "reference": "The HEYDUDE trademark triggered the impairment; the non-cash charge was $430.0 million.",
+      "retrieval_ms": 1295.4,
+      "best_score": 6.668845176696777,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "54"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "141"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "141"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "135"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "118"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "54"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "141"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "141"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "135"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "118"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2639.5,
+      "grader_cost_usd": 3.4e-05,
+      "graded_by_llm": true,
+      "answer": "The non-cash impairment charge for the indefinite-lived HEYDUDE trademark was $430,000,000.[1][2]",
+      "citations": [
+        1,
+        2
+      ],
+      "cited_units": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "54"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "85"
+        ]
+      ],
+      "grounded": true,
+      "correct": 0.0,
+      "citation_precision": 0.0,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": 0.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00658
+    },
+    {
+      "id": "multihop-002",
+      "type": "multihop",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what were the total revenues, in thousands of dollars, of the brand whose reporting unit goodwill had a triggering event in the second quarter?",
+      "reference": "The brand is HEYDUDE; its revenues were $714,840 thousand.",
+      "retrieval_ms": 1292.3,
+      "best_score": 8.51162052154541,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "135"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "113"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "19"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "137"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "135"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "113"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "19"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "137"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ]
+      ],
+      "hit_at_5": 1.0,
+      "hit_at_ctx": 1.0,
+      "answer_ms": 3174.6,
+      "grader_cost_usd": 3e-05,
+      "graded_by_llm": true,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 1.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.006898
+    },
+    {
+      "id": "multihop-003",
+      "type": "multihop",
+      "question": "Which company reported higher total revenues for fiscal year 2025, Wingstop (year ended December 27, 2025) or Duolingo (year ended December 31, 2025)?",
+      "reference": "Duolingo, with $1,037,589 thousand against Wingstop's $696,853 thousand.",
+      "retrieval_ms": 1290.3,
+      "best_score": 6.147884845733643,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "156"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "156"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "86"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2227.2,
+      "grader_cost_usd": 2.8e-05,
+      "graded_by_llm": true,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.007162
+    },
+    {
+      "id": "multihop-004",
+      "type": "multihop",
+      "question": "Which company reported more employees at the end of fiscal year 2025, Wingstop (December 27, 2025) or Duolingo (December 31, 2025)?",
+      "reference": "Wingstop, with 1,367 employees against Duolingo's more than 900.",
+      "retrieval_ms": 1295.8,
+      "best_score": 7.890022277832031,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "10"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "10"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "124"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "86"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "13"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "10"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "10"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "124"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "86"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "13"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2594.8,
+      "grader_cost_usd": 2.7e-05,
+      "graded_by_llm": true,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.006409
+    },
+    {
+      "id": "multihop-005",
+      "type": "multihop",
+      "question": "Which company reported a net loss for fiscal year 2025, Crocs (year ended December 31, 2025) or Wingstop (year ended December 27, 2025)?",
+      "reference": "Crocs reported a net loss of $81.2 million; Wingstop had net income of $174.3 million.",
+      "retrieval_ms": 1011.9,
+      "best_score": 7.931504726409912,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "56"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "109"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "109"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "56"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "109"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "109"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2619.4,
+      "grader_cost_usd": 2.8e-05,
+      "graded_by_llm": true,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.007278000000000001
+    },
+    {
+      "id": "multihop-006",
+      "type": "multihop",
+      "question": "Wingstop's 10-K for fiscal year 2025 gives its principal executive office address. How many square feet is the office building it leases there as its headquarters?",
+      "reference": "About 112,200 square feet.",
+      "retrieval_ms": 1134.2,
+      "best_score": 8.12991714477539,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "47"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "108"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "109"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "47"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "108"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "109"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2512.2,
+      "grader_cost_usd": 0.0,
+      "answer": "Wingstop leases approximately 112,200 square feet for its corporate headquarters in Dallas, Texas. [1]",
+      "citations": [
+        1
+      ],
+      "cited_units": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "47"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 1.0,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": 1.0,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006706
+    },
+    {
+      "id": "multihop-007",
+      "type": "multihop",
+      "question": "Which had more cash and cash equivalents at fiscal year-end 2025, Crocs (December 31, 2025) or Duolingo (December 31, 2025)?",
+      "reference": "Duolingo, with $1,036,389 thousand against Crocs's $130,354 thousand.",
+      "retrieval_ms": 1117.2,
+      "best_score": 2.1980879306793213,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "122"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "122"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "122"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "122"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "122"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "122"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2385.0,
+      "grader_cost_usd": 2.8e-05,
+      "graded_by_llm": true,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 0.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 0.0,
+      "cost_usd": 0.006444
+    },
+    {
+      "id": "multihop-008",
+      "type": "multihop",
+      "question": "Duolingo's 10-K for fiscal year 2025 gives its headquarters city on the cover. How many square feet does it lease in multiple facilities in that city?",
+      "reference": "About 195,254 square feet, in Pittsburgh.",
+      "retrieval_ms": 1279.8,
+      "best_score": 9.217618942260742,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "145"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "145"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "124"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "146"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "118"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "146"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "145"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "145"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "124"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "146"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "118"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "146"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ]
+      ],
+      "hit_at_5": 0.0,
+      "hit_at_ctx": 0.0,
+      "answer_ms": 2817.2,
+      "grader_cost_usd": 0.0,
+      "answer": "Duolingo leases approximately 195,254 square feet across multiple facilities in Pittsburgh, Pennsylvania.[1][4]",
+      "citations": [
+        1,
+        4
+      ],
+      "cited_units": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "124"
+        ]
+      ],
+      "grounded": true,
+      "correct": 1.0,
+      "citation_precision": 0.5,
+      "hit_at_ctx_strict": 0.0,
+      "citation_precision_strict": 0.5,
+      "uncited": 0.0,
+      "wrong_document": 0.0,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006698
+    },
+    {
+      "id": "unanswerable-001",
+      "type": "unanswerable",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), how many Wingstop restaurants operated in Mexico?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1156.2,
+      "best_score": 9.722010612487793,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "84"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "112"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "7"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "8"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "84"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "112"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "7"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "8"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 3480.6,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006904
+    },
+    {
+      "id": "unanswerable-002",
+      "type": "unanswerable",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), how much did Wingstop spend on its Super Bowl advertising?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1202.3,
+      "best_score": 7.0640788078308105,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "54"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "89"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "58"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "54"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "89"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "58"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 2419.4,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006956
+    },
+    {
+      "id": "unanswerable-003",
+      "type": "unanswerable",
+      "question": "In Wingstop's 10-K for fiscal year 2025 (year ended December 27, 2025), who is Wingstop's Chief Marketing Officer?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1229.5,
+      "best_score": 6.591386795043945,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "54"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "57"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "50"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "83"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "52"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "80"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "79"
+        ],
+        [
+          "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+          "115"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "54"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "57"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "50"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "83"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "52"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "80"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "79"
+          ]
+        ],
+        [
+          [
+            "wingstop_fy2025/wingstop_10k_fy2025.pdf",
+            "115"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 3058.8,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006906
+    },
+    {
+      "id": "unanswerable-004",
+      "type": "unanswerable",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), what percentage of Crocs's revenue came from sales to Walmart?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1292.1,
+      "best_score": 9.30566692352295,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "13"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "76"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "69"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "13"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "76"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "69"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 2367.6,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.007554
+    },
+    {
+      "id": "unanswerable-005",
+      "type": "unanswerable",
+      "question": "In Crocs's 10-K for fiscal year 2025 (year ended December 31, 2025), how much did Crocs spend on a Super Bowl advertisement?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1278.4,
+      "best_score": 7.120160102844238,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "67"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "71"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "74"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "116"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "149"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "73"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "131"
+        ],
+        [
+          "crocs_fy2025/crocs_10k_fy2025.pdf",
+          "165"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "67"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "71"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "74"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "116"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "149"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "73"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "131"
+          ]
+        ],
+        [
+          [
+            "crocs_fy2025/crocs_10k_fy2025.pdf",
+            "165"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 2142.4,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.008162
+    },
+    {
+      "id": "unanswerable-006",
+      "type": "unanswerable",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), what share of Duolingo's revenue came from its partnership with OpenAI?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1114.4,
+      "best_score": 8.592448234558105,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "88"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "85"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "140"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "142"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "88"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "85"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "140"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "142"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 2282.9,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.00683
+    },
+    {
+      "id": "unanswerable-007",
+      "type": "unanswerable",
+      "question": "In Duolingo's 10-K for fiscal year 2025 (year ended December 31, 2025), who is Duolingo's Chief Marketing Officer?",
+      "reference": "That isn't in the knowledge I have.",
+      "retrieval_ms": 1080.4,
+      "best_score": 5.554503917694092,
+      "route": "text",
+      "route_reason": null,
+      "two_pass": false,
+      "fact_passages": [],
+      "retrieved": [
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "96"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "87"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "99"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "94"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "120"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "124"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "92"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "164"
+        ],
+        [
+          "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+          "97"
+        ]
+      ],
+      "passage_units": [
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "96"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "87"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "99"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "94"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "120"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "124"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "92"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "164"
+          ]
+        ],
+        [
+          [
+            "duolingo_fy2025/duolingo_10k_fy2025.pdf",
+            "97"
+          ]
+        ]
+      ],
+      "hit_at_5": null,
+      "hit_at_ctx": null,
+      "answer_ms": 2286.0,
+      "grader_cost_usd": 0.0,
+      "answer": "That isn't in the knowledge I have.",
+      "citations": [],
+      "cited_units": [],
+      "grounded": false,
+      "correct": 1.0,
+      "citation_precision": null,
+      "hit_at_ctx_strict": null,
+      "citation_precision_strict": null,
+      "uncited": 0.0,
+      "wrong_document": null,
+      "refusal_correct": 1.0,
+      "cost_usd": 0.006538
+    }
+  ]
+}

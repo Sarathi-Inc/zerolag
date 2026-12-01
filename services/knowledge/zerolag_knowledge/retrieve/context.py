@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 
 from zerolag_knowledge.retrieve.hybrid import Candidate
 
@@ -28,6 +29,8 @@ class Passage:
     text: str
     kind: str = "chunk"  # chunk | fact
     sources: tuple[Source, ...] = ()  # a fact's in-scope sources; empty for a chunk
+    effective_date: date | None = None  # shown as "(dated YYYY-MM-DD)"
+    row_units: dict | None = None  # table row number -> page, for [n:r] citations
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,16 @@ class AnswerContext:
 
 
 def _chunk_passage(n: int, cand: Candidate) -> Passage:
-    return Passage(n, cand.document_id, cand.doc_title, cand.unit_label, cand.page, cand.text)
+    return Passage(
+        n,
+        cand.document_id,
+        cand.doc_title,
+        cand.unit_label,
+        cand.page,
+        cand.text,
+        effective_date=cand.effective_date,
+        row_units=cand.row_units,
+    )
 
 
 def build_context(candidates: list[Candidate], budget_tokens: int) -> AnswerContext:

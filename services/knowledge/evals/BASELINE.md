@@ -1,5 +1,56 @@
 # Knowledge engine baseline
 
+## Plan 2 summary
+
+- The four bars pass on corpus 1 only, which is the development set the settings were tuned on.
+  Per-type counts there are small: superseded n=7 (a gain of one question is 14 points),
+  multihop n=22.
+- Held-out corpus 2 (SEC 10-Ks, 41 q): accuracy 78.0, strict citation 73.1 (below the 90 bar).
+- Held-out corpus 3 (HotpotQA, 50 q): accuracy 90.0, strict citation 99.3.
+- Latency target unmet: corpus 1 p50 is about 480 ms. The latency work (Task 4) is deferred to
+  plan 3.
+- Two-pass retrieval was rejected (off by default). The per-knowledge-base probe floor blocks
+  no eval question.
+
+# Plan 2 Task 1 (2026-12-01): held-out baselines and a per-knowledge-base floor
+
+Settings frozen before the runs: text mode, `openai/gpt-6.2-sol`, Haiku grader, `two_pass` off. Each
+knowledge base now calibrates its own floor (`retrieve/floor.py`): the 95th percentile of the best
+rerank scores of 40 off-topic probes (`retrieve/probes.txt`, written without looking at any corpus).
+
+**Held-out baselines** (floor -3.0, fresh run, held database `zerolag_knowledge_held`; saved as
+`baseline-corpus2.json` and `baseline-corpus3.json`):
+
+| Corpus | Accuracy | Strict citation | Refusal | Wrong-doc | Cost |
+|---|---|---|---|---|---|
+| 2 (SEC 10-Ks, 41 q) | 75.6 | 67.3 | 80.5 | 0.0 | $0.285 |
+| 3 (HotpotQA, 50 q) | 88.0 | 99.3 | 96.0 | 0.0 | $0.198 |
+
+(Plan 1's single runs read 78.0 / 68.0 / 80.5 and 84.0 / 99.3 / 98.0: model noise of a few questions.)
+
+**Calibrated floors and effect** (headline metrics before to after, `--compare` verdicts):
+
+| Corpus | Floor (was -3.0) | Questions the floor now blocks | Accuracy | Strict cit. | Refusal | Wrong-doc | Verdict |
+|---|---|---|---|---|---|---|---|
+| 1 | -5.514 | 0 of 108 | 76.8 to 76.8 | 85.1 to 85.1 | 91.7 to 91.7 | 0.0 to 0.0 | ok |
+| 2 | -3.675 | 0 of 41 | 75.6 to 75.6 | 67.3 to 67.3 | 80.5 to 80.5 | 0.0 to 0.0 | ok |
+| 3 | 0.308 | 0 of 50 | 88.0 to 88.0 | 99.3 to 99.3 | 96.0 to 96.0 | 0.0 to 0.0 | ok |
+
+- **How these were measured:** `python -m zerolag_knowledge.evals.replay_floor <corpus> <baseline>`
+  calibrates on the existing eval knowledge base (no re-ingest), keeps the saved answers of every
+  question the new floor does not touch, and answers live only the questions whose behaviour
+  changes. Retrieval does not depend on the floor, so this equals a full run up to model noise. Only
+  corpus 1 had such questions (4, cost $0.01); on corpus 2 and 3 no question's best score sits
+  between the old and new floor, so nothing changed.
+- **The probe floor is not a refusal mechanism on real documents.** Off-topic probes score very low
+  on every corpus (-5.5 to 0.3), far below the best score of any question on that corpus, including
+  the unanswerable ones (corpus 2: 5.55 to 9.72; answerable 2.20 to 10.30). So the floor blocks
+  nothing and never harms an answerable question. Refusal on corpus 2 (7 of 7 unanswerable) still
+  rests on the answer model alone. Corpus 1 loses the old -3.0 floor's 4 early refusals (best scores
+  -3.35 to -3.89); the model refused all 4 itself.
+- Calibrating on corpus 2 changed nothing, as predicted: nothing was tuned on it.
+- Total spend: $0.49.
+
 # Final report (2026-12-01, Level 4 plan 1, Task 10)
 
 ## Summary
@@ -634,3 +685,134 @@ entity, which suits short single-topic paragraphs.
 - **The corpus-1 gain is in-sample.** The design was developed on corpus 1. The round-2 changes
   themselves (fact retrieval, routing) were not tuned there beyond one run, but this
   configuration was still chosen with corpus 1 in view.
+
+## Plan 2 Task 2: second-pass retrieval (frozen configuration; REJECTED)
+
+Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default false, `KnowledgeSettings.two_pass`).
+Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
+
+- salient terms: capitalised multi-word names (2 to 5 tokens) and numbers with units, from the top 3
+  reranked passages, not already in the question (case-insensitive); at most 6 terms;
+- second query = question + " " + terms; both candidate lists fused with RRF (k=60), then one rerank;
+- scope applied in the SQL of both passes;
+- trigger (commit 47cc0a6): an explicit multi-step cue (comparison or aggregation words, "which ... that/who",
+  two or more separate capitalised names; "no entity" is NOT a cue) or first-pass top rerank score <
+  per-KB floor + 2.0;
+- the refusal floor and the trigger both see the FIRST-pass top score (the floor is calibrated on it);
+- each result row records `two_pass` (whether the second pass ran).
+
+Run from `services/knowledge`. Baselines for corpora 2 and 3 (`evals/baseline-corpus2.json`,
+`evals/baseline-corpus3.json`) were created in Task 1.
+Each command needs the gateway token and costs a few cents (answer and grading calls).
+
+```bash
+# Corpus 1 (development set; the only set used for tuning)
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_eval \
+  uv run zk eval --corpus corpus1 --mode text --compare evals/baseline-corpus1.json
+
+# Corpora 2 and 3 (held out; run once each, frozen settings)
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_held \
+  uv run zk eval --corpus corpus2 --mode text --compare evals/baseline-corpus2.json
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_held \
+  uv run zk eval --corpus corpus3 --mode text --compare evals/baseline-corpus3.json
+```
+
+Decision rule (plan, step 5): keep only if corpus 1 multihop improves and neither held-out set
+regresses by more than 2 points on any headline metric; otherwise set `two_pass` default to false
+(or revert) and record the numbers here as "second-pass retrieval rejected".
+
+### Results (2026-12-01, frozen configuration, one run per corpus, per-KB floors)
+
+Cost $0.2867 + $0.1606 + $0.0997 = $0.547. All three `--compare` runs passed (no headline metric more
+than 2 points worse), but the keep rule needs corpus-1 multihop to improve, and it did not.
+
+| Corpus | accuracy | strict citation | refusal | wrong-doc | multihop acc | triggered | latency p50 / p95 ms |
+|---|---|---|---|---|---|---|---|
+| 1 (dev, 108 q) | 76.8 -> 77.8 | 85.1 -> 87.2 | 91.7 -> 91.7 | 0.0 -> 0.0 | 59.1 -> 59.1 (n=22) | 51 of 108 | 609 / 1202 -> 915 / 1788 |
+| 2 (held, 41 q) | 75.6 -> 80.5 | 67.3 -> 66.7 | 80.5 -> 82.9 | 0.0 -> 0.0 | 25.0 -> 50.0 (n=8) | 23 of 41 | 1222 / 1296 -> 2239 / 2546 |
+| 3 (held, 50 q) | 88.0 -> 88.0 | 99.3 -> 98.6 | 96.0 -> 98.0 | 0.0 -> 0.0 | 88.0 -> 88.0 (n=50) | 28 of 50 | 1249 / 1720 -> 1122 / 2445 |
+
+Corpus-1 gains came from `superseded` (33.3 -> 38.1, one question), not multihop; 18 of 22 multihop
+questions triggered the second pass and none changed outcome. Corpus-2's multihop gain is 2 of 8
+questions (n too small), and latency roughly doubled there. Verdict: rejected by the plan's rule;
+`two_pass` stays in the code, default off.
+
+## Plan 2 Task 3: dated content and table-row citations (KEPT)
+
+Code `852e704`. Frozen settings (committed before the held-out runs; tuned on corpus 1 only, one
+prompt change after the first corpus-1 run):
+
+- dates: our own regex set (no date library); a full date (day, month, year or ISO) counts only
+  next to a cue ("effective", "w.e.f.", "with effect from", "revised on", "issued", "updated on",
+  "valid from"), or anywhere in a chunk that has an "Effective from" column. A chunk's date is
+  the latest it states; a document's date is its latest chunk date, and only when at most 2
+  chunks state one (a filing with dates scattered through it has none);
+- retrieval (`KnowledgeSettings.dated`, default on): a question with price, rate, cost, fee,
+  current, latest, today, quote... intent adds up to 2 dated chunks from a keyword query (OR of
+  the question's terms) restricted to dated chunks, each of which must clear the KB's relevance
+  floor on its own rerank score; where two passages from different documents both carry a date
+  and share at least 60% of the smaller one's terms, the newer goes first; passages are tagged
+  "(dated YYYY-MM-DD)", a chunk's own date else its document's;
+- answer prompt: newest value wins and the earlier one is named as "the earlier ..."; the model
+  may cite `[n:r]` (passage n, row r; table data rows are shown as "(r1)", "(r2)"); an unknown
+  row is stripped (the passage stays cited); the harness scores `[n:r]` as that row's page.
+
+| Corpus | accuracy | strict citation | refusal | wrong-doc | superseded acc | table acc / strict cite |
+|---|---|---|---|---|---|---|
+| 1 (dev, 108 q) | 76.8 -> 89.8 | 85.1 -> 93.6 | 91.7 -> 91.7 | 0.0 -> 0.0 | 33.3 -> 100.0 | 94.4 -> 94.4 / 80.6 -> 83.3 |
+| 2 (held, 41 q) | 75.6 -> 78.0 | 67.3 -> 72.4 | 80.5 -> 80.5 | 0.0 -> 0.0 | n/a | 100 -> 100 / 80.0 |
+| 3 (held, 50 q) | 88.0 -> 88.0 | 99.3 -> 98.6 | 96.0 -> 98.0 | 0.0 -> 0.0 | n/a | n/a |
+
+- Decision: kept. Corpus-1 superseded and accuracy up, no held-out headline down by more than
+  0.7 points; all three `--compare` runs pass.
+- The first corpus-1 run (before the prompt line "say plainly that it is the earlier one") already
+  had the revision notice in context for 100% of superseded questions (hit@ctx 42.9 -> 100) and the
+  right value in every answer, but scored 38.1% because "up from INR 82.5 lakh" is not one of the
+  grader's replaced-value markers. The prompt line is what moved it to 100%. Part of that gain is
+  therefore wording the grader recognises; the retrieval gain is real.
+- Table citations: the corpus-1 table misses are not page-level. The model cites the price-list
+  sheet row as well as the brochure page (both state the value; only the brochure is the key), so
+  `[n:r]` cannot change them; corpus 1 has no table that continues across pages. The per-row page
+  map only changes the cited unit for a table that spans pages. Treat the table citation gain
+  (80.6 -> 83.3) as noise.
+- Latency: corpus 1 p50 485 ms (baseline 609 ms), p95 911 ms; corpus 2 p50 1256 ms; corpus 3
+  p50 654 ms.
+- Existing eval databases were backfilled from stored text (1.5 s, no re-ingest, no model call):
+  chunk and document dates parsed from chunk text; `row_units` for table chunks set to the
+  chunk's page for every row. True per-row pages exist only for documents ingested from now on.
+- Spend: $0.349 + $0.353 (corpus 1, two runs) + $0.303 + $0.209 = $1.214.
+- Results: `20261201T232126.json` and `20261201T232437.json` (corpus 1), `20261201T232724.json`
+  (corpus 2), `20261201T232911.json` (corpus 3).
+
+### Plan 2 Task 3 after review (code 45e912f; supersedes the table above)
+
+- **Grader fix.** `_MARK_NEAR` did not know "up from X", "down from X", "revised/increased/
+  reduced from X" or "from X to Y", so correct superseded answers ("86 lakh, up from 82.5
+  lakh") were marked wrong. The grader now accepts these when the stale value is right after
+  the change word or between "from" and "to". The three baseline files were re-scored offline
+  with `python -m zerolag_knowledge.evals.rescore` (no model calls) and committed: corpus 1
+  accuracy 76.8 -> 78.7 (superseded 33.3 -> 42.9); corpus 2 and 3 unchanged. All comparisons
+  below use the re-scored baselines.
+- **Where the superseded gain comes from.** Retrieval: the revision notice is now in context for
+  every superseded question (hit@ctx 42.9 -> 100). The prompt line asking the model to say "the
+  earlier ..." is kept because the spec asks for the earlier value to be named, but it is not
+  credited with the gain: with the fixed grader the answers already scored.
+- Code changes: added dated chunks merge by rerank score (no prepending); dates after "after",
+  "beginning", "before", "until", "fiscal years", "for periods" are ignored; day-first
+  DD-MM-YYYY, DD.MM.YYYY and DD/MM/YYYY read after a cue; chunk dates are dropped for a document
+  with more than 2 dated chunks (filing boilerplate); prompt no longer says "whose effective date
+  has been reached".
+
+| Corpus | accuracy | strict citation | refusal | wrong-doc | superseded acc | hit@ctx strict |
+|---|---|---|---|---|---|---|
+| 1 (dev) | 78.7 -> 89.8 | 85.1 -> 93.7 | 91.7 -> 91.7 | 0 -> 0 | 42.9 -> 100 | 76.1 -> 89.1 |
+| 2 (held) | 75.6 -> 78.0 | 67.3 -> 73.1 | 80.5 -> 80.5 | 0 -> 0 | n/a | 70.6 -> 70.6 |
+| 3 (held) | 88.0 -> 90.0 | 99.3 -> 99.3 | 96.0 -> 98.0 | 0 -> 0 | n/a | 98.0 -> 98.0 |
+
+Decision: kept (no held-out headline down). Corpus 1 table strict citation 81.2, unchanged in
+substance (noise). Corpus-1 latency p50 476 ms; the corpus-2/3 latencies in these runs (7.4 s and
+0.8 s) were taken while another job loaded the machine and are not comparable.
+Spend $0.353 + $0.308 + $0.208 = $0.869. Results: `20261201T233756.json` (corpus 1),
+`20261201T235850.json` (corpus 2), `20261202T000146.json` (corpus 3). The gateway container was
+re-pointed at another database mid-run, so corpus 2 and 3 ran against a local API instance on
+the dev database.

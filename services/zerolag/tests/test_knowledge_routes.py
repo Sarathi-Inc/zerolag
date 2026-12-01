@@ -1,0 +1,513 @@
+import asyncio
+
+import httpx
+import pytest_asyncio
+from sqlalchemy import select, update
+from test_builder_loop import PW
+from test_commit_before_response import ProbeOnResponse, _as, _signed_up
+
+from zerolag.builder.models import Project
+from zerolag.knowledge import jobs
+from zerolag.knowledge.models import IngestJob, KbSetting
+from zerolag.proxy.metering import UsageEvent  # noqa: F401
+from zerolag.proxy.tokens import ModelToken  # noqa: F401
+from zerolag_knowledge.ingest.embed import FakeEmbedder
+from zerolag_knowledge.models import Document, KnowledgeBase
+from zerolag_knowledge.retrieve.rerank import PassThroughReranker
+
+ALPHA = (
+    "The Alpha plan costs 10 dollars a month and includes email support for every customer. " * 3
+)
+BETA = "The Beta rocket launches from Kourou in March and carries a heavy satellite payload. " * 3
+
+
+@pytest_asyncio.fixture
+async def kapp(app, kdb, settings, tmp_path):
+    app.state.settings = settings.model_copy(update={"knowledge_dir": tmp_path / "k"})
+    rt = jobs.runtime(app)
+    rt.embedder, rt.reranker = FakeEmbedder(), PassThroughReranker()
+    yield app
+    await jobs.stop_jobs(app)
+
+
+def _http(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _user(app, email: str) -> httpx.AsyncClient:
+    c = _http(app)
+    r = await c.post("/api/auth/signup", json={"email": email, "password": PW})
+    assert r.status_code == 201
+    return c
+
+
+async def _agent(c: httpx.AsyncClient) -> str:
+    return (await c.post("/api/projects", json={})).json()["id"]
+
+
+async def _wait_jobs(app) -> None:
+    for _ in range(300):
+        async with app.state.sessionmaker() as s:
+            rows = (await s.scalars(select(IngestJob.status))).all()
+        if rows and all(r in ("done", "failed") for r in rows):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("jobs did not finish")
+
+
+async def _upload(c, url, name, body: str | bytes, ctype="text/plain"):
+    data = body.encode() if isinstance(body, str) else body
+    return await c.post(url, files=[("files", (name, data, ctype))])
+
+
+async def _no_floor(app) -> None:
+    # PassThroughReranker scores are RRF values; the calibrated floor is not what is tested here.
+    async with app.state.sessionmaker() as s:
+        await s.execute(update(KnowledgeBase).values(relevance_floor=None))
+        await s.commit()
+
+
+async def _company_kb(c, name="Docs") -> str:
+    r = await c.post("/api/knowledge/bases", json={"name": name})
+    assert r.status_code == 201
+    return r.json()["id"]
+
+
+async def test_owner_scoping_on_every_route(kapp) -> None:
+    a, b = await _user(kapp, "a@example.com"), await _user(kapp, "b@example.com")
+    try:
+        kb = await _company_kb(a)
+        agent_a = await _agent(a)
+        assert (
+            await _upload(a, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
+        ).status_code == 202
+        await _wait_jobs(kapp)
+        async with kapp.state.sessionmaker() as s:
+            doc_id = await s.scalar(select(Document.id))
+        agent_b = await _agent(b)
+        base = "/api/knowledge"
+        calls = [
+            ("GET", f"{base}/bases/{kb}/documents", None),
+            ("PATCH", f"{base}/bases/{kb}", {"name": "x"}),
+            ("DELETE", f"{base}/bases/{kb}", None),
+            ("DELETE", f"{base}/documents/{doc_id}", None),
+            ("GET", f"{base}/agents/{agent_a}", None),
+            ("PUT", f"{base}/agents/{agent_a}/connections/{kb}", {"enabled": True}),
+            ("PUT", f"{base}/agents/{agent_a}/documents/{doc_id}", {"enabled": False}),
+            ("PUT", f"{base}/agents/{agent_b}/connections/{kb}", {"enabled": True}),
+            ("PUT", f"{base}/agents/{agent_b}/documents/{doc_id}", {"enabled": False}),
+            ("POST", f"{base}/agents/{agent_a}/search", {"query": "alpha"}),
+        ]
+        for method, url, body in calls:
+            r = await b.request(method, url, json=body)
+            assert r.status_code == 404, (method, url, r.status_code)
+            assert r.json()["detail"] in (
+                "That isn't in your knowledge.",
+                "That document isn't in your knowledge.",
+            )
+        r = await b.post(f"{base}/bases/{kb}/documents", files=[("files", ("a.txt", b"x"))])
+        assert r.status_code == 404
+        r = await b.post(f"{base}/agents/{agent_a}/documents", files=[("files", ("a.txt", b"x"))])
+        assert r.status_code == 404
+        assert (await b.get(f"{base}/bases")).json() == []
+        # Signed out: 401.
+        async with _http(kapp) as anon:
+            assert (await anon.get(f"{base}/bases")).status_code == 401
+        # Nothing of A's changed.
+        assert (await a.get(f"{base}/bases/{kb}/documents")).json()[0]["id"] == doc_id
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_upload_enqueues_and_lists_status(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        # The runner is stopped, so the job stays queued and shows with its file name.
+        rt = jobs.runtime(kapp)
+        rt.stopping = True
+        r = await c.post(
+            f"/api/knowledge/bases/{kb}/documents",
+            files=[("files", ("one.txt", ALPHA.encode())), ("files", ("two.md", BETA.encode()))],
+        )
+        assert r.status_code == 202 and len(r.json()) == 2
+        async with kapp.state.sessionmaker() as s:
+            assert set(await s.scalars(select(IngestJob.status))) == {"queued"}
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert sorted(d["filename"] for d in rows) == ["one.txt", "two.md"]
+        assert {d["status"] for d in rows} == {"queued"}
+        rt.stopping = False
+        jobs.kick(kapp)
+        await _wait_jobs(kapp)
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert {d["status"] for d in rows} == {"ready"}
+        assert all(d["quality"] == "ok" and "cost_usd" in d and d["created_at"] for d in rows)
+        assert (await c.get("/api/knowledge/bases")).json()[0]["document_count"] == 2
+    finally:
+        await c.aclose()
+
+
+async def test_upload_limits_and_filenames(kapp, monkeypatch) -> None:
+    from zerolag.knowledge import routes
+
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        url = f"/api/knowledge/bases/{kb}/documents"
+        jobs.runtime(kapp).stopping = True
+
+        r = await _upload(c, url, "virus.exe", "x")
+        assert (r.status_code, r.json()["detail"]) == (
+            422,
+            "Zerolag can't read this file type yet.",
+        )
+
+        monkeypatch.setattr(routes, "MAX_FILE_BYTES", 1000)
+        r = await _upload(c, url, "big.txt", "x" * 1001)
+        assert (r.status_code, r.json()["detail"]) == (413, "This file is larger than 50 MB.")
+        # A rejected file queues nothing, even next to a good one.
+        r = await c.post(
+            url, files=[("files", ("ok.txt", b"hello")), ("files", ("big.txt", b"x" * 1001))]
+        )
+        assert r.status_code == 413
+        async with kapp.state.sessionmaker() as s:
+            assert (await s.scalars(select(IngestJob))).all() == []
+
+        # Path traversal: only the basename survives, inside the job's own folder.
+        r = await _upload(c, url, "../../../etc/evil.txt", "hello")
+        assert r.status_code == 202 and r.json()[0]["filename"] == "evil.txt"
+        files = [p for p in (kapp.state.settings.knowledge_dir).rglob("*") if p.is_file()]
+        assert [p.name for p in files] == ["evil.txt"]
+        assert (kapp.state.settings.knowledge_dir / "u").resolve() not in files
+        assert not any(".incoming" in str(p) for p in files)
+
+        # 200 documents, counting queued jobs.
+        monkeypatch.setattr(routes, "MAX_DOCUMENTS", 2)
+        assert (await _upload(c, url, "two.txt", "hello")).status_code == 202
+        r = await _upload(c, url, "three.txt", "hello")
+        assert (r.status_code, r.json()["detail"]) == (
+            409,
+            "This knowledge base already has 200 documents.",
+        )
+        assert (await c.post(url, json={})).status_code == 415
+    finally:
+        await c.aclose()
+
+
+async def test_checklist_toggles_change_scope_and_search(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        agent = await _agent(c)
+        kb = await _company_kb(c, "Plans")
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        r = await _upload(c, f"/api/knowledge/agents/{agent}/documents", "beta.txt", BETA)
+        assert r.status_code == 202
+        await _wait_jobs(kapp)
+        await _no_floor(kapp)
+
+        sheet = (await c.get(f"/api/knowledge/agents/{agent}")).json()
+        assert [d["filename"] for d in sheet["own"]["documents"]] == ["beta.txt"]
+        assert sheet["own"]["documents"][0]["enabled"] is True
+        assert sheet["connected"] == []
+        assert [k["id"] for k in sheet["available"]] == [kb]
+        v0 = sheet["scope_version"]
+
+        search = f"/api/knowledge/agents/{agent}/search"
+        r = (await c.post(search, json={"query": "Alpha plan price"})).json()
+        assert {p["document"] for p in r["passages"]} == {"Beta"}  # alpha not connected yet
+
+        r = await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": True})
+        assert r.status_code == 200
+        v1 = r.json()["scope_version"]
+        assert v1 != v0
+        sheet = (await c.get(f"/api/knowledge/agents/{agent}")).json()
+        assert sheet["available"] == [] and sheet["connected"][0]["enabled"] is True
+        alpha_id = sheet["connected"][0]["documents"][0]["id"]
+        found = (await c.post(search, json={"query": "Alpha plan price"})).json()
+        assert not found["refused"]
+        assert found["passages"][0]["document"] == "Alpha"
+        assert set(found["passages"][0]) == {
+            "n",
+            "text",
+            "document",
+            "unit",
+            "page",
+            "effective_date",
+        }
+
+        r = await c.put(
+            f"/api/knowledge/agents/{agent}/documents/{alpha_id}", json={"enabled": False}
+        )
+        assert r.json()["scope_version"] == v0  # back to beta alone
+        found = (await c.post(search, json={"query": "Alpha plan price"})).json()
+        assert "Alpha" not in {p["document"] for p in found["passages"]}
+        sheet = (await c.get(f"/api/knowledge/agents/{agent}")).json()
+        assert sheet["connected"][0]["documents"][0]["enabled"] is False
+
+        await c.put(f"/api/knowledge/agents/{agent}/documents/{alpha_id}", json={"enabled": True})
+        r = await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": False})
+        assert r.json()["scope_version"] == v0
+        # Not JSON: refused (CSRF guard).
+        r = await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", content=b"x")
+        assert r.status_code == 415
+    finally:
+        await c.aclose()
+
+
+async def test_deleting_a_company_kb_drops_it_from_the_agent(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        agent = await _agent(c)
+        kb = await _company_kb(c)
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        await _no_floor(kapp)
+        await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": True})
+        search = f"/api/knowledge/agents/{agent}/search"
+        assert (await c.post(search, json={"query": "Alpha plan"})).json()["passages"]
+
+        assert (await c.delete(f"/api/knowledge/bases/{kb}")).status_code == 204
+        sheet = (await c.get(f"/api/knowledge/agents/{agent}")).json()
+        assert sheet["connected"] == [] and sheet["available"] == []
+        found = (await c.post(search, json={"query": "Alpha plan"})).json()
+        assert found == {
+            "passages": [],
+            "refused": True,
+            "scope_version": found["scope_version"],
+        }
+        assert (await c.get("/api/knowledge/bases")).json() == []
+    finally:
+        await c.aclose()
+
+
+async def test_patch_graph_setting_and_delete_document(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        r = await c.patch(
+            f"/api/knowledge/bases/{kb}", json={"name": "Renamed", "graph_enabled": True}
+        )
+        assert r.json()["name"] == "Renamed" and r.json()["graph_enabled"] is True
+        async with kapp.state.sessionmaker() as s:
+            assert await s.scalar(select(KbSetting.graph_enabled).where(KbSetting.kb_id == kb))
+        r = await c.patch(f"/api/knowledge/bases/{kb}", json={"graph_enabled": False})
+        assert r.json()["graph_enabled"] is False and r.json()["name"] == "Renamed"
+
+        jobs.runtime(kapp).stopping = False
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        doc = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()[0]
+        assert (await c.delete(f"/api/knowledge/documents/{doc['id']}")).status_code == 204
+        assert (await c.get(f"/api/knowledge/bases/{kb}/documents")).json() == []
+        assert (await c.delete(f"/api/knowledge/documents/{doc['id']}")).status_code == 404
+    finally:
+        await c.aclose()
+
+
+async def test_agent_project_untouched_by_other_owner(kapp) -> None:
+    # An agent's id is not enough: another owner cannot attach a company base to it.
+    a, b = await _user(kapp, "a@example.com"), await _user(kapp, "b@example.com")
+    try:
+        agent_a = await _agent(a)
+        kb_b = await _company_kb(b)
+        r = await b.put(
+            f"/api/knowledge/agents/{agent_a}/connections/{kb_b}", json={"enabled": True}
+        )
+        assert r.status_code == 404
+        r = await a.put(
+            f"/api/knowledge/agents/{agent_a}/connections/{kb_b}", json={"enabled": True}
+        )
+        assert r.status_code == 404
+        async with kapp.state.sessionmaker() as s:
+            assert await s.get(Project, agent_a) is not None
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_writes_are_committed_before_the_response(kapp) -> None:
+    probed = ProbeOnResponse(kapp)
+    c = await _signed_up(probed)
+
+    async def names(_: bytes) -> list[str]:
+        async with _as(kapp, c) as raw:
+            return [k["name"] for k in (await raw.get("/api/knowledge/bases")).json()]
+
+    async def queued(_: bytes) -> int:
+        async with kapp.state.sessionmaker() as s:
+            return len((await s.scalars(select(IngestJob))).all())
+
+    try:
+        probed.arm("POST", "/api/knowledge/bases", names)
+        r = await c.post("/api/knowledge/bases", json={"name": "Docs"})
+        assert r.status_code == 201 and probed.result == ["Docs"]
+        kb = r.json()["id"]
+        jobs.runtime(kapp).stopping = True
+        url = f"/api/knowledge/bases/{kb}/documents"
+        probed.arm("POST", url, queued)
+        assert (await _upload(c, url, "a.txt", ALPHA)).status_code == 202
+        assert probed.result == 1
+        probed.arm("PATCH", f"/api/knowledge/bases/{kb}", names)
+        await c.patch(f"/api/knowledge/bases/{kb}", json={"name": "New"})
+        assert probed.result == ["New"]
+        probed.arm("DELETE", f"/api/knowledge/bases/{kb}", names)
+        assert (await c.delete(f"/api/knowledge/bases/{kb}")).status_code == 204
+        assert probed.result == []
+    finally:
+        await c.aclose()
+
+
+async def test_oversized_request_is_refused_before_it_is_read(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        agent = await _agent(c)
+        for url in (
+            f"/api/knowledge/bases/{kb}/documents",
+            f"/api/knowledge/agents/{agent}/documents",
+        ):
+            r = await c.post(
+                url,
+                files=[("files", ("a.txt", b"x"))],
+                headers={"content-length": str(20 * 50 * 1024 * 1024 + 1024 * 1024 + 1)},
+            )
+            assert (r.status_code, r.json()["detail"]) == (413, "This upload is too large.")
+        assert not (kapp.state.settings.knowledge_dir / ".incoming").exists()
+    finally:
+        await c.aclose()
+
+
+async def test_document_cap_is_atomic_and_reuploads_are_free(kapp, monkeypatch) -> None:
+    from zerolag.knowledge import routes
+
+    monkeypatch.setattr(routes, "MAX_DOCUMENTS", 3)
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        url = f"/api/knowledge/bases/{kb}/documents"
+        jobs.runtime(kapp).stopping = True
+        assert (await _upload(c, url, "one.txt", "hello")).status_code == 202
+        assert (await _upload(c, url, "two.txt", "hello")).status_code == 202
+        # Two uploads racing for the last place: exactly one gets it.
+        results = await asyncio.gather(
+            _upload(c, url, "three.txt", "hello"), _upload(c, url, "four.txt", "hello")
+        )
+        assert sorted(r.status_code for r in results) == [202, 409]
+        # At the cap, a new version of a file already there is not one more document.
+        assert (await _upload(c, url, "one.txt", "hello again")).status_code == 202
+        assert (await _upload(c, url, "five.txt", "hello")).status_code == 409
+        async with kapp.state.sessionmaker() as s:
+            assert len((await s.scalars(select(IngestJob))).all()) == 4
+    finally:
+        await c.aclose()
+
+
+async def test_try_it_uses_each_bases_own_floor(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        agent = await _agent(c)
+        kb1, kb2 = await _company_kb(c, "One"), await _company_kb(c, "Two")
+        await _upload(c, f"/api/knowledge/bases/{kb1}/documents", "alpha.txt", ALPHA)
+        await _upload(c, f"/api/knowledge/bases/{kb2}/documents", "beta.txt", BETA)
+        await _wait_jobs(kapp)
+        for kb in (kb1, kb2):
+            await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": True})
+        search = f"/api/knowledge/agents/{agent}/search"
+
+        async def floors(one, two):
+            async with kapp.state.sessionmaker() as s:
+                await s.execute(
+                    update(KnowledgeBase).where(KnowledgeBase.id == kb1).values(relevance_floor=one)
+                )
+                await s.execute(
+                    update(KnowledgeBase).where(KnowledgeBase.id == kb2).values(relevance_floor=two)
+                )
+                await s.commit()
+            return (await c.post(search, json={"query": "Alpha plan Beta rocket"})).json()
+
+        both = await floors(None, None)
+        assert {p["document"] for p in both["passages"]} == {"Alpha", "Beta"}
+        r = await floors(100.0, -3.0)  # One's floor is out of reach; Two's passage stays
+        assert {p["document"] for p in r["passages"]} == {"Beta"} and not r["refused"]
+        r = await floors(100.0, 100.0)
+        assert r["passages"] == [] and r["refused"] is True
+    finally:
+        await c.aclose()
+
+
+async def test_failed_job_shows_its_file_name(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        async with kapp.state.sessionmaker() as s:
+            owner = await s.scalar(select(KnowledgeBase.account_id))
+            s.add(
+                IngestJob(
+                    account_id=owner,
+                    kb_id=kb,
+                    status="failed",
+                    filename="broken.pdf",
+                    error="This document couldn't be processed. Try again.",
+                )
+            )
+            await s.commit()
+        (row,) = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert row["filename"] == "broken.pdf" and row["status"] == "failed"
+        assert row["error"].startswith("This document couldn't")
+    finally:
+        await c.aclose()
+
+
+async def _add_failed(app, kb: str, filename: str, doc_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        s.add(
+            Document(
+                id=doc_id,
+                kb_id=kb,
+                title="T",
+                filename=filename,
+                mime="text/plain",
+                sha256=f"sha-{doc_id}",
+                size=1,
+                status="failed",
+                error="broken",
+            )
+        )
+        await s.commit()
+
+
+async def test_deleting_a_failed_reupload_keeps_the_good_version(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        await _add_failed(kapp, kb, "alpha.txt", "dfailed")
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert {r["status"] for r in rows} == {"ready", "failed"}
+        assert (await c.delete("/api/knowledge/documents/dfailed")).status_code == 204
+        (row,) = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert row["status"] == "ready" and row["filename"] == "alpha.txt"
+        stored = list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
+        assert len(stored) == 1  # the good version's original stays
+    finally:
+        await c.aclose()
+
+
+async def test_deleting_the_current_version_removes_its_failed_uploads(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        await _add_failed(kapp, kb, "alpha.txt", "dfailed")
+        good = next(
+            r for r in (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+            if r["status"] == "ready"
+        )  # fmt: skip
+        assert (await c.delete(f"/api/knowledge/documents/{good['id']}")).status_code == 204
+        assert (await c.get(f"/api/knowledge/bases/{kb}/documents")).json() == []
+        assert not list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
+    finally:
+        await c.aclose()

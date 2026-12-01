@@ -5,13 +5,14 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from zerolag import app as app_module
 from zerolag.app import create_app
 from zerolag.config import Settings
 from zerolag.db import Base, import_all_models, make_sessionmaker
 from zerolag.generate.build import stop_builds
+from zerolag.knowledge.models import KnowledgeServiceBase
 from zerolag.runtime import target as target_module
 from zerolag.runtime.target import FakeTarget, Unavailable
 
@@ -139,3 +140,27 @@ async def small_pool_app(settings: Settings, upstream_mock: UpstreamMock):
     application.state.sessionmaker = make_sessionmaker(application.state.engine)
     yield application
     await application.state.engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def kdb(_engine: AsyncEngine):
+    """The `knowledge` schema (package and service tables), dropped again afterwards."""
+    from zerolag.proxy.metering import UsageEvent  # noqa: F401
+    from zerolag.proxy.tokens import ModelToken  # noqa: F401
+    from zerolag_knowledge.db import create_schema
+
+    async with _engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
+    await create_schema(_engine)
+    async with _engine.begin() as conn:
+        await conn.run_sync(KnowledgeServiceBase.metadata.create_all)
+        # Package tables get this index from migration 0011 only.
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX uq_knowledge_bases_agent ON knowledge.knowledge_bases "
+                "(account_id, agent_id) WHERE level = 'agent'"
+            )
+        )
+    yield async_sessionmaker(_engine, expire_on_commit=False)
+    async with _engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))

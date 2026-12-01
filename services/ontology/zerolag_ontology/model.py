@@ -123,6 +123,9 @@ def from_content(data: object, parent: str | None = None, *, partial: bool = Fal
     unknown = set(data) - {"entity_types", "relation_types", "version", "parent"}
     if unknown:
         raise OntologyError(f"The ontology has unknown sections: {', '.join(sorted(unknown))}.")
+    for section in ("entity_types", "relation_types"):
+        if data.get(section) is not None and not isinstance(data[section], dict):
+            raise OntologyError(f"The {section} section must be a mapping of names to details.")
     ents, rels, problems = [], [], []
 
     def make(cls, name, body):
