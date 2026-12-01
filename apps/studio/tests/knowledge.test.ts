@@ -116,3 +116,11 @@ describe("deleteWarning", () => {
     expect(deleteWarning({ name: "Policies", connected_agents: 3 })).toContain("3 agents use it");
   });
 });
+
+describe("createBase", () => {
+  it("fills in the counts the create route does not return", async () => {
+    stubFetch({ id: "kb_1", name: "Policies", level: "company", graph_enabled: false, document_count: 0 }, 201);
+    const kb = await createBase("Policies");
+    expect(kb).toMatchObject({ indexed_count: 0, queued_count: 0, updated_at: null, connected_agents: 0, name: "Policies" });
+  });
+});

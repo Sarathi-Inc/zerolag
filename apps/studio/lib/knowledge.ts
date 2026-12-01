@@ -30,10 +30,11 @@ export interface KnowledgeDocument {
   job?: boolean;
 }
 
+/** One file accepted by an upload route (routes.py `_queue`): it is queued, not yet a document. */
 export interface QueuedUpload {
   job_id: string;
   filename: string;
-  status: string;
+  status: "queued";
 }
 
 export interface ChecklistDocument extends KnowledgeDocument {
@@ -175,7 +176,13 @@ export function validateFiles(
 const B = "/api/knowledge";
 
 export const listBases = () => api<KnowledgeBase[]>(`${B}/bases`);
-export const createBase = (name: string) => api<KnowledgeBase>(`${B}/bases`, { method: "POST", body: { name } });
+/** The create and patch routes return only the base itself; a new base has nothing yet. */
+export const NEW_BASE_DEFAULTS = { indexed_count: 0, queued_count: 0, updated_at: null, connected_agents: 0 } as const;
+
+export const createBase = async (name: string): Promise<KnowledgeBase> => ({
+  ...NEW_BASE_DEFAULTS,
+  ...(await api<Partial<KnowledgeBase>>(`${B}/bases`, { method: "POST", body: { name } })),
+}) as KnowledgeBase;
 export const updateBase = (id: string, patch: { name?: string; graph_enabled?: boolean }) =>
   api<KnowledgeBase>(`${B}/bases/${id}`, { method: "PATCH", body: patch });
 export const deleteBase = (id: string) => api<void>(`${B}/bases/${id}`, { method: "DELETE" });

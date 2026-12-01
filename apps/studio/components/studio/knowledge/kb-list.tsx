@@ -3,12 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, CloudOff, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { createBase, deleteBase, listBases, updateBase, type KnowledgeBase } from "@/lib/knowledge";
 import { PageHeader } from "@/components/studio/page-header";
 import { EmptyState } from "@/components/studio/empty-state";
-import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { relativeTime } from "@/components/studio/agent-row";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -117,6 +115,74 @@ function NameForm({ title, description, initial, submitLabel, onSubmit, busy, se
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+/** Stays open on failure and shows the API's sentence; closes only once the base is gone. */
+function DeleteDialog({
+  kb,
+  onClose,
+  onDeleted,
+}: {
+  kb: KnowledgeBase | null;
+  onClose: () => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Dialog
+      open={kb !== null}
+      onOpenChange={(o) => {
+        if (o || busy) return;
+        setError(null);
+        onClose();
+      }}
+    >
+      <DialogContent role="alertdialog" className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-xl font-semibold">{kb ? `Delete ${kb.name}?` : "Delete knowledge base?"}</DialogTitle>
+          <DialogDescription>{kb ? deleteWarning(kb) : ""}</DialogDescription>
+        </DialogHeader>
+        {error ? (
+          <p role="alert" className="text-[13px] text-danger">
+            {error}
+          </p>
+        ) : null}
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={busy}
+            onClick={async () => {
+              if (!kb || busy) return;
+              setBusy(true);
+              setError(null);
+              try {
+                await deleteBase(kb.id);
+                onDeleted(kb.id);
+                onClose();
+              } catch (err) {
+                setError(errorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Delete
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -271,22 +337,10 @@ export function KbList() {
           );
         }}
       />
-      <ConfirmDialog
-        open={deleting !== null}
-        onOpenChange={(o) => !o && setDeleting(null)}
-        title={deleting ? `Delete ${deleting.name}?` : "Delete knowledge base?"}
-        description={deleting ? deleteWarning(deleting) : ""}
-        confirmLabel="Delete"
-        destructive
-        onConfirm={async () => {
-          if (!deleting) return;
-          try {
-            await deleteBase(deleting.id);
-            setBases((prev) => (prev ?? []).filter((b) => b.id !== deleting.id));
-          } catch (err) {
-            toast(errorMessage(err));
-          }
-        }}
+      <DeleteDialog
+        kb={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(id) => setBases((prev) => (prev ?? []).filter((b) => b.id !== id))}
       />
     </div>
   );
