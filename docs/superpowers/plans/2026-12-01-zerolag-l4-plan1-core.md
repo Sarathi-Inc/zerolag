@@ -32,6 +32,14 @@ order, §7a pass bars, §10).
   - The embedding model `nomic-ai/nomic-embed-text-v1.5`: Apache-2.0, 768 dimensions.
   - The reranker default is `BAAI/bge-reranker-base` (MIT), via fastembed's text cross-encoder.
     Confirm both are in fastembed's supported list.
+  - **Reuse before writing** (user, 2026-12-01):
+    - Docling's `HybridChunker` (MIT) for chunking;
+    - LightRAG's (MIT) entity/relation extraction prompt as the starting point for ours;
+    - RapidFuzz (MIT) for name matching;
+    - HippoRAG 2's (MIT) Personalised PageRank retrieval step, adapted.
+
+    Copied or adapted code keeps its MIT notice and is credited in the package README.
+  - **Never:** ParadeDB/pg_search (AGPL), FalkorDB (SSPL), Memgraph (BSL), Neo4j (GPL).
 - **English only:** the `english` text-search configuration.
 - **LLMs only through Zerolag's gateway:**
   - Settings `ZEROLAG_GATEWAY_URL` (default `http://localhost:8000/gateway`) and
@@ -191,7 +199,8 @@ order, §7a pass bars, §10).
   - pypdf is the fallback for PDFs when Docling fails.
   - XLSX/CSV become one block per row (`"Col: val | Col: val"`), with unit `sheet_row`
     (`"Sheet1!r12"`).
-- **`chunk(parsed, title) -> list[ChunkDraft]`**:
+- **`chunk(parsed, title) -> list[ChunkDraft]`**: built on Docling's `HybridChunker`
+  (configured, not rewritten); the rules below are what it must satisfy:
   - about 600 tokens (tiktoken-free: count with a whitespace/char heuristic of 4 chars per token);
   - break on heading changes;
   - tables never split, each row of a large table a unit;
@@ -369,6 +378,8 @@ order, §7a pass bars, §10).
 **Interfaces:**
 - **`async extract(chunk, ontology, *, llm, model, escalate_model) -> Extraction(mentions: list[Mention(type, name, attributes, span)], facts: list[FactDraft(relation, source_name, target_name, effective_date|None)])`**:
   - one call per chunk;
+  - the prompt starts from LightRAG's extraction prompt (MIT, credited), adapted to our ontology
+    types and JSON output;
   - the ontology and instructions are a cached system prefix;
   - the chunk text is wrapped as untrusted data;
   - the output is JSON, validated against the ontology (unknown types are kept as `Thing`, in
@@ -408,7 +419,7 @@ order, §7a pass bars, §10).
   Indexes on `document_id` everywhere.
 - **`async resolve(session, account_id, mention) -> entity_id`.** A merge needs all of:
   - the same type;
-  - (a normalised name or alias equal) OR (name embedding cosine ≥ 0.90 AND a shared context
+  - (a normalised name or alias equal, or RapidFuzz `token_set_ratio` ≥ 92) OR (name embedding cosine ≥ 0.90 AND a shared context
     signal: a shared location or attribute, or a co-mentioned entity).
 
   Otherwise it creates a new entity. Merges keep every mention's provenance (Review Focus 4: the
@@ -447,7 +458,8 @@ order, §7a pass bars, §10).
 - **`link(session, account_id, scope, question, *, embedder) -> list[(entity_id, weight)]`**: alias,
   keyword and embedding match over visible entities. No LLM.
 - **`ppr(adjacency, seeds, alpha=0.5, iters=30) -> dict[entity_id, score]`**: SciPy sparse power
-  iteration over the visible-fact subgraph only.
+  iteration over the visible-fact subgraph only, adapted from HippoRAG 2's retrieval step (MIT,
+  credited), including its passage-node weighting.
 - **`route(question) -> "lookup"|"multihop"`**: rules only (multiple entities linked, comparison or
   aggregation words, "which … that …"). Graph expansion runs only for `multihop`.
 - **Graph mode context:**
@@ -481,6 +493,10 @@ order, §7a pass bars, §10).
 
 - [ ] **Step 1:** add corpus 2 and its questions. A test checks every cited page contains the
   answer's key number or phrase.
+- [ ] **Step 1b: Public benchmark slice:** add 50 questions from **MultiHop-RAG** or
+  **GraphRAG-Bench**, whichever has a licence allowing this use (check and record it in
+  `SOURCES.md`; if neither does, use HotpotQA, CC BY-SA 4.0). Store them as `evals/corpus3/` in the
+  same `answers.jsonl` format, and run them in text and graph mode.
 - [ ] **Step 2: The bake-off** (`ZEROLAG_LIVE=1`, within the ~$5 budget): on corpus 1, in graph
   mode if it won in Task 9, else text mode.
   - **Extraction:** `anthropic/claude-haiku-5-5` vs `openai/gpt-6-luna`. Score extraction
@@ -488,6 +504,9 @@ order, §7a pass bars, §10).
   - **Answering:** Haiku 5.5, GPT-6 Luna, GPT-6.1 Terra, Sonnet 5.5 and GPT-6.2 Sol, run on a fixed
     retrieval. Score accuracy, citation precision, refusal correctness, cost and latency.
   - **Contextual line ablation:** on and off.
+  - **Experiments only (not defaults unless they win):** GLiNER (an Apache-2.0 model, licence
+    checked per model) as a free first-pass entity spotter that cuts LLM extraction calls; RAGAS
+    (Apache-2.0) faithfulness scores via the gateway, compared with our metrics.
   - **Corpus 2:** the chosen defaults, run once.
 - [ ] **Step 3:** write `BASELINE.md`:
   - every number;
