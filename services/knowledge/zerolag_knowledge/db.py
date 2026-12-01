@@ -32,7 +32,9 @@ class EvalDatabaseError(Exception):
 
 
 def check_eval_url(url: str) -> str:
-    if make_url(url).database == DEV_DATABASE:
+    parsed = make_url(url)
+    # asyncpg falls back to the user name when the URL names no database.
+    if (parsed.database or parsed.username) == DEV_DATABASE:
         raise EvalDatabaseError(
             "The evals drop and rebuild tables, so they won't run on the dev database "
             f"({DEV_DATABASE}). Point ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL at "

@@ -74,3 +74,8 @@ def test_format_comparison_is_a_plain_table():
 def test_stored_baseline_has_the_headline_metrics():
     base = json.loads((harness.EVALS_DIR / "baseline-corpus1.json").read_text())
     assert len(harness.compare_reports(base, base)) == len(harness.HEADLINE)
+
+
+def test_url_without_database_falls_back_to_user_and_is_refused():
+    with pytest.raises(EvalDatabaseError):
+        check_eval_url("postgresql+asyncpg://zerolag:zerolag@localhost:5432/")
