@@ -18,6 +18,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Text,
+    false,
     true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -63,6 +64,15 @@ class DocumentSwitch(KnowledgeServiceBase):
     agent_id: Mapped[str] = mapped_column(String, primary_key=True)
     document_id: Mapped[str] = mapped_column(String, primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+
+
+class KbSetting(KnowledgeServiceBase):
+    """Service-side switches of a knowledge base. No row means defaults (graph mode off)."""
+
+    __tablename__ = "kb_settings"
+
+    kb_id: Mapped[str] = mapped_column(String, primary_key=True)
+    graph_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class IngestJob(KnowledgeServiceBase):

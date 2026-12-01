@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     agent_tools_url: str = "http://api:8000"
     # Where people reach Zerolag; deployed agents live under <base>/agents/<slug>.
     public_base_url: str = "http://localhost:8000"
+    # Uploaded knowledge files wait here until their ingest job has run.
+    knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
 
     def agent_public_url(self, slug: str) -> str:
         return f"{self.public_base_url.rstrip('/')}/agents/{slug}"

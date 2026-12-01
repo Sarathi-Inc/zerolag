@@ -21,7 +21,7 @@ from zerolag.db import Base
 from zerolag.ids import new_id
 
 PREFIX = "zlm_"
-Purpose = Literal["builder", "preview", "agent", "dev"]
+Purpose = Literal["builder", "preview", "agent", "dev", "knowledge"]
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
@@ -58,7 +58,8 @@ class ModelToken(Base):
     __tablename__ = "model_tokens"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('builder','preview','agent','dev')", name="ck_model_tokens_purpose"
+            "purpose IN ('builder','preview','agent','dev','knowledge')",
+            name="ck_model_tokens_purpose",
         ),
     )
 

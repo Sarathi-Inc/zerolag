@@ -24,7 +24,13 @@ from zerolag.proxy.tokens import ModelToken
 from zerolag.runtime.models import AgentRuntime
 from zerolag.tools.models import ToolEvent
 
-SOURCES = {"builder": "builder", "preview": "test", "agent": "deployed", "dev": "api"}
+SOURCES = {
+    "builder": "builder",
+    "preview": "test",
+    "agent": "deployed",
+    "dev": "api",
+    "knowledge": "knowledge",
+}
 TOOLS = "tools"
 BUILDING = "Building agents"
 OTHER = "Other API use"

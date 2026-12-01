@@ -1,0 +1,299 @@
+import asyncio
+import json
+
+import pytest_asyncio
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+from zerolag.accounts.models import User
+from zerolag.knowledge import jobs
+from zerolag.knowledge.models import (
+    DocumentSwitch,
+    IngestJob,
+    KbSetting,
+    KnowledgeServiceBase,
+    OntologySuggestion,
+)
+from zerolag.proxy.metering import UsageEvent  # noqa: F401
+from zerolag.proxy.tokens import ModelToken
+from zerolag_knowledge.db import create_schema
+from zerolag_knowledge.ingest.embed import FakeEmbedder
+from zerolag_knowledge.llm import FakeLLM, LLMError
+from zerolag_knowledge.models import Document, KnowledgeBase
+from zerolag_knowledge.retrieve.rerank import PassThroughReranker
+
+TEXT = "The Alpha plan costs 10 dollars a month and includes email support for every customer. " * 3
+
+
+@pytest_asyncio.fixture
+async def kdb(_engine: AsyncEngine):
+    async with _engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
+    await create_schema(_engine)
+    async with _engine.begin() as conn:
+        await conn.run_sync(KnowledgeServiceBase.metadata.create_all)
+    yield async_sessionmaker(_engine, expire_on_commit=False)
+    async with _engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
+
+
+@pytest_asyncio.fixture
+async def kapp(app, kdb, settings, tmp_path):
+    app.state.settings = settings.model_copy(update={"knowledge_dir": tmp_path / "k"})
+    rt = jobs.runtime(app)
+    rt.embedder, rt.reranker = FakeEmbedder(), PassThroughReranker()
+    yield app
+    await jobs.stop_jobs(app)
+
+
+async def _kb(app, uid="u1", kb_id="kb1", graph=False):
+    async with app.state.sessionmaker() as s:
+        if await s.get(User, uid) is None:
+            s.add(User(id=uid, email=f"{uid}@x.io", password_hash="x"))
+            await s.flush()
+        s.add(KnowledgeBase(id=kb_id, account_id=uid, name="K", level="company"))
+        if graph:
+            s.add(KbSetting(kb_id=kb_id, graph_enabled=True))
+        await s.commit()
+
+
+async def _put(app, tmp_path, name, body, uid="u1", kb_id="kb1"):
+    src = tmp_path / f"src-{name}"
+    src.write_text(body)
+    async with app.state.sessionmaker() as s:
+        job = await jobs.enqueue(s, uid, kb_id, src, name, settings=app.state.settings)
+    return job.id
+
+
+async def _wait(app, job_ids, status=("done", "failed")):
+    for _ in range(300):
+        async with app.state.sessionmaker() as s:
+            rows = [await s.get(IngestJob, j) for j in job_ids]
+        if all(r.status in status for r in rows):
+            return rows
+        await asyncio.sleep(0.05)
+    raise AssertionError([r.status for r in rows])
+
+
+async def test_enqueue_runs_to_indexed(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    jid = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    async with kapp.state.sessionmaker() as s:
+        assert (await s.get(IngestJob, jid)).status == "queued"
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "done" and job.document_id
+    async with kapp.state.sessionmaker() as s:
+        doc = await s.get(Document, job.document_id)
+        assert doc.status == "indexed"
+        assert (await s.get(KnowledgeBase, "kb1")).relevance_floor is not None
+    assert not (kapp.state.settings.knowledge_dir / "u1" / "kb1" / jid).exists()
+
+
+async def test_unreadable_file_fails_with_sentence(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    jid = await _put(kapp, tmp_path, "empty.txt", "")
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "failed" and job.error == "This document couldn't be read."
+
+
+async def test_cap_reached_fails_without_model_calls(kapp, tmp_path) -> None:
+    await _kb(kapp, graph=True)
+    llm = FakeLLM(reply="{}")
+
+    async def llm_for(_):
+        return llm
+
+    jobs.runtime(kapp).llm_for = llm_for
+    async with kapp.state.sessionmaker() as s:
+        user = await s.get(User, "u1")
+        user.daily_cap_usd = 1
+        tok = ModelToken(owner_id="u1", purpose="knowledge", name="n", token_hash="h", prefix="p")
+        s.add(tok)
+        await s.flush()
+        cols = {c.name for c in UsageEvent.__table__.columns}
+        vals = {
+            "token_id": tok.id,
+            "owner_id": "u1",
+            "model_id": "m",
+            "cost_usd": 5,
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "status_code": 200,
+            "latency_ms": 1,
+            "streamed": False,
+        }
+        s.add(UsageEvent(**{k: v for k, v in vals.items() if k in cols}))
+        await s.commit()
+    jid = await _put(kapp, tmp_path, "a.txt", TEXT)
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "failed" and "Daily spend limit of $1.00 reached" in job.error
+    assert llm.calls == []
+    async with kapp.state.sessionmaker() as s:
+        assert await s.scalar(select(Document.id)) is None
+
+
+async def test_gateway_down_fails_and_document_not_searchable(kapp, tmp_path) -> None:
+    await _kb(kapp, graph=True)
+
+    class Down:
+        async def complete(self, *a, **k):
+            raise LLMError("The model gateway could not be reached.")
+
+    async def llm_for(_):
+        return Down()
+
+    jobs.runtime(kapp).llm_for = llm_for
+    jid = await _put(kapp, tmp_path, "a.txt", TEXT)
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "failed" and job.error == jobs.GATEWAY_DOWN
+    async with kapp.state.sessionmaker() as s:
+        doc = await s.get(Document, job.document_id)
+        assert doc.status == "failed"
+
+
+async def test_restart_requeues_and_resets(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    jid = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    async with kapp.state.sessionmaker() as s:
+        (await s.get(IngestJob, jid)).status = "running"
+        s.add(
+            Document(
+                id="stuck",
+                kb_id="kb1",
+                title="t",
+                filename="s.txt",
+                mime="text/plain",
+                sha256="s",
+                size=1,
+                status="parsing",
+            )
+        )
+        await s.commit()
+    await jobs.recover_jobs(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "done"
+    async with kapp.state.sessionmaker() as s:
+        assert (await s.get(Document, "stuck")).status == "failed"
+
+
+async def test_concurrency_limits(kapp, tmp_path, monkeypatch) -> None:
+    for uid, kb in (("u1", "kb1"), ("u2", "kb2"), ("u3", "kb3")):
+        await _kb(kapp, uid, kb)
+    ids = []
+    for i in range(5):
+        ids.append(await _put(kapp, tmp_path, f"a{i}.txt", TEXT + str(i), "u1", "kb1"))
+    for i in range(3):
+        ids.append(await _put(kapp, tmp_path, f"b{i}.txt", TEXT + str(i), "u2", "kb2"))
+    for i in range(2):
+        ids.append(await _put(kapp, tmp_path, f"c{i}.txt", TEXT + str(i), "u3", "kb3"))
+    real = jobs.pipeline.ingest
+    now, peak, per = 0, 0, {}
+
+    async def slow(session, kb_id, *a, **k):
+        nonlocal now, peak
+        now += 1
+        per[kb_id] = per.get(kb_id, 0) + 1
+        peak = max(peak, now)
+        assert per[kb_id] <= jobs.PER_ACCOUNT
+        await asyncio.sleep(0.2)
+        try:
+            return await real(session, kb_id, *a, **k)
+        finally:
+            now -= 1
+            per[kb_id] -= 1
+
+    monkeypatch.setattr(jobs.pipeline, "ingest", slow)
+    jobs.kick(kapp)
+    rows = await _wait(kapp, ids)
+    assert all(r.status == "done" for r in rows)
+    assert peak == jobs.PER_PROCESS
+
+
+async def test_switches_carried_on_reupload(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    j1 = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (first,) = await _wait(kapp, [j1])
+    async with kapp.state.sessionmaker() as s:
+        s.add(DocumentSwitch(agent_id="a1", document_id=first.document_id, enabled=False))
+        await s.commit()
+    j2 = await _put(kapp, tmp_path, "plans.txt", TEXT + " Now it costs 12 dollars.")
+    jobs.kick(kapp)
+    (second,) = await _wait(kapp, [j2])
+    assert second.document_id != first.document_id
+    async with kapp.state.sessionmaker() as s:
+        sw = await s.get(DocumentSwitch, ("a1", second.document_id))
+        assert sw is not None and sw.enabled is False
+
+
+async def test_suggestions_recorded_and_merged(kapp, tmp_path) -> None:
+    await _kb(kapp, graph=True)
+    reply = json.dumps(
+        {
+            "mentions": [
+                {"type": "Vehicle", "name": "Truck One", "span": "Truck One"},
+                {"type": "Vehicle", "name": "Truck Two", "span": "Truck Two"},
+                {"type": "Person", "name": "Asha", "span": "Asha"},
+            ],
+            "facts": [],
+        }
+    )
+    llm = FakeLLM(reply=reply)
+
+    async def llm_for(_):
+        return llm
+
+    jobs.runtime(kapp).llm_for = llm_for
+    body = (
+        "Truck One and Truck Two were driven by Asha across the northern region yesterday morning. "
+        * 2
+    )
+    j1 = await _put(kapp, tmp_path, "fleet.txt", body)
+    jobs.kick(kapp)
+    await _wait(kapp, [j1])
+    j2 = await _put(
+        kapp, tmp_path, "fleet2.txt", body + " More text here about trucks and deliveries."
+    )
+    jobs.kick(kapp)
+    await _wait(kapp, [j2])
+    async with kapp.state.sessionmaker() as s:
+        rows = (await s.scalars(select(OntologySuggestion))).all()
+    assert len(rows) == 1 and rows[0].label == "Vehicle" and rows[0].status == "open"
+    assert rows[0].count >= 2 and len(rows[0].examples) <= 3
+
+
+async def test_knowledge_token_reused_and_old_revoked(kapp) -> None:
+    await _kb(kapp)
+    t1 = await jobs.knowledge_token(kapp, "u1")
+    assert await jobs.knowledge_token(kapp, "u1") == t1
+    jobs.runtime(kapp).tokens.clear()  # a restart
+    t2 = await jobs.knowledge_token(kapp, "u1")
+    assert t2 != t1
+    async with kapp.state.sessionmaker() as s:
+        rows = (await s.scalars(select(ModelToken).where(ModelToken.purpose == "knowledge"))).all()
+    assert sorted(r.revoked_at is None for r in rows) == [False, True]
+
+
+async def test_deleted_kb_mid_job_fails_cleanly(kapp, tmp_path, monkeypatch) -> None:
+    from zerolag.knowledge.scope import delete_kb
+
+    await _kb(kapp)
+    jid = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    real = jobs.pipeline.ingest
+
+    async def delete_then_ingest(session, kb_id, *a, **k):
+        async with kapp.state.sessionmaker() as s2:
+            await delete_kb(s2, kb_id, "u1")
+            await s2.commit()
+        return await real(session, kb_id, *a, **k)
+
+    monkeypatch.setattr(jobs.pipeline, "ingest", delete_then_ingest)
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "failed" and job.error
+    async with kapp.state.sessionmaker() as s:
+        assert await s.scalar(select(Document.id)) is None

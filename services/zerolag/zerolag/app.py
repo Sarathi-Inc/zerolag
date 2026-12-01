@@ -14,6 +14,7 @@ from zerolag.config import Settings
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
+from zerolag.knowledge.jobs import recover_jobs, stop_jobs
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
@@ -38,6 +39,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        await recover_jobs(app)  # running ingest jobs queue again; the runner drains the queue
+    except Exception:
+        log.exception("could not recover knowledge ingest jobs")
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     try:
@@ -51,6 +56,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             try:
                 await stop_builds()
+                await stop_jobs(app)
             finally:
                 try:
                     await extract_pool.shutdown()  # read_page's extraction workers
