@@ -114,3 +114,13 @@ class OntologySuggestion(KnowledgeServiceBase):
     examples: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String, default="open")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AccountOntology(KnowledgeServiceBase):
+    """Which saved ontology version an account extracts with. No row means the base ontology."""
+
+    __tablename__ = "account_ontology"
+
+    account_id: Mapped[str] = mapped_column(String, primary_key=True)
+    active_version: Mapped[str] = mapped_column(String)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
