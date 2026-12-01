@@ -21,6 +21,13 @@ async def create_schema(engine: AsyncEngine) -> None:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
         await conn.run_sync(Base.metadata.create_all)
+        # create_all never alters a table that exists: bring older eval databases up to date.
+        await conn.execute(
+            text(
+                f"ALTER TABLE {SCHEMA}.knowledge_bases "
+                "ADD COLUMN IF NOT EXISTS relevance_floor double precision"
+            )
+        )
     await create_ontology_tables(engine)
 
 

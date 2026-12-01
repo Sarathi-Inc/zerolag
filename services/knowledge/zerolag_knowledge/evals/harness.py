@@ -17,7 +17,7 @@ from zerolag_knowledge.evals import metrics
 from zerolag_knowledge.ingest import ingest
 from zerolag_knowledge.llm import LLM, LLMError
 from zerolag_knowledge.models import Document, Entity, Fact, KnowledgeBase, Mention, MergeLog
-from zerolag_knowledge.retrieve import FastReranker
+from zerolag_knowledge.retrieve import FastReranker, recalibrate
 from zerolag_knowledge.scope import Scope
 
 EVALS_DIR = Path(__file__).resolve().parents[2] / "evals"
@@ -176,7 +176,7 @@ async def run_eval(
     *,
     answer_model: str = ANSWER_MODEL,
     grader_model: str = GRADER_MODEL,
-    floor: float | None = DEFAULT_FLOOR,
+    floor: float | None = None,
     embedder=None,
     reranker=None,
     llm=None,
@@ -235,6 +235,11 @@ async def run_eval(
         ).all()
         filename = {d.id: rel_path.get(d.filename, d.filename) for d in docs}
         scope = Scope.of(filename)
+        # The floor is calibrated on this knowledge base alone (off-topic probes, no corpus
+        # content), unless one was given explicitly.
+        if floor is None:
+            floor = await recalibrate(session, kb_id, scope, embedder=embedder, reranker=reranker)
+            progress(f"relevance floor calibrated for {corpus}: {floor:.3f}")
         progress(f"{len(docs)} documents indexed; retrieving for {len(questions)} questions")
         graph_info = None
         if mode == "graph":

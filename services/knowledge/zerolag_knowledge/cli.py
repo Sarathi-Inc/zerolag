@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.db import EvalDatabaseError, create_schema, make_engine
-from zerolag_knowledge.models import Document
+from zerolag_knowledge.models import Document, KnowledgeBase
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -75,6 +75,8 @@ async def _ask(args) -> None:
     maker = async_sessionmaker(engine, expire_on_commit=False)
     llm = LLM(token=load_token())
     async with maker() as s:
+        kb = await s.get(KnowledgeBase, args.kb)
+        kb_floor = kb.relevance_floor if kb else None
         ids = [i for i in args.docs.split(",") if i]
         if not ids:
             ids = list(
@@ -100,6 +102,7 @@ async def _ask(args) -> None:
         llm=llm,
         model=args.model or ANSWER_MODEL,
         floor=DEFAULT_FLOOR,
+        kb_floor=kb_floor,
         best_score=ret.best_score,
     )
     print(ans.text)

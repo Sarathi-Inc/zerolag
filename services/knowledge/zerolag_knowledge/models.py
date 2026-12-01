@@ -36,6 +36,8 @@ class KnowledgeBase(Base):
     name: Mapped[str] = mapped_column(String)
     level: Mapped[str] = mapped_column(String)  # company | agent
     agent_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Rerank score below which nothing counts as relevant here; calibrated from off-topic probes.
+    relevance_floor: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class Document(Base):

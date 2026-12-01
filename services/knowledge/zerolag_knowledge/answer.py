@@ -89,8 +89,12 @@ async def answer(
     model: str,
     floor: float | None = None,
     best_score: float | None = None,
+    kb_floor: float | None = None,
 ) -> Answer:
-    """No passages, or a best rerank score below `floor`: the refusal, with no model call."""
+    """No passages, or a best rerank score below the floor: the refusal, with no model call.
+    The knowledge base's own floor (`kb_floor`) wins when set; `floor` is the global default."""
+    if kb_floor is not None:
+        floor = kb_floor
     if not context.passages or (
         floor is not None and best_score is not None and best_score < floor
     ):
