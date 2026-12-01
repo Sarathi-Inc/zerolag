@@ -1,0 +1,3 @@
+# John F. Kennedy: Years of Lightning, Day of Drums
+
+John F. Kennedy: Years of Lightning, Day of Drums is a ninety-minute filmed memorial tribute to President John F. Kennedy, who had been assassinated on November 22, 1963. It was completed in 1964, and released to theatres by Embassy Pictures in 1966. The film, containing both color and black-and-white footage, is narrated by Gregory Peck, and features extensive excerpts from President Kennedy's speeches, including color footage of his swearing in and inaugural address. It was written and directed by Bruce Herschensohn, who also composed the music - long before he was recognized as a noted conservative. Maximilian Schell narrated the German version.

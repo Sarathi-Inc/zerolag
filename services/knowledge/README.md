@@ -29,6 +29,8 @@ Tests need Postgres with pgvector on localhost:5432 (`pgvector/pgvector:pg17`). 
 | fastembed | Apache-2.0 |
 | nomic-embed-text-v1.5 (model weights) | Apache-2.0 |
 | openpyxl, pypdf | MIT / BSD-3-Clause |
+| SEC 10-K filings (corpus 2 test data) | US government public record |
+| HotpotQA slice (corpus 3 test data; Wikipedia text) | CC BY-SA 4.0 |
 
 ## Upgrading an existing dev volume
 

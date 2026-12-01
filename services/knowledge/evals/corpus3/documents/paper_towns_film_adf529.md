@@ -1,0 +1,3 @@
+# Paper Towns (film)
+
+Paper Towns is a 2015 American mystery, comedy-drama film, directed by Jake Schreier, based on the 2008 novel of the same name by John Green. The film was adapted for the screen by Scott Neustadter and Michael H. Weber, the same team that wrote the first film adaption of one of Green's novels, "The Fault in Our Stars". The film stars Nat Wolff and Cara Delevingne and was released on July 24, 2015, in the United States by 20th Century Fox. The film follows the coming of age and search by the protagonist, Quentin "Q" Jacobsen (Wolff), for Margo Roth Spiegelman (Delevingne), his childhood friend and object of affection. In the process, Quentin explores the relationship with his friends including his compatibility with Margo.

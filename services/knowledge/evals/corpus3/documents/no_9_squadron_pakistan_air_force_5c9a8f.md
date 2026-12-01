@@ -1,0 +1,3 @@
+# No. 9 Squadron (Pakistan Air Force)
+
+No. 9 Squadron, named the Griffins, is a Pakistan Air Force fighter squadron assigned to the No. 38 Multi-Role Wing of the PAF Central Air Command. The squadron is stationed at PAF Base Mushaf, Sargodha. It was the PAF's first fighter squadron, has been commanded by seven Chiefs of Air Staff of the Pakistan Air Force. The squadron crest is a red griffin which symbolises strength, aggressiveness and vigilance. Scrolls around the squadron crest display the battle honours "Sargodha 65" and "Karachi 71". The Griffins are considered as the PAF's most elite unit as well as its most senior.
