@@ -68,7 +68,7 @@ async def test_unknown_type_and_relation_and_dropped_facts():
         {
             "mentions": [
                 {"type": "Project", "name": "A"},
-                {"type": "Project", "name": "B"},
+                {"type": "UnitType", "name": "B"},
                 {"type": "Project", "name": "C"},
                 {"type": "Gadget", "name": "G"},
             ],
@@ -192,59 +192,153 @@ def test_doc_repeats_and_skip():
     assert not should_skip(pages[0], doc_repeats=rep)
 
 
+async def test_qualified_names_bind_facts():
+    out = json.dumps(
+        {
+            "mentions": [
+                {"type": "Project", "name": "Skyline Heights Pune"},
+                {"type": "Project", "name": "Skyline Heights Mumbai"},
+                {
+                    "type": "UnitType",
+                    "name": "Skyline Heights Pune \u00b7 2 BHK",
+                    "qualifier": {"parent": "Skyline Heights Pune"},
+                },
+                {
+                    "type": "UnitType",
+                    "name": "Skyline Heights Mumbai \u00b7 2 BHK",
+                    "qualifier": {"parent": "Skyline Heights Mumbai"},
+                },
+            ],
+            "facts": [
+                {
+                    "relation": "has_unit_type",
+                    "source": "Skyline Heights Pune",
+                    "target": "Skyline Heights Pune \u00b7 2 BHK",
+                },
+                {
+                    "relation": "has_unit_type",
+                    "source": "Skyline Heights Mumbai",
+                    "target": "Skyline Heights Mumbai \u00b7 2 BHK",
+                },
+            ],
+        }
+    )
+    llm = FakeLLM(reply=out)
+    r = await extract(
+        chunk(), ont(), llm=llm, model="m", escalate_model="m", doc_title="Price list"
+    )
+    assert len({m.name for m in r.mentions}) == 4
+    assert r.mentions[2].qualifier == {"parent": "Skyline Heights Pune"}
+    assert [(f.source_name, f.target_name) for f in r.facts] == [
+        ("Skyline Heights Pune", "Skyline Heights Pune \u00b7 2 BHK"),
+        ("Skyline Heights Mumbai", "Skyline Heights Mumbai \u00b7 2 BHK"),
+    ]
+    assert "document title: Price list" in llm.calls[0]["messages"][0]["content"]
+    assert "Never emit a bare" in llm.calls[0]["system"]
+
+
+async def test_ambiguous_and_type_mismatch_dropped_with_reasons():
+    out = json.dumps(
+        {
+            "mentions": [
+                {"type": "Project", "name": "Palm"},
+                {"type": "UnitType", "name": "Palm"},
+                {"type": "Project", "name": "P"},
+                {"type": "UnitType", "name": "U"},
+            ],
+            "facts": [
+                {"relation": "has_unit_type", "source": "Palm", "target": "U"},
+                {"relation": "has_unit_type", "source": "U", "target": "P"},
+                {
+                    "relation": "has_unit_type",
+                    "source": "P",
+                    "target": "U",
+                    "effective_date": "2026-13-45",
+                },
+                {"relation": "has_unit_type", "source": "P", "target": "Ghost"},
+            ],
+        }
+    )
+    r = await extract(chunk(), ont(), llm=FakeLLM(reply=out), model="m", escalate_model="m")
+    assert r.dropped_reasons == {"ambiguous": 1, "type_mismatch": 1, "unknown_name": 1}
+    assert r.dropped_facts == 3 and len(r.facts) == 1
+    assert r.facts[0].effective_date is None and r.bad_dates == 1
+
+
+async def test_truncated_reply_escalates():
+    from zerolag_knowledge.llm import LLMReply
+
+    cut = LLMReply(text=GOOD, cost_usd=0.001, stop_reason="max_tokens")
+    llm = FakeLLM(replies=[cut, GOOD])
+    r = await extract(chunk(), ont(), llm=llm, model="m1", escalate_model="m2")
+    assert [c["model"] for c in llm.calls] == ["m1", "m2"]
+    assert r.escalated and r.truncated and not r.failed
+
+
+async def test_gateway_error_returns_failed():
+    from zerolag_knowledge.llm import LLMError
+
+    class Boom:
+        async def complete(self, *a, **k):
+            raise LLMError("The model gateway could not be reached.")
+
+    r = await extract(chunk(), ont(), llm=Boom(), model="m", escalate_model="m")
+    assert r.failed and r.error == "The model gateway could not be reached."
+
+
 @pytest.mark.skipif(os.environ.get("ZEROLAG_LIVE") != "1", reason="ZEROLAG_LIVE=1 spends money")
 async def test_live_corpus1_extraction():
-    from docling.document_converter import DocumentConverter
-
     from zerolag_knowledge.evals.harness import load_token
+    from zerolag_knowledge.ingest.chunk import chunk as make_chunks
+    from zerolag_knowledge.ingest.parse import parse
     from zerolag_knowledge.llm import LLM
 
     o, _ = load_yaml((CORPUS / "ontology.yaml").read_text())
-    conv = DocumentConverter()
 
-    def md(name: str) -> str:
-        return conv.convert(str(CORPUS / "documents" / name)).document.export_to_markdown()
+    def chunks_of(name: str, title: str):
+        return title, make_chunks(parse(CORPUS / "documents" / name), title)
 
-    brochure = md("brochure_skyline_heights_mumbai.pdf")
-    notice = md("price_revision_notice_prn_2026_07.pdf")
-    policy = (CORPUS / "documents" / "brokerage_policy.md").read_text()
+    t1, notice = chunks_of(
+        "price_revision_notice_prn_2026_07.pdf", "Price revision notice PRN 2026 07"
+    )
+    t2, brochure = chunks_of(
+        "brochure_skyline_heights_mumbai.pdf", "Brochure skyline heights mumbai"
+    )
+    jobs = [(t1, c) for c in notice[:2]] + [(t2, c) for c in brochure if "lakh" in c.text][:2]
     llm = LLM(token=load_token())
     total = 0.0
-    out = {}
+    out = []
     try:
-        for label, text in (
-            ("brochure", brochure[:3500]),
-            ("notice", notice[:3500]),
-            ("policy", policy[:3500]),
-        ):
+        for title, c in jobs:
             r = await extract(
-                chunk(text),
+                c,
                 o,
                 llm=llm,
                 model="anthropic/claude-haiku-5-5",
                 escalate_model="anthropic/claude-sonnet-5-5",
+                doc_title=title,
             )
             total += r.cost_usd
-            out[label] = r
+            out.append((title, r))
             assert isinstance(r, Extraction) and not r.failed
     finally:
         await llm.aclose()
     Path(os.environ.get("LIVE_EXTRACT_OUT", "/dev/null")).write_text(
         json.dumps(
-            {
-                k: {
+            [
+                {
+                    "doc": t,
                     "mentions": [vars(m) for m in v.mentions],
                     "facts": [vars(f) for f in v.facts],
                     "cost": v.cost_usd,
                     "escalated": v.escalated,
-                    "dropped": v.dropped_facts,
+                    "truncated": v.truncated,
+                    "dropped": v.dropped_reasons,
                 }
-                for k, v in out.items()
-            },
+                for t, v in out
+            ],
             indent=1,
         )
     )
-    assert total <= 0.05
-    assert any(f.effective_date for f in out["notice"].facts) or any(
-        "2026" in " ".join(m.attributes.values()) for m in out["notice"].mentions
-    )
+    assert total <= 0.03
+    assert any(f.effective_date for t, v in out if t == t1 for f in v.facts)

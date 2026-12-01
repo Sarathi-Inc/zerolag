@@ -28,6 +28,7 @@ class LLMReply:
     text: str
     usage: dict = field(default_factory=dict)
     cost_usd: float = 0.0
+    stop_reason: str | None = None
 
 
 class LLM:
@@ -66,7 +67,12 @@ class LLM:
             cost = float(resp.headers.get(COST_HEADER, 0) or 0)
         except ValueError:
             cost = 0.0
-        return LLMReply(text=text, usage=data.get("usage") or {}, cost_usd=cost)
+        return LLMReply(
+            text=text,
+            usage=data.get("usage") or {},
+            cost_usd=cost,
+            stop_reason=data.get("stop_reason"),
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -94,4 +100,6 @@ class FakeLLM:
             {"model": model, "system": system, "messages": messages, "max_tokens": max_tokens}
         )
         text = self.replies.pop(0) if self.replies else self.reply
+        if isinstance(text, LLMReply):
+            return text
         return LLMReply(text=text, usage={}, cost_usd=self.cost_usd)

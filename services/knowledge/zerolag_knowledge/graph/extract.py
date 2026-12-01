@@ -10,8 +10,10 @@ chunk is passed as untrusted data.
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import date
 
 from zerolag_knowledge.answer import defang
+from zerolag_knowledge.llm import LLMError
 from zerolag_ontology import Ontology
 
 EXTRACT_MODEL = "anthropic/claude-haiku-5-5"
@@ -21,7 +23,6 @@ THING = "Thing"
 RELATED = "related_to"
 UNKNOWN_SHARE = 0.30
 SPAN_MAX = 120
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 INSTRUCTIONS = """\
 You extract a knowledge graph from one chunk of a business document. Use only what the chunk \
@@ -30,7 +31,12 @@ states. Write in English.
 ENTITIES. Find every entity the chunk names that fits one of the entity types below. For each:
 - type: exactly one entity type name from the list. If nothing fits, use "Thing".
 - name: the name as written in the chunk (title case for common nouns; proper nouns as written). \
-Use one consistent name per entity within your answer.
+Use one consistent name per entity within your answer. Name dependent entities (unit types, \
+towers, floors, plans, price lines) qualified by their parent, for example \
+"Skyline Heights Pune · 2 BHK". Name projects with their city when the chunk, title or \
+heading gives it. Never emit a bare "2 BHK": the same unit type name can exist in several projects.
+- qualifier: an object naming what the entity belongs to, such as {"parent": "Skyline Heights \
+Pune", "place": "Pune"}; empty {} for top-level entities.
 - attributes: facts about the entity stated in the chunk, as key/value pairs. Prefer the \
 attribute keys listed for the type. Keep values exactly as written, with their units \
 ("86 lakh", "1,250 sq ft"). Capture prices, dates, areas and counts, including those in tables. \
@@ -58,7 +64,7 @@ the date the price applies from (a revision notice's effective date, a price lis
 Keep the earlier price as a previous_price attribute when the chunk shows one.
 
 OUTPUT. Reply with one JSON object and nothing else (no code fence, no commentary):
-{"mentions": [{"type": "...", "name": "...", "attributes": {"key": "value"}, "span": "..."}],
+{"mentions": [{"type": "...", "name": "...", "qualifier": {"parent": "..."}, "attributes": {"key": "value"}, "span": "..."}],
  "facts": [{"relation": "...", "source": "...", "target": "...", "effective_date": "YYYY-MM-DD or null"}]}
 If the chunk has nothing to extract, reply {"mentions": [], "facts": []}.
 
@@ -73,6 +79,7 @@ class Mention:
     name: str
     attributes: dict[str, str] = field(default_factory=dict)
     span: str = ""
+    qualifier: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,11 @@ class Extraction:
     cost_usd: float = 0.0
     escalated: bool = False
     dropped_facts: int = 0
+    dropped_reasons: dict[str, int] = field(default_factory=dict)
+    bad_dates: int = 0
+    truncated: bool = False
     failed: bool = False
+    error: str | None = None
 
 
 def build_system_prefix(ontology: Ontology) -> str:
@@ -120,13 +131,15 @@ def build_system_prefix(ontology: Ontology) -> str:
     return "\n".join(lines)
 
 
-def _user_message(chunk) -> str:
+def _user_message(chunk, doc_title: str | None = None) -> str:
     where = []
+    if doc_title:
+        where.append(f"document title: {defang(doc_title)}")
     if getattr(chunk, "unit_label", None):
         where.append(f"location: {defang(str(chunk.unit_label))}")
     header = getattr(chunk, "header", None)
     if header:
-        where.append(f"section: {defang(str(header))}")
+        where.append(f"heading path: {defang(str(header))}")
     meta = ("\n".join(where) + "\n") if where else ""
     return (
         "Extract the entities and facts from this chunk. Reply with the JSON object only.\n"
@@ -186,30 +199,66 @@ def _validate(data: dict, ontology: Ontology) -> tuple[Extraction, float] | None
             if t and t != THING:
                 attrs.setdefault("original_type", t)
             t = THING
-        mentions.append(Mention(t, name, attrs, str(m.get("span") or "")[:SPAN_MAX]))
-    seen = {m.name.casefold() for m in mentions}
+        mentions.append(
+            Mention(
+                t,
+                name,
+                attrs,
+                str(m.get("span") or "")[:SPAN_MAX],
+                _clean_attrs(m.get("qualifier")),
+            )
+        )
+    by_name: dict[str, set[str]] = {}
+    for m in mentions:
+        by_name.setdefault(m.name.casefold(), set()).add(m.type)
     facts: list[FactDraft] = []
-    dropped = 0
+    reasons: dict[str, int] = {}
+    bad_dates = 0
+
+    def drop(reason: str) -> None:
+        reasons[reason] = reasons.get(reason, 0) + 1
+
     for f in raw_f:
         if not isinstance(f, dict):
-            dropped += 1
+            drop("unknown_name")
             continue
         s, o = str(f.get("source") or "").strip(), str(f.get("target") or "").strip()
-        if s.casefold() not in seen or o.casefold() not in seen:
-            dropped += 1
+        st, ot = by_name.get(s.casefold()), by_name.get(o.casefold())
+        if not st or not ot:
+            drop("unknown_name")
+            continue
+        if len(st) > 1 or len(ot) > 1:
+            drop("ambiguous")
             continue
         rel = str(f.get("relation") or "").strip()
         attrs: dict[str, str] = {}
-        if rel not in ontology.relation_types:
+        rt = ontology.relation_types.get(rel)
+        if rt is None:
             if rel:
                 attrs["original_relation"] = rel
             rel = RELATED
+        elif (next(iter(st)), next(iter(ot))) != (rt.source, rt.target):
+            drop("type_mismatch")
+            continue
         eff = f.get("effective_date")
-        eff = eff.strip() if isinstance(eff, str) and _DATE.match(eff.strip()) else None
+        if isinstance(eff, str) and eff.strip():
+            try:
+                eff = date.fromisoformat(eff.strip()).isoformat()
+            except ValueError:
+                eff, bad_dates = None, bad_dates + 1
+        else:
+            eff = None
         facts.append(FactDraft(rel, s, o, eff, attrs))
     total = len([m for m in raw_m if isinstance(m, dict)])
     share = unknown / total if total else 0.0
-    return Extraction(mentions=mentions, facts=facts, dropped_facts=dropped), share
+    out = Extraction(
+        mentions=mentions,
+        facts=facts,
+        dropped_facts=sum(reasons.values()),
+        dropped_reasons=reasons,
+        bad_dates=bad_dates,
+    )
+    return out, share
 
 
 async def extract(
@@ -219,26 +268,39 @@ async def extract(
     llm,
     model: str = EXTRACT_MODEL,
     escalate_model: str = ESCALATE_MODEL,
+    doc_title: str | None = None,
 ) -> Extraction:
-    """One call per chunk; one retry with `escalate_model` if the output is unusable or more than
-    30% of the mentions fit no type. Never raises for bad model output."""
+    """One call per chunk; one retry with `escalate_model` if the output is unusable, was cut off
+    at the token limit, or more than 30% of the mentions fit no type. Never raises: gateway
+    errors and bad output come back as `Extraction(failed=True)`."""
     system = build_system_prefix(ontology)
-    messages = [{"role": "user", "content": _user_message(chunk)}]
+    messages = [{"role": "user", "content": _user_message(chunk, doc_title)}]
     cost = 0.0
     result: Extraction | None = None
+    truncated = False
+    error: str | None = None
     for attempt, m in enumerate((model, escalate_model)):
-        reply = await llm.complete(m, system, messages, max_tokens=MAX_TOKENS, cache_system=True)
+        try:
+            reply = await llm.complete(
+                m, system, messages, max_tokens=MAX_TOKENS, cache_system=True
+            )
+        except Exception as exc:  # noqa: BLE001 gateway or network trouble: report, never crash the job
+            error = (
+                str(exc) if isinstance(exc, LLMError) else "The model gateway could not be reached."
+            )
+            break
         cost += reply.cost_usd
-        data = _json_object(reply.text)
+        cut = reply.stop_reason == "max_tokens"
+        truncated = truncated or cut
+        data = None if cut else _json_object(reply.text)
         checked = _validate(data, ontology) if data is not None else None
         if checked is not None:
             result, share = checked
             if share <= UNKNOWN_SHARE:
-                result.cost_usd, result.escalated = cost, attempt == 1
-                return result
-        if attempt == 1:
-            break
-    if result is not None:  # the retry gave valid JSON, still mostly Thing: keep it
-        result.cost_usd, result.escalated = cost, True
+                break
+    if result is not None:
+        result.cost_usd, result.escalated, result.truncated = cost, attempt == 1, truncated
         return result
-    return Extraction(cost_usd=cost, escalated=True, failed=True)
+    return Extraction(
+        cost_usd=cost, escalated=attempt == 1, truncated=truncated, failed=True, error=error
+    )
