@@ -379,3 +379,100 @@ Accuracy, with strict citation precision in brackets:
 - Answer cost $0.0308.
 - On corpus 1 this clears the bar, but corpus 1 is where the design was developed. The verdict
   comes only from corpus 2 and corpus 3, below.
+
+### Held-out results (frozen configuration, run once each)
+
+**Verdict: FAIL on both held-out corpora.** On neither corpus does the graph improve multihop
+accuracy at all; the bar asks for +10. Text stays the default.
+
+The graph's +22.7 multihop points on corpus 1 do not carry over. Corpus 1 is where the design was
+developed, so it does not count.
+
+#### Corpus 2 (SEC 10-Ks: Crocs, Duolingo, Wingstop; 41 questions)
+
+**Only one of the three filings has a graph.**
+- The extraction cap ($1.50 for both corpora) ran out partway through corpus 2.
+- The drafted ontology fits these filings badly: 140 of 552 calls escalated to Sonnet.
+- Crocs: 426 chunks, 389 facts, 3 failed chunks.
+- Duolingo: 373 failed chunks, no facts.
+- Wingstop: 288 failed chunks, no facts.
+- A question about Duolingo or Wingstop can therefore use only text and Crocs facts.
+
+So this run tests the frozen configuration on a partial graph, not on a complete one.
+
+Accuracy, with strict citation precision in brackets (text → graph):
+
+| Type | n | Accuracy | Δ | Refusal correct | Wrong-doc | hit@ctx (strict) |
+|---|---|---|---|---|---|---|
+| lookup | 16 | 81.2 (65.6) → 81.2 (65.4) | **+0.0** | 81.2 → 81.2 | 0 → 0 | 81.2 → 81.2 |
+| multihop | 8 | 50.0 (43.8) → 50.0 (56.2) | **+0.0** | 50.0 → 50.0 | 0 → 0 | 12.5 → 0.0 |
+| table | 10 | 90.0 (51.8) → 90.0 (52.8) | +0.0 | 90.0 → 90.0 | 0 → 0 | 100 → 100 |
+| unanswerable | 7 | 100 → 100 | 0 | 100 → 100 | - | - |
+| all | 41 | 80.5 (57.5) → 80.5 (59.6) | +0.0 | 80.5 → 80.5 | 0 → 0 | 70.6 → 67.7 |
+
+- No question changed its result.
+- On the 12 questions sourced from Crocs (4 lookup, 4 multihop, 4 table), the only filing with a
+  graph, text and graph scored the same: 3, 2 and 3 correct.
+- Routing:
+  - 18 of 41 questions went to the graph, almost all by the aggregation words ("total",
+    "higher", "more").
+  - 4 of 8 multihop questions stayed on text.
+- Latency:
+  - text: p50 1232 ms, p95 2334 ms;
+  - graph: p50 1454 ms, p95 2594 ms overall, and p50 2282 ms, p95 2664 ms for the 18 questions
+    routed to it.
+- Results: `20261201T212613.json` (text) and `20261201T212745.json` (graph).
+
+#### Corpus 3 (HotpotQA distractor slice: 50 multihop questions, 200 paragraphs)
+
+Graph: 1149 entities (1110 named), 1255 mentions, 571 facts, 0 failed chunks. 37 of 237 calls
+escalated to Sonnet. Extraction cost $0.304.
+
+There is no ground truth for entity resolution here (no world.yaml). The merge log reads: new
+1077, exact 93, value 39, new_blocked 33, embedding 12, fuzzy 1. Almost every mention is its own
+entity, which suits short single-topic paragraphs.
+
+| Type | n | Accuracy (text → graph) | Δ | Citation precision (strict) | Refusal correct | Wrong-doc | hit@ctx (strict) |
+|---|---|---|---|---|---|---|---|
+| multihop | 50 | 90.0 → 90.0 | **+0.0** | 96.6 → 97.6 | 98.0 → 96.0 | 0 → 0 | 98.0 → 98.0 |
+
+- The graph gained 2 questions (multihop-018 and 042) and lost 2 (004 and 046).
+- Text retrieval already puts both gold paragraphs in context for 98% of questions, so the
+  graph could add at most +10 here. There are no lookup questions in this slice.
+- 33 of 50 questions were routed to the graph.
+- Latency:
+  - text: p50 1292 ms, p95 2476 ms;
+  - graph: p50 1310 ms, p95 2138 ms overall, and p50 1405 ms, p95 2085 ms for the routed
+    questions.
+- Results: `20261201T212226.json` (text) and `20261201T212415.json` (graph).
+
+#### Verdict against the bar (multihop +10 or more, lookup down 2 points at most)
+
+| Corpus | Multihop Δ | Lookup Δ | Verdict |
+|---|---|---|---|
+| 1 (development, not counted) | +22.7 | +0.0 | would pass, but tuned here |
+| 2 (held out, graph for 1 of 3 filings) | +0.0 | +0.0 | **fail** |
+| 3 (held out, HotpotQA) | +0.0 | n/a | **fail** (text near the ceiling) |
+
+#### Spend for round 2
+
+| Item | Cost |
+|---|---|
+| Ontology draft | $0.0368 |
+| Corpus-1 development run | $0.0308 |
+| Extraction, corpus 2 | $1.0816 |
+| Extraction, corpus 3 | $0.3044 |
+| Corpus 3 evals | $0.0198 + $0.0210 |
+| Corpus 2 evals | $0.0227 + $0.0228 |
+| **Total** | **$1.540** (cap $2.00; extraction $1.386 against its $1.50 cap) |
+
+#### Caveats
+
+- **Corpus 2 is incomplete.** Only Crocs has a graph, so the result there says little about the
+  two companies with no graph. A full corpus-2 graph with this drafted ontology would cost about
+  $3 at the observed rate. A better-fitting ontology would cut the escalations.
+- **Small samples.** Corpus 2 has n=8 multihop, and ±1 question is ±12.5 points. Corpus 3 has
+  n=50 with text at 90%.
+- **The corpus-1 gain is in-sample.** The design was developed on corpus 1. The round-2 changes
+  themselves (fact retrieval, routing) were not tuned there beyond one run, but this
+  configuration was still chosen with corpus 1 in view.
