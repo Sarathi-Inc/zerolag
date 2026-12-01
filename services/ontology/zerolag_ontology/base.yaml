@@ -1,0 +1,19 @@
+entity_types:
+  Document:
+    description: A file or page of content, such as a brochure, policy or price list.
+  Section:
+    description: A titled part of a document.
+  Person:
+    description: A named individual, such as an employee, customer or contact.
+  Organisation:
+    description: A company, institution, team or other organised group.
+  Place:
+    description: A named location, such as a city, locality, address or site.
+  Date:
+    description: A calendar date or period.
+  Amount:
+    description: A quantity of money or another measured value, with its unit.
+  Product:
+    description: Something an organisation sells or offers.
+  Event:
+    description: Something that happens at a time, such as a launch or a meeting.

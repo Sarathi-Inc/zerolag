@@ -6,10 +6,11 @@ dependencies = [
   "sqlalchemy[asyncio]>=2.0",
   "pydantic>=2",
   "pyyaml>=6",
+  "rdflib>=7",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "asyncpg>=0.29"]
 
 [build-system]
 requires = ["hatchling"]

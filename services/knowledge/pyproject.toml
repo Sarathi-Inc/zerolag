@@ -13,7 +13,11 @@ dependencies = [
   "openpyxl>=3.1.5",
   "pypdf>=7.2.0",
   "httpx>=0.27",
+  "zerolag-ontology",
 ]
+
+[tool.uv.sources]
+zerolag-ontology = { workspace = true }
 
 [project.scripts]
 zk = "zerolag_knowledge.cli:main"

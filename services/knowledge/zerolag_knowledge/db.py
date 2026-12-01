@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.models import SCHEMA, Base
+from zerolag_ontology import create_ontology_tables
 
 
 def make_engine(url: str | None = None) -> AsyncEngine:
@@ -19,3 +20,4 @@ async def create_schema(engine: AsyncEngine) -> None:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
         await conn.run_sync(Base.metadata.create_all)
+    await create_ontology_tables(engine)
