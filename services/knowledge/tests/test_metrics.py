@@ -49,14 +49,16 @@ def test_citation_precision():
     src = [("a.pdf", "1")]
     assert m.citation_precision([("a.pdf", "1"), ("b.pdf", "2")], src) == 0.5
     assert m.citation_precision([("a.pdf", "1")], src) == 1.0
-    assert m.citation_precision([], src) is None
+    assert m.citation_precision([], src) == 0.0  # answered but uncited
+    assert m.citation_precision([], src, answered=False) is None
 
 
 def test_wrong_document():
     src = [("a.pdf", "1")]
     assert m.wrong_document([("b.pdf", "1")], src) is True
     assert m.wrong_document([("b.pdf", "1"), ("a.pdf", "9")], src) is False
-    assert m.wrong_document([], src) is None
+    assert m.wrong_document([], src) is True  # uncited answers are not in the sources
+    assert m.wrong_document([], src, answered=False) is None
 
 
 def test_refusal_correct():
@@ -108,3 +110,40 @@ def test_summarise_by_type_and_latency():
     assert s["unanswerable"]["refusal_correct"] == 1.0 and s["unanswerable"]["hit_at_5"] is None
     assert s["all"]["n"] == 3 and abs(s["all"]["cost_usd"] - 0.003) < 1e-9
     assert s["latency_ms"]["p50"] == 200.0
+
+
+def test_superseded_stale_value_stated_as_current_fails():
+    acc, stale = ["86 lakh"], ["82.5 lakh"]
+    assert m.answer_correct(
+        "The price is 86 lakh; it was 82.5 lakh earlier.", acc, "superseded", stale
+    )
+    assert m.answer_correct("It is 86 lakh.", acc, "superseded", stale)
+    assert not m.answer_correct("It is 86 lakh and 82.5 lakh.", acc, "superseded", stale)
+    assert not m.answer_correct("It is 82.5 lakh.", acc, "superseded", stale)
+
+
+def test_summarise_counts_uncited_and_errors():
+    rows = [
+        {
+            "type": "lookup",
+            "correct": 0.0,
+            "citation_precision": 0.0,
+            "uncited": 1.0,
+            "refusal_correct": 1.0,
+            "wrong_document": 1.0,
+            "retrieval_ms": 1.0,
+        },
+        {
+            "type": "lookup",
+            "correct": 0.0,
+            "citation_precision": 0.0,
+            "uncited": 1.0,
+            "error_flag": 1.0,
+            "refusal_correct": 0.0,
+            "wrong_document": 1.0,
+            "retrieval_ms": 1.0,
+        },
+    ]
+    g = m.summarise(rows)["lookup"]
+    assert g["uncited"] == 2 and g["errors"] == 1 and g["citation_precision"] == 0.0
+    assert g["wrong_doc_rate"] == 1.0

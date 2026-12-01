@@ -6,18 +6,20 @@ Command: `uv run zk eval --corpus corpus1 --mode text` (from `services/knowledge
 
 - 20 documents, 108 questions.
 - Embeddings: nomic-embed-text-v1.5. Reranker: bge-reranker-base, depth 20, top 12, context budget 3000 tokens.
-- Answer model: `anthropic/claude-haiku-5-5` through Zerolag's gateway. LLM grader (multihop only, when the string match fails): the same model. It was used on 9 questions and cost $0.0002.
+- Answer model: `anthropic/claude-haiku-5-5` through Zerolag's gateway. LLM grader (multihop only, when the string match fails): the same model. It was used on 9 questions and accepts only an exact YES.
 - Relevance floor: -3.0 (see below).
 
-| Type | n | Accuracy | Citation precision | Refusal correct | hit@5 | hit@ctx | Wrong-doc rate |
-|---|---|---|---|---|---|---|---|
-| lookup | 25 | 96.0% | 94.0% | 100% | 100% | 100% | 0% |
-| table | 18 | 88.9% | 62.2% | 100% | 61.1% | 94.4% | 0% |
-| multihop | 22 | 59.1% | 85.9% | 59.1% | 54.5% | 59.1% | 0% |
-| superseded | 21 | 42.9% | 61.9% | 100% | 38.1% | 42.9% | 0% |
-| contradiction | 6 | 100% | 94.4% | 100% | 66.7% | 100% | 0% |
-| unanswerable | 16 | 100% | - | 100% | - | - | - |
-| **all** | 108 | **77.8%** | **77.8%** | **91.7%** | 65.2% | 76.1% | **0%** |
+| Type | n | Accuracy | Citation precision | Refusal correct | hit@5 | hit@ctx | Wrong-doc rate | Uncited | Errors |
+|---|---|---|---|---|---|---|---|---|---|
+| lookup | 25 | 96.0% | 94.0% | 100% | 100% | 100% | 0% | 0 | 0 |
+| table | 18 | 88.9% | 57.4% | 100% | 61.1% | 94.4% | 0% | 0 | 0 |
+| multihop | 22 | 59.1% | 87.2% | 59.1% | 54.5% | 59.1% | 0% | 0 | 0 |
+| superseded | 21 | 33.3% | 59.1% | 100% | 38.1% | 42.9% | 4.8% | 1 | 0 |
+| contradiction | 6 | 100% | 94.4% | 100% | 66.7% | 100% | 0% | 0 | 0 |
+| unanswerable | 16 | 100% | - | 100% | - | - | - | 0 | 0 |
+| **all** | 108 | **75.9%** | **76.2%** | **91.7%** | 65.2% | 76.1% | **1.2%** | 1 | 0 |
+
+Second run, after the metric fixes: an answered question with no valid citation now scores 0.0 citation precision and counts as wrong-document; errors count as incorrect. The only change in raw behaviour is the stricter superseded check (an answer that gives the earlier price as current no longer passes), which moved superseded accuracy from 42.9% to 33.3%.
 
 - Total cost: $0.0287 (108 answers plus 9 grader calls).
 - Retrieval latency (hybrid search plus rerank, CPU, per question): p50 476 ms, p95 906 ms. Answer-model time is not included.
@@ -25,18 +27,18 @@ Command: `uv run zk eval --corpus corpus1 --mode text` (from `services/knowledge
 ### Definitions
 
 - Accuracy: any accept string present (all of them for contradiction); numbers normalised (commas, rupee sign, INR, "lakhs"); unanswerable is correct only for the exact refusal sentence.
-- Citation precision: share of cited passages whose (document, unit) is in the answer key's sources. Averaged over answerable questions that cited something.
+- Citation precision: share of cited passages whose (document, unit) is in the answer key's sources. Averaged over answerable questions that were answered (not refused); an answer with no valid citation scores 0.
 - Refusal correct: refused exactly when the question is unanswerable. An answerable question that gets the refusal counts against it (over-refusal).
 - hit@5 / hit@ctx: every source unit of the answer key is among the first 5 / among all passages sent to the model.
-- Wrong-doc rate: share of answered questions whose citations point only at documents outside the sources.
+- Wrong-doc rate: share of answered questions (with sources) whose citations point only at documents outside the sources; an uncited answer counts as wrong.
 
 ### What the numbers say
 
 - Lookup and contradiction are solid. Unanswerable is 16/16.
-- Superseded (42.9%) is a retrieval failure, not an answering failure: in 12 of 21 questions `price_revision_notice_prn_2026_07.pdf` page 1 never reaches the model, so the model answers from the old price list and cites it with confidence. These are silent wrong answers (not refusals), so the supersession rule in the prompt never gets the chance to apply. Highest-value fix for the next step.
+- Superseded (33.3%) is a retrieval failure, not an answering failure: in 12 of 21 questions `price_revision_notice_prn_2026_07.pdf` page 1 never reaches the model, so the model answers from the old price list and cites it with confidence. These are silent wrong answers (not refusals), so the supersession rule in the prompt never gets the chance to apply. Highest-value fix for the next step.
 - Multihop (59.1%) fails at the second hop: all 9 failures are refusals where the second document (e.g. the company profile "Group companies" section) was not retrieved. The correct refusal behaviour, but low recall.
 - Table accuracy is good (88.9%) but citation precision is low (62%): the model often cites extra passages (brochure plus price list).
-- The accuracy numbers on superseded questions are a little generous: "any accept string" would also pass an answer that names the new price as the old one. Not seen in this run.
+- Superseded accuracy now also fails an answer that states the earlier price without any sign it was replaced.
 
 ### Relevance floor: -3.0
 
@@ -46,3 +48,5 @@ The cross-encoder score (bge-reranker-base logits) of the best passage, on corpu
 - unanswerable questions: from -3.89 to +1.26, 4 of 16 below -3.0 (-3.89, -3.72, -3.47, -3.35), the rest overlapping the answerable range.
 
 A floor of -3.0 sits below every answerable question's best score, so it never blocks an answerable question here, and saves the model call for 4 of 16 unanswerable ones. A higher floor would refuse more unanswerable questions without a call but would start dropping answerable multihop ones. The margin to the lowest answerable score is only 0.19, so this floor may need revisiting on corpus 2. The model still handles the other 12 unanswerable questions correctly.
+
+**Caveat: the floor was fitted on corpus 1, the same set it is scored on.** The refusal numbers (91.7% overall, 100% on unanswerable) are therefore optimistic until the floor is validated on corpus 2 or a held-out set. In this run the floor itself only skipped the model call for 4 of 16 unanswerable questions; the model did the rest.

@@ -26,7 +26,7 @@ def _parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("eval", help="run the evaluation harness")
     ev.add_argument("--corpus", choices=["corpus1", "corpus2"], default="corpus1")
     ev.add_argument("--mode", choices=["text", "graph"], default="text")
-    ev.add_argument("--model", default=None, help="grader model")
+    ev.add_argument("--grader-model", default=None, help="grader model")
     ev.add_argument("--answer-model", default=None)
     ev.add_argument("--floor", type=float, default=None)
     ev.add_argument("--limit", type=int, default=None)
@@ -103,8 +103,8 @@ async def _eval(args) -> None:
     kwargs = {}
     if args.answer_model:
         kwargs["answer_model"] = args.answer_model
-    if args.model:
-        kwargs["grader_model"] = args.model
+    if args.grader_model:
+        kwargs["grader_model"] = args.grader_model
     if args.floor is not None:
         kwargs["floor"] = args.floor
     report = await harness.run_eval(args.corpus, args.mode, limit=args.limit, **kwargs)

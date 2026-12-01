@@ -29,15 +29,30 @@ def is_refusal(answer: str) -> bool:
     return normalise(answer).rstrip(".") == normalise(REFUSAL).rstrip(".")
 
 
-def answer_correct(answer: str, accept: list[str], qtype: str = "lookup") -> bool:
-    """Unanswerable: exactly the refusal. Contradiction: every accept string. Else: any."""
+_SUPERSEDED_MARK = re.compile(
+    r"\b(earlier|previous|previously|prior|old|older|was|replaced|replaces|superseded|revised|"
+    r"before|from|now|updated|instead)\b"
+)
+
+
+def answer_correct(
+    answer: str, accept: list[str], qtype: str = "lookup", stale: list[str] | None = None
+) -> bool:
+    """Unanswerable: exactly the refusal. Contradiction: every accept string. Else: any.
+
+    Superseded: also wrong when the earlier value is stated without any sign that it was
+    replaced (the stale value given as if it were current alongside the new one).
+    """
     if qtype == "unanswerable":
         return is_refusal(answer)
     if not accept:
         return False
     norm = normalise(answer)
     hits = [_contains(norm, a) for a in accept]
-    return all(hits) if qtype == "contradiction" else any(hits)
+    ok = all(hits) if qtype == "contradiction" else any(hits)
+    if ok and qtype == "superseded" and stale and any(_contains(norm, s) for s in stale):
+        ok = _SUPERSEDED_MARK.search(norm) is not None
+    return ok
 
 
 def hit_at_k(retrieved: list[Unit], sources: list[Unit], k: int) -> bool | None:
@@ -48,18 +63,31 @@ def hit_at_k(retrieved: list[Unit], sources: list[Unit], k: int) -> bool | None:
     return all(s in top for s in sources)
 
 
-def citation_precision(cited: list[Unit], sources: list[Unit]) -> float | None:
-    """Share of cited units that are source units. None when nothing was cited."""
-    if not cited:
+def citation_precision(
+    cited: list[Unit], sources: list[Unit], *, answered: bool = True
+) -> float | None:
+    """Share of cited units that are source units.
+
+    An answer given with no valid citation scores 0.0 (it is counted as uncited); None only
+    when the question was not answered (refused), so no row is silently dropped.
+    """
+    if not answered:
         return None
+    if not cited:
+        return 0.0
     src = set(sources)
     return sum(1 for c in cited if c in src) / len(cited)
 
 
-def wrong_document(cited: list[Unit], sources: list[Unit]) -> bool | None:
-    """True when citations exist and none points at a source document."""
-    if not cited or not sources:
+def wrong_document(cited: list[Unit], sources: list[Unit], *, answered: bool = True) -> bool | None:
+    """True when an answered question's citations do not point at a source document.
+
+    Uncited answers count as not in the sources. None when refused or without sources.
+    """
+    if not answered or not sources:
         return None
+    if not cited:
+        return True
     files = {f for f, _ in sources}
     return all(f not in files for f, _ in cited)
 
@@ -93,6 +121,8 @@ def _group(rows: list[dict]) -> dict:
         "hit_at_5": _mean(pick("hit_at_5")),
         "hit_at_ctx": _mean(pick("hit_at_ctx")),
         "wrong_doc_rate": _mean(pick("wrong_document")),
+        "uncited": int(sum(r.get("uncited", 0) or 0 for r in rows)),
+        "errors": int(sum(r.get("error_flag", 0) or 0 for r in rows)),
         "cost_usd": round(sum(r.get("cost_usd", 0.0) for r in rows), 6),
     }
 

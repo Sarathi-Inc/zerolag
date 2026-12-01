@@ -47,11 +47,16 @@ class Retrieval:
     latency_ms: float
 
 
+def defang(text: str) -> str:
+    """Angle brackets in document text become single guillemets: no tag can close the wrapper."""
+    return text.replace("<", "\u2039").replace(">", "\u203a")
+
+
 def render_passages(context: AnswerContext) -> str:
     parts = []
     for p in context.passages:
-        where = p.doc_title + (f", {p.unit_label}" if p.unit_label else "")
-        parts.append(f"[{p.n}] ({where})\n{p.text}")
+        where = defang(p.doc_title) + (f", {defang(p.unit_label)}" if p.unit_label else "")
+        parts.append(f"[{p.n}] ({where})\n{defang(p.text)}")
     return "<untrusted_passages>\n" + "\n\n".join(parts) + "\n</untrusted_passages>"
 
 

@@ -48,6 +48,7 @@ class Q:
     answer: str
     accept: list[str]
     evidence: list[Ev] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)  # superseded rows: the earlier value
 
 
 class Locator:
@@ -512,6 +513,7 @@ def supersededs(w: World) -> list[Q]:
                 text,
                 price_accept(new),
                 ev,
+                price_accept(old),
             )
         )
         out.append(
@@ -523,6 +525,7 @@ def supersededs(w: World) -> list[Q]:
                 f"earlier price of {lakh(old)}.",
                 price_accept(new),
                 ev,
+                price_accept(old),
             )
         )
     seen: set[str] = set()
@@ -631,17 +634,16 @@ def build_questions(w: World, docs_dir: Path) -> list[dict]:
             if src not in sources:
                 sources.append(src)
             evidence.append({**src, "tokens": list(tokens)})
-        rows.append(
-            {
-                "id": f"{q.type}-{counters[q.type]:03d}",
-                "type": q.type,
-                "question": q.question,
-                "answer": q.answer,
-                "accept": q.accept,
-                "sources": sources,
-                "evidence": evidence,
-            }
-        )
+        row = {
+            "id": f"{q.type}-{counters[q.type]:03d}",
+            "type": q.type,
+            "question": q.question,
+            "answer": q.answer,
+            "accept": q.accept,
+        }
+        if q.stale:
+            row["stale"] = q.stale
+        rows.append({**row, "sources": sources, "evidence": evidence})
     return rows
 
 

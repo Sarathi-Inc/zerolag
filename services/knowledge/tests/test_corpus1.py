@@ -103,7 +103,8 @@ def test_question_type_counts(rows):
     assert len({r["id"] for r in rows}) == len(rows)
     assert len({r["question"] for r in rows}) == len(rows)
     for r in rows:
-        assert set(r) == {"id", "type", "question", "answer", "accept", "sources"}
+        assert set(r) - {"stale"} == {"id", "type", "question", "answer", "accept", "sources"}
+        assert ("stale" in r) == (r["type"] == "superseded" and "lakh" in r["accept"][0])
         assert r["accept"] and r["answer"]
 
 

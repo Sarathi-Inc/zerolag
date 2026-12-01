@@ -9,6 +9,16 @@ from zerolag_knowledge.config import KnowledgeSettings
 COST_HEADER = "x-zerolag-cost-usd"
 
 
+def _status_sentence(status: int) -> str:
+    if status in (401, 403):
+        return "The model gateway did not accept the token."
+    if status == 429:
+        return "The model gateway refused the request because a usage limit was reached."
+    if status >= 500:
+        return "The model gateway had a problem. Try again later."
+    return "The model gateway could not run the request."
+
+
 class LLMError(Exception):
     """Carries a plain sentence from the gateway, never a key, URL or header."""
 
@@ -47,12 +57,7 @@ class LLM:
         except httpx.HTTPError as exc:
             raise LLMError("The model gateway could not be reached.") from exc
         if resp.status_code != 200:
-            message = ""
-            try:
-                message = resp.json().get("error", {}).get("message", "")
-            except (ValueError, AttributeError):
-                pass
-            raise LLMError(message or f"The model gateway answered with status {resp.status_code}.")
+            raise LLMError(_status_sentence(resp.status_code))
         data = resp.json()
         text = "".join(
             b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
