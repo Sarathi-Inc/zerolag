@@ -4,7 +4,8 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from conftest import TEST_DB_URL
-from sqlalchemy import MetaData, inspect, text
+from sqlalchemy import CheckConstraint, MetaData, inspect, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -38,10 +39,35 @@ async def _schema_state(url: str) -> dict:
     def read(conn):
         insp = inspect(conn)
         out = {}
+        types = {
+            (r[0], r[1]): r[2].lower()
+            for r in conn.execute(
+                text(
+                    "SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) "
+                    "FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'knowledge' AND a.attnum > 0 AND NOT a.attisdropped "
+                    "AND c.relkind = 'r'"
+                )
+            )
+        }
+        checks = {
+            (r[0], r[1])
+            for r in conn.execute(
+                text(
+                    "SELECT c.relname, k.conname FROM pg_constraint k "
+                    "JOIN pg_class c ON c.oid = k.conrelid "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'knowledge' AND k.contype = 'c'"
+                )
+            )
+        }
         for t in insp.get_table_names(schema="knowledge"):
             out[t] = (
                 {c["name"]: c["nullable"] for c in insp.get_columns(t, schema="knowledge")},
                 {i["name"] for i in insp.get_indexes(t, schema="knowledge")},
+                {c["name"]: types[(t, c["name"])] for c in insp.get_columns(t, schema="knowledge")},
+                {n for (tn, n) in checks if tn == t},
             )
         return out
 
@@ -49,6 +75,20 @@ async def _schema_state(url: str) -> dict:
         state = await conn.run_sync(read)
     await engine.dispose()
     return state
+
+
+_PG_NAMES = {
+    "varchar": "character varying",
+    "float": "double precision",
+    "timestamp with time zone": "timestamp with time zone",
+}
+
+
+def _pg_type(column) -> str:
+    compiled = column.type.compile(dialect=postgresql.dialect()).lower()
+    base, sep, rest = compiled.partition("[")
+    base, paren, size = base.partition("(")
+    return _PG_NAMES.get(base.strip(), base.strip()) + (paren + size if paren else "") + sep + rest
 
 
 def _expected() -> dict:
@@ -60,6 +100,8 @@ def _expected() -> dict:
         t.name: (
             {c.name: c.nullable for c in t.columns},
             {i.name for i in t.indexes},
+            {c.name: _pg_type(c) for c in t.columns},
+            {c.name for c in t.constraints if isinstance(c, CheckConstraint) and c.name},
         )
         for t in merged.tables.values()
     }
@@ -76,8 +118,10 @@ def test_knowledge_migration_matches_package_metadata_and_round_trips() -> None:
     actual = asyncio.run(_schema_state(url))
     expected = _expected()
     assert set(actual) == set(expected)
-    for table, (cols, idx) in expected.items():
+    for table, (cols, idx, types, checks) in expected.items():
         assert actual[table][0] == cols, table
+        assert actual[table][2] == types, table
+        assert checks <= actual[table][3], table
         # The database also holds each primary key's index; the declared ones must all exist.
         assert idx <= actual[table][1], table
 

@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
@@ -10,7 +12,7 @@ from zerolag.knowledge.models import (
     DocumentSwitch,
     KnowledgeServiceBase,
 )
-from zerolag.knowledge.scope import ensure_agent_kb, scope_for_agent
+from zerolag.knowledge.scope import carry_switches, delete_kb, ensure_agent_kb, scope_for_agent
 from zerolag_knowledge.db import create_schema
 from zerolag_knowledge.models import Document, KnowledgeBase
 
@@ -22,6 +24,13 @@ async def kdb(_engine: AsyncEngine):
     await create_schema(_engine)
     async with _engine.begin() as conn:
         await conn.run_sync(KnowledgeServiceBase.metadata.create_all)
+        # Package tables get this index from migration 0011 only.
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX uq_knowledge_bases_agent ON knowledge.knowledge_bases "
+                "(account_id, agent_id) WHERE level = 'agent'"
+            )
+        )
     yield async_sessionmaker(_engine, expire_on_commit=False)
     async with _engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
@@ -160,3 +169,63 @@ async def test_ensure_agent_kb_creates_once(kdb) -> None:
         assert kb.id == again.id and kb.level == "agent" and kb.account_id == "u1"
         with pytest.raises(LookupError):
             await ensure_agent_kb(db, "u2", "a1")
+
+
+async def test_switch_carries_to_a_new_version(kdb) -> None:
+    await _setup(kdb)
+    async with kdb() as db:
+        db.add_all(
+            [
+                AgentConnection(agent_id="a1", kb_id="c1"),
+                DocumentSwitch(agent_id="a1", document_id="d_c2", enabled=False),
+            ]
+        )
+        await db.commit()
+        # d_c2 is re-uploaded as d_c2_v2, superseding it.
+        db.add(_doc("d_c2_v2", "c1"))
+        old = await db.get(Document, "d_c2")
+        old.superseded_by = "d_c2_v2"
+        await db.flush()
+        await carry_switches(db, "d_c2", "d_c2_v2")
+        await db.commit()
+        assert (await scope_for_agent(db, "a1")).document_ids == {"d_own", "d_c1"}
+
+
+async def test_concurrent_agent_kb_creation_makes_one(kdb) -> None:
+    async with kdb() as db:
+        db.add(User(id="u1", email="a@x.io", password_hash="x"))
+        await db.flush()
+        db.add(Project(id="a1", owner_id="u1", title="Bot", prompt="p"))
+        await db.commit()
+
+    async def call() -> str:
+        async with kdb() as db:
+            kb = await ensure_agent_kb(db, "u1", "a1")
+            await db.commit()
+            return kb.id
+
+    ids = await asyncio.gather(*[call() for _ in range(4)])
+    assert len(set(ids)) == 1
+    async with kdb() as db:
+        n = await db.scalar(text("SELECT count(*) FROM knowledge.knowledge_bases"))
+        assert n == 1
+
+
+async def test_delete_kb_removes_it_from_scopes(kdb) -> None:
+    await _setup(kdb)
+    async with kdb() as db:
+        db.add_all(
+            [
+                AgentConnection(agent_id="a1", kb_id="c1"),
+                DocumentSwitch(agent_id="a1", document_id="d_c1", enabled=False),
+            ]
+        )
+        await db.commit()
+        await delete_kb(db, "c1", "u1")
+        await db.commit()
+        assert (await scope_for_agent(db, "a1")).document_ids == {"d_own"}
+        for table in ("agent_connections", "document_switches"):
+            assert await db.scalar(text(f"SELECT count(*) FROM knowledge.{table}")) == 0
+        assert await db.get(Document, "d_c1") is None
+        with pytest.raises(LookupError):
+            await delete_kb(db, "x1", "u1")  # not this owner's

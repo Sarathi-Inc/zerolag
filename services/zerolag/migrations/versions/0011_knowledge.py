@@ -333,6 +333,15 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("account_id", "version"),
         schema="knowledge",
     )
+    # An agent has at most one own knowledge base: makes `ensure_agent_kb` race-safe.
+    op.create_index(
+        "uq_knowledge_bases_agent",
+        "knowledge_bases",
+        ["account_id", "agent_id"],
+        unique=True,
+        schema="knowledge",
+        postgresql_where=sa.text("level = 'agent'"),
+    )
     op.create_table(
         "agent_knowledge",
         sa.Column("agent_id", sa.String(), primary_key=True),
