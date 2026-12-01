@@ -511,3 +511,31 @@ async def test_deleting_the_current_version_removes_its_failed_uploads(kapp) -> 
         assert not list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
     finally:
         await c.aclose()
+
+
+async def test_list_reports_counts_and_connected_agents(kapp) -> None:
+    c = await _user(kapp, "list@example.com")
+    other = await _user(kapp, "list-other@example.com")
+    try:
+        kb = await _company_kb(c)
+        empty = (await c.get("/api/knowledge/bases")).json()[0]
+        assert empty["connected_agents"] == 0
+        assert empty["indexed_count"] == 0 and empty["updated_at"] is None
+        assert (
+            await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
+        ).status_code == 202
+        await _wait_jobs(kapp)
+        on, off = await _agent(c), await _agent(c)
+        for agent, enabled in ((on, True), (off, False)):
+            r = await c.put(
+                f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": enabled}
+            )
+            assert r.status_code == 200
+        row = (await c.get("/api/knowledge/bases")).json()[0]
+        assert row["connected_agents"] == 1
+        assert row["indexed_count"] == 1 and row["queued_count"] == 0
+        assert row["document_count"] == 1 and row["updated_at"]
+        assert (await other.get("/api/knowledge/bases")).json() == []
+    finally:
+        await c.aclose()
+        await other.aclose()

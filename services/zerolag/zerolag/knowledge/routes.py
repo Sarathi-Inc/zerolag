@@ -257,15 +257,67 @@ async def list_bases(scope: Scope) -> list[dict]:
             .order_by(KnowledgeBase.name)
         )
     )
-    counts = await _counts(scope.db, [k.id for k in kbs])
+    ids = [k.id for k in kbs]
+    counts = await _counts(scope.db, ids)
     graph = set(
         await scope.db.scalars(
             select(KbSetting.kb_id).where(
-                KbSetting.kb_id.in_([k.id for k in kbs]), KbSetting.graph_enabled.is_(True)
+                KbSetting.kb_id.in_(ids), KbSetting.graph_enabled.is_(True)
             )
         )
     )
-    return [_kb_json(k, k.id in graph, counts.get(k.id, 0)) for k in kbs]
+    extra = await _list_extras(scope, ids)
+    return [{**_kb_json(k, k.id in graph, counts.get(k.id, 0)), **extra[k.id]} for k in kbs]
+
+
+async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
+    """Per base: indexed and queued counts, the latest document time, and how many of the
+    owner's agents have it connected and switched on."""
+    out = {
+        i: {"indexed_count": 0, "queued_count": 0, "updated_at": None, "connected_agents": 0}
+        for i in kb_ids
+    }
+    if not kb_ids:
+        return out
+    db = scope.db
+    rows = await db.execute(
+        select(Document.kb_id, Document.status, func.count(), func.max(Document.created_at))
+        .where(Document.kb_id.in_(kb_ids), Document.superseded_by.is_(None))
+        .group_by(Document.kb_id, Document.status)
+    )
+    for kb_id, status, n, latest in rows.all():
+        item = out[kb_id]
+        if status == "indexed":
+            item["indexed_count"] += n
+        elif status in ("queued", "parsing"):
+            item["queued_count"] += n
+        if latest and (item["updated_at"] is None or latest > item["updated_at"]):
+            item["updated_at"] = latest
+    waiting = await db.execute(
+        select(IngestJob.kb_id, func.count())
+        .where(
+            IngestJob.kb_id.in_(kb_ids),
+            IngestJob.account_id == scope.owner_id,
+            IngestJob.document_id.is_(None),
+            IngestJob.status.in_(("queued", "running")),
+        )
+        .group_by(IngestJob.kb_id)
+    )
+    for kb_id, n in waiting.all():
+        out[kb_id]["queued_count"] += n
+    agents = await db.execute(
+        select(AgentConnection.kb_id, func.count(func.distinct(AgentConnection.agent_id)))
+        .join(Project, Project.id == AgentConnection.agent_id)
+        .where(
+            AgentConnection.kb_id.in_(kb_ids),
+            AgentConnection.enabled.is_(True),
+            Project.owner_id == scope.owner_id,
+        )
+        .group_by(AgentConnection.kb_id)
+    )
+    for kb_id, n in agents.all():
+        out[kb_id]["connected_agents"] = n
+    return out
 
 
 @router.post("/bases", status_code=201)
