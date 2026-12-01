@@ -539,3 +539,35 @@ async def test_list_reports_counts_and_connected_agents(kapp) -> None:
     finally:
         await c.aclose()
         await other.aclose()
+
+
+async def test_kb_search_is_scoped_to_that_base_and_owner(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        kb1 = await _company_kb(a, "Plans")
+        kb2 = await _company_kb(a, "Launches")
+        await _upload(a, f"/api/knowledge/bases/{kb1}/documents", "alpha.txt", ALPHA)
+        await _upload(a, f"/api/knowledge/bases/{kb2}/documents", "beta.txt", BETA)
+        await _wait_jobs(kapp)
+        await _no_floor(kapp)
+        url = f"/api/knowledge/bases/{kb1}/search"
+        found = (await a.post(url, json={"query": "Alpha plan price"})).json()
+        assert not found["refused"]
+        assert {p["document"] for p in found["passages"]} == {"Alpha"}
+        assert set(found["passages"][0]) == {
+            "n",
+            "text",
+            "document",
+            "unit",
+            "page",
+            "effective_date",
+        }
+        empty = await _company_kb(a, "Empty")
+        r = (await a.post(f"/api/knowledge/bases/{empty}/search", json={"query": "x"})).json()
+        assert r["passages"] == [] and r["refused"] is True
+        assert (await b.post(url, json={"query": "Alpha"})).status_code == 404
+        assert (await a.post(url, content=b"x")).status_code == 415
+    finally:
+        await a.aclose()
+        await b.aclose()

@@ -36,6 +36,7 @@ from zerolag.knowledge.scope import delete_kb, ensure_agent_kb, scope_for_agent
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
+from zerolag_knowledge.scope import Scope as DocScope
 
 router = APIRouter(prefix="/api/knowledge")
 
@@ -690,3 +691,32 @@ async def search(
         db, request.app, agent_scope, body.query, owner_id=scope.owner_id
     )
     return {"passages": passages, "refused": refused, "scope_version": agent_scope.version}
+
+
+@router.post("/bases/{kb_id}/search")
+async def search_base(
+    kb_id: str,
+    scope: Scope,
+    request: Request,
+    _json: Annotated[None, Depends(require_json)],
+    body: Query,
+) -> dict:
+    """What a question finds in one company knowledge base: its current, indexed documents."""
+    await _kb(scope, kb_id)
+    db = scope.db
+    ids = (
+        await db.scalars(
+            select(Document.id).where(
+                Document.kb_id == kb_id,
+                Document.status == "indexed",
+                Document.superseded_by.is_(None),
+            )
+        )
+    ).all()
+    kb_scope = DocScope.of(ids)
+    if not kb_scope.document_ids:
+        return {"passages": [], "refused": True, "scope_version": kb_scope.version}
+    passages, refused = await retrieve_passages(
+        db, request.app, kb_scope, body.query, owner_id=scope.owner_id
+    )
+    return {"passages": passages, "refused": refused, "scope_version": kb_scope.version}

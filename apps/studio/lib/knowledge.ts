@@ -57,6 +57,7 @@ export interface Passage {
   page?: number | null;
   unit?: string | null;
   date?: string | null;
+  effective_date?: string | null;
   [key: string]: unknown;
 }
 
@@ -242,6 +243,8 @@ export const setDocumentSwitch = (agentId: string, documentId: string, enabled: 
   );
 export const uploadAgentDocuments = (agentId: string, files: File[], onProgress?: (fraction: number) => void) =>
   upload<QueuedUpload[]>(`${B}/agents/${agentId}/documents`, files, onProgress);
+export const searchBase = (kbId: string, query: string) =>
+  api<SearchResult>(`${B}/bases/${kbId}/search`, { method: "POST", body: { query } });
 export const searchAgent = (agentId: string, query: string) =>
   api<SearchResult>(`${B}/agents/${agentId}/search`, { method: "POST", body: { query } });
 
