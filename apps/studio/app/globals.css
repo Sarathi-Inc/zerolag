@@ -76,6 +76,11 @@
   --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
   --danger-foreground: #ffffff;
   --shadow-float-value: 0 8px 24px -4px rgb(31 32 39 / 0.12), 0 2px 6px rgb(31 32 39 / 0.06);
+  /* Landing only: the deep violet band and the stage shadow under the product preview. */
+  --deep: #221c4e;
+  --deep-text: #f4f1ff;
+  --deep-muted: #bdb5ec;
+  --shadow-stage-value: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 40px 80px -24px rgb(54 40 140 / 0.28), 0 12px 28px -12px rgb(31 32 39 / 0.16);
   color-scheme: light;
 }
 
@@ -99,6 +104,10 @@
   --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
   --danger-foreground: #ffffff;
   --shadow-float-value: 0 8px 24px -4px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  --deep: #1f1a45;
+  --deep-text: #f4f1ff;
+  --deep-muted: #b3aae6;
+  --shadow-stage-value: 0 40px 80px -24px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(139 127 232 / 0.12);
   color-scheme: dark;
 }
 
@@ -136,6 +145,11 @@
 
   --font-sans: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --font-serif: var(--font-geist-serif), "Times New Roman", serif;
+  --color-deep: var(--deep);
+  --color-deep-text: var(--deep-text);
+  --color-deep-muted: var(--deep-muted);
+  --shadow-stage: var(--shadow-stage-value);
 
   --radius-card: 14px;
   --radius-input: 12px;
@@ -150,6 +164,46 @@ body {
   font-family: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
   font-size: 15px;
   line-height: 1.5;
+}
+
+/* Landing hero: one orchestrated build sequence. Elements end in their natural state, so with
+   reduced motion (animations off) everything is simply shown. */
+@keyframes zl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes zl-live {
+  from {
+    opacity: 0.25;
+    filter: grayscale(1);
+  }
+}
+.zl-step {
+  animation: zl-rise 520ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
+  animation-delay: var(--d, 0ms);
+}
+.zl-live {
+  animation: zl-live 360ms ease-out backwards;
+  animation-delay: var(--d, 0ms);
+}
+
+/* Fine film grain for the landing's deep surfaces and stage. */
+.zl-grain {
+  position: relative;
+  isolation: isolate;
+}
+.zl-grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0.22;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 @media (prefers-reduced-motion: reduce) {

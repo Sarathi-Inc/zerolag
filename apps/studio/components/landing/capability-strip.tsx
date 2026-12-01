@@ -11,12 +11,15 @@ const items = [
 
 export function CapabilityStrip() {
   return (
-    <section id="capabilities" aria-label="Capabilities" className="relative z-10 scroll-mt-20 pb-20">
-      <ul className="mx-auto grid w-full max-w-[1200px] grid-cols-2 gap-x-6 gap-y-8 px-4 md:grid-cols-3 md:px-6 lg:px-8 xl:grid-cols-6">
+    <section id="capabilities" aria-label="Capabilities" className="relative z-10 scroll-mt-24 px-4 pt-24 pb-8 md:px-6 lg:px-8">
+      <ul className="mx-auto grid w-full max-w-[1136px] grid-cols-2 border-y border-border md:grid-cols-3 xl:grid-cols-6">
         {items.map(({ icon: Icon, title, sub }) => (
-          <li key={title} className="flex items-start gap-3">
-            <Icon className="mt-0.5 size-7 shrink-0 text-primary" strokeWidth={1.5} aria-hidden="true" />
-            <div className="min-w-0">
+          <li
+            key={title}
+            className="flex flex-col gap-3 border-border px-5 py-6 not-first:border-l max-md:[&:nth-child(odd)]:border-l-0 max-md:[&:nth-child(n+3)]:border-t md:max-xl:[&:nth-child(3n+1)]:border-l-0 md:max-xl:[&:nth-child(n+4)]:border-t"
+          >
+            <Icon className="size-5 text-primary" strokeWidth={1.6} aria-hidden="true" />
+            <div>
               <p className="text-[15px] font-semibold text-text">{title}</p>
               <p className="text-[13px] text-muted">{sub}</p>
             </div>
