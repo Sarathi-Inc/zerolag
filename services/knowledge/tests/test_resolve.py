@@ -134,11 +134,12 @@ async def test_unqualified_name_does_not_join_a_qualified_project(gsession):
 
 async def test_two_equally_good_candidates_merge_with_neither(gsession):
     s = gsession
-    # two bare "Skyline Heights" nodes that never shared context
+    # two "Neha Fernandes" nodes that never shared context (people never merge on a unique
+    # name alone)
     for org in ("Corvane Urban Homes", "Corvane Coastal Realty"):
         _, (c,) = await make_doc(s, name=org)
-        await put(s, c, ex([m("Project", "Skyline Heights"), m("Organisation", org)]))
-    assert len(await entities(s, "Project")) == 2
+        await put(s, c, ex([m("Person", "Neha Fernandes"), m("Organisation", org)]))
+    assert len(await entities(s, "Person")) == 2
     # a third mention co-mentioned with both developers matches both equally
     _, (c,) = await make_doc(s, name="press")
     await put(
@@ -146,13 +147,13 @@ async def test_two_equally_good_candidates_merge_with_neither(gsession):
         c,
         ex(
             [
-                m("Project", "Skyline Heights"),
+                m("Person", "Neha Fernandes"),
                 m("Organisation", "Corvane Urban Homes"),
                 m("Organisation", "Corvane Coastal Realty"),
             ]
         ),
     )
-    assert len(await entities(s, "Project")) == 3
+    assert len(await entities(s, "Person")) == 3
     assert any(r.rule == "new_ambiguous" for r in await log(s))
 
 
@@ -227,7 +228,11 @@ class StubEmbedder:
     groups: ClassVar[dict[str, int]] = {
         "corvane group": 0,
         "corvane developers": 0,
-        "orchid square": 1,
+        "corvane holdings": 0,
+        "skyline heights pune": 1,
+        "skyline heights mumbai": 1,
+        "orchid square bengaluru 2 bhk": 3,
+        "orchid square bengaluru 3 bhk": 3,
     }
 
     def embed_docs(self, texts):
@@ -246,7 +251,7 @@ async def test_embedding_match_needs_context(gsession):
     await put(s, a, ex([m("Organisation", "Corvane Developers")]), embedder=emb)
     await put(s, a2, ex([m("Organisation", "Corvane Group")]), embedder=emb)  # same document
     _, (b,) = await make_doc(s, name="two")
-    await put(s, b, ex([m("Organisation", "Corvane Group")]), embedder=emb)  # no context
+    await put(s, b, ex([m("Organisation", "Corvane Holdings")]), embedder=emb)  # no context
     orgs = await entities(s, "Organisation")
     assert len(orgs) == 2
     rules = [(r.rule, r.signal) for r in await log(s)]
@@ -343,3 +348,237 @@ async def test_concurrent_writers_in_one_account_make_one_entity(kdb, gsession):
     await asyncio.gather(write(ca), write(cb))
     (proj,) = await entities(s, "Project")
     assert len(await mentions_of(s, proj.id)) == 2
+
+
+async def test_sibling_unit_types_never_merge(gsession):
+    """The live run merged every unit type of a project: fuzzy ~96 plus the shared parent."""
+    s = gsession
+    _, (c,) = await make_doc(s, name="brochure", chunks=1)
+    sizes = ["1 BHK", "1 BHK Compact", "2 BHK", "2 BHK Large", "2.5 BHK", "3 BHK", "Penthouse"]
+    await put(
+        s,
+        c,
+        ex(
+            [m("Project", "Orchid Square Bengaluru")]
+            + [
+                m("UnitType", f"Orchid Square Bengaluru · {u}", parent="Orchid Square Bengaluru")
+                for u in sizes
+            ]
+        ),
+    )
+    _, (c2,) = await make_doc(s, name="price list")
+    await put(
+        s,
+        c2,
+        ex([m("UnitType", "Orchid Square Bengaluru · 3 BHK", parent="Orchid Square Bengaluru")]),
+    )
+    units = await entities(s, "UnitType")
+    assert sorted(u.name.split(" · ")[1] for u in units) == sorted(sizes)
+    assert all(u.aliases == [] for u in units)
+    assert any(r.rule == "exact" for r in await log(s) if r.mention.endswith("· 3 BHK"))
+
+
+class FixedCosine:
+    """Two names at a chosen cosine, everything else orthogonal."""
+
+    def __init__(self, a: str, b: str, cos: float):
+        self.a, self.b, self.cos = normalise(a), normalise(b), cos
+
+    def embed_docs(self, texts):
+        out = []
+        for t in texts:
+            v = [0.0] * 768
+            n = normalise(t)
+            if n == self.a:
+                v[0] = 1.0
+            elif n == self.b:
+                v[0], v[1] = self.cos, (1 - self.cos**2) ** 0.5
+            else:
+                v[5 + len(n) % 700] = 1.0
+            out.append(v)
+        return out
+
+
+async def test_pune_and_mumbai_never_merge_even_at_high_cosine(gsession):
+    s = gsession
+    emb = FixedCosine("Skyline Heights Pune", "Skyline Heights Mumbai", 0.95)
+    # the places are known to the account (Place entities), and both names share a document
+    _, (c1, c2) = await make_doc(s, name="price list", chunks=2)
+    await put(
+        s,
+        c1,
+        ex([m("Place", "Pune"), m("Place", "Mumbai"), m("Project", "Skyline Heights Pune")]),
+        embedder=emb,
+    )
+    await put(s, c2, ex([m("Project", "Skyline Heights Mumbai")]), embedder=emb)
+    assert len(await entities(s, "Project")) == 2
+    assert not any(r.rule == "embedding" for r in await log(s))
+
+
+async def test_embedding_still_merges_names_without_distinguishing_tokens(gsession):
+    s = gsession
+    emb = FixedCosine("Corvane Developers", "Corvane Group", 0.95)
+    _, (c1, c2) = await make_doc(s, name="profile", chunks=2)
+    await put(s, c1, ex([m("Organisation", "Corvane Developers")]), embedder=emb)
+    await put(s, c2, ex([m("Organisation", "Corvane Group")]), embedder=emb)
+    assert len(await entities(s, "Organisation")) == 1
+
+
+async def test_three_exact_mentions_in_different_documents_are_one_entity(gsession):
+    """The live run split this company three ways: no shared context between the documents."""
+    s = gsession
+    for name, other in (
+        ("orchid brochure", "Orchid Square Bengaluru"),
+        ("kochi brochure", "Palm Grove Kochi"),
+        ("company profile", "Vikram Nair"),
+    ):
+        _, (c,) = await make_doc(s, name=name)
+        kind = "Person" if other == "Vikram Nair" else "Project"
+        await put(s, c, ex([m("Organisation", "Corvane Southern Estates Pvt Ltd"), m(kind, other)]))
+    (org,) = await entities(s, "Organisation")
+    assert len(await mentions_of(s, org.id)) == 3
+    signals = [r.signal for r in await log(s) if r.mention.startswith("Corvane Southern")]
+    assert signals.count("unique_name") == 2
+
+
+async def test_unique_name_needs_two_words_and_no_person(gsession):
+    s = gsession
+    for name in ("one", "two"):
+        _, (c,) = await make_doc(s, name=name)
+        # no context: each name alone in its own document
+        await put(s, c, ex([m("Organisation", "Corvane")]))
+        _, (c,) = await make_doc(s, name=f"{name} people")
+        await put(s, c, ex([m("Person", "Vikram Nair")]))
+    assert len(await entities(s, "Organisation")) == 2
+    assert len(await entities(s, "Person")) == 2
+
+
+async def test_name_containing_the_place_matches_a_place_qualifier(gsession):
+    """ "Orchid Square Bengaluru" with and without place=Bengaluru is one project, not a
+    one-sided qualifier that splits it."""
+    s = gsession
+    _, (c,) = await make_doc(s, name="brochure")
+    await put(s, c, ex([m("Project", "Orchid Square Bengaluru", place="Bengaluru")]))
+    _, (c,) = await make_doc(s, name="directory")
+    await put(s, c, ex([m("Project", "Orchid Square Bengaluru")]))
+    assert len(await entities(s, "Project")) == 1
+
+
+async def test_a_finer_place_is_the_same_place(gsession):
+    """ "Assagao, Goa" and "Goa" are one place at two granularities, not a conflict."""
+    s = gsession
+    _, (c1, c2) = await make_doc(s, name="brochure", chunks=2)
+    await put(s, c1, ex([m("Project", "Palm Grove Goa", place="Assagao, Goa")]))
+    await put(s, c2, ex([m("Project", "Palm Grove Goa", place="Goa")]))
+    _, (c3,) = await make_doc(s, name="kochi")
+    await put(s, c3, ex([m("Project", "Palm Grove Kochi", place="Kochi")]))
+    assert sorted(e.name for e in await entities(s, "Project")) == [
+        "Palm Grove Goa",
+        "Palm Grove Kochi",
+    ]
+
+
+async def test_a_tie_between_duplicates_of_one_name_joins_the_largest(gsession):
+    """Duplicates split by an earlier decision must not breed a third copy on every tie."""
+    from zerolag_knowledge.models import Entity as E
+
+    s = gsession
+    _, (c1, c2, c3) = await make_doc(s, name="price list", chunks=3)
+    # two existing nodes of the same name and place (made directly: the rules would not split
+    # them any more), one with two mentions
+    for c, n in ((c1, "x" * 32), (c2, "y" * 32)):
+        s.add(
+            E(
+                id=n,
+                account_id="a1",
+                type="Project",
+                name="Palm Grove Goa",
+                norm_name="palm grove goa",
+                aliases=[],
+                place="goa",
+            )
+        )
+        await s.flush()
+        s.add(
+            Mention(
+                id=n,
+                account_id="a1",
+                entity_id=n,
+                chunk_id=c.id,
+                document_id=c.document_id,
+                name="Palm Grove Goa",
+                span="",
+                qualifier={},
+            )
+        )
+    s.add(
+        Mention(
+            id="z" * 32,
+            account_id="a1",
+            entity_id="y" * 32,
+            chunk_id=c1.id,
+            document_id=c1.document_id,
+            name="Palm Grove Goa",
+            span="",
+            qualifier={},
+        )
+    )
+    await s.commit()
+    await put(s, c3, ex([m("Project", "Palm Grove Goa", place="Goa")]))
+    assert len(await entities(s, "Project")) == 2
+    (row,) = [r for r in await log(s)]
+    assert row.entity_id == "y" * 32 and row.signal.endswith("+duplicate")
+
+
+def test_distinguishing_tokens():
+    from zerolag_knowledge.graph.resolve import distinguishing
+
+    places = frozenset({"pune", "mumbai"})
+    n = normalise
+    assert distinguishing(n("Orchid · 2 BHK"), n("Orchid · 3 BHK"), places) == "number_differs"
+    assert distinguishing(n("Tower 1"), n("Tower 2"), places) == "number_differs"
+    assert (
+        distinguishing(n("Skyline Heights Pune"), n("Skyline Heights Mumbai"), places)
+        == "place_token_differs"
+    )
+    assert (
+        distinguishing(
+            n("Orchid · 3 BHK Large"),
+            n("Orchid · 3 BHK Premium"),
+            places,
+            raw_a="Orchid · 3 BHK Large",
+            raw_b="Orchid · 3 BHK Premium",
+        )
+        == "leaf_differs"
+    )
+    # the leaf also comes from the parent when an alias has lost its "·"
+    assert (
+        distinguishing(
+            "orchid 3 bhk large",
+            "orchid 3 bhk premium",
+            places,
+            parent_a="orchid",
+            parent_b="orchid",
+        )
+        == "leaf_differs"
+    )
+    assert distinguishing(n("Corvane Developers"), n("Corvane Group"), places) is None
+
+
+async def test_embedding_never_merges_siblings_that_differ_in_the_leaf(gsession):
+    s = gsession
+    a, b = "Orchid Square Bengaluru · 3 BHK Large", "Orchid Square Bengaluru · 3 BHK Premium"
+    emb = FixedCosine(a, b, 0.97)
+    _, (c1, c2) = await make_doc(s, name="brochure", chunks=2)
+    await put(s, c1, ex([m("UnitType", a, parent="Orchid Square Bengaluru")]), embedder=emb)
+    await put(s, c2, ex([m("UnitType", b, parent="Orchid Square Bengaluru")]), embedder=emb)
+    assert len(await entities(s, "UnitType")) == 2
+
+
+async def test_embedding_never_merges_names_that_differ_in_a_number(gsession):
+    s = gsession
+    emb = FixedCosine("Corvane Tower 1", "Corvane Tower 2", 0.97)
+    _, (c1, c2) = await make_doc(s, name="brochure", chunks=2)
+    await put(s, c1, ex([m("Tower", "Corvane Tower 1")]), embedder=emb)
+    await put(s, c2, ex([m("Tower", "Corvane Tower 2")]), embedder=emb)
+    assert len(await entities(s, "Tower")) == 2
