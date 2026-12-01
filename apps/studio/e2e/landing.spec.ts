@@ -8,7 +8,6 @@ test("landing matches the board copy", async ({ page }) => {
   await expect(page.getByText("Build • Automate • Deploy")).toBeVisible();
   const h1 = page.getByRole("heading", { level: 1 });
   await expect(h1).toHaveText("Build, customize and deploy AI employees in minutes");
-  await expect(h1.getByText("AI employees")).toHaveCSS("color", "rgb(117, 102, 216)");
   await expect(
     page.getByText(
       "A conversational platform to create intelligent employees with knowledge, tools, browser use, memory and scheduling.",

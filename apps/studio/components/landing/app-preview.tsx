@@ -30,17 +30,17 @@ export function AppPreview() {
       aria-hidden="true"
       // React 19 forwards the boolean attribute
       inert
-      className="relative hidden select-none lg:block [--s:0.6] xl:[--s:0.72]"
+      className="zl-step relative hidden select-none lg:block [--s:0.8] xl:[--s:0.98]"
       style={{ width: "calc(800px * var(--s))", height: "calc(520px * var(--s))" }}
     >
       <div
-        className="absolute top-0 left-0 flex h-[520px] w-[800px] origin-top-left overflow-hidden rounded-[20px] border border-border bg-surface shadow-float"
+        className="absolute top-0 left-0 flex h-[520px] w-[800px] origin-top-left overflow-hidden rounded-[20px] border border-border bg-surface shadow-stage ring-1 ring-white/60 dark:ring-white/5"
         style={{ transform: "scale(var(--s))" }}
       >
         <div className="flex w-[240px] shrink-0 flex-col gap-1 border-r border-border bg-surface p-3">
           <div className="flex h-12 items-center gap-2.5 px-2">
             <LogoMark />
-            <span className="text-[15px] font-semibold tracking-tight text-text">Zerolag</span>
+            <span className="text-[16px] font-semibold tracking-[-0.025em] text-text">Zerolag</span>
           </div>
           <div className="mb-2 flex h-10 items-center justify-between rounded-button border border-border px-3 text-[13px] text-text">
             Acme workspace <ChevronDown className="size-4 text-muted" />
@@ -65,10 +65,13 @@ export function AppPreview() {
             <ArrowLeft className="size-4" /> New agent
           </div>
           <div className="flex flex-1 flex-col gap-5 overflow-hidden p-5">
+            <div className="zl-step [--d:250ms]">
             <Message role="user">
               Build a customer support agent that can answer questions using our documentation, check order status and
               escalate complex issues.
             </Message>
+            </div>
+            <div className="zl-step [--d:650ms]">
             <Message role="assistant">
               <p>I can build that for you. Here&apos;s the plan:</p>
               <ChecklistSummary
@@ -79,18 +82,19 @@ export function AppPreview() {
                   "Configure behavior and guardrails",
                 ]}
               />
-              <div className="flex items-center gap-3 rounded-card border border-border bg-surface px-4 py-3">
+              <div className="zl-step flex w-fit items-center gap-3 rounded-card border border-border bg-surface px-4 py-3 [--d:1150ms]">
                 <Headset className="size-5 text-primary" />
                 <span className="text-[15px] font-semibold text-text">Customer Support Agent</span>
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2.5 py-1 text-xs font-medium text-text">
                   <span className="size-1.5 rounded-full bg-success" />
                   Ready
                 </span>
-                <span className="ml-auto inline-flex h-8 items-center gap-2 rounded-button bg-primary-solid px-3 text-[13px] font-medium text-primary-foreground">
+                <span className="ml-4 inline-flex h-8 items-center gap-2 rounded-button bg-primary-solid px-3 text-[13px] font-medium text-primary-foreground">
                   View agent <ArrowRight className="size-3.5" />
                 </span>
               </div>
             </Message>
+            </div>
           </div>
           <div className="mx-5 mb-5 flex h-12 items-center gap-3 rounded-input border border-border bg-surface px-3 text-[15px] text-muted">
             <Plus className="size-4" />

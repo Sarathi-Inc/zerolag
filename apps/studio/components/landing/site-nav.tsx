@@ -18,6 +18,7 @@ const menus = [
     items: [
       { label: "Capabilities", href: "#capabilities" },
       { label: "How it works", href: "#how-it-works" },
+      { label: "API, MCP and A2A", href: "#own" },
     ],
   },
   {
@@ -38,8 +39,8 @@ const menus = [
 
 export function SiteNav() {
   return (
-    <header className="relative z-20">
-      <div className="mx-auto flex h-[72px] w-full max-w-[1200px] items-center justify-between gap-6 px-4 md:px-6 lg:px-8">
+    <header className="sticky top-3 z-50 px-3 md:px-4">
+      <div className="mx-auto flex h-[60px] w-full max-w-[1168px] items-center justify-between gap-6 rounded-[18px] border border-border/70 bg-background/70 pr-2.5 pl-4 shadow-[0_1px_0_rgb(255_255_255/0.6)_inset,0_10px_30px_-12px_rgb(31_32_39/0.12)] backdrop-blur-xl backdrop-saturate-150 md:pl-5 dark:shadow-[0_10px_30px_-12px_rgb(0_0_0/0.6)]">
         <Link href="/" aria-label="Zerolag home" className="rounded-button outline-none focus-visible:ring-2 focus-visible:ring-primary">
           <Logo />
         </Link>
@@ -96,6 +97,7 @@ export function SiteNav() {
               {[
                 { label: "Capabilities", href: "#capabilities" },
                 { label: "How it works", href: "#how-it-works" },
+                { label: "API, MCP and A2A", href: "#own" },
                 { label: "Pricing", href: "#pricing" },
               ].map((l) => (
                 <SheetClose key={l.label} asChild>
