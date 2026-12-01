@@ -1,0 +1,3 @@
+# The Legend of Spyro: Dawn of the Dragon
+
+The Legend of Spyro: Dawn of the Dragon is the third and final installment in "The Legend of Spyro" trilogy, as well as the tenth anniversary game of the series. It was developed by Étranges Libellules and published by Activision in North America and Sierra Entertainment in International for the PlayStation 2, PlayStation 3, Wii and Xbox 360. Tantalus Media developed the Nintendo DS version. It is the end of the second Spyro continuity, with "" serving as the second reboot of the franchise after Vivendi Games merged with video game publisher Activision to form the Activision Blizzard holding company on July 9, 2008.

@@ -1,0 +1,3 @@
+# Nikki Giovanni
+
+Yolande Cornelia "Nikki" Giovanni, Jr. (born June 7, 1943) is an American poet, writer, commentator, activist, and educator. One of the world's most well-known African-American poets, her work includes poetry anthologies, poetry recordings, and nonfiction essays, and covers topics ranging from race and social issues to children's literature. She has won numerous awards, including the Langston Hughes Medal, the NAACP Image Award. She has been nominated for a Grammy Award, for her album "The Nikki Giovanni Poetry Collection". Additionally, she has recently been named as one of Oprah Winfrey’s 25 "Living Legends" (29).

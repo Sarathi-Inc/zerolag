@@ -1,0 +1,3 @@
+# Lemurian (album)
+
+Lemurian is the second full-length album by Nottingham based artist Lone, released on August 4, 2008. The album has been described as "shimmering, sun-drenched, and hazy" by a reviewer. When asked about the album's "summery" feel, Lone said ""I knew I wanted to make music that sounded kind of warped, but it wasn't until I'd made loads of tracks that it started taking shape, and getting this summery feel. I didn't really set out for it to be a summery sounding record."" Lone has been quoted as saying that one of the hardest things about making the album, for him, was choosing the track listing.

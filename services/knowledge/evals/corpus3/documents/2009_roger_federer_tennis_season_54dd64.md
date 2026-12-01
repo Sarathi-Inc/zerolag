@@ -1,0 +1,3 @@
+# 2009 Roger Federer tennis season
+
+Roger Federer won two Majors in 2009, the French Open, defeating Robin Söderling in the final, and the Wimbledon Championships with a victory over Andy Roddick. In addition, Federer made two other Grand Slam finals, Australian Open losing to Rafael Nadal, and the US Open, losing to Juan Martín del Potro. Federer went on to win two other Master Series 1000 tournaments: in Madrid over Rafael Nadal, and in Cincinnati over Novak Djokovic. He lost in one 500 level event final in Basel to Djokovic. During the year, Federer completed the Career Grand Slam by winning his first French Open title, and won a record fifteenth Grand Slam singles title, one more than Pete Sampras' mark of fourteen.

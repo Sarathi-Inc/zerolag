@@ -13,6 +13,15 @@ step() {
 }
 
 service_tests() { (cd services/zerolag && uv run pytest -q); }
+knowledge_tests() {
+  # Tests marked slow need the downloaded Docling/embedding models; ZEROLAG_KNOWLEDGE_SLOW=1 runs them.
+  if [ "${ZEROLAG_KNOWLEDGE_SLOW:-}" = "1" ]; then
+    (cd services/knowledge && uv run pytest -q)
+  else
+    (cd services/knowledge && uv run pytest -q -m "not slow")
+  fi
+}
+ontology_tests() { (cd services/ontology && uv run pytest -q); }
 studio() { (cd apps/studio && npm run -s "$1"); }
 
 py() {
@@ -23,6 +32,8 @@ py() {
     exit 1
   fi
   step "service tests" service_tests
+  step "knowledge tests" knowledge_tests
+  step "ontology tests" ontology_tests
   step "template tests" uv run pytest templates -q
 }
 

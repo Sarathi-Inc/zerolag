@@ -1,0 +1,3 @@
+# White savior
+
+The term white savior, sometimes combined with savior complex to write white savior complex, refers to a white person who acts to help people of color, with the help in some contexts perceived to be self-serving. The role is considered a modern-day version of what is expressed in the poem "The White Man's Burden" (1899) by Rudyard Kipling. The term has been associated with Africa, and certain characters in film and television have been critiqued as white savior figures. Writer Teju Cole combined the term and "industrial complex" (derived from military-industrial complex and similarly applied elsewhere) to coin "White Savior Industrial Complex".

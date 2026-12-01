@@ -1,0 +1,3 @@
+# United States Peace Index
+
+The United States Peace Index (USPI) is a measurement of American States and cities by their peacefulness. Created by the Institute for Economics and Peace, the creators of the Global Peace Index, it is said to be the first in a series of National sub-divisions by their peacefulness. The USPI was created first due to plentiful data and a large amount of diversity between states for level of peace. The United States ranked 88/158 on the Global Peace index for 2012. The U.S. index was released on 6 April 2011, at 00:01 Eastern Time and the second edition released on 24 April 2012.

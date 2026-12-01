@@ -58,3 +58,7 @@ apps/studio/.next/
 apps/studio/playwright-report/
 apps/studio/test-results/
 .worktrees/
+
+# knowledge eval results and gateway token
+services/knowledge/evals/results/
+services/knowledge/evals/.token

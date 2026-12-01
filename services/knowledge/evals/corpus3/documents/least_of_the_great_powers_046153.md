@@ -1,0 +1,3 @@
+# Least of the Great Powers
+
+The least of the Great Powers is a label used to conceptualize Italy's international status. Italy is part of great power concerts such as the EU trio, the NATO Quint, the G7, the G20 and various International Contact Groups. Italy, one of the UN's major funders, is the leading nation of the Uniting for Consensus and serves as one of the states of "chief" importance in providing shipping services, air transport and Industrial development. Alternative terms used by academics and observers to describe this concept include "intermittent Major power" or "small Great power", asserting that Italy's position in the international arena can be described in this way.

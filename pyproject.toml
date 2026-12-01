@@ -13,7 +13,7 @@ line-length = 100
 extend-select = ["I"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["zerolag"]
+known-first-party = ["zerolag", "zerolag_knowledge", "zerolag_ontology"]
 
 [dependency-groups]
 dev = [
@@ -28,6 +28,8 @@ dev = [
     "jinja2>=3.1.6",
     "jsonschema>=4.26.0",
     "mcp>=2.3.0,<3",
+    "pgvector>=0.3",
+    "pydantic-settings>=2.4",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pyyaml>=6.0.4",

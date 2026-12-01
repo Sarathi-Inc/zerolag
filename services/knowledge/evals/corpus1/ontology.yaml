@@ -1,0 +1,243 @@
+entity_types:
+  Amenity:
+    aliases:
+    - Facility
+    - Resident Facility
+    attributes:
+    - location_within_project
+    description: A facility or feature available to residents of a project.
+    examples:
+    - Rooftop jogging track
+    - Swimming pool
+    - Gymnasium
+    - Children's play area
+    - Co-working lounge
+    mode: annotate
+  Amount:
+    aliases:
+    - Price
+    attributes: []
+    description: A quantity of money or another measured value, with its unit.
+    examples: []
+    mode: annotate
+  Date:
+    aliases: []
+    attributes: []
+    description: A calendar date or period.
+    examples: []
+    mode: annotate
+  Document:
+    aliases: []
+    attributes: []
+    description: A file or page of content, such as a brochure, policy or price list.
+    examples: []
+    mode: annotate
+  Event:
+    aliases: []
+    attributes: []
+    description: Something that happens at a time, such as a launch or a meeting.
+    examples: []
+    mode: annotate
+  Organisation:
+    aliases:
+    - Developer
+    attributes: []
+    description: A company, institution, team or other organised group.
+    examples: []
+    mode: annotate
+  Person:
+    aliases: []
+    attributes: []
+    description: A named individual, such as an employee, customer or contact.
+    examples: []
+    mode: annotate
+  Place:
+    aliases:
+    - Location
+    attributes: []
+    description: A named location, such as a city, locality, address or site.
+    examples: []
+    mode: annotate
+  PriceList:
+    aliases:
+    - Price Schedule
+    - Rate Card
+    attributes:
+    - issue_date
+    - currency
+    description: A dated schedule of base prices for unit types.
+    examples:
+    - Price List 2026
+    mode: annotate
+  Product:
+    aliases: []
+    attributes: []
+    description: Something an organisation sells or offers.
+    examples: []
+    mode: annotate
+  Project:
+    aliases:
+    - Residential Community
+    - Development
+    - Housing Project
+    attributes:
+    - rera_registration
+    - launch_date
+    - possession_date
+    - tower_count
+    - total_homes
+    - land_area
+    - clubhouse_area
+    - parking_per_home
+    - starting_price
+    description: A residential real estate development or community built by a developer.
+    examples:
+    - Skyline Heights
+    mode: annotate
+  Registration:
+    aliases:
+    - RERA Registration
+    - Regulatory Registration
+    attributes:
+    - registration_number
+    - authority
+    description: A regulatory registration number assigned to a project.
+    examples:
+    - P52100048211
+    mode: annotate
+  Role:
+    aliases:
+    - Job Title
+    - Position
+    - Designation
+    attributes: []
+    description: A job title or leadership position within the company.
+    examples:
+    - Chief Executive Officer
+    - Chief Financial Officer
+    - Head of Sales
+    - Head of Legal
+    - HR Director
+    mode: annotate
+  Section:
+    aliases: []
+    attributes: []
+    description: A titled part of a document.
+    examples: []
+    mode: annotate
+  Tower:
+    aliases:
+    - Building
+    - Block
+    attributes:
+    - floor_count
+    description: A residential building within a project.
+    examples:
+    - Tower A
+    mode: annotate
+  UnitType:
+    aliases:
+    - Apartment Type
+    - Home Type
+    - Configuration
+    - Unit Configuration
+    attributes:
+    - carpet_area_sq_ft
+    - base_price_inr_lakh
+    - price_per_sq_ft
+    - units_available
+    description: A category of home offered within a project, defined by configuration,
+      carpet area and base price.
+    examples:
+    - 1 BHK
+    - 1 BHK Compact
+    - 2 BHK Large
+    - 3 BHK Premium
+    - Penthouse
+    mode: annotate
+relation_types:
+  describes:
+    description: Document describes or markets the project.
+    source: Document
+    target: Project
+  developed_by:
+    description: Project is developed by the organisation.
+    source: Project
+    target: Organisation
+  directs:
+    description: Person is director of the organisation.
+    source: Person
+    target: Organisation
+  founded_on:
+    description: Organisation founding or incorporation date.
+    source: Organisation
+    target: Date
+  has_amenity:
+    description: Project provides this amenity.
+    source: Project
+    target: Amenity
+  has_base_price:
+    description: Unit type has this base price.
+    source: UnitType
+    target: Amount
+  has_tower:
+    description: Project contains this tower.
+    source: Project
+    target: Tower
+  has_unit_type:
+    description: Project offers this unit type.
+    source: Project
+    target: UnitType
+  headquartered_in:
+    description: Organisation has its headquarters in the place.
+    source: Organisation
+    target: Place
+  holds_role:
+    description: Person holds the role.
+    source: Person
+    target: Role
+  issued_on:
+    description: Date the price list was issued.
+    source: PriceList
+    target: Date
+  launched_on:
+    description: Project launch date.
+    source: Project
+    target: Date
+  located_in:
+    description: Project is situated in the place.
+    source: Project
+    target: Place
+  located_on:
+    description: Amenity is located on or in the tower.
+    source: Amenity
+    target: Tower
+  near:
+    description: Project is near the facility operated by the organisation, e.g. a
+      hospital.
+    source: Project
+    target: Organisation
+  operates_in:
+    description: Organisation operates or builds in the place.
+    source: Organisation
+    target: Place
+  possession_on:
+    description: Planned possession date of the project.
+    source: Project
+    target: Date
+  priced_in:
+    description: Unit type has its price listed in the price list.
+    source: UnitType
+    target: PriceList
+  registered_under:
+    description: Project holds this regulatory registration.
+    source: Project
+    target: Registration
+  subsidiary_of:
+    description: Organisation is a group company of another.
+    source: Organisation
+    target: Organisation
+  works_for:
+    description: Person is employed by or leads the organisation.
+    source: Person
+    target: Organisation

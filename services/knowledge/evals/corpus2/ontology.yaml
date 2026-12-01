@@ -1,0 +1,298 @@
+entity_types:
+  Amount:
+    aliases: []
+    attributes: []
+    description: A quantity of money or another measured value, with its unit.
+    examples: []
+    mode: annotate
+  Date:
+    aliases: []
+    attributes: []
+    description: A calendar date or period.
+    examples: []
+    mode: annotate
+  Document:
+    aliases: []
+    attributes: []
+    description: A file or page of content, such as a brochure, policy or price list.
+    examples: []
+    mode: annotate
+  Event:
+    aliases: []
+    attributes: []
+    description: Something that happens at a time, such as a launch or a meeting.
+    examples: []
+    mode: annotate
+  FilerStatus:
+    aliases:
+    - Filer Category
+    attributes:
+    - definition_rule
+    description: The regulatory classification of a registrant, such as large accelerated
+      filer or emerging growth company.
+    examples:
+    - Large accelerated filer
+    - Emerging growth company
+    - Smaller reporting company
+    mode: annotate
+  FilingItem:
+    aliases:
+    - Form Item
+    - Filing Part
+    attributes:
+    - item_number
+    - page_number
+    description: A numbered item or part of a regulatory filing, such as Business
+      or Risk Factors.
+    examples:
+    - Item 1A. Risk Factors
+    - Item 7. Management's Discussion and Analysis of Financial Condition and Results
+      of Operations
+    - Item 3. Legal Proceedings
+    mode: annotate
+  FiscalPeriod:
+    aliases:
+    - Fiscal Year
+    - Reporting Period
+    - Fiscal Quarter
+    attributes:
+    - start_date
+    - end_date
+    - period_type
+    description: A fiscal year or quarter covered by a filing or used as a measurement
+      reference.
+    examples:
+    - fiscal year ended December 31, 2025
+    - fiscal year ended December 27, 2025
+    mode: annotate
+  LegalProvision:
+    aliases:
+    - Law
+    - Regulation
+    - Rule
+    - Act
+    attributes:
+    - section
+    - jurisdiction
+    description: A statute, regulation, rule or act cited in a document.
+    examples:
+    - Securities Exchange Act of 1934
+    - Sarbanes-Oxley Act
+    - Rule 405 of the Securities Act
+    - Private Securities Litigation Reform Act of 1995
+    mode: annotate
+  MarketValuation:
+    aliases:
+    - Public Float
+    - Aggregate Market Value
+    attributes:
+    - amount
+    - as_of_date
+    - share_price
+    description: A stated aggregate market value of shares held by non-affiliates
+      at a reference date.
+    examples:
+    - approximately $4.8 billion
+    - approximately $9.7 billion
+    mode: annotate
+  Organisation:
+    aliases: []
+    attributes: []
+    description: A company, institution, team or other organised group.
+    examples: []
+    mode: annotate
+  Person:
+    aliases: []
+    attributes: []
+    description: A named individual, such as an employee, customer or contact.
+    examples: []
+    mode: annotate
+  Place:
+    aliases: []
+    attributes: []
+    description: A named location, such as a city, locality, address or site.
+    examples: []
+    mode: annotate
+  Product:
+    aliases: []
+    attributes: []
+    description: Something an organisation sells or offers.
+    examples: []
+    mode: annotate
+  Registrant:
+    aliases:
+    - Issuer
+    - Filer
+    - Reporting Company
+    attributes:
+    - commission_file_number
+    - irs_employer_id
+    - state_of_incorporation
+    - filer_status
+    description: A public company that files a report with a securities regulator
+      and is the subject of the filing.
+    examples:
+    - CROCS, INC.
+    - Duolingo, Inc.
+    - WINGSTOP INC.
+    mode: annotate
+  Regulator:
+    aliases:
+    - Securities Regulator
+    - Government Agency
+    attributes:
+    - jurisdiction
+    description: A government or regulatory agency that receives filings and enforces
+      rules.
+    examples:
+    - SECURITIES AND EXCHANGE COMMISSION
+    mode: annotate
+  RegulatoryFiling:
+    aliases:
+    - Form 10-K
+    - Annual Report
+    - Proxy Statement
+    - SEC Filing
+    attributes:
+    - form_type
+    - fiscal_year_end
+    - filing_deadline
+    description: A formal report or statement filed with a regulator, such as an annual
+      report or proxy statement.
+    examples:
+    - FORM 10-K
+    - Annual Report on Form 10-K
+    - proxy statement
+    mode: annotate
+  Section:
+    aliases: []
+    attributes: []
+    description: A titled part of a document.
+    examples: []
+    mode: annotate
+  Security:
+    aliases:
+    - Common Stock
+    - Equity Security
+    - Share Class
+    attributes:
+    - class
+    - par_value
+    - shares_outstanding
+    - trading_symbol
+    description: A class of equity security issued by a registrant, such as a class
+      of common stock.
+    examples:
+    - Common Stock, par value $0.001 per share
+    - Class A common stock, $0.0001 per share
+    - Common Stock, par value $0.01 per share
+    mode: annotate
+  ShareCount:
+    aliases:
+    - Shares Outstanding
+    attributes:
+    - count
+    - as_of_date
+    - share_class
+    description: A number of shares outstanding as of a given date.
+    examples:
+    - 50,233,596
+    - 27,484,570
+    mode: annotate
+  StockExchange:
+    aliases:
+    - Exchange
+    - Trading Venue
+    attributes:
+    - market_tier
+    description: A marketplace on which a registrant's securities are listed and traded.
+    examples:
+    - The Nasdaq Global Select Market
+    - The Nasdaq Stock Market LLC
+    - NASDAQ Global Select Market
+    mode: annotate
+  TickerSymbol:
+    aliases:
+    - Trading Symbol
+    - Ticker
+    attributes:
+    - exchange
+    description: The trading symbol under which a security is listed.
+    examples:
+    - CROX
+    - DUOL
+    - WING
+    mode: annotate
+relation_types:
+  classified_as:
+    description: Registrant has the filer status.
+    source: Registrant
+    target: FilerStatus
+  contains_item:
+    description: Filing includes the item.
+    source: RegulatoryFiling
+    target: FilingItem
+  counted_as_of:
+    description: Share count reference date.
+    source: ShareCount
+    target: Date
+  covers_period:
+    description: Filing reports on the fiscal period.
+    source: RegulatoryFiling
+    target: FiscalPeriod
+  filed_under:
+    description: Filing is made pursuant to the provision.
+    source: RegulatoryFiling
+    target: LegalProvision
+  filed_with:
+    description: Filing is submitted to the regulator.
+    source: RegulatoryFiling
+    target: Regulator
+  files:
+    description: Registrant submits the filing.
+    source: Registrant
+    target: RegulatoryFiling
+  has_market_value:
+    description: Registrant's non-affiliate market value.
+    source: Registrant
+    target: MarketValuation
+  has_shares_outstanding:
+    description: Security has the outstanding share count.
+    source: Security
+    target: ShareCount
+  headquartered_in:
+    description: Registrant's principal executive offices are located in the place.
+    source: Registrant
+    target: Place
+  incorporated_in:
+    description: Registrant is incorporated in the state or jurisdiction.
+    source: Registrant
+    target: Place
+  incorporates_by_reference:
+    description: Filing incorporates information from another filing.
+    source: RegulatoryFiling
+    target: RegulatoryFiling
+  issues:
+    description: Registrant issues the security.
+    source: Registrant
+    target: Security
+  listed_on:
+    description: Security is registered or traded on the exchange.
+    source: Security
+    target: StockExchange
+  regulates:
+    description: Regulator oversees the registrant.
+    source: Regulator
+    target: Registrant
+  subject_to:
+    description: Registrant is subject to the law or rule.
+    source: Registrant
+    target: LegalProvision
+  traded_under:
+    description: Security trades under the symbol.
+    source: Security
+    target: TickerSymbol
+  valued_as_of:
+    description: Valuation reference date.
+    source: MarketValuation
+    target: Date

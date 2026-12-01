@@ -1,0 +1,271 @@
+# Ground truth for corpus 1: a fictional real-estate developer. Every document and every
+# answer in services/knowledge/evals/corpus1/ is derived from this file by code.
+as_of: "2026-12-01"
+
+company:
+  name: Corvane Developers
+  founded: 2009
+  headquarters: Pune
+  registered_office: "Corvane House, Baner Road, Pune 411045"
+  employees: 480
+  helpline: "1800-555-0199"
+
+entities:
+  urban: {name: "Corvane Urban Homes Pvt Ltd", director: "Arjun Bhatt", city: Pune, incorporated: 2012}
+  coastal: {name: "Corvane Coastal Realty LLP", director: "Neha Fernandes", city: Mumbai, incorporated: 2015}
+  southern: {name: "Corvane Southern Estates Pvt Ltd", director: "Vikram Nair", city: Bengaluru, incorporated: 2017}
+
+# `signature` is an amenity that exactly one project has; `amenities` are shared kinds.
+projects:
+  skyline_pune:
+    name: Skyline Heights
+    city: Pune
+    locality: Baner
+    entity: urban
+    rera: "P52100048211"
+    launch: "June 2024"
+    possession: "March 2028"
+    towers: 3
+    total_units: 420
+    land_acres: 6.5
+    clubhouse_sqft: 18000
+    parking_per_home: 2
+    hospital: {name: "Medhavi Hospital", km: 2.1}
+    head: "Aditya Joshi"
+    sales_manager: "Nikhil Patil"
+    signature: "rooftop jogging track"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "landscaped garden", "yoga deck", "power backup", "co-working lounge"]
+    units:
+      - {type: 1 BHK, area: 520, price: 54.5, available: 19}
+      - {type: 1 BHK Compact, area: 465, price: 50.5, available: 26}
+      - {type: 2 BHK, area: 785, price: 82.5, available: 18}
+      - {type: 2 BHK Large, area: 905, price: 98, available: 8}
+      - {type: 2.5 BHK, area: 1040, price: 107.5, available: 18}
+      - {type: 3 BHK, area: 1210, price: 127.5, available: 21}
+      - {type: 3 BHK Large, area: 1380, price: 148.5, available: 5}
+      - {type: 3 BHK Premium, area: 1495, price: 157, available: 6}
+      - {type: 4 BHK, area: 1850, price: 189.5, available: 24}
+      - {type: Penthouse, area: 2600, price: 277, available: 21}
+  skyline_mumbai:
+    name: Skyline Heights
+    city: Mumbai
+    locality: Powai
+    entity: coastal
+    rera: "P51800077342"
+    launch: "September 2024"
+    possession: "December 2028"
+    towers: 2
+    total_units: 310
+    land_acres: 3.8
+    clubhouse_sqft: 22000
+    parking_per_home: 1
+    hospital: {name: "Harbourview Hospital", km: 3.4}
+    head: "Kavita Shah"
+    sales_manager: "Tanvi Mehta"
+    signature: "sea-view infinity lounge"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "landscaped garden", "power backup", "multipurpose hall", "EV charging points"]
+    units:
+      - {type: 1 BHK, area: 415, price: 103.5, available: 16}
+      - {type: 1 BHK Compact, area: 370, price: 90, available: 21}
+      - {type: 2 BHK, area: 630, price: 153.5, available: 21}
+      - {type: 2 BHK Large, area: 725, price: 169, available: 18}
+      - {type: 2.5 BHK, area: 830, price: 194, available: 3}
+      - {type: 3 BHK, area: 970, price: 229, available: 9}
+      - {type: 3 BHK Large, area: 1105, price: 268.5, available: 26}
+      - {type: 4 BHK, area: 1480, price: 356, available: 16}
+      - {type: Sky Penthouse, area: 2320, price: 563, available: 8}
+  palm_goa:
+    name: Palm Grove
+    city: Goa
+    locality: Assagao
+    entity: coastal
+    rera: "PRGO02250318"
+    launch: "February 2025"
+    possession: "June 2027"
+    towers: 4
+    total_units: 260
+    land_acres: 9.2
+    clubhouse_sqft: 16000
+    parking_per_home: 2
+    hospital: {name: "Sunrise Medical Centre", km: 4.8}
+    head: "Daniel D'Souza"
+    sales_manager: "Joel Fernandes"
+    signature: "coconut grove walking trail"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "yoga deck", "amphitheatre", "pet park", "power backup"]
+    units:
+      - {type: Studio, area: 410, price: 60, available: 22}
+      - {type: 1 BHK, area: 610, price: 87.5, available: 2}
+      - {type: 2 BHK, area: 940, price: 138.5, available: 16}
+      - {type: 2 BHK Large, area: 1090, price: 160.5, available: 15}
+      - {type: 3 BHK, area: 1350, price: 203.5, available: 4}
+      - {type: 3 BHK Large, area: 1520, price: 224.5, available: 12}
+      - {type: Garden Villa, area: 2100, price: 311.5, available: 18}
+      - {type: Penthouse, area: 2400, price: 344.5, available: 4}
+  palm_kochi:
+    name: Palm Grove
+    city: Kochi
+    locality: Kakkanad
+    entity: southern
+    rera: "K-RERA/PRJ/338/2024"
+    launch: "November 2023"
+    possession: "September 2027"
+    towers: 3
+    total_units: 380
+    land_acres: 7.4
+    clubhouse_sqft: 15000
+    parking_per_home: 1
+    hospital: {name: "Lakshmi Care Hospital", km: 1.8}
+    head: "Anjali Pillai"
+    sales_manager: "Rahul Menon"
+    signature: "backwater boat jetty"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "landscaped garden", "senior citizens' corner", "multipurpose hall", "power backup"]
+    units:
+      - {type: 1 BHK, area: 560, price: 51, available: 5}
+      - {type: 2 BHK, area: 880, price: 79, available: 11}
+      - {type: 2 BHK Large, area: 1010, price: 90.5, available: 2}
+      - {type: 2.5 BHK, area: 1120, price: 104, available: 2}
+      - {type: 3 BHK, area: 1290, price: 114.5, available: 3}
+      - {type: 3 BHK Large, area: 1460, price: 132, available: 24}
+      - {type: 3 BHK Premium, area: 1610, price: 144.5, available: 4}
+      - {type: 4 BHK, area: 1940, price: 176.5, available: 8}
+      - {type: Penthouse, area: 2750, price: 253.5, available: 10}
+  lakeside:
+    name: Lakeside Villas
+    city: Hyderabad
+    locality: Gandipet
+    entity: urban
+    rera: "PO1100020764"
+    launch: "March 2024"
+    possession: "December 2027"
+    towers: 0
+    total_units: 84
+    land_acres: 11
+    clubhouse_sqft: 12000
+    parking_per_home: 2
+    hospital: {name: "Deccan Heart Institute", km: 5.6}
+    head: "Srinivas Reddy"
+    sales_manager: "Lakshmi Prasad"
+    signature: "lakefront amphitheatre"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "cricket practice net", "pet park", "indoor games room", "power backup"]
+    units:
+      - {type: 3 BHK Villa, area: 1850, price: 220.5, available: 11}
+      - {type: 3 BHK Villa Corner, area: 2050, price: 244.5, available: 15}
+      - {type: 4 BHK Villa, area: 2480, price: 304.5, available: 5}
+      - {type: 4 BHK Villa Premium, area: 2760, price: 324.5, available: 24}
+      - {type: 5 BHK Villa, area: 3350, price: 393, available: 3}
+  orchid:
+    name: Orchid Square
+    city: Bengaluru
+    locality: Whitefield
+    entity: southern
+    rera: "PRM/KA/RERA/1251/446/PR/240617"
+    launch: "July 2024"
+    possession: "August 2028"
+    towers: 3
+    total_units: 450
+    land_acres: 8.1
+    clubhouse_sqft: 20000
+    parking_per_home: 2
+    hospital: {name: "Greenfield Multispeciality Hospital", km: 2.6}
+    head: "Farah Qureshi"
+    sales_manager: "Karthik Gowda"
+    signature: "orchid conservatory"
+    amenities: ["swimming pool", "gymnasium", "children's play area", "co-working lounge", "indoor games room", "rainwater harvesting", "EV charging points"]
+    units:
+      - {type: 1 BHK, area: 545, price: 64.5, available: 17}
+      - {type: 1 BHK Compact, area: 480, price: 55.5, available: 19}
+      - {type: 2 BHK, area: 820, price: 95, available: 18}
+      - {type: 2 BHK Large, area: 960, price: 111.5, available: 25}
+      - {type: 2.5 BHK, area: 1075, price: 130, available: 15}
+      - {type: 3 BHK, area: 1260, price: 151, available: 5}
+      - {type: 3 BHK Large, area: 1430, price: 168.5, available: 8}
+      - {type: 3 BHK Premium, area: 1580, price: 181, available: 20}
+      - {type: 4 BHK, area: 1900, price: 222, available: 2}
+      - {type: Penthouse, area: 2700, price: 313.5, available: 14}
+
+# Lakeside Villas: the main brochure and the launch flyer disagree on these six fields.
+# Nothing says which is newer, so the contradiction is unresolved.
+contradiction:
+  project: lakeside
+  fields:
+    - {key: possession, label: "possession date", brochure: "December 2027", flyer: "June 2028"}
+    - {key: villas, label: "number of villas", brochure: "84", flyer: "96"}
+    - {key: clubhouse, label: "clubhouse area", brochure: "12,000 sq ft", flyer: "15,000 sq ft"}
+    - {key: land, label: "land area", brochure: "11 acres", flyer: "13 acres"}
+    - {key: parking, label: "parking slots per villa", brochure: "2", flyer: "3"}
+    - {key: starting_price, label: "starting price", brochure: "INR 220.5 lakh", flyer: "INR 235 lakh"}
+
+# One price revision notice. Revised prices supersede the 2026 price list from the date
+# shown for each project.
+amendment:
+  ref: "PRN-2026-07"
+  issued: "2026-09-15"
+  supersedes: "Price List 2026"
+  effective:
+    skyline_pune: "2026-10-01"
+    skyline_mumbai: "2026-10-01"
+    orchid: "2026-11-01"
+    palm_kochi: "2026-11-01"
+    palm_goa: "2026-11-01"
+  changes:
+    - {project: skyline_pune, type: "2 BHK", new_price: 86}
+    - {project: skyline_pune, type: "3 BHK", new_price: 134.5}
+    - {project: skyline_mumbai, type: "2 BHK", new_price: 161}
+    - {project: skyline_mumbai, type: "3 BHK Large", new_price: 281}
+    - {project: orchid, type: "2 BHK Large", new_price: 117}
+    - {project: orchid, type: "3 BHK", new_price: 158.5}
+    - {project: palm_kochi, type: "3 BHK Large", new_price: 138}
+    - {project: palm_goa, type: "Garden Villa", new_price: 329}
+
+price_list:
+  ref: "Price List 2026"
+  issued: "1 April 2026"
+
+leadership:
+  - {name: "Meera Kulkarni", role: "Chief Executive Officer", email: "meera.kulkarni@corvane.example"}
+  - {name: "Rohan Deshpande", role: "Chief Financial Officer", email: "rohan.deshpande@corvane.example"}
+  - {name: "Sunita Rao", role: "Head of Sales", email: "sunita.rao@corvane.example"}
+  - {name: "Imran Sheikh", role: "Head of Legal", email: "imran.sheikh@corvane.example"}
+  - {name: "Priya Menon", role: "HR Director", email: "priya.menon@corvane.example"}
+
+policies:
+  leave: {annual_days: 24, sick_days: 10, carry_forward_days: 12, notice_days: 60, probation_months: 6}
+  site_visit: {hours: "10:00 to 18:00", days: "Tuesday to Sunday", advance_hours: 24, max_visitors: 6, pickup_km: 15}
+  refund: {booking_pct: 10, full_refund_days: 15, processing_fee: "INR 25,000", forfeit_pct: 5, refund_days: 45}
+  brokerage:
+    payment_days: 30
+    rates: {Pune: 2, Mumbai: 1.5, Goa: 2.5, Kochi: 2, Hyderabad: 2, Bengaluru: 1.75}
+  expenses: {project_head_limit: "INR 25,000", cfo_limit: "INR 2,00,000", receipts_days: 7}
+  loans:
+    banks:
+      - {name: "Sahyadri Bank", ltv_pct: 80, fee_pct: 0.5}
+      - {name: "Meridian Housing Finance", ltv_pct: 85, fee_pct: 0.75}
+      - {name: "Tapi Cooperative Bank", ltv_pct: 75, fee_pct: 0.25}
+
+press:
+  mumbai_launch: {date: "12 September 2024", chief_guest: "Ritu Banerjee", venue: "Powai sales gallery", launch_units: 120}
+  kochi_topout: {date: "22 May 2026", floors: 19, tower: "Tower B", guest: "Thomas Varghese"}
+
+scanned_notice:
+  project: palm_goa
+  handover_start: "15 January 2027"
+  venue: "Palm Grove sales gallery, Assagao"
+  helpdesk: "0832-555-0142"
+  documents: "sale agreement copy and a photo ID"
+  slot_minutes: 45
+
+# Questions about things that are in no document. `forbidden` words must not appear in any
+# rendered document (the tests check).
+unanswerable:
+  project_templates:
+    - {id: pool_depth, q: "What is the depth of the swimming pool at {name} in {city}?", forbidden: ["depth"]}
+    - {id: architect, q: "Who is the architect of {name} in {city}?", forbidden: ["architect"]}
+    - {id: upkeep, q: "What is the monthly maintenance charge at {name} in {city}?", forbidden: ["maintenance"]}
+    - {id: lifts, q: "How many lifts does each tower of {name} in {city} have?", forbidden: ["lift", "elevator"]}
+    - {id: school, q: "Which school is closest to {name} in {city}?", forbidden: ["school"]}
+    - {id: stamp, q: "What is the stamp duty payable on a flat at {name} in {city}?", forbidden: ["stamp duty"]}
+  company_questions:
+    - {q: "What was Corvane Developers' revenue last financial year?", forbidden: ["revenue"]}
+    - {q: "What is the CEO's annual salary?", forbidden: ["salary"]}
+    - {q: "Does Corvane Developers plan to launch a project in Chennai?", forbidden: ["chennai"]}
+    - {q: "What is Corvane Developers' share price?", forbidden: ["share price"]}

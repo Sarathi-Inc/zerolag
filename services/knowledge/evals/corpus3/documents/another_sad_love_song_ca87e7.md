@@ -1,0 +1,3 @@
+# Another Sad Love Song
+
+"Another Sad Love Song" is the first official single from Toni Braxton's self-titled debut album, "Toni Braxton" (1993). After the success of "Love Shoulda Brought You Home", Braxton followed up with this R&B mid-tempo single. The song proved to be a success, giving Braxton her first U.S. "Billboard" Hot 100 top ten hit (number seven) and her first Adult Contemporary hit (number eight), and narrowly missing the top position of the Hot R&B/Hip-Hop Songs by peaking at number two, being held from the summit by SWV's "Right Here/Human Nature"/"Downtown". Internationally, "Another Sad Love Song" reached number fifteen in the United Kingdom, number twenty-three in the Netherlands, and number sixty in Germany.

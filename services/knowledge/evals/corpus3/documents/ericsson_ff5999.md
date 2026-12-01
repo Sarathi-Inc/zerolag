@@ -1,0 +1,3 @@
+# Ericsson
+
+Ericsson ("Telefonaktiebolaget L. M. Ericsson") is a multinational networking and telecommunications equipment and services company headquartered in Stockholm, Sweden. The company offers services, software and infrastructure in information and communications technology (ICT) for telecommunications operators, traditional telecommunications and Internet Protocol (IP) networking equipment, mobile and fixed broadband, operations and business support services, cable television, IPTV, video systems, and an extensive services operation. Ericsson had 35% market share in the 2G/3G/4G mobile network infrastructure market in 2012.
