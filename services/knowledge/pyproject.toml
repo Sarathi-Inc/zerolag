@@ -8,6 +8,10 @@ dependencies = [
   "pgvector>=0.3",
   "pydantic>=2",
   "pydantic-settings>=2.4",
+  "docling>=2.155.0",
+  "fastembed>=0.9.1",
+  "openpyxl>=3.1.5",
+  "pypdf>=7.2.0",
 ]
 
 [dependency-groups]
@@ -35,3 +39,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_default_test_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+  "slow: loads real Docling or embedding models (downloaded once, then cached)",
+]

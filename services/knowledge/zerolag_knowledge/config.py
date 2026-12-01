@@ -10,3 +10,7 @@ class KnowledgeSettings(BaseSettings):
     embed_model: str = ""
     rerank_model: str = ""
     context_tokens: int = 3000
+    # Where Docling, RapidOCR and fastembed keep downloaded models (downloaded once).
+    model_cache_dir: str = "~/.cache/zerolag/docling"
+    embed_model_name: str = "nomic-ai/nomic-embed-text-v1.5"
+    chunk_tokens: int = 600

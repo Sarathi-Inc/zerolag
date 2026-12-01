@@ -22,6 +22,12 @@ Tests need Postgres with pgvector on localhost:5432 (`pgvector/pgvector:pg17`). 
 | Pillow (dev) | MIT-CMU (HPND) |
 | pypdf (dev) | BSD-3-Clause |
 | PyYAML (dev) | MIT |
+| Docling, docling-core, docling-ibm-models | MIT |
+| RapidOCR (OCR engine) + onnxruntime | Apache-2.0 / MIT |
+| PyTorch, torchvision (pulled in by Docling; CPU) | BSD-3-Clause |
+| fastembed | Apache-2.0 |
+| nomic-embed-text-v1.5 (model weights) | Apache-2.0 |
+| openpyxl, pypdf | MIT / BSD-3-Clause |
 
 ## Upgrading an existing dev volume
 
@@ -47,3 +53,29 @@ REINDEX DATABASE <db>;
 - `evals/corpus1/_truth/` holds the text drawn onto the scanned page (the test cannot OCR).
   It is not a document: do not ingest it.
 - `accept`: a correct answer contains one entry (every entry for `contradiction`).
+
+## Ingest
+
+`ingest(session, kb_id, path, embedder=...)` parses, chunks, embeds and stores one file.
+
+- **Parsing**: Docling for PDF, DOCX, HTML, Markdown and images; pypdf is the fallback for
+  PDFs Docling cannot read; XLSX/CSV rows are read directly (one `"Col: val | Col: val"`
+  block per row, unit `Sheet!r<row>`, header is row 1); `.txt` is plain paragraphs.
+- **OCR**: RapidOCR on onnxruntime (Apache-2.0), pinned in `parse.get_converter`. Docling's
+  default "auto" choice picks Apple's OCR on macOS and a different engine elsewhere, so it is
+  pinned for the same output everywhere. Tesseract is not used. A page with under 20 readable
+  characters sets the document quality to `low` (`LOW_QUALITY_MESSAGE`).
+- **Chunking**: Docling's `HybridChunker` (about 600 tokens, counted as 4 characters per
+  token; peers merge only inside one heading path). Tables are serialized as Markdown, one line
+  per row, so an over-long table splits between rows with its header repeated, never inside a
+  row. A table continued on the next PDF page is cited per page. Spreadsheet rows are grouped
+  by our own code under the same budget, never split; the chunk's unit is its first row and
+  its header text records the row range.
+- **Citation units**: PDF/image page number ("3"); DOCX/HTML/Markdown the heading path joined
+  with " › "; XLSX "Sheet!r12".
+- **Re-upload**: same sha256 in a knowledge base returns the existing document; same filename
+  with new content creates version+1, deletes the old chunks and marks the old document
+  `superseded_by`, in one transaction. A failed new version replaces nothing.
+- **Models** are downloaded once into `ZEROLAG_KNOWLEDGE_MODEL_CACHE_DIR`
+  (default `~/.cache/zerolag/docling`); RapidOCR keeps its small models inside its package.
+  Tests marked `slow` load them (they run by default).
