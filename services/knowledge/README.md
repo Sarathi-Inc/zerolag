@@ -23,6 +23,7 @@ Tests need Postgres with pgvector on localhost:5432 (`pgvector/pgvector:pg17`). 
 | pypdf (dev) | BSD-3-Clause |
 | PyYAML (dev) | MIT |
 | Docling, docling-core, docling-ibm-models | MIT |
+| BAAI/bge-reranker-base (reranker weights, via fastembed) | MIT |
 | RapidOCR (OCR engine) + onnxruntime | Apache-2.0 / MIT |
 | PyTorch, torchvision (pulled in by Docling; CPU) | BSD-3-Clause |
 | fastembed | Apache-2.0 |
