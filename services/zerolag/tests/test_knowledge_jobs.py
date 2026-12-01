@@ -98,14 +98,10 @@ async def test_unreadable_file_fails_with_sentence(kapp, tmp_path) -> None:
     assert job.status == "failed" and job.error == "This document couldn't be read."
 
 
-async def test_cap_reached_fails_without_model_calls(kapp, tmp_path) -> None:
+async def test_cap_reached_fails_without_model_calls(kapp, tmp_path, monkeypatch) -> None:
     await _kb(kapp, graph=True)
     llm = FakeLLM(reply="{}")
-
-    async def llm_for(_):
-        return llm
-
-    jobs.runtime(kapp).llm_for = llm_for
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: llm)
     async with kapp.state.sessionmaker() as s:
         user = await s.get(User, "u1")
         user.daily_cap_usd = 1
@@ -135,7 +131,7 @@ async def test_cap_reached_fails_without_model_calls(kapp, tmp_path) -> None:
         assert await s.scalar(select(Document.id)) is None
 
 
-async def test_gateway_down_fails_and_document_not_searchable(kapp, tmp_path) -> None:
+async def test_gateway_down_fails_and_document_not_searchable(kapp, tmp_path, monkeypatch) -> None:
     await _kb(kapp, graph=True)
 
     class Down:
@@ -151,8 +147,7 @@ async def test_gateway_down_fails_and_document_not_searchable(kapp, tmp_path) ->
     (job,) = await _wait(kapp, [jid])
     assert job.status == "failed" and job.error == jobs.GATEWAY_DOWN
     async with kapp.state.sessionmaker() as s:
-        doc = await s.get(Document, job.document_id)
-        assert doc.status == "failed"
+        assert await s.scalar(select(Document.id)) is None
 
 
 async def test_restart_requeues_and_resets(kapp, tmp_path) -> None:
@@ -230,7 +225,7 @@ async def test_switches_carried_on_reupload(kapp, tmp_path) -> None:
         assert sw is not None and sw.enabled is False
 
 
-async def test_suggestions_recorded_and_merged(kapp, tmp_path) -> None:
+async def test_suggestions_recorded_and_merged(kapp, tmp_path, monkeypatch) -> None:
     await _kb(kapp, graph=True)
     reply = json.dumps(
         {
@@ -244,10 +239,7 @@ async def test_suggestions_recorded_and_merged(kapp, tmp_path) -> None:
     )
     llm = FakeLLM(reply=reply)
 
-    async def llm_for(_):
-        return llm
-
-    jobs.runtime(kapp).llm_for = llm_for
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: llm)
     body = (
         "Truck One and Truck Two were driven by Asha across the northern region yesterday morning. "
         * 2
@@ -264,18 +256,6 @@ async def test_suggestions_recorded_and_merged(kapp, tmp_path) -> None:
         rows = (await s.scalars(select(OntologySuggestion))).all()
     assert len(rows) == 1 and rows[0].label == "Vehicle" and rows[0].status == "open"
     assert rows[0].count >= 2 and len(rows[0].examples) <= 3
-
-
-async def test_knowledge_token_reused_and_old_revoked(kapp) -> None:
-    await _kb(kapp)
-    t1 = await jobs.knowledge_token(kapp, "u1")
-    assert await jobs.knowledge_token(kapp, "u1") == t1
-    jobs.runtime(kapp).tokens.clear()  # a restart
-    t2 = await jobs.knowledge_token(kapp, "u1")
-    assert t2 != t1
-    async with kapp.state.sessionmaker() as s:
-        rows = (await s.scalars(select(ModelToken).where(ModelToken.purpose == "knowledge"))).all()
-    assert sorted(r.revoked_at is None for r in rows) == [False, True]
 
 
 async def test_deleted_kb_mid_job_fails_cleanly(kapp, tmp_path, monkeypatch) -> None:
@@ -297,3 +277,152 @@ async def test_deleted_kb_mid_job_fails_cleanly(kapp, tmp_path, monkeypatch) -> 
     assert job.status == "failed" and job.error
     async with kapp.state.sessionmaker() as s:
         assert await s.scalar(select(Document.id)) is None
+
+
+class _Down:
+    async def complete(self, *a, **k):
+        raise LLMError("The model gateway could not be reached.")
+
+
+async def _tokens(app):
+    async with app.state.sessionmaker() as s:
+        return (await s.scalars(select(ModelToken).where(ModelToken.purpose == "knowledge"))).all()
+
+
+async def _indexed(app, kb_id="kb1"):
+    async with app.state.sessionmaker() as s:
+        return list(
+            await s.scalars(
+                select(Document).where(
+                    Document.kb_id == kb_id,
+                    Document.status == "indexed",
+                    Document.superseded_by.is_(None),
+                )
+            )
+        )
+
+
+async def test_failed_reupload_keeps_previous_version(kapp, tmp_path, monkeypatch) -> None:
+    await _kb(kapp, graph=True)
+    ok = FakeLLM(reply=json.dumps({"mentions": [], "facts": []}))
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: ok)
+    j1 = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (first,) = await _wait(kapp, [j1])
+    assert first.status == "done"
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: _Down())
+    j2 = await _put(kapp, tmp_path, "plans.txt", TEXT + " Changed text about plans.")
+    jobs.kick(kapp)
+    (second,) = await _wait(kapp, [j2])
+    assert second.status == "failed" and second.error == jobs.GATEWAY_DOWN
+    cur = await _indexed(kapp)
+    assert [d.id for d in cur] == [first.document_id]
+    async with kapp.state.sessionmaker() as s:
+        assert await s.scalar(select(Document.id).where(Document.version == 2)) is None
+
+
+async def test_cap_hit_mid_ingest_aborts_and_keeps_previous(kapp, tmp_path, monkeypatch) -> None:
+    await _kb(kapp, graph=True)
+    ok = FakeLLM(reply=json.dumps({"mentions": [], "facts": []}))
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: ok)
+    j1 = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (first,) = await _wait(kapp, [j1])
+
+    calls = {"n": 0}
+
+    async def cap(app, account_id):  # clear before extraction, reached after it
+        calls["n"] += 1
+        return (
+            None
+            if calls["n"] == 1
+            else "Daily spend limit of $1.00 reached. It resets at 00:00 UTC."
+        )
+
+    monkeypatch.setattr(jobs, "_cap_reached", cap)
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: _FailsOnce())
+    j2 = await _put(kapp, tmp_path, "plans.txt", TEXT + " Changed text about plans.")
+    jobs.kick(kapp)
+    (second,) = await _wait(kapp, [j2])
+    assert second.status == "failed" and "Daily spend limit" in second.error
+    assert [d.id for d in await _indexed(kapp)] == [first.document_id]
+
+
+class _FailsOnce:
+    async def complete(self, *a, **k):
+        raise LLMError("The model gateway refused the request because a usage limit was reached.")
+
+
+async def test_switch_carried_in_the_same_transaction(kapp, tmp_path, monkeypatch) -> None:
+    await _kb(kapp)
+    j1 = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (first,) = await _wait(kapp, [j1])
+    async with kapp.state.sessionmaker() as s:
+        s.add(DocumentSwitch(agent_id="a1", document_id=first.document_id, enabled=False))
+        await s.commit()
+    seen = {}
+    real = jobs.carry_switches
+
+    async def spy(session, old, new):
+        await real(session, old, new)
+        # a second connection must not yet see the new version as indexed
+        async with kapp.state.sessionmaker() as other:
+            seen["visible"] = await other.scalar(
+                select(Document.status).where(Document.superseded_by.is_(None), Document.id == new)
+            )
+        seen["own"] = (await session.get(DocumentSwitch, ("a1", new))).enabled
+
+    monkeypatch.setattr(jobs, "carry_switches", spy)
+    j2 = await _put(kapp, tmp_path, "plans.txt", TEXT + " Changed.")
+    jobs.kick(kapp)
+    (second,) = await _wait(kapp, [j2])
+    assert second.status == "done"
+    assert seen == {"visible": None, "own": False}
+
+
+async def test_stop_keeps_upload_and_rerun_succeeds(kapp, tmp_path, monkeypatch) -> None:
+    await _kb(kapp)
+    jid = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    real = jobs.pipeline.ingest
+    started = asyncio.Event()
+
+    async def hang(*a, **k):
+        started.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(jobs.pipeline, "ingest", hang)
+    jobs.kick(kapp)
+    await asyncio.wait_for(started.wait(), 5)
+    await jobs.stop_jobs(kapp)
+    d = kapp.state.settings.knowledge_dir / "u1" / "kb1" / jid
+    assert d.exists()
+    async with kapp.state.sessionmaker() as s:
+        assert (await s.get(IngestJob, jid)).status == "running"
+    monkeypatch.setattr(jobs.pipeline, "ingest", real)
+    await jobs.recover_jobs(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "done" and not d.exists()
+
+
+async def test_job_token_revoked_after_success_and_failure(kapp, tmp_path, monkeypatch) -> None:
+    await _kb(kapp, graph=True)
+    tokens = []
+    ok = FakeLLM(reply=json.dumps({"mentions": [], "facts": []}))
+
+    def make(**kw):
+        tokens.append(kw["token"])
+        return ok
+
+    monkeypatch.setattr(jobs, "LLM", make)
+    j1 = await _put(kapp, tmp_path, "a.txt", TEXT)
+    jobs.kick(kapp)
+    await _wait(kapp, [j1])
+    monkeypatch.setattr(jobs, "LLM", lambda **kw: _Down())
+    j2 = await _put(kapp, tmp_path, "b.txt", TEXT + " other")
+    jobs.kick(kapp)
+    await _wait(kapp, [j2])
+    rows = await _tokens(kapp)
+    assert len(rows) == 2 and all(r.revoked_at is not None for r in rows)
+    async with kapp.state.sessionmaker() as s:
+        assert (await s.get(IngestJob, j1)).claimed_by

@@ -90,6 +90,7 @@ class IngestJob(KnowledgeServiceBase):
     status: Mapped[str] = mapped_column(String, default="queued")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    claimed_by: Mapped[str | None] = mapped_column(String, nullable=True)  # hostname:pid
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

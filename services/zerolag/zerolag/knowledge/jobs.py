@@ -4,16 +4,19 @@ An upload is saved and queued (`enqueue`); `kick` starts the runner, which claim
 within the limits (2 running per account, 4 per process) and runs the package's `ingest` on each.
 Jobs are rows, so a restart loses nothing: `recover_jobs` puts `running` jobs back in the queue.
 
-Model calls (graph extraction) go through Zerolag's own gateway with a per-account `knowledge`
-token, so they are metered and held to the owner's daily cap. The token's plaintext lives only in
-this process's memory; a restart issues a new one and revokes the old.
+Model calls (graph extraction) go through Zerolag's own gateway with a `knowledge` token issued
+for the one job and revoked when it ends, so they are metered and held to the owner's daily cap.
 
-Assumes a single API process, like builds do.
+SINGLE PROCESS IS A HARD RULE for now: the per-account and per-process limits are counted in
+memory, and `recover_jobs` puts every `running` job back in the queue at startup, which would
+steal jobs from a second process. `claimed_by` (hostname:pid) on the job row is for diagnostics.
 """
 
 import asyncio
 import logging
+import os
 import shutil
+import socket
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -31,7 +34,6 @@ from zerolag.knowledge.models import IngestJob, KbSetting, OntologySuggestion
 from zerolag.knowledge.scope import carry_switches
 from zerolag.proxy.limits import cap_sentence, effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
-from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.ingest import pipeline
 from zerolag_knowledge.ingest.embed import Embedder, FastEmbedder
 from zerolag_knowledge.llm import LLM, LLMError
@@ -47,6 +49,7 @@ log = logging.getLogger(__name__)
 PER_ACCOUNT = 2
 PER_PROCESS = 4
 MAX_EXAMPLES = 3
+CLAIMER = f"{socket.gethostname()}:{os.getpid()}"
 
 GATEWAY_DOWN = "The model service didn't answer. Try again."
 INTERRUPTED = "Processing was interrupted. It will run again."
@@ -60,10 +63,6 @@ class Runtime:
 
     embedder: Embedder | None = None
     reranker: Reranker | None = None
-    # Builds the model client for an account (graph mode); None means the gateway client.
-    llm_for: Any = None
-    tokens: dict[str, str] = field(default_factory=dict)  # account id -> knowledge token
-    token_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     running: Counter = field(default_factory=Counter)  # account id -> running jobs
     tasks: set = field(default_factory=set)
     claim_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -190,6 +189,7 @@ async def _claim(app: FastAPI) -> tuple[str, str] | None:
             if job is None:
                 return None
             job.status, job.started_at = "running", datetime.now(UTC)
+            job.claimed_by = CLAIMER
             await s.commit()
             rt.running[job.account_id] += 1
             return job.id, job.account_id
@@ -200,17 +200,26 @@ async def _run_and_release(app: FastAPI, claimed: tuple[str, str]) -> None:
     rt = runtime(app)
     try:
         await run_job(app, job_id)
+        _cleanup(app, account_id, job_id)
     except asyncio.CancelledError:
-        raise  # still `running` in the table: the next start queues it again
+        raise  # still `running`, and its upload kept: the next start runs it again
     except Exception:
         log.exception("ingest job %s crashed", job_id)
         await _finish(app, job_id, "failed", error=GENERIC_FAILURE)
+        _cleanup(app, account_id, job_id)
     finally:
         rt.running[account_id] -= 1
         if rt.running[account_id] <= 0:
             del rt.running[account_id]
         if not rt.stopping:
             kick(app)
+
+
+def _cleanup(app: FastAPI, account_id: str, job_id: str) -> None:
+    """Remove a finished job's upload (done or failed, never on cancellation)."""
+    root = Path(app.state.settings.knowledge_dir) / account_id
+    for d in root.glob(f"*/{job_id}"):
+        shutil.rmtree(d, ignore_errors=True)
 
 
 async def _finish(
@@ -240,28 +249,25 @@ async def _finish(
         log.exception("could not record the result of ingest job %s", job_id)
 
 
-async def knowledge_token(app: FastAPI, account_id: str) -> str:
-    """The account's knowledge token: issued once per process, the previous one revoked."""
-    rt = runtime(app)
-    lock = rt.token_locks.setdefault(account_id, asyncio.Lock())
-    async with lock:
-        token = rt.tokens.get(account_id)
-        if token is not None:
-            return token
+async def issue_job_token(app: FastAPI, account_id: str, job_id: str) -> tuple[str, str]:
+    """A `knowledge` token for one job: (plaintext, token id). Revoke it with `revoke_token`."""
+    async with app.state.sessionmaker() as s:
+        plaintext, row = await issue_token(s, account_id, "knowledge", f"Knowledge ingest {job_id}")
+        await s.commit()
+    return plaintext, row.id
+
+
+async def revoke_token(app: FastAPI, token_id: str) -> None:
+    try:
         async with app.state.sessionmaker() as s:
             await s.execute(
                 update(ModelToken)
-                .where(
-                    ModelToken.owner_id == account_id,
-                    ModelToken.purpose == "knowledge",
-                    ModelToken.revoked_at.is_(None),
-                )
+                .where(ModelToken.id == token_id, ModelToken.revoked_at.is_(None))
                 .values(revoked_at=datetime.now(UTC))
             )
-            plaintext, _ = await issue_token(s, account_id, "knowledge", "Knowledge ingest")
             await s.commit()
-        rt.tokens[account_id] = plaintext
-        return plaintext
+    except Exception:
+        log.exception("could not revoke knowledge token %s", token_id)
 
 
 async def _cap_reached(app: FastAPI, account_id: str) -> str | None:
@@ -297,17 +303,10 @@ class _Watch:
             await close()
 
 
-async def _make_llm(app: FastAPI, account_id: str) -> Any:
-    rt = runtime(app)
-    if rt.llm_for is not None:
-        return await rt.llm_for(account_id)
-    token = await knowledge_token(app, account_id)
-    return LLM(base_url=app.state.settings.agent_gateway_url, token=token)
-
-
 async def run_job(app: FastAPI, job_id: str) -> None:
     """Run one claimed job to `done` or `failed`. Never leaves a half-searchable document: the
-    package stores a document, its chunks and its graph in one transaction."""
+    package stores a document, its chunks and its graph in one transaction, and a failed
+    re-upload changes nothing (the previous version stays current)."""
     async with app.state.sessionmaker() as s:
         job = await s.get(IngestJob, job_id)
         if job is None:
@@ -319,79 +318,71 @@ async def run_job(app: FastAPI, job_id: str) -> None:
             and await s.scalar(select(KbSetting.graph_enabled).where(KbSetting.kb_id == kb_id))
         )
     directory = job_dir(app, account_id, kb_id, job_id)
+    if kb is None:
+        await _finish(app, job_id, "failed", error=KB_DELETED)
+        return
+    files = sorted(directory.glob("*")) if directory.is_dir() else []
+    if not files:
+        await _finish(app, job_id, "failed", error="The uploaded file is missing. Upload it again.")
+        return
+    if graph:
+        sentence = await _cap_reached(app, account_id)
+        if sentence is not None:
+            await _finish(app, job_id, "failed", error=sentence)
+            return
+    embedder, reranker = await _models(app)
+    llm: _Watch | None = None
+    token_id: str | None = None
     try:
-        if kb is None:
-            await _finish(app, job_id, "failed", error=KB_DELETED)
-            return
-        files = sorted(directory.glob("*")) if directory.is_dir() else []
-        if not files:
-            await _finish(
-                app, job_id, "failed", error="The uploaded file is missing. Upload it again."
-            )
-            return
+        abort_if = None
         if graph:
-            sentence = await _cap_reached(app, account_id)
-            if sentence is not None:
-                await _finish(app, job_id, "failed", error=sentence)
+            plaintext, token_id = await issue_job_token(app, account_id, job_id)
+            llm = _Watch(LLM(base_url=app.state.settings.agent_gateway_url, token=plaintext))
+            watch = llm
+
+            async def abort_if(stats: pipeline.ExtractionStats) -> str | None:
+                if stats.failed or watch.errors:
+                    capped = await _cap_reached(app, account_id)
+                    if capped:  # the cap was hit while extracting: no partial graph
+                        return capped
+                    if watch.errors and not watch.ok:
+                        return GATEWAY_DOWN
+                return None
+
+        async with app.state.sessionmaker() as s:
+            try:
+                doc = await pipeline.ingest(
+                    s,
+                    kb_id,
+                    files[0],
+                    embedder=embedder,
+                    graph=graph,
+                    ontology=base_ontology() if graph else None,
+                    llm=llm,
+                    abort_if=abort_if,
+                    on_supersede=carry_switches,
+                )
+            except (pipeline.KnowledgeError, pipeline.FileTooLargeError) as exc:
+                await s.rollback()
+                await _finish(app, job_id, "failed", error=str(exc))
                 return
-        embedder, reranker = await _models(app)
-        llm = _Watch(await _make_llm(app, account_id)) if graph else None
-        ontology = base_ontology() if graph else None
-        try:
-            async with app.state.sessionmaker() as s:
-                try:
-                    doc = await pipeline.ingest(
-                        s,
-                        kb_id,
-                        files[0],
-                        embedder=embedder,
-                        graph=graph,
-                        ontology=ontology,
-                        llm=llm,
-                    )
-                except pipeline.KnowledgeError as exc:
-                    await s.rollback()
-                    await _finish(app, job_id, "failed", error=str(exc))
-                    return
-                except pipeline.FileTooLargeError as exc:
-                    await s.rollback()
-                    await _finish(app, job_id, "failed", error=str(exc))
-                    return
-                if doc.status != "indexed":
-                    await _finish(
-                        app,
-                        job_id,
-                        "failed",
-                        error=doc.error or pipeline.COULD_NOT_READ,
-                        document_id=doc.id,
-                    )
-                    return
-                if llm is not None and llm.errors and not llm.ok:
-                    # Every model call failed: the facts are missing, so the document is not
-                    # searchable (it can be uploaded again; the failed copy is processed anew).
-                    sentence = await _cap_reached(app, account_id) or GATEWAY_DOWN
-                    await _unindex(s, doc, sentence)
-                    await _finish(app, job_id, "failed", error=sentence, document_id=doc.id)
-                    return
-                await _after_success(app, s, kb_id, account_id, doc, graph, embedder, reranker)
-                cost = doc.graph_cost_usd or 0.0
-        finally:
-            if llm is not None:
-                await llm.aclose()
+            if doc.status != "indexed":
+                await _finish(
+                    app,
+                    job_id,
+                    "failed",
+                    error=doc.error or pipeline.COULD_NOT_READ,
+                    document_id=doc.id,
+                )
+                return
+            await _after_success(app, s, kb_id, account_id, doc, graph, embedder, reranker)
+            cost = doc.graph_cost_usd or 0.0
         await _finish(app, job_id, "done", document_id=doc.id, cost=cost)
     finally:
-        shutil.rmtree(directory, ignore_errors=True)
-
-
-async def _unindex(s: AsyncSession, doc: Document, sentence: str) -> None:
-    await delete_document(s, doc.id, keep_row=True, commit=False)
-    doc.status, doc.error = "failed", sentence
-    await s.commit()
-    from zerolag_knowledge.graph.view import invalidate
-
-    invalidate(
-        await s.scalar(select(KnowledgeBase.account_id).where(KnowledgeBase.id == doc.kb_id))
-    )
+        if llm is not None:
+            await asyncio.shield(llm.aclose())
+        if token_id is not None:
+            await asyncio.shield(revoke_token(app, token_id))
 
 
 async def _after_success(
@@ -404,17 +395,9 @@ async def _after_success(
     embedder: Embedder,
     reranker: Reranker,
 ) -> None:
-    """Carry switches from the version this one replaced, refresh the KB's relevance floor and
-    record the labels the ontology did not know. Each step is best effort: the document is
-    already indexed."""
-    try:
-        old_ids = list(await s.scalars(select(Document.id).where(Document.superseded_by == doc.id)))
-        for old_id in old_ids:
-            await carry_switches(s, old_id, doc.id)
-        await s.commit()
-    except Exception:
-        await s.rollback()
-        log.exception("could not carry switches to document %s", doc.id)
+    """Refresh the KB's relevance floor and record the labels the ontology did not know. Each
+    step is best effort: the document is already indexed (switches were carried in its
+    transaction)."""
     try:
         ids = list(
             await s.scalars(
@@ -510,4 +493,3 @@ async def stop_jobs(app: FastAPI) -> None:
     rt.stopping = False
     rt.running.clear()
     rt.draining = False
-    rt.tokens.clear()

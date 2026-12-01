@@ -11,6 +11,7 @@ from zerolag.knowledge.models import (
     AgentKnowledge,
     DocumentSwitch,
     IngestJob,
+    KbSetting,
 )
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Document, KnowledgeBase
@@ -97,6 +98,7 @@ async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
     if doc_ids:
         await db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(doc_ids)))
     await db.execute(delete(AgentKnowledge).where(AgentKnowledge.kb_id == kb_id))
+    await db.execute(delete(KbSetting).where(KbSetting.kb_id == kb_id))
     await db.execute(
         delete(IngestJob).where(IngestJob.kb_id == kb_id, IngestJob.status == "queued")
     )
