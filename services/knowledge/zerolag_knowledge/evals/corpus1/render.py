@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import random
+import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -262,6 +263,17 @@ def render_amendment(w: World, out: Path) -> None:
 # ---------------------------------------------------------------- XLSX / DOCX
 
 
+def _fix_core_times(xml: bytes) -> bytes:
+    """Pin created/modified in core.xml: openpyxl stamps `modified` with the wall clock on save."""
+    stamp = FIXED_TIME.strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = re.sub(
+        r"(<dcterms:(?:created|modified)[^>]*>)[^<]*(</dcterms:(?:created|modified)>)",
+        lambda m: f"{m.group(1)}{stamp}{m.group(2)}",
+        xml.decode("utf-8"),
+    )
+    return text.encode("utf-8")
+
+
 def _rezip(data: bytes) -> bytes:
     """Rewrite a zip with a fixed timestamp on every entry."""
     src = zipfile.ZipFile(io.BytesIO(data))
@@ -271,7 +283,10 @@ def _rezip(data: bytes) -> bytes:
             zi = zipfile.ZipInfo(info.filename, ZIP_TIME)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = info.external_attr
-            dst.writestr(zi, src.read(info.filename))
+            data = src.read(info.filename)
+            if info.filename == "docProps/core.xml":
+                data = _fix_core_times(data)
+            dst.writestr(zi, data)
     return buf.getvalue()
 
 

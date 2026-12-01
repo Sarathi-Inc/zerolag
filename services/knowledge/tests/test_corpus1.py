@@ -196,3 +196,36 @@ def test_document_formats_and_scan_sidecar():
     assert len(names) == 20
     assert {Path(n).suffix for n in names} == {".pdf", ".xlsx", ".docx", ".md", ".html", ".png"}
     assert (CORPUS_DIR / TRUTH_SUBDIR / "scanned_handover_circular.png.txt").exists()
+
+
+def test_render_is_independent_of_the_clock(tmp_path, monkeypatch):
+    """XLSX and DOCX bytes do not change when the wall clock does."""
+    import datetime as dt
+    import time
+
+    real_dt = dt.datetime
+
+    def frozen(at):
+        class Meta(type):
+            def __instancecheck__(cls, obj):
+                return isinstance(obj, real_dt)
+
+        class Frozen(real_dt, metaclass=Meta):
+            @classmethod
+            def now(cls, tz=None):
+                return at if tz is None else at.replace(tzinfo=tz)
+
+            @classmethod
+            def utcnow(cls):
+                return at
+
+        return Frozen
+
+    outs = []
+    for i, at in enumerate((real_dt(2031, 1, 2, 3, 4, 5), real_dt(2040, 7, 8, 9, 10, 11))):
+        with monkeypatch.context() as m:
+            m.setattr(dt, "datetime", frozen(at))
+            m.setattr(time, "time", lambda at=at: at.timestamp())
+            generate(tmp_path / str(i))
+        outs.append(_files(tmp_path / str(i)))
+    assert [k for k in outs[0] if outs[0][k] != outs[1][k]] == []
