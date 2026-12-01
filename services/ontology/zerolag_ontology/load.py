@@ -58,6 +58,9 @@ def extend(parent: Ontology, additions: Ontology | dict) -> Ontology:
 
 MAX_OWL_BYTES = 5 * 1024 * 1024
 MAX_ENTITY_DECLS = 200
+MAX_EXPANDED_BYTES = 10 * 1024 * 1024
+_REFERENCE = re.compile(r"&([\w.:-]+);")
+_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
 REFUSED = "This ontology file uses features Zerolag doesn't accept."
 _BOMS = (
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -66,7 +69,7 @@ _BOMS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-_ENTITY = re.compile(r"<!ENTITY\s+[\w.:-]+\s+(?:\"[^\"&%]*\"|'[^'&%]*')\s*>")
+_ENTITY = re.compile(r"<!ENTITY\s+([\w.:-]+)\s+(?:\"([^\"&%]*)\"|'([^'&%]*)')\s*>")
 _DOCTYPE = re.compile(r"<!DOCTYPE\s+[\w.:-]+\s*\[(.*?)\]\s*>", re.DOTALL | re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _XML_DECL = re.compile(
@@ -95,7 +98,10 @@ def _decode(data: bytes) -> str:
 
 
 def _safe_bytes(data: bytes) -> bytes:
-    """Decode, refuse unsafe DOCTYPE/ENTITY use, and return UTF-8 for the parser."""
+    """Decode, refuse unsafe DOCTYPE/ENTITY use, expand shorthands ourselves, return UTF-8.
+
+    The parser never sees a DOCTYPE, so it never expands entities.
+    """
     text = _decode(data)
     if re.search(r"<!(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
         block = _DOCTYPE.search(text)
@@ -111,8 +117,29 @@ def _safe_bytes(data: bytes) -> bytes:
             or len(re.findall(r"<!ENTITY", text, re.IGNORECASE)) != len(decls)
         ):
             raise OntologyError(REFUSED)
+        values = {name: dq or sq for name, dq, sq in decls}
+        text = _expand(text[: block.start()] + text[block.end() :], values)
     text = _XML_DECL.sub(lambda m: m.group(0).replace(m.group(1), "utf-8"), text, count=1)
     return text.encode("utf-8")
+
+
+def _expand(text: str, values: dict[str, str]) -> str:
+    """Replace `&name;` for declared names, stopping before the result gets too large."""
+    parts: list[str] = []
+    size = pos = 0
+    for m in _REFERENCE.finditer(text):
+        name = m.group(1)
+        if name in _PREDEFINED or name not in values:
+            continue
+        chunk = text[pos : m.start()]
+        size += len(chunk) + len(values[name])
+        if size > MAX_EXPANDED_BYTES:
+            raise OntologyError("This ontology file is too large once expanded.")
+        parts.append(chunk)
+        parts.append(values[name])
+        pos = m.end()
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def _local(iri: str) -> str:

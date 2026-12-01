@@ -314,3 +314,24 @@ def test_corpus1_ontology_round_trips():
     again, _ = load_yaml(ont.to_yaml())
     assert report == [] and again.version == ont.version
     assert {"Project", "UnitType", "Amenity"} <= set(ont.entity_types)
+
+
+def test_owl_entity_amplification_refused_fast():
+    import time
+
+    doc = _doc(f'<!ENTITY a "{"x" * 100}">') + "&a;" * 200_000
+    start = time.perf_counter()
+    with pytest.raises(OntologyError, match="too large once expanded"):
+        load_owl(doc.encode())
+    assert time.perf_counter() - start < 2
+
+
+def test_owl_undeclared_entity_errors_plainly():
+    doc = '<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">&x;</rdf:RDF>'
+    with pytest.raises(OntologyError, match="couldn't be read"):
+        load_owl(doc.encode())
+
+
+def test_owl_protege_expansion_keeps_names():
+    ont, _ = load_owl(PROTEGE.encode())
+    assert "http://example.org/x#Project" in ont.entity_types["Project"].description
