@@ -44,36 +44,43 @@ _ADD_COLUMNS = (
 
 
 async def backfill_dates(engine: AsyncEngine) -> int:
-    """Fills `effective_date` (chunks and documents) and `row_units` for chunks stored before
-    those columns existed, from the stored text alone: no parsing, no model. A table chunk's rows
+    """Recomputes `effective_date` (chunks and documents) and fills missing `row_units`, from the
+    stored text alone: no parsing, no model. A table chunk's rows
     all get the chunk's page (what citing the chunk did already); only newly ingested tables get
     true per-row pages. Returns the number of chunks updated."""
     from zerolag_knowledge.ingest.chunk import _plain_row_units
-    from zerolag_knowledge.ingest.dates import MAX_DATED_CHUNKS, effective_date
+    from zerolag_knowledge.ingest.dates import MAX_DATED_CHUNKS, cap_dated, effective_date
 
     n = 0
     async with engine.begin() as conn:
         rows = (
             await conn.execute(
                 text(
-                    f"SELECT id, text, unit_kind, page FROM {SCHEMA}.chunks "
-                    "WHERE effective_date IS NULL AND row_units IS NULL"
+                    f"SELECT id, document_id, text, unit_kind, page, row_units "
+                    f"FROM {SCHEMA}.chunks ORDER BY document_id, ordinal"
                 )
             )
         ).all()
+        by_doc: dict[str, list] = {}
         for r in rows:
-            d = effective_date(r.text)
-            units = _plain_row_units(r.text, r.page) if r.unit_kind == "page" and r.page else None
-            if d is None and units is None:
-                continue
-            await conn.execute(
-                text(
-                    f"UPDATE {SCHEMA}.chunks SET effective_date = :d, "
-                    "row_units = CAST(:u AS jsonb) WHERE id = :id"
-                ),
-                {"d": d, "u": None if units is None else json.dumps(units), "id": r.id},
-            )
-            n += 1
+            by_doc.setdefault(r.document_id, []).append(r)
+        for chunks in by_doc.values():
+            dates = cap_dated([effective_date(r.text) for r in chunks])
+            for r, d in zip(chunks, dates, strict=True):
+                units = (
+                    _plain_row_units(r.text, r.page)
+                    if r.row_units is None and r.unit_kind == "page" and r.page
+                    else None
+                )
+                await conn.execute(
+                    text(
+                        f"UPDATE {SCHEMA}.chunks SET effective_date = :d, "
+                        "row_units = COALESCE(row_units, CAST(:u AS jsonb)) WHERE id = :id"
+                    ),
+                    {"d": d, "u": None if units is None else json.dumps(units), "id": r.id},
+                )
+                n += 1
+        await conn.execute(text(f"UPDATE {SCHEMA}.documents SET effective_date = NULL"))
         await conn.execute(
             text(
                 f"UPDATE {SCHEMA}.documents d SET effective_date = s.m FROM "

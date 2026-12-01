@@ -33,6 +33,7 @@ _DATE = re.compile(
       (?P<iy>\d{{4}})-(?P<im>\d{{2}})-(?P<id>\d{{2}})
     | (?P<d1>\d{{1,2}})(?:st|nd|rd|th)?[\s-]+(?P<m1>{_MON})\.?,?[\s-]+(?P<y1>\d{{4}})
     | (?P<m2>{_MON})\.?\s+(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?,?\s+(?P<y2>\d{{4}})
+    | (?P<d3>\d{{1,2}})[./-](?P<m3>\d{{1,2}})[./-](?P<y3>\d{{4}})  # day first
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -48,12 +49,23 @@ _CUE_WINDOW = 45
 _COLUMN_CUE = re.compile(r"effective\s+(?:from|date)|w\.?e\.?f\.?|with\s+effect\s+from", re.I)
 
 
+# Words just before a date that make it a period boundary, not a date something takes effect on:
+# "effective for fiscal years beginning after December 15, 2026".
+_NOT_EFFECTIVE = re.compile(
+    r"\b(after|beginning|before|until|through|ending|prior\s+to|fiscal\s+years?|"
+    r"for\s+periods?|annual\s+periods?)\b",
+    re.IGNORECASE,
+)
+
+
 def _to_date(m: re.Match) -> date | None:
     try:
         if m["iy"]:
             return date(int(m["iy"]), int(m["im"]), int(m["id"]))
         if m["d1"]:
             return date(int(m["y1"]), _MONTHS[m["m1"].lower()], int(m["d1"]))
+        if m["d3"]:
+            return date(int(m["y3"]), int(m["m3"]), int(m["d3"]))
         return date(int(m["y2"]), _MONTHS[m["m2"].lower()], int(m["d2"]))
     except ValueError:
         return None
@@ -68,6 +80,8 @@ def find_dates(text: str) -> list[date]:
         if d is None or not 1990 <= d.year <= 2100:
             continue
         before = text[max(0, m.start() - _CUE_WINDOW) : m.start()]
+        if _NOT_EFFECTIVE.search(before):
+            continue
         if anywhere or _CUE.search(before):
             out.append(d)
     return out
@@ -80,6 +94,12 @@ def effective_date(text: str) -> date | None:
 
 
 MAX_DATED_CHUNKS = 2
+
+
+def cap_dated(dates: list[date | None]) -> list[date | None]:
+    """A document that states effective dates in more than MAX_DATED_CHUNKS chunks (a filing's
+    boilerplate about future standards) gets none: its dates say nothing about the document."""
+    return dates if sum(d is not None for d in dates) <= MAX_DATED_CHUNKS else [None] * len(dates)
 
 
 def document_date(chunk_dates: list[date | None]) -> date | None:

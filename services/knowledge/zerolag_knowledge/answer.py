@@ -34,8 +34,7 @@ Rules:
      amendment or revision notice that replaces the earlier one), give the newest value and
      mention the earlier value, citing both, and say plainly that it is the earlier one
      (for example "the earlier price was ...");
-   - a question about the current price, rate or value is answered with the newest value
-     whose effective date has been reached;
+   - a question about the current price, rate or value is answered with the newest-dated value;
    - when nothing shows which is newer, give both values with their citations and say that the
      documents disagree and that you cannot tell which is right.
 5. Be brief: one or two sentences, with the exact figures, names and dates from the passages.

@@ -15,7 +15,6 @@ from zerolag_knowledge.retrieve.dated import has_value_intent, order_newer_first
     ("text", "want"),
     [
         ("Effective from 1 October 2026 the fee is 2%.", date(2026, 10, 1)),
-        ("Revised w.e.f. 01-11-2026 is not parsed", None),
         ("Revised w.e.f. 1st Nov 2026.", date(2026, 11, 1)),
         ("With effect from November 3, 2026", date(2026, 11, 3)),
         ("Revised on 2026-08-15 by the board", date(2026, 8, 15)),
@@ -127,3 +126,60 @@ def test_a_document_date_needs_few_dated_chunks():
     assert document_date([date(2026, 4, 1), date(2026, 11, 1)]) == date(2026, 11, 1)
     assert document_date([date(2026, 1, i) for i in range(1, 8)]) is None
     assert document_date([None]) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (
+            "Effective for fiscal years beginning after December 15, 2026, the standard applies",
+            None,
+        ),
+        ("Effective for annual periods ending 31 March 2027", None),
+        ("Revised w.e.f. 01-11-2026", date(2026, 11, 1)),
+        ("Effective from 15.03.2026 the fee is 2%", date(2026, 3, 15)),
+        ("Revised w.e.f. 31/02/2026", None),
+    ],
+)
+def test_period_boundaries_are_not_dates_and_day_first_is_read(text, want):
+    assert effective_date(text) == want
+
+
+def test_a_document_with_many_dated_chunks_gets_none():
+    from zerolag_knowledge.ingest.dates import cap_dated
+
+    few = [date(2026, 1, 1), None, date(2026, 2, 1)]
+    assert cap_dated(few) == few
+    many = [date(2026, 1, 1)] * 3 + [None]
+    assert cap_dated(many) == [None] * 4
+
+
+async def test_added_dated_chunks_merge_by_score(monkeypatch):
+    from dataclasses import replace
+
+    from zerolag_knowledge.retrieve import dated
+
+    def c(i, score, doc, d=None):
+        return replace(cand(i, doc, f"unrelated {i}", d), score=score)
+
+    ranked = [c("a", 9.0, "d1"), c("b", 8.0, "d2"), c("c", 1.0, "d3")]
+    extra = [c("n", 5.0, "d4", date(2026, 11, 1))]
+
+    async def fake(*a, **k):
+        return extra
+
+    class R:
+        async def rerank(self, q, cands, top=12):
+            return cands[:top]
+
+    monkeypatch.setattr(dated, "dated_candidates", fake)
+    out = await dated.apply_dates(
+        None, None, "What is the current price?", ranked, reranker=R(), floor=0.0
+    )
+    assert [x.id for x in out] == ["a", "b", "n", "c"]
+    low = [replace(extra[0], score=-9.0)]
+    extra[:] = low
+    out = await dated.apply_dates(
+        None, None, "What is the current price?", ranked, reranker=R(), floor=0.0
+    )
+    assert [x.id for x in out] == ["a", "b", "c"]

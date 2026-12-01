@@ -34,6 +34,14 @@ _MARK_NEAR = re.compile(
     r"revised|before|updated|instead)\b"
 )
 _NEAR = 40
+# "up from 82.5 lakh", "revised from 82.5 lakh": the stale value directly follows a change verb.
+_CHANGED_FROM = re.compile(
+    r"\b(up|down|increased|reduced|raised|lowered|revised|changed|moved|rose|fell|dropped|"
+    r"rise|drop|increase|decrease)\s+from\s*$"
+)
+# "from 82.5 lakh to 86 lakh": the stale value sits between "from" and "to".
+_FROM_TO_BEFORE = re.compile(r"\bfrom\s*$")
+_FROM_TO_AFTER = re.compile(r"^\s*(lakhs?|crores?|%|sq\s*ft|\w+)?\s*to\b")
 
 
 def _stale_marked(norm: str, stale: str) -> bool:
@@ -49,6 +57,8 @@ def _stale_marked(norm: str, stale: str) -> bool:
         near = (
             _MARK_NEAR.search(before)
             or _MARK_NEAR.search(after)
+            or _CHANGED_FROM.search(before)
+            or (_FROM_TO_BEFORE.search(before) and _FROM_TO_AFTER.match(after))
             or re.search(r"\bwas\s*$", before)
             or re.match(r"\s*(\(|\))?\s*was\b", after)
         )

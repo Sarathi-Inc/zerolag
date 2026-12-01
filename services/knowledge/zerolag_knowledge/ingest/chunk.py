@@ -16,7 +16,7 @@ from docling_core.transforms.serializer.markdown import MarkdownTableSerializer
 from docling_core.types.doc import RefItem
 
 from zerolag_knowledge.config import KnowledgeSettings
-from zerolag_knowledge.ingest.dates import effective_date
+from zerolag_knowledge.ingest.dates import cap_dated, effective_date
 from zerolag_knowledge.ingest.parse import HEADING_SEP, Block, ParsedDoc
 
 CHARS_PER_TOKEN = 4
@@ -90,9 +90,10 @@ def chunk(parsed: ParsedDoc, title: str, max_tokens: int | None = None) -> list[
     drafts = [d for d in drafts if d.text.strip()]
     for i, d in enumerate(drafts):
         d.ordinal = i
-        d.effective_date = effective_date(d.text)
         if d.row_units is None and d.unit_kind == "page" and d.page is not None:
             d.row_units = _plain_row_units(d.text, d.page)
+    for d, when in zip(drafts, cap_dated([effective_date(d.text) for d in drafts]), strict=True):
+        d.effective_date = when
     return drafts
 
 

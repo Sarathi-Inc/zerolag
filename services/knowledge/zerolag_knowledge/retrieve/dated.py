@@ -9,7 +9,6 @@ Two jobs, both on the text candidates:
 """
 
 import re
-from dataclasses import replace
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,5 +118,6 @@ async def apply_dates(
         if extra:
             scored = await reranker.rerank(question, extra, top=MAX_ADDED)
             add = [c for c in scored if floor is None or c.score >= floor]
-            out = (add + out)[: max(top, len(out))]
-    return order_newer_first([replace(c) for c in out])
+            # Merge by rerank score, so an added chunk takes only the place its score earns.
+            out = sorted(out + add, key=lambda c: -c.score)
+    return order_newer_first(out)
