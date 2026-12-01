@@ -2,17 +2,15 @@ entity_types:
   Amenity:
     aliases:
     - Facility
-    - Feature
+    - Resident Facility
     attributes:
-    - name
     - location_within_project
-    - area
-    description: A facility or feature offered to residents of a project.
+    description: A facility or feature available to residents of a project.
     examples:
     - Rooftop jogging track
     - Swimming pool
     - Gymnasium
-    - Yoga deck
+    - Children's play area
     - Co-working lounge
     mode: annotate
   Amount:
@@ -21,25 +19,6 @@ entity_types:
     attributes: []
     description: A quantity of money or another measured value, with its unit.
     examples: []
-    mode: annotate
-  Company:
-    aliases:
-    - Group Company
-    - Developer
-    - Subsidiary
-    attributes:
-    - name
-    - incorporation_year
-    - legal_form
-    - employee_count
-    - helpline
-    description: A company or group entity that develops projects or forms part of
-      the corporate group.
-    examples:
-    - Corvane Urban Homes Pvt Ltd
-    - Corvane Coastal Realty LLP
-    - Corvane Southern Estates Pvt Ltd
-    - Corvane Developers
     mode: annotate
   Date:
     aliases: []
@@ -59,32 +38,9 @@ entity_types:
     description: Something that happens at a time, such as a launch or a meeting.
     examples: []
     mode: annotate
-  Facility:
-    aliases:
-    - Nearby Landmark
-    - Point of Interest
-    attributes:
-    - name
-    - facility_type
-    - distance_km
-    description: A nearby point of interest such as a hospital, with its distance
-      from a project.
-    examples:
-    - Medhavi Hospital
-    mode: annotate
-  Office:
-    aliases:
-    - Headquarters
-    - Registered Office
-    attributes:
-    - address
-    - office_type
-    description: A registered office or headquarters address of a company.
-    examples:
-    - Corvane House, Baner Road, Pune 411045
-    mode: annotate
   Organisation:
-    aliases: []
+    aliases:
+    - Developer
     attributes: []
     description: A company, institution, team or other organised group.
     examples: []
@@ -104,13 +60,12 @@ entity_types:
     mode: annotate
   PriceList:
     aliases:
+    - Price Schedule
     - Rate Card
-    - Pricing Sheet
     attributes:
-    - name
     - issue_date
     - currency
-    description: A dated document-level listing of base prices for unit types.
+    description: A dated schedule of base prices for unit types.
     examples:
     - Price List 2026
     mode: annotate
@@ -122,42 +77,41 @@ entity_types:
     mode: annotate
   Project:
     aliases:
+    - Residential Community
     - Development
-    - Community
-    - Residential Project
+    - Housing Project
     attributes:
-    - name
+    - rera_registration
     - launch_date
     - possession_date
+    - tower_count
     - total_homes
     - land_area
-    - tower_count
-    - starting_price
+    - clubhouse_area
     - parking_per_home
-    description: A real estate development or residential community sold by the company.
+    - starting_price
+    description: A residential real estate development or community built by a developer.
     examples:
     - Skyline Heights
-    - Skyline Heights, Pune
     mode: annotate
   Registration:
     aliases:
     - RERA Registration
-    - RERA Number
+    - Regulatory Registration
     attributes:
     - registration_number
     - authority
-    description: A regulatory registration of a project, such as RERA.
+    description: A regulatory registration number assigned to a project.
     examples:
     - P52100048211
     mode: annotate
   Role:
     aliases:
     - Job Title
-    - Designation
     - Position
-    attributes:
-    - title
-    description: A job title or leadership position at the company.
+    - Designation
+    attributes: []
+    description: A job title or leadership position within the company.
     examples:
     - Chief Executive Officer
     - Chief Financial Officer
@@ -175,129 +129,115 @@ entity_types:
     aliases:
     - Building
     - Block
-    - Wing
     attributes:
-    - name
-    - floors
-    description: A building block within a project.
+    - floor_count
+    description: A residential building within a project.
     examples:
     - Tower A
     mode: annotate
   UnitType:
     aliases:
-    - Unit
     - Apartment Type
     - Home Type
     - Configuration
+    - Unit Configuration
     attributes:
-    - name
-    - carpet_area_sqft
+    - carpet_area_sq_ft
     - base_price_inr_lakh
+    - price_per_sq_ft
     - units_available
-    - price_per_sqft
-    description: A category of home offered in a project, defined by configuration,
-      size and base price.
+    description: A category of home offered within a project, defined by configuration,
+      carpet area and base price.
     examples:
     - 1 BHK
     - 1 BHK Compact
+    - 2 BHK Large
     - 3 BHK Premium
     - Penthouse
-    - 4 BHK Villa Premium
     mode: annotate
 relation_types:
   describes:
-    description: The document describes the project.
+    description: Document describes or markets the project.
     source: Document
     target: Project
   developed_by:
-    description: The project is developed by the company.
+    description: Project is developed by the organisation.
     source: Project
-    target: Company
+    target: Organisation
   directs:
-    description: The person is a director of the company.
+    description: Person is director of the organisation.
     source: Person
-    target: Company
+    target: Organisation
+  founded_on:
+    description: Organisation founding or incorporation date.
+    source: Organisation
+    target: Date
+  has_amenity:
+    description: Project provides this amenity.
+    source: Project
+    target: Amenity
   has_base_price:
-    description: The unit type has this base price.
+    description: Unit type has this base price.
     source: UnitType
     target: Amount
-  has_office:
-    description: The company has the office.
-    source: Company
-    target: Office
-  has_registration:
-    description: The project is registered under the registration.
-    source: Project
-    target: Registration
   has_tower:
-    description: The project contains the tower.
+    description: Project contains this tower.
     source: Project
     target: Tower
   has_unit_type:
-    description: The project offers the unit type.
+    description: Project offers this unit type.
     source: Project
     target: UnitType
   headquartered_in:
-    description: The company is headquartered in the place.
-    source: Company
+    description: Organisation has its headquarters in the place.
+    source: Organisation
     target: Place
   holds_role:
-    description: The person holds the role.
+    description: Person holds the role.
     source: Person
     target: Role
-  incorporated_on:
-    description: The company was incorporated or founded on the date.
-    source: Company
-    target: Date
   issued_on:
-    description: The price list was issued on the date.
+    description: Date the price list was issued.
     source: PriceList
     target: Date
   launched_on:
-    description: The project was launched on the date.
+    description: Project launch date.
     source: Project
     target: Date
   located_in:
-    description: The project is located in the place.
+    description: Project is situated in the place.
     source: Project
     target: Place
   located_on:
-    description: The amenity is located on the tower.
+    description: Amenity is located on or in the tower.
     source: Amenity
     target: Tower
   near:
-    description: The project is close to the facility.
+    description: Project is near the facility operated by the organisation, e.g. a
+      hospital.
     source: Project
-    target: Facility
-  offers_amenity:
-    description: The project provides the amenity.
-    source: Project
-    target: Amenity
-  office_located_in:
-    description: The office is located in the place.
-    source: Office
-    target: Place
+    target: Organisation
   operates_in:
-    description: The company operates or is based in the city.
-    source: Company
+    description: Organisation operates or builds in the place.
+    source: Organisation
     target: Place
   possession_on:
-    description: Possession of the project is scheduled for the date.
+    description: Planned possession date of the project.
     source: Project
     target: Date
   priced_in:
-    description: The unit type's base price is listed in the price list.
+    description: Unit type has its price listed in the price list.
     source: UnitType
     target: PriceList
-  published_by:
-    description: The document is published by the company.
-    source: Document
-    target: Company
+  registered_under:
+    description: Project holds this regulatory registration.
+    source: Project
+    target: Registration
   subsidiary_of:
-    description: The company is a group company of the parent.
-    source: Company
-    target: Company
+    description: Organisation is a group company of another.
+    source: Organisation
+    target: Organisation
   works_for:
-    description: The person works for the company.
+    description: Person is employed by or leads the organisation.
     source: Person
-    target: Company
+    target: Organisation

@@ -2,16 +2,17 @@
 
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
-from zerolag_ontology.load import extend
 from zerolag_ontology.model import (
     EntityType,
     Ontology,
     OntologyError,
     RelationType,
+    build,
     pascal_case,
     snake_case,
 )
@@ -43,6 +44,8 @@ Rules:
 - Entity type names are PascalCase singular nouns (Project, UnitType). Relation names are \
 snake_case verbs (builds, located_in).
 - Do not repeat these base types, which already exist: {base}.
+- Prefer a base type and add aliases to it over creating a new type; never create a type whose \
+meaning overlaps a base type or another drafted type.
 - At most 25 entity types and 40 relations. Prefer the concepts that recur across documents.
 - Each relation's source and target must be an entity type, either from the base or one you define.
 - Give each entity type a one-line description, up to 5 examples copied exactly from the samples, \
@@ -82,40 +85,87 @@ def _parse(text: str) -> _Draft:
         raise OntologyError(BAD_DRAFT) from exc
 
 
-async def draft(samples: list[str], *, llm: LLMLike, model: str, base: Ontology) -> Ontology:
+@dataclass
+class Draft:
+    ontology: Ontology
+    cost_usd: float = 0.0
+    folded: list[str] = field(default_factory=list)  # "Drafted -> Existing" for each fold
+
+
+def _neutralise(text: str) -> str:
+    return text.replace("<", "\u2039").replace(">", "\u203a")
+
+
+def _key(label: str) -> str:
+    return label.strip().lower()
+
+
+async def draft(samples: list[str], *, llm: LLMLike, model: str, base: Ontology) -> Draft:
     """Draft an ontology that extends `base`, from sample texts. One model call."""
-    wrapped = "\n".join(
-        f'<sample index="{i}">\n{s}\n</sample>' for i, s in enumerate(samples, start=1)
-    )
+    clean = [_neutralise(s) for s in samples]
+    wrapped = "\n".join(f'<sample index="{i}">\n{s}\n</sample>' for i, s in enumerate(clean, 1))
     user = f"<untrusted_samples>\n{wrapped}\n</untrusted_samples>\n\nReturn the JSON ontology."
     system = SYSTEM.format(base=", ".join(base.entity_types))
     reply = await llm.complete(model, system, [{"role": "user", "content": user}], max_tokens=6000)
     parsed = _parse(reply.text)
 
     haystack = "\n".join(samples).lower()
-    entities: dict[str, EntityType] = {}
+    entities: dict[str, EntityType] = {k: v.model_copy() for k, v in base.entity_types.items()}
+    owner: dict[str, str] = {}  # lower-cased name or alias -> type that owns it
+    for name, t in entities.items():
+        for label in (name, *t.aliases):
+            owner.setdefault(_key(label), name)
+    fold: dict[str, str] = {}
+    folded: list[str] = []
+    new_count = 0
     try:
         for e in parsed.entity_types:
             name = pascal_case(e.name)
-            if not name or name in base.entity_types or name in entities:
+            if not name:
                 continue
-            if len(entities) >= MAX_ENTITY_TYPES:
-                break
+            labels = [name, *[a for a in e.aliases if a.strip()]]
             examples = [x for x in dict.fromkeys(e.examples) if x and x.lower() in haystack][:5]
+            target = next((owner[_key(x)] for x in labels if _key(x) in owner), None)
+            if target is not None:
+                t = entities[target]
+                known = {_key(target), *(_key(a) for a in t.aliases)}
+                add = [x for x in dict.fromkeys(labels) if _key(x) not in known]
+                entities[target] = t.model_copy(
+                    update={
+                        "aliases": [*t.aliases, *add],
+                        "examples": list(dict.fromkeys([*t.examples, *examples]))[:5],
+                        "attributes": list(dict.fromkeys([*t.attributes, *e.attributes])),
+                    }
+                )
+                for x in add:
+                    owner.setdefault(_key(x), target)
+                fold[name] = target
+                if name != target:
+                    folded.append(f"{name} -> {target}")
+                continue
+            if new_count >= MAX_ENTITY_TYPES:
+                break
+            new_count += 1
             entities[name] = EntityType(
                 name=name,
                 description=e.description.strip(),
                 examples=examples,
                 attributes=list(dict.fromkeys(e.attributes)),
-                aliases=[a for a in dict.fromkeys(e.aliases) if a != name],
+                aliases=[a for a in dict.fromkeys(labels[1:]) if _key(a) != _key(name)],
             )
-        known = set(base.entity_types) | set(entities)
+            for x in labels:
+                owner.setdefault(_key(x), name)
+
+        def resolve(n: str) -> str:
+            n = pascal_case(n)
+            return fold.get(n, n)
+
         relations: dict[str, RelationType] = {}
         for r in parsed.relation_types:
-            name, src, tgt = snake_case(r.name), pascal_case(r.source), pascal_case(r.target)
-            if not name or name in relations or src not in known or tgt not in known:
+            name, src, tgt = snake_case(r.name), resolve(r.source), resolve(r.target)
+            if not name or name in relations or name in base.relation_types:
                 continue
-            if name in base.relation_types:
+            if src not in entities or tgt not in entities:
                 continue
             if len(relations) >= MAX_RELATIONS:
                 break
@@ -124,7 +174,11 @@ async def draft(samples: list[str], *, llm: LLMLike, model: str, base: Ontology)
             )
     except ValidationError as exc:
         raise OntologyError(BAD_DRAFT) from exc
-    if not entities:
+    if new_count == 0 and not folded:
         raise OntologyError(BAD_DRAFT)
-    # Relations may point at base types, so the additions are validated once merged.
-    return extend(base, Ontology(entity_types=entities, relation_types=relations))
+    ont = build(
+        base.version or None,
+        list(entities.values()),
+        [*base.relation_types.values(), *relations.values()],
+    )
+    return Draft(ontology=ont, cost_usd=float(reply.cost_usd), folded=folded)

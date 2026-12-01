@@ -118,18 +118,27 @@ def from_content(data: object, parent: str | None = None, *, partial: bool = Fal
     unknown = set(data) - {"entity_types", "relation_types", "version", "parent"}
     if unknown:
         raise OntologyError(f"The ontology has unknown sections: {', '.join(sorted(unknown))}.")
-    try:
-        ents, rels = [], []
-        for name, body in (data.get("entity_types") or {}).items():
-            ents.append(EntityType(name=name, **(body or {})))
-        for name, body in (data.get("relation_types") or {}).items():
-            rels.append(RelationType(name=name, **(body or {})))
-    except ValidationError as exc:
-        first = exc.errors()[0]
-        msg = str(first.get("msg", "")).removeprefix("Value error, ")
-        raise OntologyError(f"The ontology is not valid: {msg}") from exc
-    except (TypeError, AttributeError) as exc:
-        raise OntologyError("The ontology is not valid: sections must be mappings.") from exc
+    ents, rels, problems = [], [], []
+
+    def make(cls, name, body):
+        try:
+            return cls(name=name, **(body or {}))
+        except ValidationError as exc:
+            for err in exc.errors():
+                msg = str(err.get("msg", "")).removeprefix("Value error, ")
+                loc = ".".join(str(x) for x in err.get("loc", ()) if x != "name")
+                problems.append(msg if "must be" in msg else f"{name} {loc}: {msg}")
+        except (TypeError, AttributeError):
+            problems.append(f"{name} must be a mapping.")
+
+    for name, body in (data.get("entity_types") or {}).items():
+        if (item := make(EntityType, name, body)) is not None:
+            ents.append(item)
+    for name, body in (data.get("relation_types") or {}).items():
+        if (item := make(RelationType, name, body)) is not None:
+            rels.append(item)
+    if problems:
+        raise OntologyError("The ontology is not valid: " + " ".join(dict.fromkeys(problems)))
     if partial:
         return Ontology(
             entity_types={e.name: e for e in ents}, relation_types={r.name: r for r in rels}

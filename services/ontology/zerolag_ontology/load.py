@@ -54,6 +54,9 @@ def extend(parent: Ontology, additions: Ontology | dict) -> Ontology:
     return build(parent.version or None, list(entities.values()), list(relations.values()))
 
 
+MAX_OWL_BYTES = 5 * 1024 * 1024
+
+
 def _local(iri: str) -> str:
     return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
 
@@ -61,6 +64,11 @@ def _local(iri: str) -> str:
 def load_owl(data: bytes) -> tuple[Ontology, list[str]]:
     from rdflib import OWL, RDF, RDFS, BNode, Graph, URIRef
 
+    if len(data) > MAX_OWL_BYTES:
+        raise OntologyError("The OWL file is too large. The limit is 5 MB.")
+    head = data.lower()
+    if b"<!doctype" in head or b"<!entity" in head:
+        raise OntologyError("This ontology file uses features Zerolag doesn't accept.")
     graph = Graph()
     for fmt in ("xml", "turtle"):
         try:
@@ -89,12 +97,17 @@ def load_owl(data: bytes) -> tuple[Ontology, list[str]]:
         }
     )
     iri_to_name: dict[URIRef, str] = {}
+    taken: dict[str, URIRef] = {}
     entities: list[EntityType] = []
     for c in classes:
         name = pascal_case(_local(str(c)))
         if not name or not name[0].isalpha():
             report.append(f"Skipped the class {c}: its name can't be used.")
             continue
+        if name in taken:
+            report.append(f"Skipped the class {c}: {name} is already defined by {taken[name]}.")
+            continue
+        taken[name] = c
         iri_to_name[c] = name
         aliases = []
         label = next(graph.objects(c, RDFS.label), None)
@@ -107,6 +120,8 @@ def load_owl(data: bytes) -> tuple[Ontology, list[str]]:
                 report.append(f"Ignored a restriction on {name}: restrictions are not supported.")
             else:
                 report.append(f"Ignored the subclass link from {name} to {_local(str(parent))}.")
+    if not classes:
+        report.append("No classes were found.")
     has_restriction = any(True for _ in graph.subjects(RDF.type, OWL.Restriction))
     if has_restriction and not any("restriction" in line for line in report):
         report.append("Ignored restrictions: they are not supported.")
@@ -116,21 +131,41 @@ def load_owl(data: bytes) -> tuple[Ontology, list[str]]:
             f"Ignored the datatype property {_local(str(p))}: attributes are not imported."
         )
     relations: list[RelationType] = []
+    seen_relations: set[str] = set()
     for p in sorted(
         s for s in graph.subjects(RDF.type, OWL.ObjectProperty) if isinstance(s, URIRef)
     ):
         name = snake_case(_local(str(p)))
-        domains = [iri_to_name.get(d) for d in graph.objects(p, RDFS.domain)]
-        ranges = [iri_to_name.get(r) for r in graph.objects(p, RDFS.range)]
-        domains = sorted(d for d in domains if d)
-        ranges = sorted(r for r in ranges if r)
-        if not name or not domains or not ranges:
-            report.append(
-                f"Skipped the property {_local(str(p))}: it needs a known domain and range."
-            )
+        label = _local(str(p))
+        d_all = sorted(graph.objects(p, RDFS.domain))
+        r_all = sorted(graph.objects(p, RDFS.range))
+        domains = sorted(iri_to_name[d] for d in d_all if d in iri_to_name)
+        ranges = sorted(iri_to_name[r] for r in r_all if r in iri_to_name)
+        if not name:
+            report.append(f"Skipped the property {label}: its name can't be used.")
             continue
+        missing = None
+        if not domains:
+            missing = (
+                f"its domain class {_local(str(d_all[0]))} isn't defined."
+                if d_all
+                else "it has no domain."
+            )
+        elif not ranges:
+            missing = (
+                f"its range class {_local(str(r_all[0]))} isn't defined."
+                if r_all
+                else "it has no range."
+            )
+        if missing:
+            report.append(f"Skipped the property {label}: {missing}")
+            continue
+        if name in seen_relations:
+            report.append(f"Skipped the property {label}: {name} is already defined by another.")
+            continue
+        seen_relations.add(name)
         if len(domains) > 1 or len(ranges) > 1:
-            report.append(f"Used only the first domain and range of {_local(str(p))}.")
+            report.append(f"Used only the alphabetically first domain and range of {label}.")
         relations.append(
             RelationType(
                 name=name, source=domains[0], target=ranges[0], description=describe(p, str(p))

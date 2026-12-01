@@ -61,10 +61,10 @@ class OntologyStore:
             await session.commit()
         return versioned.version
 
-    async def get(self, version: str, *, account_id: str | None = None) -> Ontology:
-        query = select(OntologyVersion).where(OntologyVersion.version == version)
-        if account_id is not None:
-            query = query.where(OntologyVersion.account_id == account_id)
+    async def get(self, account_id: str, version: str) -> Ontology:
+        query = select(OntologyVersion).where(
+            OntologyVersion.account_id == account_id, OntologyVersion.version == version
+        )
         async with self._sm() as session:
             row = (await session.execute(query.limit(1))).scalar_one_or_none()
         if row is None:
