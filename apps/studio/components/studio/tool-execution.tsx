@@ -41,7 +41,7 @@ export function ToolExecution({
       >
         <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden="true" />
         <span className="min-w-0 flex-1 text-[13px] leading-5 text-text">
-          <span className="block truncate">Tool: {name}</span>
+          <span className="block truncate">Tool: {name === "knowledge" ? "Knowledge search" : name}</span>
           <span className="block truncate text-muted">{subject}</span>
         </span>
         <ChevronDown
