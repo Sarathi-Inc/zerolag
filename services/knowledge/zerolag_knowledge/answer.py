@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.retrieve import AnswerContext, Reranker, build_context, hybrid
+from zerolag_knowledge.retrieve.context import build_graph_context
 from zerolag_knowledge.scope import Scope
 
 REFUSAL = "That isn't in the knowledge I have."
@@ -45,6 +46,8 @@ class Retrieval:
     context: AnswerContext
     best_score: float | None
     latency_ms: float
+    route: str = "text"  # text (text mode), lookup or multihop (graph mode)
+    route_reason: str | None = None
 
 
 def defang(text: str) -> str:
@@ -55,7 +58,13 @@ def defang(text: str) -> str:
 def render_passages(context: AnswerContext) -> str:
     parts = []
     for p in context.passages:
-        where = defang(p.doc_title) + (f", {defang(p.unit_label)}" if p.unit_label else "")
+        if p.kind == "fact":
+            where = "graph fact from " + "; ".join(
+                defang(s.doc_title) + (f", {defang(s.unit_label)}" if s.unit_label else "")
+                for s in p.sources
+            )
+        else:
+            where = defang(p.doc_title) + (f", {defang(p.unit_label)}" if p.unit_label else "")
         parts.append(f"[{p.n}] ({where})\n{defang(p.text)}")
     return "<untrusted_passages>\n" + "\n\n".join(parts) + "\n</untrusted_passages>"
 
@@ -111,10 +120,43 @@ async def retrieve_context(
     budget_tokens: int = 3000,
     k: int = 40,
     top: int = 12,
+    mode: str = "text",
+    account_id: str | None = None,
 ) -> Retrieval:
+    """Text mode: hybrid search, rerank, whole chunks. Graph mode (needs `account_id`): `route`
+    decides; a lookup runs exactly the text pipeline, a multihop question also gets the chunks
+    and facts ranked by PPR over the scope's visible subgraph, in the same token budget."""
     start = time.perf_counter()
     cands = await hybrid(session, scope, question, embedder=embedder, k=k)
     ranked = await reranker.rerank(question, cands, top=top)
-    context = build_context(ranked, budget_tokens)
+    best = ranked[0].score if ranked else None
+    if mode != "graph":
+        context = build_context(ranked, budget_tokens)
+        return Retrieval(context, best, (time.perf_counter() - start) * 1000)
+
+    from zerolag_knowledge.retrieve.graph import graph_links, graph_rank, linked_names
+    from zerolag_knowledge.retrieve.route import LOOKUP, MULTIHOP, route_reason
+
+    if account_id is None:
+        raise ValueError("graph mode needs the account id")
+    graph, links = await graph_links(session, account_id, scope, question, embedder=embedder)
+    reason = route_reason(question, linked_names(graph, links))
+    if reason is None or not ranked:
+        context = build_context(ranked, budget_tokens)
+        ms = (time.perf_counter() - start) * 1000
+        return Retrieval(context, best, ms, LOOKUP, None)
+    g = await graph_rank(session, account_id, scope, cands, graph=graph, links=links)
+    # Reranked chunks and graph chunks alternate, after the best reranked one; no duplicates.
+    merged: list = []
+    seen: set[str] = set()
+    for i in range(max(len(ranked), len(g.chunks))):
+        for c in (
+            ranked[i] if i < len(ranked) else None,
+            g.chunks[i] if i < len(g.chunks) else None,
+        ):
+            if c is not None and c.id not in seen:
+                seen.add(c.id)
+                merged.append(c)
+    context = build_graph_context(merged, g.facts, budget_tokens)
     ms = (time.perf_counter() - start) * 1000
-    return Retrieval(context, ranked[0].score if ranked else None, ms)
+    return Retrieval(context, best, ms, MULTIHOP, reason)

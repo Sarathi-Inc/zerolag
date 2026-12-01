@@ -50,3 +50,157 @@ The cross-encoder score (bge-reranker-base logits) of the best passage, on corpu
 A floor of -3.0 sits below every answerable question's best score, so it never blocks an answerable question here, and saves the model call for 4 of 16 unanswerable ones. A higher floor would refuse more unanswerable questions without a call but would start dropping answerable multihop ones. The margin to the lowest answerable score is only 0.19, so this floor may need revisiting on corpus 2. The model still handles the other 12 unanswerable questions correctly.
 
 **Caveat: the floor was fitted on corpus 1, the same set it is scored on.** The refusal numbers (91.7% overall, 100% on unanswerable) are therefore optimistic until the floor is validated on corpus 2 or a held-out set. In this run the floor itself only skipped the model call for 4 of 16 unanswerable questions; the model did the rest.
+
+## Graph against text, corpus 1 (2026-12-01, Task 9)
+
+**Verdict: the graph does not clear the bar. It must not be the default.** The bar (§7a) is
+multihop accuracy +10 points or more, with lookup accuracy down by 2 points at most. Multihop moved
+from 59.1% to 59.1% (+0.0) as specified, and to 63.6% (+4.5, one question net) after a post-hoc
+change. Lookup held at 96.0% in both runs. Superseded, table and contradiction questions did gain;
+the per-type deltas are below.
+
+### Setup (the same for both modes)
+
+- Database: a dedicated `zerolag_knowledge_eval` database, not the dev data. Command:
+  `ZEROLAG_KNOWLEDGE_DATABASE_URL=…/zerolag_knowledge_eval uv run zk eval --corpus corpus1 --mode text|graph`.
+- Same 20 documents and the same chunks: the graph ingest ran first, and text mode reused it.
+- Same 108 questions, the same answer model and grader (`anthropic/claude-haiku-5-5`), the same
+  floor (-3.0), reranker and context budget (3000 tokens).
+- Graph ingest: `graph=True` with the corpus-1 ontology (`evals/corpus1/ontology.yaml`).
+  - Extraction: `anthropic/claude-haiku-5-5`, escalating to `anthropic/claude-sonnet-5-5`.
+  - 131 model calls: 130 Haiku and 1 Sonnet, so **1 chunk escalated**.
+  - **0 failed chunks**.
+  - **Extraction cost $0.0756**, 206 s for 20 documents.
+- Graph mode: `route` picks the route by rules only.
+  - Lookup questions run exactly the text pipeline.
+  - Multihop questions get PPR over the scope's visible subgraph, adapted from HippoRAG 2:
+    damping 0.5, passage-node weight 0.05, link top 10, top 8 facts, top 12 PPR chunks.
+  - Graph chunks alternate with the reranked chunks, after the best reranked one.
+  - Facts are rendered as passages ("Subject —relation→ Object (effective date)") that cite
+    their in-scope sources. They share the budget, at most 25% of it.
+  - Time-sensitive wording ("current", "currently", "revised", "latest", "now", "after the
+    revision") also routes to graph facts, which carry effective dates.
+
+### Results
+
+Run A is graph mode exactly as specified. Run B adds a change made **after seeing run A** (see
+"Post-hoc change"), so run B is not clean evidence for the bar. Text is one run of the unchanged
+pipeline on the same database.
+
+Accuracy, with citation precision in brackets:
+
+| Type | n | Text | Graph run A | Δ A | Graph run B | Δ B |
+|---|---|---|---|---|---|---|
+| lookup | 25 | 96.0 (92.0) | 96.0 (94.0) | **+0.0** | 96.0 (96.0) | **+0.0** |
+| multihop | 22 | 59.1 (87.2) | 59.1 (83.3) | **+0.0** | 63.6 (82.1) | **+4.5** |
+| superseded | 21 | 33.3 (63.1) | 66.7 (76.8) | +33.3 | 81.0 (83.3) | +47.6 |
+| table | 18 | 88.9 (58.5) | 100.0 (63.1) | +11.1 | 94.4 (56.1) | +5.6 |
+| contradiction | 6 | 83.3 (83.3) | 100.0 (94.4) | +16.7 | 100.0 (100.0) | +16.7 |
+| unanswerable | 16 | 100.0 (-) | 100.0 (-) | +0.0 | 100.0 (-) | +0.0 |
+| **all** | 108 | **75.0 (76.0)** | **84.3 (81.3)** | +9.3 | **87.0 (82.2)** | +12.0 |
+
+Other overall figures:
+
+| Run | Refusal correct | Wrong-doc rate | hit@ctx | Answer and grader cost | Retrieval p50 / p95 |
+|---|---|---|---|---|---|
+| Text | 91.7 | 1.2 | 76.1 | $0.0288 | 463 / 904 ms |
+| Graph run A | 91.7 | 1.2 | 89.1 | $0.0363 | 473 / 898 ms |
+| Graph run B | 92.6 | 1.2 | 90.2 | $0.0356 | 477 / 917 ms |
+
+- Graph-mode latency covers hybrid search, rerank, linking and PPR, on CPU. For the 73 questions
+  routed to the graph it was p50 473 ms and p95 891 ms in run A, and 477 ms and 917 ms in run B.
+  The graph step adds about 10 ms once the scope's subgraph is cached. The first question pays
+  the load.
+- Routing over the 108 questions:
+  - 20 of 22 multihop questions went to the graph (14 by relative clause, 6 by linked
+    entities); 2 went to text.
+  - 20 of 21 superseded questions went to the graph (13 by time words, 7 by linked entities).
+  - 11 of 25 lookups, 14 of 18 table questions and 8 of 16 unanswerable questions also went to
+    the graph (by aggregation words or linked entities). None of these lost accuracy.
+- **Noise:** contradiction-006 flipped between runs although its context was identical (it was
+  routed to lookup). The answer model is not deterministic, so ±1 question is noise: ±4.5 points
+  on multihop (n=22).
+- Total spend for this task: $0.0756 extraction + $0.0288 + $0.0363 + $0.0356 = **$0.176**
+  (cap $0.60).
+
+### Merge statistics (the account graph after ingest)
+
+**Counts:** 342 entities (210 named, 132 value nodes), 676 mentions, 403 facts.
+
+**Merge log by rule:**
+
+| Rule | Count |
+|---|---|
+| exact | 240 |
+| new | 142 |
+| value | 132 |
+| new_blocked | 49 |
+| alias | 45 |
+| fuzzy | 37 |
+| new_ambiguous | 19 |
+| embedding | 11 |
+| parent_link | 1 |
+
+**Near-name pairs kept separate:**
+- Palm Grove Goa / Kochi: **yes**.
+- Skyline Heights Pune / Mumbai: **no**. Two "Skyline Heights Pune" entities carry the alias
+  "skyline heights mumbai". These are `embedding` merges (cosine 0.921, signal
+  `same_document`) in `people_directory.xlsx` and `price_list_2026.xlsx`.
+
+### Why multihop did not move: entity resolution, not ranking
+
+The graph Task 8 built is both fragmented and over-merged on this corpus. PPR cannot walk a path
+that is not there.
+
+**Fragmented:**
+- "Corvane Southern Estates Pvt Ltd" is 3 separate entities: the Kochi brochure plus press
+  release, the Orchid Square brochure, and the company profile. A fourth, "Southern Estates Pvt
+  Ltd", is also separate.
+- "Orchid Square Bengaluru" is 5 entities. "Skyline Heights Mumbai" is 4.
+- So the chain project → developed_by → company → directs ← director (multihop-010…014) breaks
+  at the company. This is the recall gap parked in Task 8 ("same-name org across docs without
+  shared context stays split").
+
+**Over-merged:**
+- `fuzzy` with signal `parent` merges sibling unit types: "Skyline Heights Pune · 1 BHK" absorbed
+  2 BHK, 2.5 BHK, 3 BHK, 3 BHK Large, 3 BHK Premium and 4 BHK. Their `token_set_ratio` is
+  about 96, from the long shared prefix.
+- `embedding` (cosine 0.92 to 0.95) merges Compact and Penthouse the same way.
+- As a result, a fact can read "Skyline Heights Pune · 3 BHK —has base price→ … 2 BHK · 86 lakh".
+  These wrong facts went into the context of multihop-017 and multihop-018 (both refused).
+- 37 of the 37 fuzzy merges and 9 of the 11 embedding merges used the `parent` signal.
+
+**No Person→Project relation in the ontology:**
+- The people-directory hop (multihop-001…009) can rely only on passage edges (a chunk that
+  mentions both).
+- Text retrieval already answers all 9 of them.
+- multihop-006 regressed: alternating graph chunks with reranked ones pushed brochure page 1 out
+  of the 12-passage cap.
+
+**Where the graph did help:** superseded questions. The facts carry effective dates, and the
+revision notice reached the model as cited facts. Before, it never made it into the top 12.
+
+### Post-hoc change (made after seeing run A; run B)
+
+1. **Synonymy edges** (`retrieve/subgraph.synonyms`). These join two visible entities of the same
+   type that share a normalised in-scope surface name, unless their in-scope qualifiers name a
+   different place or parent. HippoRAG 2 builds synonymy edges, using name-embedding kNN; run A
+   had left them out.
+   - Before: multihop 59.1, superseded 66.7, table 100.0, overall 84.3.
+   - After: multihop 63.6, superseded 81.0, table 94.4, overall 87.0.
+2. **Identical fact lines merged** into one passage that cites all their sources. A pure rendering
+   fix: split entities had produced repeated lines.
+
+No other parameter was changed. Damping, passage-node weight, link thresholds (keyword 0.6,
+embedding 0.75 × 0.5), top facts and chunks, and the route rules are as first written. Run B's
+code is the committed code.
+
+### What would decide "graph only for some question types"
+
+- Superseded questions gained +33 to +48 points with lookups unchanged. Routing only
+  time-sensitive questions to graph facts looks worth keeping, but it is measured on the same
+  questions that motivated the rule, so it needs a held-out check: corpus 2.
+- Multihop needs entity resolution fixed before PPR can be judged fairly:
+  - merge same-name named entities across documents when no qualifier conflicts;
+  - never fuzzy- or embedding-merge siblings whose names differ in a number or a size word;
+  - re-run this ablation after that fix.

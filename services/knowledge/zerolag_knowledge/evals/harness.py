@@ -3,10 +3,11 @@
 import asyncio
 import json
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.answer import answer, defang, retrieve_context
@@ -15,7 +16,7 @@ from zerolag_knowledge.db import create_schema, make_engine
 from zerolag_knowledge.evals import metrics
 from zerolag_knowledge.ingest import ingest
 from zerolag_knowledge.llm import LLM, LLMError
-from zerolag_knowledge.models import Document, KnowledgeBase
+from zerolag_knowledge.models import Document, Entity, Fact, KnowledgeBase, Mention, MergeLog
 from zerolag_knowledge.retrieve import FastReranker
 from zerolag_knowledge.scope import Scope
 
@@ -26,6 +27,14 @@ GRADER_MODEL = "anthropic/claude-haiku-5-5"
 # Chosen from the score distribution on corpus 1; the reasoning is in evals/BASELINE.md.
 DEFAULT_FLOOR = -3.0
 CONCURRENCY = 4
+EVAL_ACCOUNT = "eval"
+# Hard stop for graph extraction spend in one eval run (each further call is refused).
+EXTRACT_CAP_USD = 0.40
+# Near-name project pairs that must stay separate entities (world.yaml).
+NEAR_NAME_PAIRS = (
+    ("skyline heights pune", "skyline heights mumbai"),
+    ("palm grove goa", "palm grove kochi"),
+)
 
 GRADER_SYSTEM = (
     "You grade an answer against a reference. Reply with exactly YES if the answer states "
@@ -59,8 +68,82 @@ async def _grade_multihop(llm, model, question, reference, got) -> tuple[bool, f
 async def ensure_kb(maker, kb_id: str, name: str) -> None:
     async with maker() as s:
         if await s.get(KnowledgeBase, kb_id) is None:
-            s.add(KnowledgeBase(id=kb_id, account_id="eval", name=name, level="company"))
+            s.add(KnowledgeBase(id=kb_id, account_id=EVAL_ACCOUNT, name=name, level="company"))
             await s.commit()
+
+
+class SpendGuard:
+    """Wraps an LLM: counts calls per model, sums cost, refuses calls past the cap."""
+
+    def __init__(self, llm, cap_usd: float):
+        self.llm, self.cap_usd = llm, cap_usd
+        self.spent = 0.0
+        self.calls: Counter = Counter()
+        self.refused = 0
+
+    async def complete(self, model, system, messages, *, max_tokens, cache_system=True):
+        if self.spent >= self.cap_usd:
+            self.refused += 1
+            raise LLMError("The spend cap for this run was reached.")
+        reply = await self.llm.complete(
+            model, system, messages, max_tokens=max_tokens, cache_system=cache_system
+        )
+        self.spent += reply.cost_usd
+        self.calls[model] += 1
+        return reply
+
+
+async def graph_stats(session, kb_id: str, account_id: str = EVAL_ACCOUNT) -> dict:
+    """Extraction cost and failures (from the documents), graph size and merge decisions."""
+    docs = (await session.scalars(select(Document).where(Document.kb_id == kb_id))).all()
+
+    async def n(model, *where):
+        return await session.scalar(select(func.count()).select_from(model).where(*where))
+
+    rules = dict(
+        (
+            await session.execute(
+                select(MergeLog.rule, func.count())
+                .where(MergeLog.account_id == account_id)
+                .group_by(MergeLog.rule)
+            )
+        ).all()
+    )
+    projects = (
+        await session.scalars(
+            select(Entity).where(Entity.account_id == account_id, Entity.type == "Project")
+        )
+    ).all()
+
+    def ids_for(norm: str) -> set[str]:
+        return {e.id for e in projects if e.norm_name == norm or norm in (e.aliases or [])}
+
+    pairs = {}
+    for a, b in NEAR_NAME_PAIRS:
+        ia, ib = ids_for(a), ids_for(b)
+        pairs[f"{a} / {b}"] = {
+            "found": bool(ia and ib),
+            "separate": bool(ia and ib) and not (ia & ib),
+        }
+    return {
+        "extract_cost_usd": round(sum(d.graph_cost_usd or 0.0 for d in docs), 6),
+        "failed_chunks": int(sum(d.graph_failed_chunks or 0 for d in docs)),
+        "entities": await n(Entity, Entity.account_id == account_id),
+        "named_entities": await n(
+            Entity, Entity.account_id == account_id, Entity.is_value.is_(False)
+        ),
+        "mentions": await n(Mention, Mention.account_id == account_id),
+        "facts": await n(Fact, Fact.account_id == account_id),
+        "merge_rules": rules,
+        "near_name_pairs": pairs,
+    }
+
+
+def passage_units(passage, filename: dict[str, str]) -> list[tuple[str, str | None]]:
+    """The (file, unit) a passage stands for: a chunk's own unit, or a fact's source units."""
+    if passage.kind == "fact":
+        return [(filename.get(s.document_id, "?"), s.unit_label) for s in passage.sources]
+    return [(filename.get(passage.document_id, "?"), passage.unit_label)]
 
 
 async def run_eval(
@@ -76,8 +159,8 @@ async def run_eval(
     limit: int | None = None,
     progress=print,
 ) -> dict:
-    if mode != "text":
-        raise SystemExit("Only --mode text is built so far.")
+    if mode not in ("text", "graph"):
+        raise SystemExit("The mode must be text or graph.")
     if corpus != "corpus1":
         raise SystemExit("Only corpus1 is built so far.")
     from zerolag_knowledge.ingest import FastEmbedder
@@ -96,9 +179,18 @@ async def run_eval(
     kb_id = f"eval-{corpus}"
     await ensure_kb(maker, kb_id, corpus)
 
+    guard = None
+    ingest_kwargs: dict = {}
+    if mode == "graph":
+        from zerolag_ontology import load_yaml
+
+        ontology, _ = load_yaml((base / "ontology.yaml").read_text())
+        guard = SpendGuard(llm, EXTRACT_CAP_USD)
+        ingest_kwargs = {"graph": True, "ontology": ontology, "llm": guard}
+
     async with maker() as session:
         for path in sorted((base / "documents").iterdir()):
-            await ingest(session, kb_id, path, embedder=embedder)
+            await ingest(session, kb_id, path, embedder=embedder, **ingest_kwargs)
         docs = (
             await session.scalars(
                 select(Document).where(
@@ -111,13 +203,31 @@ async def run_eval(
         filename = {d.id: d.filename for d in docs}
         scope = Scope.of(filename)
         progress(f"{len(docs)} documents indexed; retrieving for {len(questions)} questions")
+        graph_info = None
+        if mode == "graph":
+            graph_info = await graph_stats(session, kb_id)
+            if not graph_info["mentions"]:
+                raise SystemExit(
+                    "This knowledge base was indexed without the graph. "
+                    "Run graph mode on a fresh database first."
+                )
+            graph_info["extract_calls"] = dict(guard.calls)
+            graph_info["extract_spent_this_run_usd"] = round(guard.spent, 6)
+            graph_info["extract_refused_calls"] = guard.refused
+            progress(f"graph: {json.dumps(graph_info)}")
 
         # Phase 1: retrieval, one question at a time so the latency is not skewed.
         retrievals = []
         for q in questions:
             retrievals.append(
                 await retrieve_context(
-                    session, scope, q["question"], embedder=embedder, reranker=reranker
+                    session,
+                    scope,
+                    q["question"],
+                    embedder=embedder,
+                    reranker=reranker,
+                    mode=mode,
+                    account_id=EVAL_ACCOUNT,
                 )
             )
     await engine.dispose()
@@ -128,7 +238,8 @@ async def run_eval(
     async def one(q: dict, ret) -> dict:
         sources = [(s["file"], s["unit_label"]) for s in q["sources"]]
         passages = ret.context.passages
-        units = [(filename.get(p.document_id, "?"), p.unit_label) for p in passages]
+        per_passage = [passage_units(p, filename) for p in passages]
+        units = [u for us in per_passage for u in us]
         row = {
             "id": q["id"],
             "type": q["type"],
@@ -136,6 +247,9 @@ async def run_eval(
             "reference": q["answer"],
             "retrieval_ms": round(ret.latency_ms, 1),
             "best_score": ret.best_score,
+            "route": ret.route,
+            "route_reason": ret.route_reason,
+            "fact_passages": [p.text for p in passages if p.kind == "fact"],
             "retrieved": [list(u) for u in units],
             "hit_at_5": metrics.hit_at_k(units, sources, 5),
             "hit_at_ctx": metrics.hit_at_k(units, sources, len(units)),
@@ -175,7 +289,7 @@ async def run_eval(
                     cost += gcost
                 except LLMError:
                     pass
-        cited = [units[n - 1] for n in ans.citations]
+        cited = [u for n in ans.citations for u in per_passage[n - 1]]
         answered = not metrics.is_refusal(ans.text)
         uncited = answered and q["type"] != "unanswerable" and not cited
         row.update(
@@ -212,6 +326,7 @@ async def run_eval(
         "rerank_model": getattr(reranker, "model_name", type(reranker).__name__),
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "total_cost_usd": round(sum(r.get("cost_usd", 0.0) for r in results), 6),
+        "graph": graph_info,
         "summary": summary,
         "results": list(results),
     }
