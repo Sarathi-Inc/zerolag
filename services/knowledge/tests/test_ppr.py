@@ -329,3 +329,54 @@ def test_synonymy_edges_join_same_name_nodes_unless_qualifiers_clash():
     types |= {"v1": "Amount", "v2": "Amount", "x": "Person"}
     quals = {"p1": {"place": {"pune"}}, "p2": {"place": {"mumbai"}}}
     assert synonyms(names, types, frozenset({"v1", "v2"}), quals) == [("o1", "o2")]
+
+
+def test_strict_scores_count_a_fact_as_its_first_source_only():
+    from zerolag_knowledge.evals import metrics
+    from zerolag_knowledge.evals.harness import passage_units, strict_scores
+    from zerolag_knowledge.retrieve.context import Passage
+
+    files = {"d1": "prices.xlsx", "d2": "notice.pdf"}
+    chunk = Passage(1, "d1", "Prices", "S!r4", None, "row")
+    # the fact's first source is the price list; the notice (the real source) comes second
+    fact = Passage(
+        2,
+        "d1",
+        "Prices",
+        "S!r4",
+        None,
+        "A —has base price→ B",
+        kind="fact",
+        sources=(Source("d1", "Prices", "S!r4"), Source("d2", "Notice", "1")),
+    )
+    sources = [("notice.pdf", "1")]
+    generous = [passage_units(p, files) for p in (chunk, fact)]
+    strict = [passage_units(p, files, strict=True) for p in (chunk, fact)]
+    assert strict[1] == [("prices.xlsx", "S!r4")]
+    flat = [u for us in generous for u in us]
+    assert metrics.hit_at_k(flat, sources, len(flat)) is True  # generous: "in context"
+    got = strict_scores(strict, [2], sources, answered=True, qtype="superseded")
+    assert got == {"hit_at_ctx_strict": 0.0, "citation_precision_strict": 0.0}
+    cited = [u for u in generous[1]]
+    assert metrics.citation_precision(cited, sources) == 0.5  # generous
+    unans = strict_scores(strict, [], [], answered=False, qtype="unanswerable")
+    assert unans == {"hit_at_ctx_strict": None, "citation_precision_strict": None}
+
+
+def test_summary_has_strict_columns():
+    from zerolag_knowledge.evals import metrics
+
+    rows = [
+        {
+            "type": "lookup",
+            "correct": 1.0,
+            "citation_precision": 1.0,
+            "citation_precision_strict": 0.5,
+            "hit_at_ctx": 1.0,
+            "hit_at_ctx_strict": 0.0,
+            "retrieval_ms": 1.0,
+        },
+    ]
+    s = metrics.summarise(rows)["all"]
+    assert s["citation_precision_strict"] == 0.5 and s["citation_precision"] == 1.0
+    assert s["hit_at_ctx_strict"] == 0.0 and s["hit_at_ctx"] == 1.0

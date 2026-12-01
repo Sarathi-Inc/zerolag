@@ -144,6 +144,9 @@ def _group(rows: list[dict]) -> dict:
         "refusal_correct": _mean(pick("refusal_correct")),
         "hit_at_5": _mean(pick("hit_at_5")),
         "hit_at_ctx": _mean(pick("hit_at_ctx")),
+        # strict: a graph fact passage counts only as its first in-scope source
+        "citation_precision_strict": _mean(pick("citation_precision_strict", answerable)),
+        "hit_at_ctx_strict": _mean(pick("hit_at_ctx_strict")),
         "wrong_doc_rate": _mean(pick("wrong_document")),
         "uncited": int(sum(r.get("uncited", 0) or 0 for r in rows)),
         "errors": int(sum(r.get("error_flag", 0) or 0 for r in rows)),

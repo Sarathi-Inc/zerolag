@@ -139,11 +139,35 @@ async def graph_stats(session, kb_id: str, account_id: str = EVAL_ACCOUNT) -> di
     }
 
 
-def passage_units(passage, filename: dict[str, str]) -> list[tuple[str, str | None]]:
-    """The (file, unit) a passage stands for: a chunk's own unit, or a fact's source units."""
+def passage_units(
+    passage, filename: dict[str, str], *, strict: bool = False
+) -> list[tuple[str, str | None]]:
+    """The (file, unit) a passage stands for: a chunk's own unit, or a fact's source units.
+
+    Generous (default): a fact counts as every one of its in-scope sources, so citing a fact
+    with one right and one wrong source scores half, and a fact passage can put a source unit
+    "in context" without its chunk text being there. Strict: a fact counts only as its FIRST
+    in-scope source. The strict figures are the headline ones.
+    """
     if passage.kind == "fact":
-        return [(filename.get(s.document_id, "?"), s.unit_label) for s in passage.sources]
+        units = [(filename.get(s.document_id, "?"), s.unit_label) for s in passage.sources]
+        return units[:1] if strict else units
     return [(filename.get(passage.document_id, "?"), passage.unit_label)]
+
+
+def strict_scores(per_passage_strict, citations, sources, *, answered, qtype) -> dict:
+    """hit@ctx and citation precision with each fact counted as its first source only."""
+    units = [u for us in per_passage_strict for u in us]
+    cited = [u for n in citations for u in per_passage_strict[n - 1]]
+    hit = metrics.hit_at_k(units, sources, len(units))
+    return {
+        "hit_at_ctx_strict": None if hit is None else float(hit),
+        "citation_precision_strict": (
+            metrics.citation_precision(cited, sources, answered=answered)
+            if qtype != "unanswerable"
+            else None
+        ),
+    }
 
 
 async def run_eval(
@@ -214,7 +238,11 @@ async def run_eval(
             graph_info["extract_calls"] = dict(guard.calls)
             graph_info["extract_spent_this_run_usd"] = round(guard.spent, 6)
             graph_info["extract_refused_calls"] = guard.refused
+            from zerolag_knowledge.evals.resolution import format_resolution, resolution_metrics
+
+            graph_info["resolution"] = await resolution_metrics(session, EVAL_ACCOUNT)
             progress(f"graph: {json.dumps(graph_info)}")
+            progress(format_resolution(graph_info["resolution"]))
 
         # Phase 1: retrieval, one question at a time so the latency is not skewed.
         retrievals = []
@@ -239,6 +267,7 @@ async def run_eval(
         sources = [(s["file"], s["unit_label"]) for s in q["sources"]]
         passages = ret.context.passages
         per_passage = [passage_units(p, filename) for p in passages]
+        per_passage_strict = [passage_units(p, filename, strict=True) for p in passages]
         units = [u for us in per_passage for u in us]
         row = {
             "id": q["id"],
@@ -251,6 +280,7 @@ async def run_eval(
             "route_reason": ret.route_reason,
             "fact_passages": [p.text for p in passages if p.kind == "fact"],
             "retrieved": [list(u) for u in units],
+            "passage_units": [[list(u) for u in us] for us in per_passage],
             "hit_at_5": metrics.hit_at_k(units, sources, 5),
             "hit_at_ctx": metrics.hit_at_k(units, sources, len(units)),
         }
@@ -303,6 +333,9 @@ async def run_eval(
                 if q["type"] != "unanswerable"
                 else None
             ),
+            **strict_scores(
+                per_passage_strict, ans.citations, sources, answered=answered, qtype=q["type"]
+            ),
             uncited=1.0 if uncited else 0.0,
             wrong_document=metrics.wrong_document(cited, sources, answered=answered),
             refusal_correct=float(metrics.refusal_correct(ans.text, q["type"])),
@@ -338,18 +371,24 @@ def format_table(report: dict) -> str:
 
     s = report["summary"]
     lines = [
-        f"{'type':<14}{'n':>4}{'acc%':>7}{'cite%':>7}{'refuse%':>9}{'hit@5%':>8}"
-        + f"{'hit@ctx%':>9}{'wrongdoc%':>10}{'uncited':>8}{'errors':>7}",
+        f"{'type':<14}{'n':>4}{'acc%':>7}{'cite%':>7}{'cite+%':>8}{'refuse%':>9}{'hit@5%':>8}"
+        + f"{'hit@ctx%':>9}{'ctx+%':>7}{'wrongdoc%':>10}{'uncited':>8}{'errors':>7}",
     ]
     for name, g in s.items():
         if name == "latency_ms":
             continue
         lines.append(
-            f"{name:<14}{g['n']:>4}{pct(g['accuracy']):>7}{pct(g['citation_precision']):>7}"
-            f"{pct(g['refusal_correct']):>9}{pct(g['hit_at_5']):>8}{pct(g['hit_at_ctx']):>9}"
+            f"{name:<14}{g['n']:>4}{pct(g['accuracy']):>7}"
+            f"{pct(g['citation_precision_strict']):>7}{pct(g['citation_precision']):>8}"
+            f"{pct(g['refusal_correct']):>9}{pct(g['hit_at_5']):>8}"
+            f"{pct(g['hit_at_ctx_strict']):>9}{pct(g['hit_at_ctx']):>7}"
             f"{pct(g['wrong_doc_rate']):>10}{g['uncited']:>8}{g['errors']:>7}"
         )
     lat = s["latency_ms"]
+    lines.append(
+        "cite% and hit@ctx% are strict (a graph fact counts as its first source only); "
+        "cite+% and ctx+% count every source of a fact (generous)."
+    )
     lines.append(
         f"total cost ${report['total_cost_usd']:.4f}; retrieval latency "
         f"p50 {lat['p50']:.0f} ms, p95 {lat['p95']:.0f} ms (floor {report['floor']})"

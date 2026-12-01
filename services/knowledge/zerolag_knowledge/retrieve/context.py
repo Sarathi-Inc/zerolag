@@ -37,6 +37,7 @@ class FactPassage:
 
     @property
     def tokens(self) -> int:
+        # Approximate: 4 characters per token plus about 10 tokens per rendered source label.
         return max(1, (len(self.text) + 40 * len(self.sources)) // 4)
 
 

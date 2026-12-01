@@ -80,6 +80,10 @@ the per-type deltas are below.
     their in-scope sources. They share the budget, at most 25% of it.
   - Time-sensitive wording ("current", "currently", "revised", "latest", "now", "after the
     revision") also routes to graph facts, which carry effective dates.
+  - **Caveat: these route rules and the time-word list were written after seeing the corpus-1
+    question list.** The superseded gain below is therefore measured on the questions that
+    shaped the rule. It must be confirmed on corpus 2 (or another held-out set) before anyone
+    relies on it.
 
 ### Results
 
@@ -87,25 +91,45 @@ Run A is graph mode exactly as specified. Run B adds a change made **after seein
 "Post-hoc change"), so run B is not clean evidence for the bar. Text is one run of the unchanged
 pipeline on the same database.
 
-Accuracy, with citation precision in brackets:
+Accuracy, with **strict** citation precision in brackets. Strict means a cited graph-fact
+passage counts only as its first in-scope source; see the caveat below the next table.
+
+- Run A's strict figures were recomputed after the run, with no model calls: retrieval was re-run
+  on the same database, all 108 contexts matched the saved run exactly, and the saved citations
+  were rescored.
+- Text mode has no fact passages, so its strict and generous figures are the same.
+- Run B's strict figures could not be recomputed: the eval database was rebuilt for the
+  resolution fix before the rescore. Run B's brackets show the **generous** figure (marked g).
 
 | Type | n | Text | Graph run A | Δ A | Graph run B | Δ B |
 |---|---|---|---|---|---|---|
-| lookup | 25 | 96.0 (92.0) | 96.0 (94.0) | **+0.0** | 96.0 (96.0) | **+0.0** |
-| multihop | 22 | 59.1 (87.2) | 59.1 (83.3) | **+0.0** | 63.6 (82.1) | **+4.5** |
-| superseded | 21 | 33.3 (63.1) | 66.7 (76.8) | +33.3 | 81.0 (83.3) | +47.6 |
-| table | 18 | 88.9 (58.5) | 100.0 (63.1) | +11.1 | 94.4 (56.1) | +5.6 |
-| contradiction | 6 | 83.3 (83.3) | 100.0 (94.4) | +16.7 | 100.0 (100.0) | +16.7 |
+| lookup | 25 | 96.0 (92.0) | 96.0 (94.7) | **+0.0** | 96.0 (96.0 g) | **+0.0** |
+| multihop | 22 | 59.1 (87.2) | 59.1 (83.3) | **+0.0** | 63.6 (82.1 g) | **+4.5** |
+| superseded | 21 | 33.3 (63.1) | 66.7 (76.8) | +33.3 | 81.0 (83.3 g) | +47.6 |
+| table | 18 | 88.9 (58.5) | 100.0 (63.1) | +11.1 | 94.4 (56.1 g) | +5.6 |
+| contradiction | 6 | 83.3 (83.3) | 100.0 (94.4) | +16.7 | 100.0 (100.0 g) | +16.7 |
 | unanswerable | 16 | 100.0 (-) | 100.0 (-) | +0.0 | 100.0 (-) | +0.0 |
-| **all** | 108 | **75.0 (76.0)** | **84.3 (81.3)** | +9.3 | **87.0 (82.2)** | +12.0 |
+| **all** | 108 | **75.0 (76.0)** | **84.3 (81.5)** | +9.3 | **87.0 (82.2 g)** | +12.0 |
 
 Other overall figures:
 
-| Run | Refusal correct | Wrong-doc rate | hit@ctx | Answer and grader cost | Retrieval p50 / p95 |
-|---|---|---|---|---|---|
-| Text | 91.7 | 1.2 | 76.1 | $0.0288 | 463 / 904 ms |
-| Graph run A | 91.7 | 1.2 | 89.1 | $0.0363 | 473 / 898 ms |
-| Graph run B | 92.6 | 1.2 | 90.2 | $0.0356 | 477 / 917 ms |
+| Run | Refusal correct | Wrong-doc rate | hit@ctx strict | hit@ctx generous | Cite strict | Cite generous | Answer and grader cost | Retrieval p50 / p95 |
+|---|---|---|---|---|---|---|---|---|
+| Text | 91.7 | 1.2 | 76.1 | 76.1 | 76.0 | 76.0 | $0.0288 | 463 / 904 ms |
+| Graph run A | 91.7 | 1.2 | 89.1 | 89.1 | 81.5 | 81.3 | $0.0363 | 473 / 898 ms |
+| Graph run B | 92.6 | 1.2 | not recomputed | 90.2 | not recomputed | 82.2 | $0.0356 | 477 / 917 ms |
+
+**Caveat: the generous variant.**
+- The generous variant (`hit_at_ctx`, `citation_precision`, and the figures run during Task 9)
+  counts a graph-fact passage as **every** one of its in-scope source units.
+- So a fact can put a source unit "in context" although that unit's chunk text never reached the
+  model; the model saw only the one-line fact.
+- Citing a fact that has one right and one wrong source scores 0.5, not 0 or 1.
+- The strict variant (`hit_at_ctx_strict`, `citation_precision_strict`) counts a fact as its
+  **first** in-scope source only. It is the headline from now on.
+- `zk eval` prints both: `cite%` and `hit@ctx%` are strict, `cite+%` and `ctx+%` are generous.
+- In run A the two barely differ (overall citation precision 81.5 strict against 81.3 generous;
+  hit@ctx 89.1 for both). They can diverge on a graph with more multi-source facts.
 
 - Graph-mode latency covers hybrid search, rerank, linking and PPR, on CPU. For the 73 questions
   routed to the graph it was p50 473 ms and p95 891 ms in run A, and 477 ms and 917 ms in run B.

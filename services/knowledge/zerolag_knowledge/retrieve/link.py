@@ -7,8 +7,10 @@
   EMBED_CANDIDATES nearest visible entities, kept from EMBED_MIN, scaled by EMBED_SCALE so an
   embedding-only link never outweighs a full name match.
 
-Only entities with an in-scope mention can be linked, and they are matched against in-scope
-surface names only.
+Only entities with an in-scope mention can be linked, and keywords are matched against in-scope
+surface names only. The stored entity embedding, however, is of the entity's canonical name,
+which may have been first seen in another (possibly out-of-scope) document. It is used for
+ranking only: no text from it reaches a prompt, a passage or an answer.
 """
 
 import asyncio
