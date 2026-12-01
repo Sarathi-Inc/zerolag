@@ -1,5 +1,7 @@
+import asyncio
 import json
 
+import pytest
 from graph_helpers import (
     corpus_ontology,
     count,
@@ -9,10 +11,12 @@ from graph_helpers import (
     m,
     make_doc,
 )
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.graph import delete_document, store_extraction
 from zerolag_knowledge.ingest import FakeEmbedder, ingest
+from zerolag_knowledge.ingest.pipeline import KnowledgeError
 from zerolag_knowledge.llm import FakeLLM
 from zerolag_knowledge.models import (
     AttrValue,
@@ -21,6 +25,7 @@ from zerolag_knowledge.models import (
     Entity,
     Fact,
     FactSource,
+    KnowledgeBase,
     Mention,
     MergeLog,
 )
@@ -273,3 +278,118 @@ async def test_no_model_call_runs_inside_a_transaction(gsession, tmp_path):
     )
     assert seen and not any(seen)
     assert doc.version == 2 and (await s.get(Document, old.id)).superseded_by == doc.id
+
+
+class HookLLM(FakeLLM):
+    """Runs `hook` (once) during the first model call, i.e. while the ingest is extracting."""
+
+    def __init__(self, hook=None, delay: float = 0.0, **kw):
+        super().__init__(**kw)
+        self.hook, self.delay = hook, delay
+
+    async def complete(self, *a, **kw):
+        if self.hook is not None:
+            hook, self.hook = self.hook, None
+            await hook()
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return await super().complete(*a, **kw)
+
+
+def _notice(tmp_path, folder: str, price: str, when: str):
+    d = tmp_path / folder
+    d.mkdir(exist_ok=True)
+    path = d / "price_notice.md"
+    path.write_text(NOTICE.format(price, when))
+    return path
+
+
+async def _graph_ingest(session, path, llm, kb="kb1"):
+    return await ingest(
+        session, kb, path, embedder=FakeEmbedder(), graph=True, ontology=corpus_ontology(), llm=llm
+    )
+
+
+async def test_concurrent_uploads_of_one_filename_leave_one_current_version(
+    kdb, gsession, tmp_path
+):
+    s = gsession
+    await _graph_ingest(
+        s, _notice(tmp_path, "v1", "86 lakh", "1 July 2026"), FakeLLM(reply=_reply("86 lakh", None))
+    )
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+
+    async def upload(folder, price):
+        async with maker() as other:
+            return await _graph_ingest(
+                other,
+                _notice(tmp_path, folder, price, "1 October 2026"),
+                HookLLM(delay=0.05, reply=_reply(price, "2026-10-01")),
+            )
+
+    await asyncio.gather(upload("a", "90 lakh"), upload("b", "95 lakh"))
+
+    docs = list(await s.scalars(select(Document).execution_options(populate_existing=True)))
+    current = [d for d in docs if d.superseded_by is None]
+    assert len(docs) == 3 and len(current) == 1
+    (cur,) = current
+    assert sorted(d.version for d in docs) == [1, 2, 3] and cur.version == 3
+    amounts = [e.name for e in await entities(s, "Amount")]
+    assert len(amounts) == 1 and cur.sha256  # only the winner's price is left
+    for model in (Mention, FactSource, AttrValue, Chunk):
+        assert set(await s.scalars(select(model.document_id))) == {cur.id}, model.__name__
+
+
+async def test_previous_version_deleted_during_extraction_is_no_crash(kdb, gsession, tmp_path):
+    s = gsession
+    v1 = await _graph_ingest(
+        s, _notice(tmp_path, "v1", "86 lakh", "1 July 2026"), FakeLLM(reply=_reply("86 lakh", None))
+    )
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+
+    async def delete_v1():
+        async with maker() as other:
+            await delete_document(other, v1.id)
+
+    doc = await _graph_ingest(
+        s,
+        _notice(tmp_path, "v2", "90 lakh", "1 October 2026"),
+        HookLLM(delete_v1, reply=_reply("90 lakh", "2026-10-01")),
+    )
+    assert (doc.status, doc.version, doc.superseded_by) == ("indexed", 1, None)
+    assert [d.id for d in await s.scalars(select(Document))] == [doc.id]
+    assert [e.name for e in await entities(s, "Amount")] == ["90 lakh"]
+
+
+async def test_same_bytes_landing_during_extraction_win(kdb, gsession, tmp_path):
+    s = gsession
+    path = _notice(tmp_path, "v1", "86 lakh", "1 July 2026")
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+    landed: list[Document] = []
+
+    async def upload_same():
+        async with maker() as other:
+            landed.append(await ingest(other, "kb1", path, embedder=FakeEmbedder()))
+
+    doc = await _graph_ingest(s, path, HookLLM(upload_same, reply=_reply("86 lakh", None)))
+    assert doc.id == landed[0].id
+    assert await count(s, Document) == 1 and await count(s, Entity) == 0
+
+
+async def test_knowledge_base_deleted_during_extraction_raises_a_sentence(kdb, gsession, tmp_path):
+    s = gsession
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+
+    async def drop_kb():
+        async with maker() as other:
+            await other.execute(delete(KnowledgeBase).where(KnowledgeBase.id == "kb2"))
+            await other.commit()
+
+    with pytest.raises(KnowledgeError, match="no longer exists"):
+        await _graph_ingest(
+            s,
+            _notice(tmp_path, "v1", "86 lakh", "1 July 2026"),
+            HookLLM(drop_kb, reply=_reply("86 lakh", None)),
+            kb="kb2",
+        )
+    assert await count(s, Document) == 0 and await count(s, Entity) == 0

@@ -28,6 +28,13 @@ _MIMES = {
 }
 
 
+class KnowledgeError(Exception):
+    """Raised with a plain sentence to show the person."""
+
+
+KB_GONE = "This knowledge base no longer exists."
+
+
 class FileTooLargeError(Exception):
     """Raised with the sentence to show the person."""
 
@@ -89,26 +96,10 @@ async def ingest(
     sha = await asyncio.to_thread(_sha256, path)
     filename = path.name
 
-    same = await session.scalar(
-        select(Document).where(
-            Document.kb_id == kb_id,
-            Document.sha256 == sha,
-            Document.superseded_by.is_(None),
-        )
-    )
+    same = await _current_same(session, kb_id, sha)
     if same is not None and same.status != "failed":
         return same
-    previous = await session.scalar(
-        select(Document)
-        .where(
-            Document.kb_id == kb_id,
-            Document.filename == filename,
-            Document.superseded_by.is_(None),
-            Document.status == "indexed",
-            Document.sha256 != sha,
-        )
-        .order_by(Document.version.desc())
-    )
+    previous = await _current_previous(session, kb_id, filename, sha)
 
     doc_title = title or _title_from(filename)
     mime = mimetypes.guess_type(filename)[0] or _MIMES.get(path.suffix.lower(), "")
@@ -116,8 +107,10 @@ async def ingest(
     account_id = await session.scalar(
         select(KnowledgeBase.account_id).where(KnowledgeBase.id == kb_id)
     )
+    if account_id is None:
+        await session.rollback()
+        raise KnowledgeError(KB_GONE)
     same_id = same.id if same is not None else None
-    previous_id = previous.id if previous is not None else None
     version = (previous.version + 1) if previous is not None else 1
     doc_id = same_id or uuid.uuid4().hex
     if same is not None:
@@ -126,11 +119,14 @@ async def ingest(
     # and extracting (the model calls can take minutes).
     await session.commit()
 
-    async def document_row() -> Document:
-        if same_id is not None:
-            doc = await session.get(Document, same_id)
-            doc.status, doc.error = "parsing", None
-            return doc
+    async def document_row(reuse_id: str | None, version: int) -> Document:
+        """The failed document processed again in place, or a new row (also when the failed one
+        was deleted meanwhile)."""
+        if reuse_id is not None:
+            doc = await session.get(Document, reuse_id, populate_existing=True)
+            if doc is not None:
+                doc.status, doc.error = "parsing", None
+                return doc
         doc = Document(
             id=doc_id,
             kb_id=kb_id,
@@ -149,7 +145,10 @@ async def ingest(
         parsed, drafts, vectors = await asyncio.to_thread(_process, path, doc_title, embedder)
     except Exception:  # noqa: BLE001 - any failure to read is shown as one plain sentence
         # The old version (if any) stays searchable: a failed upload replaces nothing.
-        doc = await document_row()
+        if await _kb_account(session, kb_id) is None:
+            await session.rollback()
+            raise KnowledgeError(KB_GONE) from None
+        doc = await document_row(same_id, version)
         doc.status, doc.error = "failed", COULD_NOT_READ
         await session.commit()
         return doc
@@ -187,12 +186,27 @@ async def ingest(
     from zerolag_knowledge.graph.store import delete_document, lock_account, store_extraction
 
     await lock_account(session, account_id)
-    doc = await document_row()
-    if previous_id is not None:
-        await delete_document(session, previous_id, keep_row=True, commit=False)
-        (await session.get(Document, previous_id)).superseded_by = doc_id
-    if same_id is not None:  # a failed document processed again: drop anything it left behind
-        await delete_document(session, same_id, keep_row=True, commit=False)
+    # Another upload may have finished while we were extracting: decide again from what is
+    # current now, under the lock.
+    if await _kb_account(session, kb_id) is None:
+        await session.rollback()
+        raise KnowledgeError(KB_GONE)
+    same = await _current_same(session, kb_id, sha)
+    if same is not None and same.status != "failed":
+        await session.rollback()  # the same bytes are already in: this run's work is dropped
+        await session.refresh(same)
+        return same
+    reuse_id = same.id if same is not None else None  # a failed copy: processed again in place
+    previous = await _current_previous(session, kb_id, filename, sha)  # newest upload wins
+    doc = await document_row(reuse_id, (previous.version + 1) if previous is not None else 1)
+    if doc.id != doc_id:
+        for c in rows:
+            c.document_id = doc.id
+    if previous is not None:
+        await delete_document(session, previous.id, keep_row=True, commit=False)
+        previous.superseded_by = doc.id
+    if reuse_id is not None and doc.id == reuse_id:  # drop anything the failed run left behind
+        await delete_document(session, reuse_id, keep_row=True, commit=False)
     await session.flush()  # the document row must exist before its chunks
     session.add_all(rows)
     await session.flush()
@@ -211,6 +225,41 @@ async def ingest(
 
     invalidate(account_id)
     return doc
+
+
+async def _kb_account(session: AsyncSession, kb_id: str) -> str | None:
+    return await session.scalar(select(KnowledgeBase.account_id).where(KnowledgeBase.id == kb_id))
+
+
+async def _current_same(session: AsyncSession, kb_id: str, sha: str) -> Document | None:
+    """The current document in the kb with these bytes."""
+    return await session.scalar(
+        select(Document)
+        .where(
+            Document.kb_id == kb_id,
+            Document.sha256 == sha,
+            Document.superseded_by.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _current_previous(
+    session: AsyncSession, kb_id: str, filename: str, sha: str
+) -> Document | None:
+    """The current indexed version of this filename with other bytes."""
+    return await session.scalar(
+        select(Document)
+        .where(
+            Document.kb_id == kb_id,
+            Document.filename == filename,
+            Document.superseded_by.is_(None),
+            Document.status == "indexed",
+            Document.sha256 != sha,
+        )
+        .order_by(Document.version.desc())
+        .execution_options(populate_existing=True)
+    )
 
 
 async def _extract_all(
