@@ -13,6 +13,7 @@ import {
   uploadOntology,
   type KnowledgeBase,
   type OntologyState,
+  type OntologyVersion,
   type OntologySummary,
   type RelationType,
   type ReviewResult,
@@ -26,11 +27,40 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { notRequeuedLines, requeuedLine, Suggestions } from "./suggestions";
 
 export const BASE_TYPES = ["Document", "Section", "Person", "Organisation", "Place", "Date", "Amount", "Product", "Event"];
-export const ONTOLOGY_EXTENSIONS = ["yaml", "yml", "owl", "rdf", "ttl"];
+export const ONTOLOGY_EXTENSIONS = ["yaml", "yml", "owl", "rdf", "ttl", "xml"];
 export const ONTOLOGY_MAX_BYTES = 5 * 1024 * 1024;
 export const ONTOLOGY_TOO_BIG = "This ontology file is larger than 5 MB.";
-export const ONTOLOGY_BAD_TYPE = "Upload a YAML file (.yaml or .yml) or an OWL file (.owl, .rdf or .ttl).";
+export const ONTOLOGY_BAD_TYPE = "Upload a YAML file (.yaml or .yml) or an OWL file (.owl, .rdf, .ttl or .xml).";
 export const DRAFT_NOTE = "Drafting uses a model and costs a few cents.";
+
+/** Friendly names for versions: "Version N · date", numbered oldest first; the base is "Built-in base". */
+export function versionNames(versions: OntologyVersion[]): Record<string, string> {
+  const saved = versions
+    .map((v, i) => ({ v, i }))
+    .filter(({ v }) => !v.base)
+    .sort((a, b) => (a.v.created_at ?? "").localeCompare(b.v.created_at ?? "") || b.i - a.i);
+  const names: Record<string, string> = {};
+  saved.forEach(({ v }, n) => {
+    const date = v.created_at ? new Date(v.created_at).toLocaleDateString() : "";
+    names[v.version] = `Version ${n + 1}${date ? ` · ${date}` : ""}`;
+  });
+  for (const v of versions) if (v.base) names[v.version] = "Built-in base";
+  return names;
+}
+
+/** A guard that lets one run at a time, synchronously (state would lag a fast second click). */
+export function singleFlight() {
+  let busy = false;
+  return async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+    if (busy) return undefined;
+    busy = true;
+    try {
+      return await fn();
+    } finally {
+      busy = false;
+    }
+  };
+}
 
 export const isBaseType = (name: string) => BASE_TYPES.includes(name);
 export const relationLabel = (r: Pick<RelationType, "source" | "name" | "target">) => `${r.source} —${r.name}→ ${r.target}`;
@@ -105,6 +135,10 @@ export function OntologyView() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [report, setReport] = useState<{ version: string; skipped: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const activateGuard = useRef(singleFlight()).current;
+  const draftGuard = useRef(singleFlight()).current;
+  const uploadGuard = useRef(singleFlight()).current;
+  const [activated, setActivated] = useState<string[]>([]);
 
   const [kbId, setKbId] = useState("");
   const [drafting, setDrafting] = useState(false);
@@ -133,54 +167,74 @@ export function OntologyView() {
     };
   }, [attempt]);
 
-  async function makeActive(version: string) {
-    setActivating(version);
-    setActivateError(null);
-    try {
-      await activateOntology(version);
-      if (draft?.version === version) setDraft(null);
-      await refresh();
-    } catch (err) {
-      setActivateError(errorMessage(err));
-    } finally {
+  const makeActive = (version: string) =>
+    activateGuard(async () => {
+      setActivating(version);
+      setActivateError(null);
+      try {
+        await activateOntology(version);
+        setActivated((a) => [...a, version]);
+        if (draft?.version === version) setDraft(null);
+      } catch (err) {
+        setActivateError(errorMessage(err));
+        setActivating(null);
+        return;
+      }
+      try {
+        await refresh();
+      } catch {
+        /* activated; the next load corrects the list */
+      }
       setActivating(null);
-    }
-  }
+    });
 
-  async function onFile(file: File | undefined) {
-    if (!file) return;
-    setReport(null);
-    const problem = ontologyFileProblem(file);
-    if (problem) return setUploadError(problem);
-    setUploading(true);
-    setUploadError(null);
-    try {
-      const r = await uploadOntology(file);
-      setReport({ version: r.version, skipped: r.skipped });
-      await refresh();
-    } catch (err) {
-      setUploadError(errorMessage(err));
-    } finally {
+  const onFile = (file: File | undefined) =>
+    uploadGuard(async () => {
+      if (!file) return;
+      setReport(null);
+      const problem = ontologyFileProblem(file);
+      if (problem) return setUploadError(problem);
+      setUploading(true);
+      setUploadError(null);
+      try {
+        const r = await uploadOntology(file);
+        setReport({ version: r.version, skipped: r.skipped });
+      } catch (err) {
+        setUploadError(errorMessage(err));
+        setUploading(false);
+        if (fileRef.current) fileRef.current.value = "";
+        return;
+      }
+      try {
+        await refresh();
+      } catch {
+        /* saved; the next load corrects the list */
+      }
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
-    }
-  }
+    });
 
-  async function runDraft() {
-    if (!kbId) return;
-    setDrafting(true);
-    setDraftError(null);
-    setDraft(null);
-    try {
-      const r = await draftOntology(kbId);
-      setDraft({ version: r.version, ontology: r.ontology });
-      await refresh();
-    } catch (err) {
-      setDraftError(errorMessage(err));
-    } finally {
+  const runDraft = () =>
+    draftGuard(async () => {
+      if (!kbId) return;
+      setDrafting(true);
+      setDraftError(null);
+      setDraft(null);
+      try {
+        const r = await draftOntology(kbId);
+        setDraft({ version: r.version, ontology: r.ontology });
+      } catch (err) {
+        setDraftError(errorMessage(err));
+        setDrafting(false);
+        return;
+      }
+      try {
+        await refresh();
+      } catch {
+        /* drafted; the next load corrects the list */
+      }
       setDrafting(false);
-    }
-  }
+    });
 
   async function reviewed(result: ReviewResult) {
     setSuggestions((prev) => prev.map((s) => (s.id === result.suggestion.id ? result.suggestion : s)));
@@ -193,6 +247,8 @@ export function OntologyView() {
       }
     }
   }
+
+  const names = state ? versionNames(state.versions) : {};
 
   const header = (
     <>
@@ -243,8 +299,7 @@ export function OntologyView() {
               {state.versions.map((v) => (
                 <li key={v.version} className="flex items-center gap-3 rounded-card border border-border bg-surface px-4 py-2.5">
                   <span className="min-w-0 flex-1 truncate text-[14px] text-text">
-                    {v.base ? "Built-in base" : v.version}
-                    {v.created_at ? <span className="ml-2 text-[13px] text-muted">{new Date(v.created_at).toLocaleDateString()}</span> : null}
+                    {names[v.version] ?? "Version"}
                   </span>
                   {v.active ? (
                     <Badge>Active</Badge>
@@ -267,7 +322,7 @@ export function OntologyView() {
             <input
               ref={fileRef}
               type="file"
-              accept=".yaml,.yml,.owl,.rdf,.ttl"
+              accept=".yaml,.yml,.owl,.rdf,.ttl,.xml"
               aria-label="Ontology file"
               className="sr-only"
               onChange={(e) => onFile(e.target.files?.[0])}
@@ -295,9 +350,11 @@ export function OntologyView() {
                 ) : (
                   <p className="mt-1 text-muted">Nothing was skipped.</p>
                 )}
-                <Button className="mt-3" size="sm" disabled={activating !== null} onClick={() => makeActive(report.version)}>
-                  Make active
-                </Button>
+                {activated.includes(report.version) ? null : (
+                  <Button className="mt-3" size="sm" disabled={activating !== null} onClick={() => makeActive(report.version)}>
+                    Make active
+                  </Button>
+                )}
               </div>
             ) : null}
           </Section>

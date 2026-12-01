@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isBaseType, ontologyFileProblem, ONTOLOGY_BAD_TYPE, ONTOLOGY_TOO_BIG, relationLabel } from "@/components/studio/knowledge/ontology-view";
+import { singleFlight, versionNames, isBaseType, ontologyFileProblem, ONTOLOGY_BAD_TYPE, ONTOLOGY_TOO_BIG, relationLabel } from "@/components/studio/knowledge/ontology-view";
 import { notRequeuedLines, requeuedLine } from "@/components/studio/knowledge/suggestions";
 import { reviewSuggestion } from "@/lib/knowledge";
 
@@ -34,5 +34,24 @@ describe("suggestion review", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/knowledge/ontology/suggestions/s1");
     expect(JSON.parse(init.body as string)).toEqual({ action: "accept", source: "Person", target: "Organisation" });
+  });
+});
+
+describe("version names and guards", () => {
+  it("numbers saved versions oldest first and hides hashes", () => {
+    const v = (version: string, created_at: string | null, base = false) => ({ version, parent: null, created_at, active: false, base });
+    const names = versionNames([v("bbb", "2026-12-02T10:00:00Z"), v("aaa", "2026-12-01T10:00:00Z"), v("base1", null, true)]);
+    expect(names.aaa.startsWith("Version 1")).toBe(true);
+    expect(names.bbb.startsWith("Version 2")).toBe(true);
+    expect(names.base1).toBe("Built-in base");
+  });
+  it("lets only one call run at a time", async () => {
+    const guard = singleFlight();
+    let runs = 0;
+    const slow = () => guard(async () => { runs++; await Promise.resolve(); });
+    await Promise.all([slow(), slow()]);
+    expect(runs).toBe(1);
+    await slow();
+    expect(runs).toBe(2);
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorMessage } from "@/lib/api";
 import { reviewSuggestion, type ReviewResult, type Suggestion } from "@/lib/knowledge";
 import { Button } from "@/components/ui/button";
@@ -36,15 +36,18 @@ function SuggestionRow({
   const [source, setSource] = useState("");
   const [target, setTarget] = useState("");
   const isRelation = s.kind === "relation";
+  const inFlight = useRef(false);
 
   async function review(action: "accept" | "reject") {
-    if (busy) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
       onReviewed(await reviewSuggestion(s.id, action, isRelation && action === "accept" ? { source, target } : undefined));
     } catch (err) {
       setError(errorMessage(err));
+      inFlight.current = false;
       setBusy(false);
     }
   }
