@@ -4518,6 +4518,8 @@ dependencies = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "trafilatura" },
     { name = "uvicorn" },
+    { name = "zerolag-knowledge" },
+    { name = "zerolag-ontology" },
 ]
 
 [package.dev-dependencies]
@@ -4553,6 +4555,8 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "trafilatura", specifier = ">=2.4.0" },
     { name = "uvicorn", specifier = ">=0.30" },
+    { name = "zerolag-knowledge", editable = "services/knowledge" },
+    { name = "zerolag-ontology", editable = "services/ontology" },
 ]
 
 [package.metadata.requires-dev]

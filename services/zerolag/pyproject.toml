@@ -26,7 +26,13 @@ dependencies = [
   "docker>=7.1",
   "requests>=2.32",  # imported directly (docker-py's transport errors)
   "trafilatura>=2.4.0",
+  "zerolag-knowledge",
+  "zerolag-ontology",
 ]
+
+[tool.uv.sources]
+zerolag-knowledge = { workspace = true }
+zerolag-ontology = { workspace = true }
 
 [dependency-groups]
 dev = [

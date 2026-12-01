@@ -11,11 +11,15 @@ WORKDIR /app
 # Dependencies first, so source edits don't re-install them.
 COPY pyproject.toml uv.lock ./
 COPY services/zerolag/pyproject.toml services/zerolag/pyproject.toml
+COPY services/knowledge/pyproject.toml services/knowledge/pyproject.toml
+COPY services/ontology/pyproject.toml services/ontology/pyproject.toml
 RUN uv sync --frozen --no-dev --package zerolag --no-install-workspace
 
 # Source, migrations and the model catalog. Layout mirrors the repo, because
 # Settings resolves config/models.yaml from the repo root.
 COPY services/zerolag/zerolag services/zerolag/zerolag
+COPY services/knowledge/zerolag_knowledge services/knowledge/zerolag_knowledge
+COPY services/ontology/zerolag_ontology services/ontology/zerolag_ontology
 COPY services/zerolag/migrations services/zerolag/migrations
 COPY services/zerolag/alembic.ini services/zerolag/alembic.ini
 COPY config config
