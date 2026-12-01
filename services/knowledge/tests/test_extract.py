@@ -286,6 +286,72 @@ async def test_gateway_error_returns_failed():
     assert r.failed and r.error == "The model gateway could not be reached."
 
 
+async def test_alias_type_resolved_and_thing_endpoint_kept():
+    o = Ontology(
+        version="v1",
+        entity_types={
+            "Organisation": EntityType(name="Organisation", aliases=["Developer"]),
+            "Project": EntityType(name="Project"),
+        },
+        relation_types={
+            "developed_by": RelationType(
+                name="developed_by", source="Project", target="Organisation"
+            ),
+            "develops": RelationType(name="develops", source="Organisation", target="Project"),
+        },
+    )
+    out = json.dumps(
+        {
+            "mentions": [
+                {"type": "Developer", "name": "Corvane"},
+                {"type": "project", "name": "Skyline Heights Pune"},
+                {"type": "Gizmo", "name": "Odd"},
+            ],
+            "facts": [
+                {"relation": "develops", "source": "Corvane", "target": "Skyline Heights Pune"},
+                {"relation": "develops", "source": "Odd", "target": "Skyline Heights Pune"},
+            ],
+        }
+    )
+    r = await extract(chunk(), o, llm=FakeLLM(reply=out), model="m", escalate_model="m")
+    assert r.mentions[0].type == "Organisation" and "original_type" not in r.mentions[0].attributes
+    assert r.mentions[1].type == "Project" and r.mentions[2].type == "Thing"
+    assert len(r.facts) == 2 and r.dropped_facts == 0
+
+
+async def test_alias_kept_in_strict_mode():
+    o = Ontology(
+        version="v1",
+        entity_types={
+            "Organisation": EntityType(name="Organisation", aliases=["Developer"], mode="strict")
+        },
+    )
+    out = json.dumps({"mentions": [{"type": "Developer", "name": "Corvane"}]})
+    r = await extract(chunk(), o, llm=FakeLLM(reply=out), model="m", escalate_model="m")
+    assert [m.type for m in r.mentions] == ["Organisation"]
+
+
+async def test_escalation_error_keeps_first_result():
+    from zerolag_knowledge.llm import LLMError, LLMReply
+
+    mostly_thing = json.dumps(
+        {"mentions": [{"type": "Q", "name": "a"}, {"type": "Project", "name": "b"}]}
+    )
+
+    class Flaky:
+        n = 0
+
+        async def complete(self, *a, **k):
+            Flaky.n += 1
+            if Flaky.n == 1:
+                return LLMReply(text=mostly_thing, cost_usd=0.001)
+            raise LLMError("The model gateway had a problem. Try again later.")
+
+    r = await extract(chunk(), ont(), llm=Flaky(), model="m", escalate_model="m2")
+    assert not r.failed and len(r.mentions) == 2 and r.escalated
+    assert r.error == "The model gateway had a problem. Try again later."
+
+
 @pytest.mark.skipif(os.environ.get("ZEROLAG_LIVE") != "1", reason="ZEROLAG_LIVE=1 spends money")
 async def test_live_corpus1_extraction():
     from zerolag_knowledge.evals.harness import load_token

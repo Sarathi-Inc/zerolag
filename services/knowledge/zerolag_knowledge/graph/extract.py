@@ -182,6 +182,10 @@ def _validate(data: dict, ontology: Ontology) -> tuple[Extraction, float] | None
         return None
     types = ontology.entity_types
     strict = bool(types) and all(t.mode == "strict" for t in types.values())
+    canonical = {n.casefold(): n for n in types}
+    for n, et in types.items():
+        for a in et.aliases:
+            canonical.setdefault(a.strip().casefold(), n)
     mentions: list[Mention] = []
     unknown = 0
     for m in raw_m:
@@ -190,7 +194,9 @@ def _validate(data: dict, ontology: Ontology) -> tuple[Extraction, float] | None
         name = str(m.get("name") or "").strip()
         if not name:
             continue
-        t = str(m.get("type") or "").strip()
+        t = canonical.get(
+            str(m.get("type") or "").strip().casefold(), str(m.get("type") or "").strip()
+        )
         attrs = _clean_attrs(m.get("attributes"))
         if t not in types:
             unknown += 1
@@ -237,7 +243,10 @@ def _validate(data: dict, ontology: Ontology) -> tuple[Extraction, float] | None
             if rel:
                 attrs["original_relation"] = rel
             rel = RELATED
-        elif (next(iter(st)), next(iter(ot))) != (rt.source, rt.target):
+        elif any(
+            got not in (THING, want)
+            for got, want in ((next(iter(st)), rt.source), (next(iter(ot)), rt.target))
+        ):
             drop("type_mismatch")
             continue
         eff = f.get("effective_date")
@@ -299,6 +308,7 @@ async def extract(
             if share <= UNKNOWN_SHARE:
                 break
     if result is not None:
+        result.error = error
         result.cost_usd, result.escalated, result.truncated = cost, attempt == 1, truncated
         return result
     return Extraction(
