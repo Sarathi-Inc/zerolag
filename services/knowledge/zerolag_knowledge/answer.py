@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.retrieve import AnswerContext, Reranker, build_context, hybrid
 from zerolag_knowledge.retrieve.context import build_graph_context
+from zerolag_knowledge.retrieve.two_pass import needs_second_pass, second_pass
 from zerolag_knowledge.scope import Scope
 from zerolag_ontology import defang
 
@@ -50,6 +51,7 @@ class Retrieval:
     latency_ms: float
     route: str = "text"  # text (text mode), lookup or multihop (graph mode)
     route_reason: str | None = None
+    two_pass: bool = False  # the second retrieval pass ran for this question
 
 
 def render_passages(context: AnswerContext) -> str:
@@ -123,6 +125,8 @@ async def retrieve_context(
     top: int = 12,
     mode: str = "text",
     account_id: str | None = None,
+    floor: float | None = None,
+    two_pass: bool = False,
 ) -> Retrieval:
     """Text mode: hybrid search, rerank, whole chunks. Graph mode (needs `account_id`): `route`
     decides; a lookup runs exactly the text pipeline; any other question gets HippoRAG 2's
@@ -134,8 +138,18 @@ async def retrieve_context(
     ranked = await reranker.rerank(question, cands, top=top)
     best = ranked[0].score if ranked else None
     if mode != "graph":
+        # Text mode: a multi-step question, or a weak first pass, gets a second retrieval pass.
+        ran = False
+        if two_pass and ranked and needs_second_pass(question, best, floor):
+            ranked = await second_pass(
+                session, scope, question, cands, ranked,
+                embedder=embedder, reranker=reranker, k=k, top=top,
+            )  # fmt: skip
+            ran = True
+            best = ranked[0].score if ranked else best  # the refusal floor sees the final ranking
         context = build_context(ranked, budget_tokens)
-        return Retrieval(context, best, (time.perf_counter() - start) * 1000)
+        ms = (time.perf_counter() - start) * 1000
+        return Retrieval(context, best, ms, two_pass=ran)
 
     from zerolag_knowledge.retrieve.graph import graph_links, hipporag_rank, linked_names
     from zerolag_knowledge.retrieve.route import LOOKUP, MULTIHOP, route_reason

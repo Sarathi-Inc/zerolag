@@ -69,6 +69,7 @@ async def _ask(args) -> None:
     from zerolag_knowledge.ingest import FastEmbedder
     from zerolag_knowledge.llm import LLM
     from zerolag_knowledge.retrieve import FastReranker
+    from zerolag_knowledge.retrieve.floor import effective_floor
     from zerolag_knowledge.scope import Scope
 
     engine = make_engine()
@@ -95,6 +96,8 @@ async def _ask(args) -> None:
             embedder=FastEmbedder(),
             reranker=FastReranker(),
             budget_tokens=KnowledgeSettings().context_tokens,
+            floor=effective_floor(kb_floor, DEFAULT_FLOOR),
+            two_pass=KnowledgeSettings().two_pass,
         )
     ans = await answer(
         args.question,

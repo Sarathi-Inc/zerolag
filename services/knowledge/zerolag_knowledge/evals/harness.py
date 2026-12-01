@@ -272,6 +272,8 @@ async def run_eval(
                     reranker=reranker,
                     mode=mode,
                     account_id=EVAL_ACCOUNT,
+                    floor=floor,
+                    two_pass=KnowledgeSettings().two_pass,
                 )
             )
     if retrieval_cache is not None and not retrieval_cache:
@@ -296,6 +298,7 @@ async def run_eval(
             "best_score": ret.best_score,
             "route": ret.route,
             "route_reason": ret.route_reason,
+            "two_pass": ret.two_pass,
             "fact_passages": [p.text for p in passages if p.kind == "fact"],
             "retrieved": [list(u) for u in units],
             "passage_units": [[list(u) for u in us] for us in per_passage],

@@ -29,3 +29,5 @@ class KnowledgeSettings(BaseSettings):
     # knowledge base calibrates its floor from off-topic probes (retrieve/floor.py); this global
     # value was fitted on corpus 1 and never fires on real documents (corpus 2 scores 2 to 9).
     relevance_floor: float = -3.0
+    # Second-pass retrieval for multi-step questions (retrieve/two_pass.py).
+    two_pass: bool = True

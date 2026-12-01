@@ -634,3 +634,36 @@ entity, which suits short single-topic paragraphs.
 - **The corpus-1 gain is in-sample.** The design was developed on corpus 1. The round-2 changes
   themselves (fact retrieval, routing) were not tuned there beyond one run, but this
   configuration was still chosen with corpus 1 in view.
+
+## Plan 2 Task 2 (pending token): second-pass retrieval
+
+Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default true, `KnowledgeSettings.two_pass`); no
+live run has been made. Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
+
+- salient terms: capitalised multi-word names (2 to 5 tokens) and numbers with units, from the top 3
+  reranked passages, not already in the question (case-insensitive); at most 6 terms;
+- second query = question + " " + terms; both candidate lists fused with RRF (k=60), then one rerank;
+- scope applied in the SQL of both passes;
+- trigger: `route(question) == "multihop"` or first-pass top rerank score < per-KB floor + 2.0;
+- the refusal floor sees the final (fused, reranked) top score;
+- each result row records `two_pass` (whether the second pass ran).
+
+Run from `services/knowledge`. Baselines for corpora 2 and 3 (`evals/baseline-corpus2.json`,
+`evals/baseline-corpus3.json`) are created by Task 1's pending run; run this only after they exist.
+Each command needs the gateway token and costs a few cents (answer and grading calls).
+
+```bash
+# Corpus 1 (development set; the only set used for tuning)
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_eval \
+  uv run zk eval --corpus corpus1 --mode text --compare evals/baseline-corpus1.json
+
+# Corpora 2 and 3 (held out; run once each, frozen settings)
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_held \
+  uv run zk eval --corpus corpus2 --mode text --compare evals/baseline-corpus2.json
+ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_held \
+  uv run zk eval --corpus corpus3 --mode text --compare evals/baseline-corpus3.json
+```
+
+Decision rule (plan, step 5): keep only if corpus 1 multihop improves and neither held-out set
+regresses by more than 2 points on any headline metric; otherwise set `two_pass` default to false
+(or revert) and record the numbers here as "second-pass retrieval rejected".
