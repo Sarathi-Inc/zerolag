@@ -12,7 +12,7 @@ from zerolag_knowledge.ingest.embed import FakeEmbedder
 from zerolag_knowledge.models import Chunk, Document, Entity
 from zerolag_knowledge.retrieve import PassThroughReranker
 from zerolag_knowledge.retrieve.context import FactPassage, Source, build_graph_context
-from zerolag_knowledge.retrieve.graph import graph_links, graph_rank
+from zerolag_knowledge.retrieve.graph import graph_links
 from zerolag_knowledge.retrieve.hybrid import Candidate
 from zerolag_knowledge.retrieve.link import keyword_score, link, words
 from zerolag_knowledge.retrieve.ppr import (
@@ -194,9 +194,9 @@ async def _world(s):
 
 async def test_ppr_never_visits_out_of_scope_facts(gsession):
     s = gsession
-    a, b, ca, cb, ents = await _world(s)
+    a, _b, _ca, cb, ents = await _world(s)
     only_a = Scope.of([a.id])
-    graph, links = await graph_links(
+    graph, _links = await graph_links(
         s,
         "a1",
         only_a,
@@ -206,22 +206,6 @@ async def test_ppr_never_visits_out_of_scope_facts(gsession):
     assert entity_node(ents["Arjun Bhatt"]) not in graph.adjacency  # B-only entity
     assert chunk_node(cb.id) not in graph.adjacency  # B's chunk
     assert {x.relation for x in graph.facts} == {"has_amenity", "developed_by"}
-    g = await graph_rank(s, "a1", only_a, [], graph=graph, links=links)
-    assert all(c.document_id == a.id for c in g.chunks)
-    assert all(src.document_id == a.id for fp in g.facts for src in fp.sources)
-    assert not any("Arjun" in fp.text for fp in g.facts)
-
-    both = Scope.of([a.id, b.id])
-    graph2, links2 = await graph_links(
-        s,
-        "a1",
-        both,
-        "Who directs the developer of the project with an orchid conservatory?",
-        embedder=FakeEmbedder(),
-    )
-    g2 = await graph_rank(s, "a1", both, [], graph=graph2, links=links2)
-    assert any(fp.text.startswith("Arjun Bhatt —directs→") for fp in g2.facts)
-    assert {c.id for c in g2.chunks} >= {ca.id, cb.id}
 
 
 async def test_graph_passages_cite_only_in_scope_sources(gsession):

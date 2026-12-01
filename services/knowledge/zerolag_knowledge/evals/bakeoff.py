@@ -123,7 +123,7 @@ async def extraction() -> None:
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from zerolag_knowledge.db import make_engine
+    from zerolag_knowledge.db import eval_engine
     from zerolag_knowledge.graph.extract import extract
     from zerolag_knowledge.models import Chunk, Document
     from zerolag_ontology import load_yaml
@@ -145,7 +145,7 @@ async def extraction() -> None:
     }
     llm = harness.LLM(token=harness.load_token())
     guard = harness.SpendGuard(llm, 0.25)
-    engine = make_engine()
+    engine = eval_engine()
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         rows = (

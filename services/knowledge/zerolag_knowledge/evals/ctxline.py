@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.answer import defang
-from zerolag_knowledge.db import make_engine
+from zerolag_knowledge.db import eval_engine
 from zerolag_knowledge.evals import harness
 from zerolag_knowledge.ingest import FastEmbedder
 from zerolag_knowledge.models import Chunk, Document
@@ -35,7 +35,7 @@ SYSTEM = (
 
 
 async def main(model: str = MODEL) -> None:
-    engine = make_engine()
+    engine = eval_engine()
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with maker() as s:
         docs = (

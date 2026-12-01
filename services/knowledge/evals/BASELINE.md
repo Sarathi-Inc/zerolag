@@ -160,7 +160,7 @@ Files: `zerolag_knowledge/evals/bakeoff.py` (answers, extraction), `zerolag_know
 
 ## Text baseline, corpus 1 (2026-12-01)
 
-Command: `uv run zk eval --corpus corpus1 --mode text` (from `services/knowledge`).
+Command: `uv run zk eval --corpus corpus1 --mode text` (from `services/knowledge`; it runs on the `zerolag_knowledge_eval` database and refuses the dev one).
 
 - 20 documents, 108 questions.
 - Embeddings: nomic-embed-text-v1.5. Reranker: bge-reranker-base, depth 20, top 12, context budget 3000 tokens.
@@ -220,7 +220,7 @@ the per-type deltas are below.
 ### Setup (the same for both modes)
 
 - Database: a dedicated `zerolag_knowledge_eval` database, not the dev data. Command:
-  `ZEROLAG_KNOWLEDGE_DATABASE_URL=…/zerolag_knowledge_eval uv run zk eval --corpus corpus1 --mode text|graph`.
+  `ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=…/zerolag_knowledge_eval uv run zk eval --corpus corpus1 --mode text|graph` (the default).
 - Same 20 documents and the same chunks: the graph ingest ran first, and text mode reused it.
 - Same 108 questions, the same answer model and grader (`anthropic/claude-haiku-5-5`), the same
   floor (-3.0), reranker and context budget (3000 tokens).
@@ -400,7 +400,7 @@ code is the committed code.
 - Answer model and grader: `anthropic/claude-haiku-5-5`.
 - Floor -3.0, budget 3000 tokens, rerank depth 20.
 - No re-ingest. Both modes ran on the rebuilt `zerolag_knowledge_eval` graph and its chunks.
-- Commands: `zk eval --corpus corpus1 --mode text`, then `--mode graph`.
+- Commands (eval database `zerolag_knowledge_eval`): `zk eval --corpus corpus1 --mode text`, then `--mode graph`.
 - Results files (git-ignored): `20261201T204947.json` (text) and `20261201T205146.json` (graph).
 
 **Developed on corpus 1.** The resolution rules (`e983a9c`) and the routing words and rules were

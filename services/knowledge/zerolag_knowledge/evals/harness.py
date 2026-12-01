@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.answer import answer, defang, retrieve_context
 from zerolag_knowledge.config import KnowledgeSettings
-from zerolag_knowledge.db import create_schema, make_engine
+from zerolag_knowledge.db import check_eval_url, create_schema, ensure_eval_database, eval_engine
 from zerolag_knowledge.evals import metrics
 from zerolag_knowledge.ingest import ingest
 from zerolag_knowledge.llm import LLM, LLMError
@@ -186,6 +186,7 @@ async def run_eval(
 ) -> dict:
     """`retrieval_cache`: pass an empty list to keep the retrievals of this run in it; pass the
     filled list to a later run to answer from exactly the same contexts (a fixed retrieval)."""
+    check_eval_url(KnowledgeSettings().eval_database_url)  # before any model loads
     if mode not in ("text", "graph"):
         raise SystemExit("The mode must be text or graph.")
     if corpus not in ("corpus1", "corpus2", "corpus3"):
@@ -200,7 +201,8 @@ async def run_eval(
     if limit:
         questions = questions[:limit]
 
-    engine = make_engine()
+    await ensure_eval_database()
+    engine = eval_engine()
     await create_schema(engine)
     maker = async_sessionmaker(engine, expire_on_commit=False)
     kb_id = f"eval-{corpus}"
@@ -406,6 +408,40 @@ def format_table(report: dict) -> str:
         f"total cost ${report['total_cost_usd']:.4f}; retrieval latency "
         f"p50 {lat['p50']:.0f} ms, p95 {lat['p95']:.0f} ms (floor {report['floor']})"
     )
+    return "\n".join(lines)
+
+
+# Headline metrics of the "all" group and which way is better.
+HEADLINE = {
+    "accuracy": True,
+    "citation_precision_strict": True,
+    "refusal_correct": True,
+    "hit_at_ctx_strict": True,
+    "wrong_doc_rate": False,
+}
+REGRESSION_TOLERANCE = 0.02  # two points
+
+
+def compare_reports(report: dict, baseline: dict, tolerance: float = REGRESSION_TOLERANCE):
+    """Rows (metric, baseline, now, change in points, ok) for the headline metrics of the "all"
+    group. A metric fails when it is worse than the baseline by more than `tolerance`."""
+    now, was = report["summary"]["all"], baseline["summary"]["all"]
+    rows = []
+    for name, higher_better in HEADLINE.items():
+        a, b = was.get(name), now.get(name)
+        if a is None or b is None:
+            continue
+        delta = (b - a) if higher_better else (a - b)  # negative = worse
+        rows.append((name, a, b, (b - a) * 100, delta >= -tolerance - 1e-9))
+    return rows
+
+
+def format_comparison(rows) -> str:
+    lines = [f"{'metric':<28}{'baseline':>10}{'now':>8}{'change':>8}  result"]
+    for name, a, b, d, ok in rows:
+        lines.append(
+            f"{name:<28}{a * 100:>10.1f}{b * 100:>8.1f}{d:>+8.1f}  {'ok' if ok else 'WORSE'}"
+        )
     return "\n".join(lines)
 
 

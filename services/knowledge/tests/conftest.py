@@ -3,17 +3,18 @@ from collections.abc import AsyncIterator
 
 import pytest_asyncio
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from zerolag_knowledge.db import create_schema
 from zerolag_knowledge.models import KnowledgeBase
 
-DB_NAME = "zerolag_knowledge_test"
-ADMIN_URL = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/postgres"
 TEST_DB_URL = os.environ.get(
     "ZEROLAG_KNOWLEDGE_TEST_DATABASE_URL",
-    f"postgresql+asyncpg://zerolag:zerolag@localhost:5432/{DB_NAME}",
+    "postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag_knowledge_test",
 )
+DB_NAME = make_url(TEST_DB_URL).database
+ADMIN_URL = make_url(TEST_DB_URL).set(database="postgres")
 
 
 async def _ensure_database() -> None:

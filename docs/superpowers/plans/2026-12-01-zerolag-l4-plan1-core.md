@@ -42,8 +42,8 @@ order, §7a pass bars, §10).
   - **Never:** ParadeDB/pg_search (AGPL), FalkorDB (SSPL), Memgraph (BSL), Neo4j (GPL).
 - **English only:** the `english` text-search configuration.
 - **LLMs only through Zerolag's gateway:**
-  - Settings `ZEROLAG_GATEWAY_URL` (default `http://localhost:8000/gateway`) and
-    `ZEROLAG_GATEWAY_TOKEN` (a `dev` token).
+  - Settings `ZEROLAG_KNOWLEDGE_GATEWAY_URL` (default `http://localhost:8000/gateway`) and
+    `ZEROLAG_KNOWLEDGE_GATEWAY_TOKEN` (a `dev` token).
   - Model ids are `provider/name` from `config/models.yaml`.
   - Unit tests use a fake LLM. Real calls only run under `ZEROLAG_LIVE=1`.
 - **Document text is untrusted data** in every prompt: extraction, drafting and answering. Wrap it

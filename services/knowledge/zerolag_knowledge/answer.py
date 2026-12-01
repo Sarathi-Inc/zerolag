@@ -10,6 +10,7 @@ from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.retrieve import AnswerContext, Reranker, build_context, hybrid
 from zerolag_knowledge.retrieve.context import build_graph_context
 from zerolag_knowledge.scope import Scope
+from zerolag_ontology import defang
 
 REFUSAL = "That isn't in the knowledge I have."
 ANSWER_MAX_TOKENS = 600
@@ -49,11 +50,6 @@ class Retrieval:
     latency_ms: float
     route: str = "text"  # text (text mode), lookup or multihop (graph mode)
     route_reason: str | None = None
-
-
-def defang(text: str) -> str:
-    """Angle brackets in document text become single guillemets: no tag can close the wrapper."""
-    return text.replace("<", "\u2039").replace(">", "\u203a")
 
 
 def render_passages(context: AnswerContext) -> str:

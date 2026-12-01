@@ -16,6 +16,11 @@ _PASCAL = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 _SNAKE = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
 
 
+def defang(text: str) -> str:
+    """Angle brackets become single guillemets: untrusted text can't close or open a tag."""
+    return text.replace("<", "\u2039").replace(">", "\u203a")
+
+
 def pascal_case(name: str) -> str:
     parts = [p for p in re.split(r"[^A-Za-z0-9]+", name) if p]
     return "".join(p[0].upper() + p[1:] for p in parts)

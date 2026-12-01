@@ -2,20 +2,28 @@
 
 import argparse
 import asyncio
+import json
 import sys
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from zerolag_knowledge.config import KnowledgeSettings
-from zerolag_knowledge.db import create_schema, make_engine
+from zerolag_knowledge.db import EvalDatabaseError, create_schema, make_engine
 from zerolag_knowledge.models import Document
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="zk")
     sub = p.add_subparsers(dest="cmd", required=True)
-    ing = sub.add_parser("ingest", help="ingest files into a knowledge base")
+    ing = sub.add_parser(
+        "ingest",
+        help=(
+            "ingest files into a knowledge base (the knowledge base is created under the "
+            'account "eval" in the dev database)'
+        ),
+    )
     ing.add_argument("kb")
     ing.add_argument("files", nargs="+")
     ask = sub.add_parser("ask", help="ask a question")
@@ -25,11 +33,17 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--model", default=None)
     ev = sub.add_parser("eval", help="run the evaluation harness")
     ev.add_argument("--corpus", choices=["corpus1", "corpus2", "corpus3"], default="corpus1")
-    ev.add_argument("--mode", choices=["text", "graph"], default="text")
+    ev.add_argument("--mode", choices=["text", "graph"], default=KnowledgeSettings().retrieval_mode)
     ev.add_argument("--grader-model", default=None, help="grader model")
     ev.add_argument("--answer-model", default=None)
     ev.add_argument("--floor", type=float, default=None)
     ev.add_argument("--limit", type=int, default=None)
+    ev.add_argument(
+        "--compare",
+        metavar="BASELINE_JSON",
+        default=None,
+        help="fail (exit 1) when a headline metric is more than 2 points worse than this results file",
+    )
     return p
 
 
@@ -97,7 +111,7 @@ async def _ask(args) -> None:
     await engine.dispose()
 
 
-async def _eval(args) -> None:
+async def _eval(args) -> int:
     from zerolag_knowledge.evals import harness
 
     kwargs = {}
@@ -107,16 +121,29 @@ async def _eval(args) -> None:
         kwargs["grader_model"] = args.grader_model
     if args.floor is not None:
         kwargs["floor"] = args.floor
-    report = await harness.run_eval(args.corpus, args.mode, limit=args.limit, **kwargs)
+    try:
+        report = await harness.run_eval(args.corpus, args.mode, limit=args.limit, **kwargs)
+    except EvalDatabaseError as e:
+        print(e, file=sys.stderr)
+        return 1
     path = harness.write_results(report)
     print(harness.format_table(report))
     print(f"results: {path}")
+    if args.compare:
+        baseline = json.loads(Path(args.compare).read_text())
+        rows = harness.compare_reports(report, baseline)
+        print(harness.format_comparison(rows))
+        if not all(r[4] for r in rows):
+            print("A headline metric is more than 2 points worse than the baseline.")
+            return 1
+        print("No headline metric dropped more than 2 points.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    asyncio.run({"ingest": _ingest, "ask": _ask, "eval": _eval}[args.cmd](args))
-    return 0
+    code = asyncio.run({"ingest": _ingest, "ask": _ask, "eval": _eval}[args.cmd](args))
+    return code or 0
 
 
 if __name__ == "__main__":

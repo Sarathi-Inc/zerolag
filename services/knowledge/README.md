@@ -4,7 +4,21 @@ Knowledge engine for Zerolag: schema, scopes, ingest and retrieval (Postgres + p
 English-only text search; embedding dimension 768.
 
 Tests need Postgres with pgvector on localhost:5432 (`pgvector/pgvector:pg17`). The
-`zerolag_knowledge_test` database is created on demand by the test fixture.
+`zerolag_knowledge_test` database is created on demand by the test fixture (set
+`ZEROLAG_KNOWLEDGE_TEST_DATABASE_URL` to use another).
+
+Tests marked `slow` load the real Docling and embedding models (downloaded once). `scripts/check`
+runs `pytest -m "not slow"` so it passes on a machine without the models; set
+`ZEROLAG_KNOWLEDGE_SLOW=1` to run the full suite there.
+
+## Evals
+
+Eval tools (`zk eval`, the bake-off, `evals/ctxline.py`) run only on `zerolag_knowledge_eval`
+(`ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL`) and refuse the dev database `zerolag`.
+`zk eval --compare evals/baseline-corpus1.json` exits non-zero when a headline metric (accuracy,
+strict citation precision, refusal, strict hit@ctx, wrong-doc rate) is more than 2 points worse
+than that stored results file (corpus 1, text mode, `openai/gpt-6.2-sol`: the default
+configuration). It makes real model calls.
 
 ## Dependency licences
 
@@ -27,6 +41,10 @@ Tests need Postgres with pgvector on localhost:5432 (`pgvector/pgvector:pg17`). 
 | RapidOCR (OCR engine) + onnxruntime | Apache-2.0 / MIT |
 | PyTorch, torchvision (pulled in by Docling; CPU) | BSD-3-Clause |
 | fastembed | Apache-2.0 |
+| httpx | BSD-3-Clause |
+| rapidfuzz | MIT |
+| numpy | BSD-3-Clause |
+| SciPy | BSD-3-Clause |
 | nomic-embed-text-v1.5 (model weights) | Apache-2.0 |
 | openpyxl, pypdf | MIT / BSD-3-Clause |
 | SEC 10-K filings (corpus 2 test data) | US government public record |
