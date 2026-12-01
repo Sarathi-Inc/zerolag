@@ -228,3 +228,79 @@ code is the committed code.
   - merge same-name named entities across documents when no qualifier conflicts;
   - never fuzzy- or embedding-merge siblings whose names differ in a number or a size word;
   - re-run this ablation after that fix.
+
+## Clean run (frozen), corpus 1 (2026-12-01)
+
+**Verdict: FAIL.**
+- Multihop went from 59.1% to 54.5% (**−4.6 points**, one question); the bar is +10 or more.
+- Lookup held at 96.0% (**+0.0**; the bar allows −2 at most).
+- The graph is not the default.
+
+**Settings (declared before running, not changed after):**
+- Code at `e983a9c`. That is run B's retrieval (synonymy edges and merged fact lines) plus the
+  fixed resolver.
+- Answer model and grader: `anthropic/claude-haiku-5-5`.
+- Floor -3.0, budget 3000 tokens, rerank depth 20.
+- No re-ingest. Both modes ran on the rebuilt `zerolag_knowledge_eval` graph and its chunks.
+- Commands: `zk eval --corpus corpus1 --mode text`, then `--mode graph`.
+- Results files (git-ignored): `20261201T204947.json` (text) and `20261201T205146.json` (graph).
+
+**Developed on corpus 1.** The resolution rules (`e983a9c`) and the routing words and rules were
+both developed while looking at corpus 1. This run is therefore not a held-out test of either; it
+is the best case for the graph on this corpus. Corpus 2 has to confirm anything positive here.
+
+The table shows text → graph for each column. Accuracy is the bar's metric. Citation precision
+and hit@ctx are the strict versions (a fact counts as its first source only):
+
+| Type | n | Accuracy | Δ | Citation precision (strict) | Refusal correct | Wrong-doc | hit@ctx (strict) |
+|---|---|---|---|---|---|---|---|
+| lookup | 25 | 96.0 → 96.0 | **+0.0** | 94.0 → 93.3 | 100 → 100 | 0 → 0 | 100 → 100 |
+| multihop | 22 | 59.1 → 54.5 | **−4.6** | 87.2 → 87.5 | 59.1 → 54.5 | 0 → 0 | 59.1 → 59.1 |
+| superseded | 21 | 28.6 → 38.1 | +9.5 | 59.5 → 69.8 | 100 → 100 | 0 → 0 | 42.9 → 57.1 |
+| table | 18 | 94.4 → 100.0 | +5.6 | 59.3 → 66.8 | 100 → 100 | 0 → 5.6 | 94.4 → 100 |
+| contradiction | 6 | 83.3 → 100.0 | +16.7 | 100 → 94.4 | 100 → 100 | 0 → 0 | 100 → 100 |
+| unanswerable | 16 | 100 → 100 | 0 | - | 100 → 100 | - | - |
+| **all** | 108 | **75.0 → 77.8** | +2.8 | **77.1 → 80.7** | 91.7 → 90.7 | 0 → 1.2 | 76.1 → 80.4 |
+
+The generous versions for graph mode, overall: citation precision 80.1, hit@ctx 83.7.
+
+**Questions that changed (graph against text):**
+- Lost: multihop-006 (refused).
+- Gained: superseded-003, superseded-013, table-015 and contradiction-006.
+- contradiction-006 was routed to lookup, so its context was identical in both modes. Its flip is
+  answer-model noise of ±1 question, which is ±4.5 points on multihop.
+
+**Resolution metrics printed by the graph run** (`evals/resolution.py`, against `world.yaml`):
+- Merge precision 1.0: 0 wrong merges among 86 matched entities.
+- Split rate 0.0: all 86 true things were found, none split.
+- Near-name pairs separate: Skyline Heights Pune/Mumbai yes, Palm Grove Goa/Kochi yes.
+- Graph: 342 entities (208 named), 681 mentions, 456 facts.
+- Merge log: exact 336, new 190, value 134, new_blocked 18, parent_link 2, embedding 1.
+- 1 failed extraction chunk in the rebuild. Extraction cost recorded on the documents: $0.0366.
+  It was not spent in this run: the rebuild was done earlier, from the cache.
+
+**Latency** (retrieval, CPU):
+- Text: p50 464 ms, p95 899 ms.
+- Graph: p50 470 ms, p95 897 ms over all questions; p50 470 ms, p95 896 ms for the 46 questions
+  routed to the graph.
+
+**Cost of this run:** $0.0288 (text) + $0.0330 (graph) = **$0.0618** (cap $0.10).
+
+**What the clean run shows** (observations only; nothing was changed):
+- **With resolution fixed, ranking is now the limit.** Facts are scored by the PPR mass of their
+  two ends. That favours every fact next to the seed project (`has_unit_type`, `has_amenity`,
+  `located_in`), so the second-hop facts never make the top 8. Examples:
+  - multihop-012 (the Kochi developer's director) was shown only Palm Grove Kochi's amenities and
+    unit types.
+  - superseded-001 was shown only unit-type links, not the dated price facts.
+- **Routing changed with the graph.**
+  - 46 questions were routed to the graph, against 73 in run B.
+  - 8 of 22 multihop questions (the booking-amount and brokerage ones) no longer link two separate
+    entities, so they ran the text pipeline.
+  - 8 of 21 superseded questions have no time word ("What price should I quote today…") and ran
+    the text pipeline.
+- **The earlier superseded gains (+33 to +48) do not hold.** They partly depended on the
+  over-merged graph, which put many price facts next to each project. The clean gain is +9.5.
+- **Not tried, so not claimed:** HippoRAG's own fact selection (question-to-fact embedding
+  similarity before PPR) and a different fact score. Either would be a new experiment with
+  settings declared in advance, ideally judged on corpus 2.
