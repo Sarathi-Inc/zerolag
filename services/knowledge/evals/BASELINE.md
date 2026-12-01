@@ -674,9 +674,9 @@ entity, which suits short single-topic paragraphs.
   themselves (fact retrieval, routing) were not tuned there beyond one run, but this
   configuration was still chosen with corpus 1 in view.
 
-## Plan 2 Task 2: second-pass retrieval (frozen configuration; results below once run)
+## Plan 2 Task 2: second-pass retrieval (frozen configuration; REJECTED)
 
-Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default true, `KnowledgeSettings.two_pass`); no
+Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default now false after this run, `KnowledgeSettings.two_pass`); no
 live run has been made. Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
 
 - salient terms: capitalised multi-word names (2 to 5 tokens) and numbers with units, from the top 3
@@ -708,3 +708,19 @@ ZEROLAG_KNOWLEDGE_EVAL_DATABASE_URL=postgresql+asyncpg://zerolag:zerolag@localho
 Decision rule (plan, step 5): keep only if corpus 1 multihop improves and neither held-out set
 regresses by more than 2 points on any headline metric; otherwise set `two_pass` default to false
 (or revert) and record the numbers here as "second-pass retrieval rejected".
+
+### Results (2026-12-01, frozen configuration, one run per corpus, per-KB floors)
+
+Cost $0.2867 + $0.1606 + $0.0997 = $0.547. All three `--compare` runs passed (no headline metric more
+than 2 points worse), but the keep rule needs corpus-1 multihop to improve, and it did not.
+
+| Corpus | accuracy | strict citation | refusal | wrong-doc | multihop acc | triggered | latency p50 / p95 ms |
+|---|---|---|---|---|---|---|---|
+| 1 (dev, 108 q) | 76.8 -> 77.8 | 85.1 -> 87.2 | 91.7 -> 91.7 | 0.0 -> 0.0 | 59.1 -> 59.1 (n=22) | 51 of 108 | 609 / 1202 -> 915 / 1788 |
+| 2 (held, 41 q) | 75.6 -> 80.5 | 67.3 -> 66.7 | 80.5 -> 82.9 | 0.0 -> 0.0 | 25.0 -> 50.0 (n=8) | 23 of 41 | 1222 / 1296 -> 2239 / 2546 |
+| 3 (held, 50 q) | 88.0 -> 88.0 | 99.3 -> 98.6 | 96.0 -> 98.0 | 0.0 -> 0.0 | 88.0 -> 88.0 (n=50) | 28 of 50 | 1249 / 1720 -> 1122 / 2445 |
+
+Corpus-1 gains came from `superseded` (33.3 -> 38.1, one question), not multihop; 18 of 22 multihop
+questions triggered the second pass and none changed outcome. Corpus-2's multihop gain is 2 of 8
+questions (n too small), and latency roughly doubled there. Verdict: rejected by the plan's rule;
+`two_pass` stays in the code, default off.

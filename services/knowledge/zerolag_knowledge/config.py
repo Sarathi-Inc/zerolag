@@ -30,4 +30,6 @@ class KnowledgeSettings(BaseSettings):
     # value was fitted on corpus 1 and never fires on real documents (corpus 2 scores 2 to 9).
     relevance_floor: float = -3.0
     # Second-pass retrieval for multi-step questions (retrieve/two_pass.py).
-    two_pass: bool = True
+    # Off: it did not improve corpus-1 multihop (BASELINE.md, Plan 2 Task 2). Set
+    # ZEROLAG_KNOWLEDGE_TWO_PASS=true to turn it on.
+    two_pass: bool = False
