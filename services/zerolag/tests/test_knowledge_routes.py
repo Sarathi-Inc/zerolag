@@ -349,3 +349,104 @@ async def test_writes_are_committed_before_the_response(kapp) -> None:
         assert probed.result == []
     finally:
         await c.aclose()
+
+
+async def test_oversized_request_is_refused_before_it_is_read(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        agent = await _agent(c)
+        for url in (
+            f"/api/knowledge/bases/{kb}/documents",
+            f"/api/knowledge/agents/{agent}/documents",
+        ):
+            r = await c.post(
+                url,
+                files=[("files", ("a.txt", b"x"))],
+                headers={"content-length": str(20 * 50 * 1024 * 1024 + 1024 * 1024 + 1)},
+            )
+            assert (r.status_code, r.json()["detail"]) == (413, "This upload is too large.")
+        assert not (kapp.state.settings.knowledge_dir / ".incoming").exists()
+    finally:
+        await c.aclose()
+
+
+async def test_document_cap_is_atomic_and_reuploads_are_free(kapp, monkeypatch) -> None:
+    from zerolag.knowledge import routes
+
+    monkeypatch.setattr(routes, "MAX_DOCUMENTS", 3)
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        url = f"/api/knowledge/bases/{kb}/documents"
+        jobs.runtime(kapp).stopping = True
+        assert (await _upload(c, url, "one.txt", "hello")).status_code == 202
+        assert (await _upload(c, url, "two.txt", "hello")).status_code == 202
+        # Two uploads racing for the last place: exactly one gets it.
+        results = await asyncio.gather(
+            _upload(c, url, "three.txt", "hello"), _upload(c, url, "four.txt", "hello")
+        )
+        assert sorted(r.status_code for r in results) == [202, 409]
+        # At the cap, a new version of a file already there is not one more document.
+        assert (await _upload(c, url, "one.txt", "hello again")).status_code == 202
+        assert (await _upload(c, url, "five.txt", "hello")).status_code == 409
+        async with kapp.state.sessionmaker() as s:
+            assert len((await s.scalars(select(IngestJob))).all()) == 4
+    finally:
+        await c.aclose()
+
+
+async def test_try_it_uses_each_bases_own_floor(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        agent = await _agent(c)
+        kb1, kb2 = await _company_kb(c, "One"), await _company_kb(c, "Two")
+        await _upload(c, f"/api/knowledge/bases/{kb1}/documents", "alpha.txt", ALPHA)
+        await _upload(c, f"/api/knowledge/bases/{kb2}/documents", "beta.txt", BETA)
+        await _wait_jobs(kapp)
+        for kb in (kb1, kb2):
+            await c.put(f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": True})
+        search = f"/api/knowledge/agents/{agent}/search"
+
+        async def floors(one, two):
+            async with kapp.state.sessionmaker() as s:
+                await s.execute(
+                    update(KnowledgeBase).where(KnowledgeBase.id == kb1).values(relevance_floor=one)
+                )
+                await s.execute(
+                    update(KnowledgeBase).where(KnowledgeBase.id == kb2).values(relevance_floor=two)
+                )
+                await s.commit()
+            return (await c.post(search, json={"query": "Alpha plan Beta rocket"})).json()
+
+        both = await floors(None, None)
+        assert {p["document"] for p in both["passages"]} == {"Alpha", "Beta"}
+        r = await floors(100.0, -3.0)  # One's floor is out of reach; Two's passage stays
+        assert {p["document"] for p in r["passages"]} == {"Beta"} and not r["refused"]
+        r = await floors(100.0, 100.0)
+        assert r["passages"] == [] and r["refused"] is True
+    finally:
+        await c.aclose()
+
+
+async def test_failed_job_shows_its_file_name(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        async with kapp.state.sessionmaker() as s:
+            owner = await s.scalar(select(KnowledgeBase.account_id))
+            s.add(
+                IngestJob(
+                    account_id=owner,
+                    kb_id=kb,
+                    status="failed",
+                    filename="broken.pdf",
+                    error="This document couldn't be processed. Try again.",
+                )
+            )
+            await s.commit()
+        (row,) = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert row["filename"] == "broken.pdf" and row["status"] == "failed"
+        assert row["error"].startswith("This document couldn't")
+    finally:
+        await c.aclose()

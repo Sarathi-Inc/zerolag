@@ -7,6 +7,7 @@ SameSite=Lax) and are streamed to disk, never read whole into memory."""
 
 import asyncio
 import os
+import shutil
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,7 +37,9 @@ from zerolag_knowledge.answer import retrieve_context
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
+from zerolag_knowledge.retrieve import build_context, hybrid, needs_second_pass
 from zerolag_knowledge.retrieve.floor import effective_floor
+from zerolag_knowledge.retrieve.two_pass import second_pass
 
 router = APIRouter(prefix="/api/knowledge")
 
@@ -45,6 +48,7 @@ Scope = Annotated[OwnerScope, Depends(owner_scope)]
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_DOCUMENTS = 200
 MAX_FILES_PER_REQUEST = 20
+MAX_REQUEST_BYTES = MAX_FILES_PER_REQUEST * MAX_FILE_BYTES + 1024 * 1024
 CHUNK = 1024 * 1024
 ALLOWED = {
     ".pdf",
@@ -64,6 +68,7 @@ FAILED_JOB_DAYS = 7
 NOT_FOUND = "That isn't in your knowledge."
 DOC_NOT_FOUND = "That document isn't in your knowledge."
 TOO_BIG = "This file is larger than 50 MB."
+TOO_LARGE_REQUEST = "This upload is too large."
 TOO_MANY = "This knowledge base already has 200 documents."
 BAD_TYPE = "Zerolag can't read this file type yet."
 TOO_MANY_FILES = "Upload up to 20 files at a time."
@@ -78,6 +83,10 @@ async def require_multipart(
     kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if kind != "multipart/form-data":
         raise HTTPException(status_code=415, detail="Content-Type must be multipart/form-data")
+    # Refused before Starlette spools the body: a client cannot fill the disk with one request.
+    length = request.headers.get("content-length", "")
+    if not length.isdigit() or int(length) > MAX_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail=TOO_LARGE_REQUEST)
 
 
 Multipart = Depends(require_multipart)
@@ -216,8 +225,8 @@ async def _documents(db: AsyncSession, settings, owner_id: str, kb_id: str) -> l
         out.append(
             {
                 "id": job.id,
-                "title": _job_filename(settings, owner_id, kb_id, job.id),
-                "filename": _job_filename(settings, owner_id, kb_id, job.id),
+                "title": job.filename or _job_filename(settings, owner_id, kb_id, job.id),
+                "filename": job.filename or _job_filename(settings, owner_id, kb_id, job.id),
                 "status": job.status,
                 "error": job.error if job.status == "failed" else None,
                 "quality": None,
@@ -360,9 +369,9 @@ async def _spool(upload: UploadFile, directory: Path) -> Path:
     return path
 
 
-async def _accept_uploads(
-    db: AsyncSession, request: Request, owner_id: str, kb: KnowledgeBase, files: list[UploadFile]
-) -> list[dict]:
+async def _spool_all(request: Request, files: list[UploadFile]) -> list[tuple[Path, str]]:
+    """Check every file's type, then stream each to disk (size checked as it goes). Nothing is
+    queued or created yet; on any failure the files already written are removed."""
     if not files:
         raise HTTPException(status_code=422, detail=NO_FILES)
     if len(files) > MAX_FILES_PER_REQUEST:
@@ -370,38 +379,80 @@ async def _accept_uploads(
     for f in files:
         if not _extension_ok(f.filename or ""):
             raise HTTPException(status_code=422, detail=BAD_TYPE)
-    taken = await db.scalar(
-        select(func.count())
-        .select_from(Document)
-        .where(Document.kb_id == kb.id, Document.superseded_by.is_(None))
+    scratch = Path(request.app.state.settings.knowledge_dir) / ".incoming"
+    scratch.mkdir(parents=True, exist_ok=True)
+    spooled: list[tuple[Path, str]] = []
+    try:
+        for f in files:
+            spooled.append((await _spool(f, scratch), _clean_name(f.filename or "")))
+    except BaseException:
+        _drop(spooled)
+        raise
+    return spooled
+
+
+def _drop(spooled: list[tuple[Path, str]]) -> None:
+    for path, _ in spooled:
+        path.unlink(missing_ok=True)
+
+
+async def _queue(
+    db: AsyncSession,
+    request: Request,
+    owner_id: str,
+    kb: KnowledgeBase,
+    spooled: list[tuple[Path, str]],
+) -> list[dict]:
+    """Count, then queue every file of the request in one transaction under a per-base lock, so
+    two uploads racing at 199 documents cannot both get in. A file that replaces a current one
+    (same name) is a new version, not one more document."""
+    settings = request.app.state.settings
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(kb.id))))
+    known = set(
+        await db.scalars(
+            select(Document.filename).where(
+                Document.kb_id == kb.id, Document.superseded_by.is_(None)
+            )
+        )
     )
-    waiting = await db.scalar(
+    waiting = set(
+        await db.scalars(
+            select(IngestJob.filename).where(
+                IngestJob.kb_id == kb.id,
+                IngestJob.document_id.is_(None),
+                IngestJob.status.in_(("queued", "running")),
+            )
+        )
+    )
+    waiting_unnamed = await db.scalar(
         select(func.count())
         .select_from(IngestJob)
         .where(
             IngestJob.kb_id == kb.id,
             IngestJob.document_id.is_(None),
             IngestJob.status.in_(("queued", "running")),
+            IngestJob.filename.is_(None),
         )
     )
-    if (taken or 0) + (waiting or 0) + len(files) > MAX_DOCUMENTS:
+    waiting.discard(None)
+    fresh = {name for _, name in spooled} - known - waiting
+    if len(known | waiting) + (waiting_unnamed or 0) + len(fresh) > MAX_DOCUMENTS:
         raise HTTPException(status_code=409, detail=TOO_MANY)
-
-    settings = request.app.state.settings
-    scratch = Path(settings.knowledge_dir) / ".incoming"
-    scratch.mkdir(parents=True, exist_ok=True)
-    spooled: list[tuple[Path, str]] = []
+    queued: list[dict] = []
     try:
-        for f in files:  # all checked before any is queued
-            spooled.append((await _spool(f, scratch), _clean_name(f.filename or "")))
-        queued = []
         for path, name in spooled:
-            job = await jobs.enqueue(db, owner_id, kb.id, path, name, settings=settings)
+            job = await jobs.enqueue(
+                db, owner_id, kb.id, path, name, settings=settings, commit=False
+            )
             queued.append({"job_id": job.id, "filename": name, "status": "queued"})
-    finally:
-        for path, _ in spooled:
-            path.unlink(missing_ok=True)
-    jobs.kick(request.app)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        for item in queued:
+            shutil.rmtree(
+                jobs.job_dir(settings, owner_id, kb.id, item["job_id"]), ignore_errors=True
+            )
+        raise
     return queued
 
 
@@ -410,7 +461,12 @@ async def upload_documents(
     kb_id: str, scope: Scope, request: Request, files: list[UploadFile]
 ) -> list[dict]:
     kb = await _kb(scope, kb_id)
-    return await _accept_uploads(scope.db, request, scope.owner_id, kb, files)
+    spooled = await _spool_all(request, files)
+    try:
+        return await _queue(scope.db, request, scope.owner_id, kb, spooled)
+    finally:
+        _drop(spooled)
+        jobs.kick(request.app)
 
 
 # --- an agent's checklist -----------------------------------------------------------------------
@@ -540,9 +596,15 @@ async def upload_agent_documents(
     agent_id: str, scope: Scope, request: Request, files: list[UploadFile]
 ) -> list[dict]:
     await _agent(scope, agent_id)
-    kb = await ensure_agent_kb(scope.db, scope.owner_id, agent_id)
-    await scope.db.commit()  # the own base exists before the (separately committed) jobs
-    return await _accept_uploads(scope.db, request, scope.owner_id, kb, files)
+    spooled = await _spool_all(
+        request, files
+    )  # types and sizes first: a bad upload creates nothing
+    try:
+        kb = await ensure_agent_kb(scope.db, scope.owner_id, agent_id)
+        return await _queue(scope.db, request, scope.owner_id, kb, spooled)
+    finally:
+        _drop(spooled)
+        jobs.kick(request.app)
 
 
 # --- try it -------------------------------------------------------------------------------------
@@ -562,42 +624,48 @@ async def search(
     agent_scope = await scope_for_agent(db, agent_id)
     if not agent_scope.document_ids:
         return {"passages": [], "refused": True, "scope_version": agent_scope.version}
-    embedder, reranker = await jobs._models(request.app)
+    embedder, reranker = await jobs.models(request.app)
     cfg = KnowledgeSettings()
-    # The most permissive floor among the bases the agent can see: a passage is refused only
-    # when it would be below every base's own floor.
-    floors = list(
-        await db.scalars(
-            select(KnowledgeBase.relevance_floor)
-            .join(Document, Document.kb_id == KnowledgeBase.id)
-            .where(Document.id.in_(agent_scope.document_ids))
-            .distinct()
-        )
+    # Each document's own base decides its floor (the base's calibrated one, else the default).
+    rows = await db.execute(
+        select(Document.id, KnowledgeBase.relevance_floor)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .where(Document.id.in_(agent_scope.document_ids))
     )
-    effective = [effective_floor(f, cfg.relevance_floor) for f in floors]
-    floor = min((f for f in effective if f is not None), default=None)
-    result = await retrieve_context(
-        db,
-        agent_scope,
-        body.query,
-        embedder=embedder,
-        reranker=reranker,
-        budget_tokens=cfg.context_tokens,
-        mode=cfg.retrieval_mode,
-        account_id=scope.owner_id,
-        floor=floor,
-        two_pass=cfg.two_pass,
-    )
-    refused = not result.context.passages or (
-        floor is not None and result.best_score is not None and result.best_score < floor
-    )
+    floors = {doc_id: effective_floor(f, cfg.relevance_floor) for doc_id, f in rows.all()}
+    known = [f for f in floors.values() if f is not None]
+    lowest = min(known) if known and len(known) == len(floors) else None
+
+    if cfg.retrieval_mode == "graph":
+        result = await retrieve_context(
+            db, agent_scope, body.query, embedder=embedder, reranker=reranker,
+            budget_tokens=cfg.context_tokens, mode="graph", account_id=scope.owner_id,
+            floor=lowest, two_pass=False,
+        )  # fmt: skip
+        keep = result.context.passages
+        if lowest is not None and result.best_score is not None and result.best_score < lowest:
+            keep = []
+    else:
+        cands = await hybrid(db, agent_scope, body.query, embedder=embedder, k=40)
+        ranked = await reranker.rerank(body.query, cands, top=12)
+        best = ranked[0].score if ranked else None
+        if cfg.two_pass and ranked and needs_second_pass(body.query, best, lowest):
+            ranked = await second_pass(
+                db, agent_scope, body.query, cands, ranked,
+                embedder=embedder, reranker=reranker, k=40, top=12,
+            )  # fmt: skip
+        # A passage below its own base's floor is not relevant there, whatever the others score.
+        ranked = [
+            c
+            for c in ranked
+            if floors.get(c.document_id) is None or c.score >= floors[c.document_id]
+        ]
+        keep = build_context(ranked, cfg.context_tokens).passages
+    refused = not keep
     passages = []
-    if not refused:
-        for p in result.context.passages:
-            title = p.doc_title or (p.sources[0].doc_title if p.sources else "")
-            unit = p.unit_label or (p.sources[0].unit_label if p.sources else None)
-            page = p.page if p.page is not None else (p.sources[0].page if p.sources else None)
-            passages.append(
-                {"n": p.n, "text": p.text, "document": title, "unit": unit, "page": page}
-            )
+    for p in keep:
+        title = p.doc_title or (p.sources[0].doc_title if p.sources else "")
+        unit = p.unit_label or (p.sources[0].unit_label if p.sources else None)
+        page = p.page if p.page is not None else (p.sources[0].page if p.sources else None)
+        passages.append({"n": p.n, "text": p.text, "document": title, "unit": unit, "page": page})
     return {"passages": passages, "refused": refused, "scope_version": agent_scope.version}

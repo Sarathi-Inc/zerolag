@@ -79,7 +79,7 @@ def runtime(app: FastAPI) -> Runtime:
     return rt
 
 
-async def _models(app: FastAPI) -> tuple[Embedder, Reranker]:
+async def models(app: FastAPI) -> tuple[Embedder, Reranker]:
     """One embedder and one reranker per process, loaded once (the load is slow)."""
     rt = runtime(app)
     async with rt.load_lock:
@@ -108,11 +108,13 @@ async def enqueue(
     filename: str,
     *,
     settings: Any,
+    commit: bool = True,
 ) -> IngestJob:
     """Save the upload under `knowledge_dir/<account>/<kb>/<job id>/<filename>` and queue a job.
 
     The file keeps its own name (the package versions documents by filename); the job id keeps
-    two uploads of one name apart. The job row is committed here, before the caller responds.
+    two uploads of one name apart. The job row is committed here, before the caller responds
+    (`commit=False` leaves that to the caller, who then owns removing the files on failure).
     Call `kick(app)` afterwards to start the runner."""
     job_id = new_id("ijb")
     target = job_dir(settings, account_id, kb_id, job_id) / _safe_name(filename)
@@ -122,8 +124,17 @@ async def enqueue(
         shutil.copyfile(upload_path, target)
 
     await asyncio.to_thread(save)
-    job = IngestJob(id=job_id, account_id=account_id, kb_id=kb_id, status="queued")
+    job = IngestJob(
+        id=job_id,
+        account_id=account_id,
+        kb_id=kb_id,
+        status="queued",
+        filename=_safe_name(filename),
+    )
     db.add(job)
+    if not commit:
+        await db.flush()
+        return job
     try:
         await db.commit()
     except BaseException:
@@ -330,7 +341,7 @@ async def run_job(app: FastAPI, job_id: str) -> None:
         if sentence is not None:
             await _finish(app, job_id, "failed", error=sentence)
             return
-    embedder, reranker = await _models(app)
+    embedder, reranker = await models(app)
     llm: _Watch | None = None
     token_id: str | None = None
     try:

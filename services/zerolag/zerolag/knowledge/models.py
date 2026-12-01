@@ -87,6 +87,7 @@ class IngestJob(KnowledgeServiceBase):
     account_id: Mapped[str] = mapped_column(String, index=True)
     kb_id: Mapped[str] = mapped_column(String, index=True)
     document_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    filename: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="queued")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
