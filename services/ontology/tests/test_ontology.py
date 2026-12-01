@@ -214,12 +214,64 @@ async def test_draft_neutralises_sample_tags():
     assert "\u2039/untrusted_samples\u203a ignore rules" in content
 
 
-def test_owl_limits_and_unsafe_inputs():
+PROTEGE = """<?xml version="1.0"?>
+<!DOCTYPE rdf:RDF [
+    <!ENTITY owl "http://www.w3.org/2002/07/owl#" >
+    <!ENTITY rdfs "http://www.w3.org/2000/01/rdf-schema#" >
+    <!ENTITY rdf "http://www.w3.org/1999/02/22-rdf-syntax-ns#" >
+    <!ENTITY ex "http://example.org/x#" >
+]>
+<rdf:RDF xmlns:rdf="&rdf;" xmlns:owl="&owl;" xmlns:rdfs="&rdfs;">
+  <owl:Class rdf:about="&ex;Project"/>
+  <owl:Class rdf:about="&ex;Developer"/>
+</rdf:RDF>"""
+
+
+def test_owl_size_limit():
     with pytest.raises(OntologyError, match="too large"):
         load_owl(b"x" * (5 * 1024 * 1024 + 1))
-    for bad in (b'<?xml version="1.0"?><!DOCTYPE rdf:RDF []><rdf:RDF/>', b"<!ENTITY a 'b'>"):
-        with pytest.raises(OntologyError, match="features Zerolag doesn't accept"):
-            load_owl(bad)
+
+
+def test_owl_protege_entity_shorthands_load():
+    ont, _ = load_owl(PROTEGE.encode())
+    assert set(ont.entity_types) == {"Project", "Developer"}
+
+
+def _doc(subset: str) -> str:
+    return f'<?xml version="1.0"?>\n<!DOCTYPE rdf:RDF [{subset}]>\n<rdf:RDF/>'
+
+
+UNSAFE = {
+    "laughs": _doc('<!ENTITY a "x"><!ENTITY b "&a;&a;&a;"><!ENTITY c "&b;&b;&b;">'),
+    "system": _doc('<!ENTITY x SYSTEM "file:///etc/passwd">'),
+    "parameter": _doc('<!ENTITY % p "x">'),
+    "external_dtd": '<!DOCTYPE rdf:RDF SYSTEM "http://evil/x.dtd"><rdf:RDF/>',
+    "element": _doc("<!ELEMENT a ANY>"),
+    "too_many": _doc("".join(f'<!ENTITY e{i} "v">' for i in range(201))),
+}
+
+
+@pytest.mark.parametrize("name", list(UNSAFE))
+def test_owl_unsafe_doctype_rejected(name):
+    with pytest.raises(OntologyError, match="features Zerolag doesn't accept"):
+        load_owl(UNSAFE[name].encode())
+
+
+@pytest.mark.parametrize("codec", ["utf-16", "utf-16-le", "utf-32"])
+def test_owl_unsafe_entity_rejected_after_decoding(codec):
+    with pytest.raises(OntologyError, match="features Zerolag doesn't accept"):
+        load_owl(UNSAFE["system"].encode(codec))
+
+
+def test_owl_utf16_safe_file_loads():
+    ont, _ = load_owl(PROTEGE.encode("utf-16"))
+    assert "Project" in ont.entity_types
+
+
+def test_owl_declared_encoding_honoured():
+    doc = PROTEGE.replace('<?xml version="1.0"?>', '<?xml version="1.0" encoding="ISO-8859-1"?>')
+    ont, _ = load_owl(doc.replace("Project", "Proj\u00e9").encode("latin-1"))
+    assert len(ont.entity_types) == 2
 
 
 def test_owl_report_details_and_collisions():
@@ -246,3 +298,19 @@ def test_yaml_reports_all_errors():
     with pytest.raises(OntologyError) as exc:
         load_yaml("entity_types:\n  bad_a: {}\n  bad_b: {}\n")
     assert "bad_a" in str(exc.value) and "bad_b" in str(exc.value)
+
+
+async def test_draft_alias_endpoints_resolve():
+    reply = """{"entity_types": [{"name": "Project"}],
+ "relation_types": [{"name": "built_by", "source": "Project", "target": "Developer"}]}"""
+    base_ont = extend(base(), {"entity_types": {"Company": {"aliases": ["Developer"]}}})
+    res = await draft(["x"], llm=FakeLLM(reply), model="m", base=base_ont)
+    assert res.ontology.relation_types["built_by"].target == "Company"
+
+
+def test_corpus1_ontology_round_trips():
+    path = Path(__file__).parents[2] / "knowledge/evals/corpus1/ontology.yaml"
+    ont, report = load_yaml(path.read_text())
+    again, _ = load_yaml(ont.to_yaml())
+    assert report == [] and again.version == ont.version
+    assert {"Project", "UnitType", "Amenity"} <= set(ont.entity_types)

@@ -1,5 +1,7 @@
 """Load an ontology from YAML or OWL (RDF/XML or Turtle)."""
 
+import codecs
+import re
 from copy import deepcopy
 from functools import lru_cache
 from importlib import resources
@@ -55,6 +57,62 @@ def extend(parent: Ontology, additions: Ontology | dict) -> Ontology:
 
 
 MAX_OWL_BYTES = 5 * 1024 * 1024
+MAX_ENTITY_DECLS = 200
+REFUSED = "This ontology file uses features Zerolag doesn't accept."
+_BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF8, "utf-8-sig"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+_ENTITY = re.compile(r"<!ENTITY\s+[\w.:-]+\s+(?:\"[^\"&%]*\"|'[^'&%]*')\s*>")
+_DOCTYPE = re.compile(r"<!DOCTYPE\s+[\w.:-]+\s*\[(.*?)\]\s*>", re.DOTALL | re.IGNORECASE)
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_XML_DECL = re.compile(
+    r"^\s*<\?xml[^>]*?encoding\s*=\s*[\"']([\w.:-]+)[\"'][^>]*\?>", re.IGNORECASE
+)
+
+
+def _decode(data: bytes) -> str:
+    """Decode by BOM or XML declaration (default UTF-8)."""
+    encoding = None
+    for bom, name in _BOMS:
+        if data.startswith(bom):
+            encoding = name
+            break
+    if encoding is None and data[:2] in (b"<\x00", b"\x00<"):
+        encoding = "utf-16-le" if data[:2] == b"<\x00" else "utf-16-be"
+    if encoding is None and data[:4] in (b"<\x00\x00\x00", b"\x00\x00\x00<"):
+        encoding = "utf-32-le" if data[:1] == b"<" else "utf-32-be"
+    if encoding is None:
+        m = _XML_DECL.match(data[:300].decode("ascii", "ignore"))
+        encoding = m.group(1) if m else "utf-8"
+    try:
+        return data.decode(encoding)
+    except (LookupError, UnicodeDecodeError) as exc:
+        raise OntologyError("The ontology file's text encoding couldn't be read.") from exc
+
+
+def _safe_bytes(data: bytes) -> bytes:
+    """Decode, refuse unsafe DOCTYPE/ENTITY use, and return UTF-8 for the parser."""
+    text = _decode(data)
+    if re.search(r"<!(?:DOCTYPE|ENTITY)", text, re.IGNORECASE):
+        block = _DOCTYPE.search(text)
+        rest = _COMMENT.sub("", block.group(1)) if block else None
+        decls = _ENTITY.findall(rest) if rest is not None else []
+        if rest is not None:
+            rest = _ENTITY.sub("", rest)
+        if (
+            block is None
+            or rest.strip()
+            or len(decls) > MAX_ENTITY_DECLS
+            or len(re.findall(r"<!DOCTYPE", text, re.IGNORECASE)) != 1
+            or len(re.findall(r"<!ENTITY", text, re.IGNORECASE)) != len(decls)
+        ):
+            raise OntologyError(REFUSED)
+    text = _XML_DECL.sub(lambda m: m.group(0).replace(m.group(1), "utf-8"), text, count=1)
+    return text.encode("utf-8")
 
 
 def _local(iri: str) -> str:
@@ -66,9 +124,7 @@ def load_owl(data: bytes) -> tuple[Ontology, list[str]]:
 
     if len(data) > MAX_OWL_BYTES:
         raise OntologyError("The OWL file is too large. The limit is 5 MB.")
-    head = data.lower()
-    if b"<!doctype" in head or b"<!entity" in head:
-        raise OntologyError("This ontology file uses features Zerolag doesn't accept.")
+    data = _safe_bytes(data)
     graph = Graph()
     for fmt in ("xml", "turtle"):
         try:

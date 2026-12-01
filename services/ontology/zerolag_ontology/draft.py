@@ -157,8 +157,7 @@ async def draft(samples: list[str], *, llm: LLMLike, model: str, base: Ontology)
                 owner.setdefault(_key(x), name)
 
         def resolve(n: str) -> str:
-            n = pascal_case(n)
-            return fold.get(n, n)
+            return owner.get(_key(n)) or fold.get(pascal_case(n)) or pascal_case(n)
 
         relations: dict[str, RelationType] = {}
         for r in parsed.relation_types:
