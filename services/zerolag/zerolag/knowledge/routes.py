@@ -304,9 +304,11 @@ async def patch_base(
 
 
 @router.delete("/bases/{kb_id}", status_code=204)
-async def delete_base(kb_id: str, scope: Scope) -> Response:
+async def delete_base(kb_id: str, scope: Scope, request: Request) -> Response:
     kb = await _kb(scope, kb_id)
     await delete_kb(scope.db, kb.id, scope.owner_id)
+    await scope.db.flush()
+    jobs.remove_kb_dir(request.app.state.settings, scope.owner_id, kb.id)
     return Response(status_code=204)
 
 
@@ -320,7 +322,7 @@ async def list_documents(kb_id: str, scope: Scope, request: Request) -> list[dic
 
 
 @router.delete("/documents/{document_id}", status_code=204)
-async def delete_document_route(document_id: str, scope: Scope) -> Response:
+async def delete_document_route(document_id: str, scope: Scope, request: Request) -> Response:
     doc = await _document(scope, document_id)
     # Every version of the file goes, not only the current one.
     ids = list(
@@ -332,9 +334,14 @@ async def delete_document_route(document_id: str, scope: Scope) -> Response:
     )
     for doc_id in ids:
         await delete_document(scope.db, doc_id, commit=False)
+    stored = list(
+        await scope.db.scalars(select(IngestJob.id).where(IngestJob.document_id.in_(ids)))
+    )
     await scope.db.execute(delete(Document).where(Document.id.in_(ids)))
     await scope.db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(ids)))
     await scope.db.flush()
+    # The originals go with the document.
+    jobs.remove_job_dirs(request.app.state.settings, scope.owner_id, doc.kb_id, stored)
     return Response(status_code=204)
 
 

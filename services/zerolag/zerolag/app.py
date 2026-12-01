@@ -2,6 +2,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -42,6 +43,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        Path(app.state.settings.knowledge_dir).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        log.exception("could not create the knowledge storage directory")
     try:
         await recover_jobs(app)  # running ingest jobs queue again; the runner drains the queue
     except Exception:

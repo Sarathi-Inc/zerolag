@@ -7,6 +7,8 @@ Revision ID: 0011
 Revises: 0010
 """
 
+import logging
+
 import sqlalchemy as sa
 from alembic import op
 from pgvector.sqlalchemy import Vector
@@ -18,9 +20,36 @@ branch_labels = None
 depends_on = None
 
 
+LEGACY = "knowledge_legacy_20261202"
+
+
+def _set_aside_legacy_schema() -> None:
+    """A `knowledge` schema that exists before this migration was made by the package's own
+    `create_schema` (plan 1 tests and evals ran against the dev database). Alembic did not make
+    it, so its tables can't be trusted to match: rename it out of the way, never drop it."""
+    bind = op.get_bind()
+    exists = bind.execute(
+        sa.text("SELECT 1 FROM pg_namespace WHERE nspname = 'knowledge'")
+    ).scalar()
+    if not exists:
+        return
+    target = LEGACY
+    n = 1
+    while bind.execute(
+        sa.text("SELECT 1 FROM pg_namespace WHERE nspname = :n"), {"n": target}
+    ).scalar():
+        n += 1
+        target = f"{LEGACY}_{n}"
+    op.execute(f"ALTER SCHEMA knowledge RENAME TO {target}")
+    logging.getLogger("alembic.runtime.migration").warning(
+        "Schema 'knowledge' already existed; renamed it to '%s' (nothing was dropped).", target
+    )
+
+
 def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
-    op.execute("CREATE SCHEMA IF NOT EXISTS knowledge")
+    _set_aside_legacy_schema()
+    op.execute("CREATE SCHEMA knowledge")
     op.create_table(
         "entities",
         sa.Column("id", sa.String(), primary_key=True),
@@ -411,4 +440,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A schema set aside by `upgrade` (knowledge_legacy_*) is left alone.
     op.execute("DROP SCHEMA IF EXISTS knowledge CASCADE")

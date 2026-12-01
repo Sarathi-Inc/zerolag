@@ -14,7 +14,7 @@ from zerolag.knowledge.models import (
     KnowledgeServiceBase,
     OntologySuggestion,
 )
-from zerolag.proxy.metering import UsageEvent  # noqa: F401
+from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken
 from zerolag_knowledge.db import create_schema
 from zerolag_knowledge.ingest.embed import FakeEmbedder
@@ -87,7 +87,8 @@ async def test_enqueue_runs_to_indexed(kapp, tmp_path) -> None:
         doc = await s.get(Document, job.document_id)
         assert doc.status == "indexed"
         assert (await s.get(KnowledgeBase, "kb1")).relevance_floor is not None
-    assert not (kapp.state.settings.knowledge_dir / "u1" / "kb1" / jid).exists()
+    # A finished upload is kept as the document's original.
+    assert (kapp.state.settings.knowledge_dir / "u1" / "kb1" / jid / "plans.txt").exists()
 
 
 async def test_unreadable_file_fails_with_sentence(kapp, tmp_path) -> None:
@@ -96,6 +97,7 @@ async def test_unreadable_file_fails_with_sentence(kapp, tmp_path) -> None:
     jobs.kick(kapp)
     (job,) = await _wait(kapp, [jid])
     assert job.status == "failed" and job.error == "This document couldn't be read."
+    assert not (kapp.state.settings.knowledge_dir / "u1" / "kb1" / jid).exists()  # failed: removed
 
 
 async def test_cap_reached_fails_without_model_calls(kapp, tmp_path, monkeypatch) -> None:
@@ -402,7 +404,7 @@ async def test_stop_keeps_upload_and_rerun_succeeds(kapp, tmp_path, monkeypatch)
     monkeypatch.setattr(jobs.pipeline, "ingest", real)
     await jobs.recover_jobs(kapp)
     (job,) = await _wait(kapp, [jid])
-    assert job.status == "done" and not d.exists()
+    assert job.status == "done" and d.exists()
 
 
 async def test_job_token_revoked_after_success_and_failure(kapp, tmp_path, monkeypatch) -> None:

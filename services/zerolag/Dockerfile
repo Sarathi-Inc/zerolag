@@ -28,7 +28,8 @@ RUN uv sync --frozen --no-dev --package zerolag
 
 ENV PATH="/app/.venv/bin:$PATH"
 
-RUN useradd --create-home --uid 10001 zerolag
+RUN useradd --create-home --uid 10001 zerolag \
+    && mkdir -p /var/lib/zerolag/knowledge && chown -R zerolag /var/lib/zerolag
 USER zerolag
 
 EXPOSE 8000

@@ -129,3 +129,38 @@ def test_knowledge_migration_matches_package_metadata_and_round_trips() -> None:
     assert asyncio.run(_schema_state(url)) == {}
     command.upgrade(cfg, "head")
     assert set(asyncio.run(_schema_state(url))) == set(expected)
+
+
+def test_migration_sets_aside_a_schema_the_package_created() -> None:
+    """The dev database got a `knowledge` schema from the package's own create_schema before
+    migration 0011 existed. The migration renames it (never drops it) and carries on."""
+    admin_url, url = _urls()
+    asyncio.run(_recreate(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = url
+
+    async def prepare() -> None:
+        engine = create_async_engine(url, isolation_level="AUTOCOMMIT")
+        async with engine.connect() as conn:
+            await conn.execute(text("CREATE SCHEMA knowledge"))
+            await conn.execute(text("CREATE TABLE knowledge.knowledge_bases (id text)"))
+            await conn.execute(text("INSERT INTO knowledge.knowledge_bases VALUES ('keep-me')"))
+        await engine.dispose()
+
+    async def legacy() -> list[str]:
+        engine = create_async_engine(url)
+        async with engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT id FROM knowledge_legacy_20261202.knowledge_bases")
+            )
+            out = [r[0] for r in rows]
+        await engine.dispose()
+        return out
+
+    asyncio.run(prepare())
+    command.upgrade(cfg, "head")
+    assert set(asyncio.run(_schema_state(url))) == set(_expected())
+    assert asyncio.run(legacy()) == ["keep-me"]
+    command.downgrade(cfg, "0010")  # leaves the set-aside schema alone
+    assert asyncio.run(legacy()) == ["keep-me"]

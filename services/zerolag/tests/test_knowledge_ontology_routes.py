@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -175,11 +176,14 @@ async def test_draft_uses_body_pages_and_is_not_active(kapp, monkeypatch) -> Non
             ).all()
         assert tokens and all(t.revoked_at is not None for t in tokens)
         assert made[0]["token"]
-        # Too short: a plain sentence.
+        # Short documents are used whole; only a knowledge base with no text is refused.
         short = await _company_kb(c, "Short")
-        await _pages(kapp, short, 3)
+        _, short_ids = await _pages(kapp, short, 3)
         r = await c.post(f"{B}/draft", json={"kb_id": short})
-        assert r.status_code == 422 and "too short" in r.json()["detail"]
+        assert r.status_code == 200 and set(r.json()["sources"][0]["chunk_ids"]) == set(short_ids)
+        empty = await _company_kb(c, "Empty")
+        r = await c.post(f"{B}/draft", json={"kb_id": empty})
+        assert r.status_code == 422 and "no text" in r.json()["detail"]
     finally:
         await c.aclose()
 
@@ -273,10 +277,23 @@ async def test_accept_extends_activates_and_requeues_only_affected(kapp) -> None
                 )
                 await s.commit()
                 names[name] = d.id
-        # Only fleet.txt still has its upload on disk.
+        # Only fleet.txt still has its upload on disk (kept after its job finished).
         stored = jobs.job_dir(kapp.state.settings, owner, graph_kb, "old") / "fleet.txt"
         stored.parent.mkdir(parents=True)
         stored.write_text("The Vehicle fleet leaves at dawn.")
+        async with kapp.state.sessionmaker() as s:
+            s.add(
+                IngestJob(
+                    id="old",
+                    account_id=owner,
+                    kb_id=graph_kb,
+                    document_id=names["fleet.txt"],
+                    filename="fleet.txt",
+                    status="done",
+                    finished_at=datetime.now(UTC),
+                )
+            )
+            await s.commit()
 
         sid = await _suggest(kapp, c, "Vehicle")
         r = await c.post(f"{B}/suggestions/{sid}", json={"action": "accept"})
@@ -292,9 +309,12 @@ async def test_accept_extends_activates_and_requeues_only_affected(kapp) -> None
         assert got["ontology"]["parent"] is not None
         async with kapp.state.sessionmaker() as s:
             queued = (await s.scalars(select(IngestJob))).all()
-        assert [(j.kb_id, j.filename, j.status) for j in queued] == [
+        assert [(j.kb_id, j.filename, j.status) for j in queued if j.status == "queued"] == [
             (graph_kb, "fleet.txt", "queued")
         ]
+        async with kapp.state.sessionmaker() as s:
+            fleet = await s.get(Document, names["fleet.txt"])
+        assert fleet.sha256.startswith("reextract-")
         # A second accept of the same suggestion is refused; the next jobs extract with the
         # new version.
         assert (
@@ -364,3 +384,38 @@ async def test_new_jobs_extract_with_the_active_ontology(kapp, monkeypatch) -> N
 async def _kb_count(app) -> int:
     async with app.state.sessionmaker() as s:
         return len((await s.scalars(select(KnowledgeBase.id))).all())
+
+
+async def test_originals_kept_and_reextraction_replaces_the_document(kapp, monkeypatch) -> None:  # noqa: F811
+    c = await _user(kapp, "a@example.com")
+    try:
+        owner = (await c.get("/api/auth/me")).json()["id"]
+        kb = await _company_kb(c)
+        await c.patch(f"/api/knowledge/bases/{kb}", json={"graph_enabled": True})
+        reply = json.dumps(
+            {"mentions": [{"type": "Vehicle", "name": "Truck", "span": "Truck"}], "facts": []}
+        )
+        monkeypatch.setattr(jobs, "LLM", lambda **kw: FakeLLM(reply=reply))
+        body = ("The Truck fleet of Vehicle units leaves the depot at dawn. " * 6).encode()
+        up = f"/api/knowledge/bases/{kb}/documents"
+        assert (await c.post(up, files=[("files", ("fleet.txt", body))])).status_code == 202
+        await _wait_jobs(kapp)
+        root = kapp.state.settings.knowledge_dir / owner / kb
+        assert len(list(root.glob("*/fleet.txt"))) == 1  # kept after success
+        old_doc = (await c.get(up)).json()[0]["id"]
+        sid = await _suggest(kapp, c, "Vehicle")
+        r = await c.post(f"{B}/suggestions/{sid}", json={"action": "accept"})
+        assert r.status_code == 200, r.text
+        assert [q["filename"] for q in r.json()["requeued"]] == ["fleet.txt"]
+        await _wait_jobs(kapp)
+        async with kapp.state.sessionmaker() as s:
+            docs = (await s.scalars(select(Document).order_by(Document.version))).all()
+        assert [d.version for d in docs] == [1, 2]
+        assert docs[0].id == old_doc and docs[0].superseded_by == docs[1].id
+        assert docs[1].status == "indexed"
+        assert len(list(root.glob("*/fleet.txt"))) == 1  # the superseded original was pruned
+        # Deleting the document removes its original.
+        assert (await c.delete(f"/api/knowledge/documents/{docs[1].id}")).status_code == 204
+        assert not list(root.glob("*/fleet.txt"))
+    finally:
+        await c.aclose()

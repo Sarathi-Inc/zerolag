@@ -12,13 +12,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
 from zerolag.http import require_json
+from zerolag.ids import new_id
 from zerolag.knowledge import jobs
 from zerolag.knowledge.models import AccountOntology, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology, active_version, load_version
@@ -60,10 +61,7 @@ NOT_UTF8 = "The ontology file is not valid text."
 NO_VERSION = "That ontology version doesn't exist."
 NO_SUGGESTION = "That suggestion isn't in your knowledge."
 NOT_OPEN = "That suggestion has already been reviewed."
-TOO_SHORT = (
-    "These documents are too short to draft an ontology from. "
-    "Add longer documents, or upload an ontology."
-)
+TOO_SHORT = "There is no text in this knowledge base to draft an ontology from yet."
 NO_RELATION_ENDS = "Choose the two entity types this relation connects before accepting it."
 GATEWAY_DOWN = "The model service didn't answer. Try again."
 CANT_REEXTRACT = "The original upload is no longer stored. Upload this document again to apply it."
@@ -239,12 +237,13 @@ def _counts(ont: Ontology) -> dict:
 
 def _body_chunks(chunks: list) -> list:
     """A document's chunks without the first and last two pages (a chunk on no page counts by its
-    place in the document), the biggest first."""
+    place in the document), the biggest first. A document of fewer than five pages is used whole."""
     key = lambda c: c.page if c.page is not None else c.ordinal
     pages = sorted({key(c) for c in chunks})
-    if len(pages) <= 2 * SKIP_PAGES:
-        return []
-    keep = set(pages[SKIP_PAGES:-SKIP_PAGES])
+    if len(pages) < 5:  # too short to have cover pages apart from the body: use all of it
+        keep = set(pages)
+    else:
+        keep = set(pages[SKIP_PAGES:-SKIP_PAGES])
     return sorted(
         (c for c in chunks if key(c) in keep), key=lambda c: (-len(c.text), key(c), c.ordinal)
     )
@@ -438,16 +437,19 @@ async def _requeue(
     queued: list[dict] = []
     skipped: list[dict] = []
     for d in docs:
-        stored = sorted(
-            (jobs.job_dir(settings, owner, d.kb_id, "x").parent).glob(
-                f"*/{jobs._safe_name(d.filename)}"
-            )
-        )
-        if not stored:
+        stored = await jobs.original_path(settings, db, d.id)
+        if stored is None:
             skipped.append({"document_id": d.id, "filename": d.filename, "reason": CANT_REEXTRACT})
             continue
+        # The package returns an existing document untouched when the bytes match. Giving the
+        # current version a marker hash makes the same bytes count as a new version of the file:
+        # the job replaces the old chunks and graph (and carries the switches) in one transaction.
+        # If the job fails, the old version stays current and searchable.
+        await db.execute(
+            update(Document).where(Document.id == d.id).values(sha256=f"reextract-{new_id('rx')}")
+        )
         job = await jobs.enqueue(
-            db, owner, d.kb_id, stored[0], d.filename, settings=settings, commit=False
+            db, owner, d.kb_id, stored, d.filename, settings=settings, commit=False
         )
         queued.append({"document_id": d.id, "filename": d.filename, "job_id": job.id})
     return queued, skipped

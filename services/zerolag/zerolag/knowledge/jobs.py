@@ -213,8 +213,10 @@ async def _run_and_release(app: FastAPI, claimed: tuple[str, str]) -> None:
     job_id, account_id = claimed
     rt = runtime(app)
     try:
-        await run_job(app, job_id)
-        _cleanup(app, account_id, job_id)
+        if await run_job(app, job_id):
+            await prune_originals(app, job_id)  # the upload stays: it is the document's original
+        else:
+            _cleanup(app, account_id, job_id)
     except asyncio.CancelledError:
         raise  # still `running`, and its upload kept: the next start runs it again
     except Exception:
@@ -230,10 +232,60 @@ async def _run_and_release(app: FastAPI, claimed: tuple[str, str]) -> None:
 
 
 def _cleanup(app: FastAPI, account_id: str, job_id: str) -> None:
-    """Remove a finished job's upload (done or failed, never on cancellation)."""
+    """Remove a failed job's upload (never on cancellation; a successful job keeps its upload as
+    the document's original)."""
     root = Path(app.state.settings.knowledge_dir) / account_id
     for d in root.glob(f"*/{job_id}"):
         shutil.rmtree(d, ignore_errors=True)
+
+
+def remove_job_dirs(settings: Any, account_id: str, kb_id: str, job_ids: list[str]) -> None:
+    for job_id in job_ids:
+        shutil.rmtree(job_dir(settings, account_id, kb_id, job_id), ignore_errors=True)
+
+
+def remove_kb_dir(settings: Any, account_id: str, kb_id: str) -> None:
+    shutil.rmtree(job_dir(settings, account_id, kb_id, "x").parent, ignore_errors=True)
+
+
+async def original_path(app_or_settings: Any, db: AsyncSession, document_id: str) -> Path | None:
+    """The stored upload of a document (its newest finished job's file), if it is still there."""
+    job = await db.scalar(
+        select(IngestJob)
+        .where(IngestJob.document_id == document_id, IngestJob.status == "done")
+        .order_by(IngestJob.finished_at.desc())
+        .limit(1)
+    )
+    if job is None:
+        return None
+    directory = job_dir(app_or_settings, job.account_id, job.kb_id, job.id)
+    files = sorted(directory.glob("*")) if directory.is_dir() else []
+    return files[0] if files else None
+
+
+async def prune_originals(app: FastAPI, job_id: str) -> None:
+    """After a job succeeded, keep one original per current document: the uploads of versions it
+    superseded, and of earlier identical uploads of the same document, are removed."""
+    try:
+        async with app.state.sessionmaker() as s:
+            job = await s.get(IngestJob, job_id)
+            if job is None or job.document_id is None:
+                return
+            rows = (
+                await s.scalars(
+                    select(IngestJob).where(
+                        IngestJob.kb_id == job.kb_id,
+                        IngestJob.filename == job.filename,
+                        IngestJob.status == "done",
+                        IngestJob.id != job.id,
+                        IngestJob.document_id.is_not(None),
+                    )
+                )
+            ).all()
+            older = [r.id for r in rows]
+        remove_job_dirs(app.state.settings, job.account_id, job.kb_id, older)
+    except Exception:
+        log.exception("could not prune old originals after job %s", job_id)
 
 
 async def _finish(
@@ -317,14 +369,14 @@ class _Watch:
             await close()
 
 
-async def run_job(app: FastAPI, job_id: str) -> None:
-    """Run one claimed job to `done` or `failed`. Never leaves a half-searchable document: the
+async def run_job(app: FastAPI, job_id: str) -> bool:
+    """Run one claimed job to `done` or `failed`; True when it is done. Never leaves a half-searchable document: the
     package stores a document, its chunks and its graph in one transaction, and a failed
     re-upload changes nothing (the previous version stays current)."""
     async with app.state.sessionmaker() as s:
         job = await s.get(IngestJob, job_id)
         if job is None:
-            return
+            return False
         account_id, kb_id = job.account_id, job.kb_id
         kb = await s.get(KnowledgeBase, kb_id)
         graph = bool(
@@ -334,16 +386,16 @@ async def run_job(app: FastAPI, job_id: str) -> None:
     directory = job_dir(app, account_id, kb_id, job_id)
     if kb is None:
         await _finish(app, job_id, "failed", error=KB_DELETED)
-        return
+        return False
     files = sorted(directory.glob("*")) if directory.is_dir() else []
     if not files:
         await _finish(app, job_id, "failed", error="The uploaded file is missing. Upload it again.")
-        return
+        return False
     if graph:
         sentence = await _cap_reached(app, account_id)
         if sentence is not None:
             await _finish(app, job_id, "failed", error=sentence)
-            return
+            return False
     embedder, reranker = await models(app)
     ontology: Ontology | None = None
     if graph:
@@ -383,7 +435,7 @@ async def run_job(app: FastAPI, job_id: str) -> None:
             except (pipeline.KnowledgeError, pipeline.FileTooLargeError) as exc:
                 await s.rollback()
                 await _finish(app, job_id, "failed", error=str(exc))
-                return
+                return False
             if doc.status != "indexed":
                 await _finish(
                     app,
@@ -392,10 +444,11 @@ async def run_job(app: FastAPI, job_id: str) -> None:
                     error=doc.error or pipeline.COULD_NOT_READ,
                     document_id=doc.id,
                 )
-                return
+                return False
             await _after_success(app, s, kb_id, account_id, doc, ontology, embedder, reranker)
             cost = doc.graph_cost_usd or 0.0
         await _finish(app, job_id, "done", document_id=doc.id, cost=cost)
+        return True
     finally:
         if llm is not None:
             await asyncio.shield(llm.aclose())
