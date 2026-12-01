@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.ids import new_id
 from zerolag.knowledge.models import IngestJob, KbSetting, OntologySuggestion
+from zerolag.knowledge.ontology import active_ontology
 from zerolag.knowledge.scope import carry_switches
 from zerolag.proxy.limits import cap_sentence, effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
@@ -43,6 +44,8 @@ from zerolag_knowledge.retrieve.rerank import FastReranker, Reranker
 from zerolag_knowledge.scope import Scope
 from zerolag_ontology.coverage import coverage
 from zerolag_ontology.load import base as base_ontology
+from zerolag_ontology.model import Ontology
+from zerolag_ontology.versions import OntologyStore
 
 log = logging.getLogger(__name__)
 
@@ -342,6 +345,10 @@ async def run_job(app: FastAPI, job_id: str) -> None:
             await _finish(app, job_id, "failed", error=sentence)
             return
     embedder, reranker = await models(app)
+    ontology: Ontology | None = None
+    if graph:
+        async with app.state.sessionmaker() as s:
+            ontology = await active_ontology(s, OntologyStore(app.state.engine), account_id)
     llm: _Watch | None = None
     token_id: str | None = None
     try:
@@ -368,7 +375,7 @@ async def run_job(app: FastAPI, job_id: str) -> None:
                     files[0],
                     embedder=embedder,
                     graph=graph,
-                    ontology=base_ontology() if graph else None,
+                    ontology=ontology,
                     llm=llm,
                     abort_if=abort_if,
                     on_supersede=carry_switches,
@@ -386,7 +393,7 @@ async def run_job(app: FastAPI, job_id: str) -> None:
                     document_id=doc.id,
                 )
                 return
-            await _after_success(app, s, kb_id, account_id, doc, graph, embedder, reranker)
+            await _after_success(app, s, kb_id, account_id, doc, ontology, embedder, reranker)
             cost = doc.graph_cost_usd or 0.0
         await _finish(app, job_id, "done", document_id=doc.id, cost=cost)
     finally:
@@ -402,7 +409,7 @@ async def _after_success(
     kb_id: str,
     account_id: str,
     doc: Document,
-    graph: bool,
+    ontology: Ontology | None,
     embedder: Embedder,
     reranker: Reranker,
 ) -> None:
@@ -423,15 +430,17 @@ async def _after_success(
     except Exception:
         await s.rollback()
         log.exception("could not recalibrate the floor of knowledge base %s", kb_id)
-    if graph:
+    if ontology is not None:
         try:
-            await record_suggestions(s, account_id, doc.id)
+            await record_suggestions(s, account_id, doc.id, ontology)
         except Exception:
             await s.rollback()
             log.exception("could not record ontology suggestions for document %s", doc.id)
 
 
-async def record_suggestions(s: AsyncSession, account_id: str, document_id: str) -> None:
+async def record_suggestions(
+    s: AsyncSession, account_id: str, document_id: str, ontology: Ontology | None = None
+) -> None:
     """Entity labels the model used that the ontology has no type for (the extractor keeps them
     as `original_type` on a Thing), merged by label into the account's suggestions."""
     rows = (
@@ -441,7 +450,7 @@ async def record_suggestions(s: AsyncSession, account_id: str, document_id: str)
             .where(AttrValue.document_id == document_id, AttrValue.name == "original_type")
         )
     ).all()
-    report = coverage([{"type": t, "name": n} for t, n in rows], base_ontology())
+    report = coverage([{"type": t, "name": n} for t, n in rows], ontology or base_ontology())
     for label, count, examples in report.unmatched:
         if not label.strip():
             continue

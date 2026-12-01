@@ -16,6 +16,7 @@ from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
 from zerolag.knowledge.jobs import recover_jobs, stop_jobs
+from zerolag.knowledge.ontology_routes import router as knowledge_ontology_router
 from zerolag.knowledge.routes import router as knowledge_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
@@ -153,6 +154,7 @@ def create_app(
     app.include_router(preview.router)
     app.include_router(deploy.router)
     app.include_router(activity.router)
+    app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
