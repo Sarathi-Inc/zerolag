@@ -74,7 +74,7 @@ async def test_scope_without_b_leaves_no_trace_of_b(gsession):
     assert vf.id == facts["developed_by"]
     assert [(c.chunk_id, c.document_id) for c in vf.citations] == [(ca.id, a.id)]
     # B's attribute values are hidden
-    values = await attr_values_in_scope(s, [ents["Project"]], only_a)
+    values = await attr_values_in_scope(s, "a1", [ents["Project"]], only_a)
     assert [(v.name, v.value, v.document_id) for v in values] == [("tower_count", "4", a.id)]
     # B-only entities are invisible; shared ones are named from A's mentions only
     seen = await visible_entities(s, "a1", only_a)
@@ -85,7 +85,7 @@ async def test_scope_without_b_leaves_no_trace_of_b(gsession):
     assert await visible_facts(s, "a1", both) == set(facts.values())
     (shared,) = await facts_in_scope(s, "a1", both, [facts["developed_by"]])
     assert {c.document_id for c in shared.citations} == {a.id, b.id}
-    assert len(await attr_values_in_scope(s, [ents["Project"]], both)) == 2
+    assert len(await attr_values_in_scope(s, "a1", [ents["Project"]], both)) == 2
 
 
 async def test_empty_scope_sees_nothing(gsession):

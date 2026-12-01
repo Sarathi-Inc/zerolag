@@ -134,20 +134,24 @@ async def test_unqualified_name_does_not_join_a_qualified_project(gsession):
 
 async def test_two_equally_good_candidates_merge_with_neither(gsession):
     s = gsession
-    for city in ("Pune", "Mumbai"):
-        _, (c,) = await make_doc(s, name=city)
-        await put(
-            s,
-            c,
-            ex(
-                [
-                    m("Project", "Skyline Heights", place=city),
-                    m("Organisation", "Corvane Developers"),
-                ]
-            ),
-        )
+    # two bare "Skyline Heights" nodes that never shared context
+    for org in ("Corvane Urban Homes", "Corvane Coastal Realty"):
+        _, (c,) = await make_doc(s, name=org)
+        await put(s, c, ex([m("Project", "Skyline Heights"), m("Organisation", org)]))
+    assert len(await entities(s, "Project")) == 2
+    # a third mention co-mentioned with both developers matches both equally
     _, (c,) = await make_doc(s, name="press")
-    await put(s, c, ex([m("Project", "Skyline Heights"), m("Organisation", "Corvane Developers")]))
+    await put(
+        s,
+        c,
+        ex(
+            [
+                m("Project", "Skyline Heights"),
+                m("Organisation", "Corvane Urban Homes"),
+                m("Organisation", "Corvane Coastal Realty"),
+            ]
+        ),
+    )
     assert len(await entities(s, "Project")) == 3
     assert any(r.rule == "new_ambiguous" for r in await log(s))
 
@@ -269,3 +273,73 @@ async def test_accounts_never_share_entities(gsession):
     )
     await s.commit()
     assert len(await entities(s, "Organisation")) == 2
+
+
+async def test_one_sided_place_needs_a_strong_signal(gsession):
+    """Pune's "Skyline Heights" is known; a bare "Skyline Heights" elsewhere, co-mentioned with
+    the developer, may be the Mumbai project: a co-mention alone must not merge them."""
+    s = gsession
+    _, (c,) = await make_doc(s, name="pune brochure")
+    await put(
+        s,
+        c,
+        ex(
+            [m("Project", "Skyline Heights", place="Pune"), m("Organisation", "Corvane Developers")]
+        ),
+    )
+    _, (c,) = await make_doc(s, name="press")
+    await put(s, c, ex([m("Project", "Skyline Heights"), m("Organisation", "Corvane Developers")]))
+    assert len(await entities(s, "Project")) == 2
+    assert any(r.signal == "one_sided_qualifier" for r in await log(s))
+
+
+async def test_one_sided_place_merges_on_a_shared_attribute(gsession):
+    s = gsession
+    rera = {"rera_registration": "P52100048211"}
+    _, (c,) = await make_doc(s, name="pune brochure")
+    await put(s, c, ex([m("Project", "Skyline Heights", rera, place="Pune")]))
+    _, (c,) = await make_doc(s, name="press")
+    await put(s, c, ex([m("Project", "Skyline Heights", rera)]))
+    assert len(await entities(s, "Project")) == 1
+
+
+async def test_facts_resolve_alternate_spellings_of_a_mention(gsession):
+    s = gsession
+    _, (c,) = await make_doc(s, name="price list")
+    await put(
+        s,
+        c,
+        ex(
+            [
+                m("Project", "Skyline Heights Pune"),
+                m("Organisation", "Corvane Urban Homes Pvt. Ltd."),
+            ],
+            [f("developed_by", "skyline heights pune", "Corvane Urban Homes Pvt Ltd")],
+        ),
+    )
+    (fact,) = await s.scalars(select(Fact).where(Fact.relation == "developed_by"))
+    assert fact.source_id and fact.target_id
+
+
+async def test_concurrent_writers_in_one_account_make_one_entity(kdb, gsession):
+    """The account advisory lock serialises resolve-then-create across sessions."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    s = gsession
+    _, (ca,) = await make_doc(s, name="a")
+    _, (cb,) = await make_doc(s, name="b")
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+
+    async def write(chunk):
+        async with maker() as other:
+            await store_extraction(
+                other, "a1", chunk, ex([m("Project", "Skyline Heights Pune", place="Pune")])
+            )
+            await asyncio.sleep(0.05)  # widen the window between resolve and commit
+            await other.commit()
+
+    await asyncio.gather(write(ca), write(cb))
+    (proj,) = await entities(s, "Project")
+    assert len(await mentions_of(s, proj.id)) == 2

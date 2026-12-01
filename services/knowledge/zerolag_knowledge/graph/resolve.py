@@ -8,7 +8,8 @@ keeping two nodes. A merge needs all of:
   qualified names (not when one name is a strict word subset of the other, see `_fuzzy`), or a
   name-embedding cosine >= 0.90;
 - no conflict: a differing `qualifier.place` or `qualifier.parent` blocks the merge even when the
-  names are equal;
+  names are equal; when only one side has a place or parent, only the same document or a shared
+  attribute counts as context (a co-mention is not enough);
 - a shared context signal: the same place or parent, the same document, a shared attribute value,
   or a co-mentioned entity.
 
@@ -131,10 +132,14 @@ async def _context(
         return None, "place_differs"
     if mpar and cand.parent and mpar != cand.parent:
         return None, "parent_differs"
-    if mp and mp == cand.place:
-        return "place", None
-    if mpar and mpar == cand.parent:
-        return "parent", None
+    # one side qualified, the other bare: the bare one may be the other project of that name, so
+    # only the strong signals (same document, shared attribute) may merge them
+    one_sided = bool(mp) != bool(cand.place) or bool(mpar) != bool(cand.parent)
+    if not one_sided:
+        if mp and mp == cand.place:
+            return "place", None
+        if mpar and mpar == cand.parent:
+            return "parent", None
     same_doc = await session.scalar(
         select(Mention.id)
         .where(Mention.entity_id == cand.id, Mention.document_id == m.document_id)
@@ -153,6 +158,8 @@ async def _context(
         )
         if any((n.casefold(), normalise(v)) in mine for n, v in rows):
             return "attribute", None
+    if one_sided:
+        return None, "one_sided_qualifier"
     if m.co_mentions:
         theirs = Mention.__table__.alias("theirs")
         other = Mention.__table__.alias("other")

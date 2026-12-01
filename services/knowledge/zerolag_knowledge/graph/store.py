@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 
-from sqlalchemy import any_, delete, exists, literal, select
+from sqlalchemy import any_, delete, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +52,13 @@ def _iso_date(value: str | None) -> date | None:
         return date.fromisoformat(value)
     except ValueError:
         return None
+
+
+async def lock_account(session: AsyncSession, account_id: str) -> None:
+    """Serialise graph writes per account until this transaction ends. Resolution reads then
+    creates entities, so two writers in one account could otherwise both create the same entity.
+    Re-entrant within a transaction; hold it only for short, model-free transactions."""
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(account_id))))
 
 
 async def account_of_document(session: AsyncSession, document_id: str) -> str | None:
@@ -121,6 +128,7 @@ async def store_extraction(
     """Resolve the chunk's mentions into the account graph and record every piece of provenance.
     Flushes; the caller commits."""
     result = StoreResult()
+    await lock_account(session, account_id)
     # one mention per (type, normalised name) within the chunk; attributes merged
     merged: dict[tuple[str, str], MentionIn] = {}
     for m in extraction.mentions:
@@ -146,7 +154,7 @@ async def store_extraction(
 
     # top-level entities first, so a dependent's parent is already resolved in this chunk
     order = sorted(merged.values(), key=lambda mi: mi.parent is not None)
-    by_name: dict[str, set[str]] = {}  # casefolded surface name -> entity ids in this chunk
+    by_name: dict[str, set[str]] = {}  # normalised surface name -> entity ids in this chunk
     by_norm: dict[str, str] = {}  # normalised name -> entity id (named entities only)
     resolved: list[tuple[MentionIn, str]] = []
     for mi in order:
@@ -178,7 +186,7 @@ async def store_extraction(
             )
             for k, v in mi.attributes.items()
         )
-        by_name.setdefault(mi.name.casefold(), set()).add(eid)
+        by_name.setdefault(normalise(mi.name), set()).add(eid)
         if not is_value_type(mi.type, ontology):
             by_norm.setdefault(normalise(mi.name), eid)
         resolved.append((mi, eid))
@@ -234,8 +242,8 @@ async def store_extraction(
             result.facts += 1
 
     for f in extraction.facts:
-        s = by_name.get(f.source_name.casefold(), set())
-        o = by_name.get(f.target_name.casefold(), set())
+        s = by_name.get(normalise(f.source_name), set())
+        o = by_name.get(normalise(f.target_name), set())
         if len(s) != 1 or len(o) != 1:
             result.skipped_facts += 1
             continue
@@ -283,6 +291,8 @@ async def delete_document(
     no mentions left, and rebuild the surviving entities' names and aliases from what remains.
     `keep_row` keeps the documents row (a superseded version). One transaction."""
     account_id = await account_of_document(session, document_id)
+    if account_id is not None:
+        await lock_account(session, account_id)
     await session.flush()
     touched_entities = set(
         await session.scalars(
@@ -323,10 +333,10 @@ async def delete_document(
         await _rebuild_entities(session, touched_entities)
     if not keep_row:
         await session.execute(delete(Document).where(Document.id == document_id))
-    if commit:
-        await session.commit()
-    else:
-        await session.flush()
+    if not commit:
+        await session.flush()  # the caller commits, then invalidates
+        return
+    await session.commit()
     if account_id is not None:
         invalidate(account_id)
 
@@ -334,25 +344,36 @@ async def delete_document(
 async def _rebuild_entities(session: AsyncSession, entity_ids: set[str]) -> None:
     """Names, aliases, place and parent of surviving entities, from their remaining mentions
     only, so nothing a deleted document said survives in them."""
+    # ordered by mention id: Counter.most_common keeps first-seen order on ties, so a tie goes to
+    # the lowest mention id and the result is deterministic
     rows = await session.execute(
-        select(Mention.entity_id, Mention.name, Mention.qualifier).where(
-            Mention.entity_id.in_(entity_ids)
-        )
+        select(Mention.entity_id, Mention.name, Mention.qualifier)
+        .where(Mention.entity_id.in_(entity_ids))
+        .order_by(Mention.id)
     )
     names: dict[str, Counter] = {}
-    quals: dict[str, list[dict]] = {}
+    places: dict[str, Counter] = {}
+    parents: dict[str, Counter] = {}
     for eid, name, qual in rows:
+        qual = qual or {}
         names.setdefault(eid, Counter())[name] += 1
-        quals.setdefault(eid, []).append(qual or {})
+        place, parent = normalise(qual.get("place", "")), normalise(qual.get("parent", ""))
+        c = places.setdefault(eid, Counter())
+        if place:
+            c[place] += 1
+        c = parents.setdefault(eid, Counter())
+        if parent:
+            c[parent] += 1
+
+    def top(counter: Counter) -> str | None:
+        return counter.most_common(1)[0][0] if counter else None
+
     for e in await session.scalars(select(Entity).where(Entity.id.in_(list(names)))):
-        name = names[e.id].most_common(1)[0][0]
+        name = top(names[e.id])
         norms = {normalise(n) for n in names[e.id]}
         if normalise(name) != e.norm_name:
             e.embedding = None  # it embedded a name that is gone
         e.name, e.norm_name = name, normalise(name)
         e.aliases = sorted(norms - {e.norm_name})
-        places = [normalise(q.get("place", "")) for q in quals[e.id] if q.get("place")]
-        parents = [normalise(q.get("parent", "")) for q in quals[e.id] if q.get("parent")]
-        e.place = places[0] if places else None
-        e.parent = parents[0] if parents else None
+        e.place, e.parent = top(places[e.id]), top(parents[e.id])
     await session.flush()

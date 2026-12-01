@@ -246,3 +246,30 @@ async def test_graph_is_off_by_default(gsession, tmp_path):
     llm = FakeLLM(reply=_reply("86 lakh", "2026-07-01"))
     doc = await ingest(s, "kb1", path, embedder=FakeEmbedder(), ontology=corpus_ontology(), llm=llm)
     assert doc.status == "indexed" and llm.calls == [] and await count(s, Entity) == 0
+
+
+async def test_no_model_call_runs_inside_a_transaction(gsession, tmp_path):
+    """Extraction happens before the locked write transaction, with no transaction open."""
+    s = gsession
+    path = tmp_path / "price_notice.md"
+    path.write_text(NOTICE.format("86 lakh", "1 July 2026"))
+    seen: list[bool] = []
+
+    class WatchingLLM(FakeLLM):
+        async def complete(self, *a, **kw):
+            seen.append(s.in_transaction())
+            return await super().complete(*a, **kw)
+
+    old = await ingest(s, "kb1", path, embedder=FakeEmbedder())
+    path.write_text(NOTICE.format("90 lakh", "1 October 2026"))
+    doc = await ingest(
+        s,
+        "kb1",
+        path,
+        embedder=FakeEmbedder(),
+        graph=True,
+        ontology=corpus_ontology(),
+        llm=WatchingLLM(reply=_reply("90 lakh", "2026-10-01")),
+    )
+    assert seen and not any(seen)
+    assert doc.version == 2 and (await s.get(Document, old.id)).superseded_by == doc.id

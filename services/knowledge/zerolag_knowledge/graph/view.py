@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag_knowledge.models import AttrValue, Fact, FactSource, Mention
+from zerolag_knowledge.models import AttrValue, Entity, Fact, FactSource, Mention
 from zerolag_knowledge.scope import Scope
 
 _generation: dict[str, int] = {}
@@ -136,15 +136,20 @@ class VisibleValue:
 
 
 async def attr_values_in_scope(
-    session: AsyncSession, entity_ids, scope: Scope
+    session: AsyncSession, account_id: str, entity_ids, scope: Scope
 ) -> list[VisibleValue]:
-    """Attribute values of these entities whose source document is in scope."""
+    """Attribute values of this account's entities whose source document is in scope."""
     ids = list(entity_ids)
     if not ids or not scope.document_ids:
         return []
     rows = await session.scalars(
         select(AttrValue)
-        .where(AttrValue.entity_id.in_(ids), AttrValue.document_id.in_(scope.document_ids))
+        .join(Entity, Entity.id == AttrValue.entity_id)
+        .where(
+            Entity.account_id == account_id,
+            AttrValue.entity_id.in_(ids),
+            AttrValue.document_id.in_(scope.document_ids),
+        )
         .order_by(AttrValue.entity_id, AttrValue.name, AttrValue.document_id)
     )
     return [

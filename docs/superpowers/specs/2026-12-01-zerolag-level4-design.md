@@ -281,6 +281,8 @@ components with a narrow contract (§6.2).
   - citations may only point at in-scope pages.
 
   Switching a document on or off is a metadata change, with no re-extraction or re-indexing.
+  Merges decided while a document was on persist after it is switched off; text from it never
+  reaches answers, but it may still shape which facts are joined (ruling, accepted).
 - **Speed:**
   - source tables are indexed by document;
   - vector and keyword search filter in-database (pgvector ≥0.8 with `iterative_scan = relaxed_order`);
