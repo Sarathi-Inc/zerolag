@@ -31,15 +31,11 @@ from zerolag.knowledge.models import (
     IngestJob,
     KbSetting,
 )
+from zerolag.knowledge.retrieval import retrieve_passages
 from zerolag.knowledge.scope import delete_kb, ensure_agent_kb, scope_for_agent
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag_knowledge.answer import retrieve_context
-from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
-from zerolag_knowledge.retrieve import build_context, hybrid, needs_second_pass
-from zerolag_knowledge.retrieve.floor import effective_floor
-from zerolag_knowledge.retrieve.two_pass import second_pass
 
 router = APIRouter(prefix="/api/knowledge")
 
@@ -624,48 +620,7 @@ async def search(
     agent_scope = await scope_for_agent(db, agent_id)
     if not agent_scope.document_ids:
         return {"passages": [], "refused": True, "scope_version": agent_scope.version}
-    embedder, reranker = await jobs.models(request.app)
-    cfg = KnowledgeSettings()
-    # Each document's own base decides its floor (the base's calibrated one, else the default).
-    rows = await db.execute(
-        select(Document.id, KnowledgeBase.relevance_floor)
-        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
-        .where(Document.id.in_(agent_scope.document_ids))
+    passages, refused = await retrieve_passages(
+        db, request.app, agent_scope, body.query, owner_id=scope.owner_id
     )
-    floors = {doc_id: effective_floor(f, cfg.relevance_floor) for doc_id, f in rows.all()}
-    known = [f for f in floors.values() if f is not None]
-    lowest = min(known) if known and len(known) == len(floors) else None
-
-    if cfg.retrieval_mode == "graph":
-        result = await retrieve_context(
-            db, agent_scope, body.query, embedder=embedder, reranker=reranker,
-            budget_tokens=cfg.context_tokens, mode="graph", account_id=scope.owner_id,
-            floor=lowest, two_pass=False,
-        )  # fmt: skip
-        keep = result.context.passages
-        if lowest is not None and result.best_score is not None and result.best_score < lowest:
-            keep = []
-    else:
-        cands = await hybrid(db, agent_scope, body.query, embedder=embedder, k=40)
-        ranked = await reranker.rerank(body.query, cands, top=12)
-        best = ranked[0].score if ranked else None
-        if cfg.two_pass and ranked and needs_second_pass(body.query, best, lowest):
-            ranked = await second_pass(
-                db, agent_scope, body.query, cands, ranked,
-                embedder=embedder, reranker=reranker, k=40, top=12,
-            )  # fmt: skip
-        # A passage below its own base's floor is not relevant there, whatever the others score.
-        ranked = [
-            c
-            for c in ranked
-            if floors.get(c.document_id) is None or c.score >= floors[c.document_id]
-        ]
-        keep = build_context(ranked, cfg.context_tokens).passages
-    refused = not keep
-    passages = []
-    for p in keep:
-        title = p.doc_title or (p.sources[0].doc_title if p.sources else "")
-        unit = p.unit_label or (p.sources[0].unit_label if p.sources else None)
-        page = p.page if p.page is not None else (p.sources[0].page if p.sources else None)
-        passages.append({"n": p.n, "text": p.text, "document": title, "unit": unit, "page": page})
     return {"passages": passages, "refused": refused, "scope_version": agent_scope.version}
