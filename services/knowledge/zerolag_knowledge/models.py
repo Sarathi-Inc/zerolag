@@ -76,7 +76,9 @@ class Chunk(Base):
     document_id: Mapped[str] = mapped_column(
         ForeignKey(f"{SCHEMA}.documents.id", ondelete="CASCADE"), index=True
     )
-    kb_id: Mapped[str] = mapped_column(String, index=True)
+    kb_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.knowledge_bases.id", ondelete="CASCADE"), index=True
+    )
     ordinal: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     header: Mapped[str | None] = mapped_column(Text, nullable=True)
