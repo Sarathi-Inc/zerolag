@@ -184,6 +184,10 @@ async def _world(s):
             ],
         ),
     )
+    from zerolag_knowledge.retrieve.facts import embed_fact_sources
+
+    await embed_fact_sources(s, "a1", FakeEmbedder())
+    await s.commit()
     ents = {e.name: e.id for e in await s.scalars(select(Entity))}
     return a, b, ca, cb, ents
 
@@ -253,7 +257,7 @@ async def test_lookup_in_graph_mode_is_the_text_pipeline(gsession):
     a, b, *_ = await _world(s)
     scope = Scope.of([a.id, b.id])
     kwargs = {"embedder": FakeEmbedder(), "reranker": PassThroughReranker()}
-    q = "What amenity does Lakeview have?"
+    q = "What amenity does Lakeview Pune have?"  # one linked entity, no structure
     text = await retrieve_context(s, scope, q, **kwargs)
     graph = await retrieve_context(s, scope, q, mode="graph", account_id="a1", **kwargs)
     assert graph.route == "lookup"
@@ -380,3 +384,50 @@ def test_summary_has_strict_columns():
     s = metrics.summarise(rows)["all"]
     assert s["citation_precision_strict"] == 0.5 and s["citation_precision"] == 1.0
     assert s["hit_at_ctx_strict"] == 0.0 and s["hit_at_ctx"] == 1.0
+
+
+async def test_fact_vectors_are_per_source_and_scope_filtered(gsession):
+    from zerolag_knowledge.models import FactEmbedding
+    from zerolag_knowledge.retrieve.facts import embed_fact_sources, retrieve_facts
+
+    s = gsession
+    a, b, ca, cb, _ = await _world(s)
+    rows = {(r.chunk_id, r.text) for r in await s.scalars(select(FactEmbedding))}
+    # the developer fact has a vector per source, worded as each chunk names the entities
+    assert (ca.id, "Lakeview Pune developed by Corvane Urban Homes") in rows
+    assert (cb.id, "Lakeview Pune developed by Corvane Urban Homes") in rows
+    assert (cb.id, "Arjun Bhatt directs Corvane Urban Homes") in rows
+    assert await embed_fact_sources(s, "a1", FakeEmbedder()) == 0  # nothing left to embed
+    q = FakeEmbedder().embed_query("Arjun Bhatt directs Corvane")
+    only_a = await retrieve_facts(s, "a1", Scope.of([a.id]), q)
+    assert only_a and all(f.chunk_id == ca.id for f in only_a)
+    assert not any("Arjun" in f.text for f in only_a)
+    both = await retrieve_facts(s, "a1", Scope.of([a.id, b.id]), q)
+    assert both[0].text == "Arjun Bhatt directs Corvane Urban Homes"
+    assert both[0].score == 1.0 and min(f.score for f in both) == 0.0
+    assert await retrieve_facts(s, "a2", Scope.of([a.id, b.id]), q) == []  # other account
+
+
+async def test_hipporag_rank_stays_in_scope(gsession):
+    from zerolag_knowledge.retrieve.graph import hipporag_rank
+
+    s = gsession
+    a, b, ca, cb, _ = await _world(s)
+    only_a = Scope.of([a.id])
+    graph, _ = await graph_links(
+        s, "a1", only_a, "who directs the developer", embedder=FakeEmbedder()
+    )
+    h = await hipporag_rank(
+        s, "a1", only_a, "Who directs Corvane Urban Homes?", embedder=FakeEmbedder(), graph=graph
+    )
+    assert h is not None
+    assert all(c.document_id == a.id for c in h.chunks)
+    assert all(src.document_id == a.id for fp in h.fact_passages for src in fp.sources)
+    assert not any("Arjun" in fp.text for fp in h.fact_passages)
+    both = Scope.of([a.id, b.id])
+    graph2, _ = await graph_links(s, "a1", both, "x", embedder=FakeEmbedder())
+    h2 = await hipporag_rank(
+        s, "a1", both, "Who directs Corvane Urban Homes?", embedder=FakeEmbedder(), graph=graph2
+    )
+    assert any(fp.text.startswith("Arjun Bhatt —directs→") for fp in h2.fact_passages)
+    assert h2.chunks[0].id in {ca.id, cb.id}

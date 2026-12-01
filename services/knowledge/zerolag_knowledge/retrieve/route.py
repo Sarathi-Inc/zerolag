@@ -1,16 +1,15 @@
-"""Which questions get graph expansion. Rules only, no model call.
+"""Which questions get graph retrieval. Rules only, no model call.
 
-`multihop` (graph expansion) when any of these holds:
+Round 2 (2026-12-01): every question goes to the graph except a pure single-entity lookup, and
+the query-to-fact retrieval decides what is relevant. `multihop` (graph) when any holds:
 - comparison or aggregation words ("compare", "both", "total", "how many", "cheapest", ...);
 - a relative clause that names something by another fact: "which … that …", "the project that
-  has …", "the company that is developing …", "the project led by …";
-- the question links two or more separate entities (`linked_names`, from `link`); names where one
-  contains the other ("Orchid Square Bengaluru" and "Orchid Square Bengaluru · 3 BHK") count once;
-- time-sensitive wording ("current", "currently", "revised", "latest", "now", "after the
-  revision"): the answer may depend on which of two dated facts is newer, and the graph keeps
-  effective dates, so these also get graph facts (ruling, 2026-12-01).
+  has …", "the project led by …";
+- the question does not link exactly one entity group (`linked_names`, from `link`): none, or two
+  or more separate ones (a name contained in another counts once).
 
-Everything else is `lookup` and runs the plain text pipeline.
+`lookup` (exactly one linked entity group, no such wording) runs the plain text pipeline. The
+round-1 time words ("current", "now", ...) are gone: they were hand-picked on corpus 1.
 """
 
 import re
@@ -27,7 +26,6 @@ _REDUCED_RELATIVE = re.compile(
     r"\bthe\s+\w+(?:\s+\w+)?\s+(led|run|managed|headed|owned|developed|built|launched|sold|"
     r"handled|marketed|designed|developing|building|selling)\s+by\b"
 )
-_TEMPORAL = re.compile(r"\b(current|currently|revised|latest|now)\b|\bafter the revision\b")
 
 LOOKUP = "lookup"
 MULTIHOP = "multihop"
@@ -53,10 +51,11 @@ def route_reason(question: str, linked_names: Sequence[str] = ()) -> str | None:
         return "aggregation"
     if _WHICH_THAT.search(q) or _RELATIVE.search(q) or _REDUCED_RELATIVE.search(q):
         return "relative_clause"
-    if _TEMPORAL.search(q):
-        return "temporal"
-    if _separate(linked_names) >= 2:
+    groups = _separate(linked_names)
+    if groups >= 2:
         return "linked_entities"
+    if groups == 0:
+        return "no_entity"
     return None
 
 

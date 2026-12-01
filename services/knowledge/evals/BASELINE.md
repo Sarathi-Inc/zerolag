@@ -304,3 +304,78 @@ The generous versions for graph mode, overall: citation precision 80.1, hit@ctx 
 - **Not tried, so not claimed:** HippoRAG's own fact selection (question-to-fact embedding
   similarity before PPR) and a different fact score. Either would be a new experiment with
   settings declared in advance, ideally judged on corpus 2.
+
+## Graph round 2: HippoRAG 2 retrieval, judged on held-out data
+
+### Frozen configuration (committed before any held-out run)
+
+**Code:** this commit (`feat(knowledge): HippoRAG 2 query-to-fact retrieval`). Nothing below
+changes for the corpus 2 and corpus 3 runs.
+
+**Routing** (rules only):
+- A question is `lookup` (the text pipeline, unchanged) only when it links exactly one entity
+  group and has no aggregation or relative-clause wording.
+- Every other question goes to the graph, including questions that link no entity.
+- The round-1 time words were removed.
+- Linking thresholds are unchanged: keyword 0.6, embedding 0.75 × 0.5, top 10.
+
+**Graph retrieval** (`retrieve/graph.py::hipporag_rank`):
+1. Facts: every fact source is embedded at ingest as "subject relation object", using that
+   chunk's own mention names (`fact_embeddings`, nomic-embed).
+   - The question is scored in SQL against in-scope rows only.
+   - Each fact keeps its best in-scope source.
+   - Scores are min-max normalised over the scope's facts.
+2. The top 20 facts by cosine are re-ordered by the local cross-encoder (bge-reranker-base), and
+   the top 5 are kept (HippoRAG 2 `linking_top_k`). This stands in for HippoRAG 2's LLM filter;
+   no model call happens before answering.
+3. Entity seeds: for each kept fact's two entities, the fact score divided by the number of
+   in-scope passages mentioning the entity, averaged; the top 5 entities are kept.
+4. Passage seeds: the dense top 200 in-scope passages, min-max cosine × 0.05.
+5. PPR (SciPy): damping 0.5, 30 iterations, over the visible subgraph. Synonymy edges as in run B.
+   Every seeded passage is a node.
+6. Context:
+   - the top 12 passages by PPR mass, within the 3000-token budget;
+   - the kept facts, plus siblings (same subject and relation, a different effective date), as
+     fact passages: at most 25% of the budget and 10 facts, citing their best-matching source
+     first;
+   - with no in-scope fact, the question falls back to the text pipeline.
+7. The relevance floor (-3.0) is still applied to the text cross-encoder's best score.
+
+**Answering:** `anthropic/claude-haiku-5-5` answers and grades. Floor -3.0, budget 3000, rerank
+depth 20.
+
+**Held-out inputs:**
+- Corpus 2: the ontology was drafted by `zerolag_ontology.draft` (`anthropic/claude-sonnet-5-5`,
+  $0.0368) from the first 3 pages of each of the 3 filings (6000 characters each). It is used
+  with no hand edits: `evals/corpus2/ontology.yaml`, 21 entity types and 18 relations, mostly
+  cover-page types.
+- Corpus 3: the base ontology (`evals/corpus3/ontology.yaml`).
+- Extraction: Haiku, escalating to Sonnet. Each corpus is in its own database
+  (`zerolag_knowledge_eval2` and `zerolag_knowledge_eval3`, account `eval`).
+- Extractions are cached in `evals/results/extractions-corpus{2,3}.jsonl` (git-ignored).
+
+### Corpus-1 development (the only tuning set)
+
+There was one run, on a copy of the rebuilt corpus-1 graph (`zerolag_knowledge_eval1r2`, with
+fact vectors backfilled). No parameter was changed after it; the configuration above is
+iteration 1.
+
+Accuracy, with strict citation precision in brackets:
+
+| Type | n | Text (frozen run, `20261201T204947`) | Graph round 2 (`20261201T210952`) | Δ |
+|---|---|---|---|---|
+| lookup | 25 | 96.0 (94.0) | 96.0 (92.0) | +0.0 |
+| multihop | 22 | 59.1 (87.2) | 81.8 (86.2) | **+22.7** |
+| superseded | 21 | 28.6 (59.5) | 33.3 (58.7) | +4.7 |
+| table | 18 | 94.4 (59.3) | 100.0 (67.0) | +5.6 |
+| contradiction | 6 | 83.3 (100) | 100.0 (94.4) | +16.7 |
+| unanswerable | 16 | 100 | 100 | 0 |
+| all | 108 | 75.0 (77.1) | 82.4 (77.9) | +7.4 |
+
+- Refusal correct: 96.3.
+- Wrong-doc rate: 1.1 overall, 4.0 on lookups.
+- Retrieval latency: p50 645 ms, p95 1198 ms overall; for the 36 questions routed to the graph,
+  p50 716 ms and p95 1237 ms.
+- Answer cost $0.0308.
+- On corpus 1 this clears the bar, but corpus 1 is where the design was developed. The verdict
+  comes only from corpus 2 and corpus 3, below.

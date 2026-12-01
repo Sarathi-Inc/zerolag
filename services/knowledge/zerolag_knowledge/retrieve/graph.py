@@ -145,3 +145,141 @@ async def graph_rank(
             have.extend(s for s in sources if s not in have)
     facts = [FactPassage(line, tuple(srcs)) for line, srcs in lines.items()]
     return GraphRanking(links, names, [rows[c] for c in want if c in rows], facts)
+
+
+# --- Round 2: HippoRAG 2's retrieval (query-to-fact, then PPR over passages) ---------------------
+
+LINK_TOP_K = 5  # HippoRAG 2 `linking_top_k`
+FACT_CANDIDATES = 20  # facts scored by the cross-encoder before keeping LINK_TOP_K
+DENSE_K = 200  # HippoRAG 2 `retrieval_top_k`: passages seeded by dense similarity
+
+_DENSE_SQL = text(
+    """
+    SELECT c.id, 1 - (c.embedding <=> CAST(:qvec AS vector)) AS cos
+    FROM knowledge.chunks c
+    WHERE c.document_id = ANY(:docs) AND c.embedding IS NOT NULL
+    ORDER BY c.embedding <=> CAST(:qvec AS vector)
+    LIMIT :k
+    """
+)
+
+
+@dataclass(frozen=True)
+class HippoRanking:
+    facts: list  # ScoredFact, the kept top facts
+    chunks: list[Candidate]  # passages ranked by PPR mass
+    fact_passages: list[FactPassage]
+
+
+def _vec(qvec: list[float]) -> str:
+    return "[" + ",".join(f"{x:.7g}" for x in qvec) + "]"
+
+
+async def hipporag_rank(
+    session: AsyncSession,
+    account_id: str,
+    scope: Scope,
+    question: str,
+    *,
+    embedder: Embedder,
+    graph: ScopeGraph,
+    reranker=None,
+    link_top_k: int = LINK_TOP_K,
+    fact_candidates: int = FACT_CANDIDATES,
+    dense_k: int = DENSE_K,
+    top_chunks: int = TOP_CHUNKS,
+) -> HippoRanking | None:
+    """HippoRAG 2 `retrieve`: score facts against the question, keep the top `link_top_k`
+    (here re-ordered by the local cross-encoder instead of an LLM filter), seed PPR with their
+    entities (fact score / passages mentioning the entity, averaged, top `link_top_k` entities)
+    and every dense-retrieved passage (min-max score x 0.05), then rank passages by PPR mass.
+    None when no in-scope fact exists: the caller falls back to text retrieval, as HippoRAG 2
+    falls back to dense passage retrieval."""
+    import asyncio
+
+    from zerolag_knowledge.retrieve.facts import retrieve_facts
+
+    qvec = await asyncio.to_thread(embedder.embed_query, question)
+    visible = {f.id: f for f in graph.facts}
+    cands = [
+        f
+        for f in await retrieve_facts(session, account_id, scope, qvec, k=fact_candidates)
+        if f.fact_id in visible
+    ]
+    if not cands:
+        return None
+    if reranker is not None:
+        as_cands = [
+            Candidate(f.fact_id, "", "", None, f.text, "page", None, None, 0) for f in cands
+        ]
+        order = [c.id for c in await reranker.rerank(question, as_cands, top=link_top_k)]
+        by_id = {f.fact_id: f for f in cands}
+        top = [by_id[i] for i in order]
+    else:
+        top = cands[:link_top_k]
+
+    # entity weights, as HippoRAG 2's graph_search_with_fact_entities
+    total: dict[str, float] = {}
+    count: dict[str, int] = {}
+    for f in top:
+        vf = visible[f.fact_id]
+        for e in (vf.source_id, vf.target_id):
+            n = len(graph.chunks_of.get(e, ()))
+            total[e] = total.get(e, 0.0) + (f.score / n if n else f.score)
+            count[e] = count.get(e, 0) + 1
+    weights = {e: total[e] / count[e] for e in total}
+    entity_seeds = sorted(weights.items(), key=lambda kv: (-kv[1], kv[0]))[:link_top_k]
+
+    dense = (
+        await session.execute(
+            _DENSE_SQL, {"qvec": _vec(qvec), "docs": sorted(scope.document_ids), "k": dense_k}
+        )
+    ).all()
+    passage_scores = {r.id: float(r.cos) for r in dense}
+    seeds = seed_weights(entity_seeds, {}, passage_scores)
+    adjacency = dict(graph.adjacency)
+    for cid in passage_scores:  # every passage is a node in HippoRAG 2, even without entities
+        adjacency.setdefault(chunk_node(cid), {})
+    scores = ppr(adjacency, seeds)
+    ranked = sorted(
+        (n[2:] for n in scores if n.startswith("c:")), key=lambda c: (-scores[chunk_node(c)], c)
+    )[:top_chunks]
+
+    # fact passages: the kept facts (plus dated siblings), best-matching source cited first
+    picked = []
+    seen: set[str] = set()
+    best_chunk = {f.fact_id: f.chunk_id for f in top}
+    for f in top:
+        vf = visible[f.fact_id]
+        group = [vf] + [
+            g
+            for g in graph.facts
+            if g.id != vf.id
+            and g.source_id == vf.source_id
+            and g.relation == vf.relation
+            and g.effective_date != vf.effective_date
+            and g.relation not in STRUCTURAL
+        ]
+        for g in group:
+            if g.id not in seen:
+                seen.add(g.id)
+                picked.append(g)
+    cite_ids = [c.chunk_id for g in picked for c in g.citations]
+    rows = await _chunks(session, scope, list(dict.fromkeys(ranked + cite_ids)))
+    lines: dict[str, list[Source]] = {}
+    for g in picked:
+        line = render_fact(graph, g)
+        cites = sorted(g.citations, key=lambda c: c.chunk_id != best_chunk.get(g.id))
+        srcs = [
+            Source(r.document_id, r.doc_title, r.unit_label, r.page)
+            for c in cites
+            if (r := rows.get(c.chunk_id)) is not None
+        ]
+        if line and srcs:
+            have = lines.setdefault(line, [])
+            have.extend(s for s in srcs if s not in have)
+    return HippoRanking(
+        top,
+        [rows[c] for c in ranked if c in rows],
+        [FactPassage(line, tuple(s)) for line, s in lines.items()],
+    )

@@ -1,0 +1,56 @@
+entity_types:
+  Amount:
+    aliases: []
+    attributes: []
+    description: A quantity of money or another measured value, with its unit.
+    examples: []
+    mode: annotate
+  Date:
+    aliases: []
+    attributes: []
+    description: A calendar date or period.
+    examples: []
+    mode: annotate
+  Document:
+    aliases: []
+    attributes: []
+    description: A file or page of content, such as a brochure, policy or price list.
+    examples: []
+    mode: annotate
+  Event:
+    aliases: []
+    attributes: []
+    description: Something that happens at a time, such as a launch or a meeting.
+    examples: []
+    mode: annotate
+  Organisation:
+    aliases: []
+    attributes: []
+    description: A company, institution, team or other organised group.
+    examples: []
+    mode: annotate
+  Person:
+    aliases: []
+    attributes: []
+    description: A named individual, such as an employee, customer or contact.
+    examples: []
+    mode: annotate
+  Place:
+    aliases: []
+    attributes: []
+    description: A named location, such as a city, locality, address or site.
+    examples: []
+    mode: annotate
+  Product:
+    aliases: []
+    attributes: []
+    description: Something an organisation sells or offers.
+    examples: []
+    mode: annotate
+  Section:
+    aliases: []
+    attributes: []
+    description: A titled part of a document.
+    examples: []
+    mode: annotate
+relation_types: {}

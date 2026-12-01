@@ -13,6 +13,7 @@ from zerolag_knowledge.scope import Scope
 
 REFUSAL = "That isn't in the knowledge I have."
 ANSWER_MAX_TOKENS = 600
+FACT_RERANK = True  # graph mode: order candidate facts with the local cross-encoder
 
 SYSTEM_PROMPT = f"""You answer questions for a company using only the numbered passages you are given.
 
@@ -124,8 +125,10 @@ async def retrieve_context(
     account_id: str | None = None,
 ) -> Retrieval:
     """Text mode: hybrid search, rerank, whole chunks. Graph mode (needs `account_id`): `route`
-    decides; a lookup runs exactly the text pipeline, a multihop question also gets the chunks
-    and facts ranked by PPR over the scope's visible subgraph, in the same token budget."""
+    decides; a lookup runs exactly the text pipeline; any other question gets HippoRAG 2's
+    retrieval (query-to-fact, PPR over the visible subgraph, passages ranked by PPR mass) plus
+    the top facts as fact passages, in the same token budget. The cross-encoder score of the
+    text candidates still sets `best_score` for the relevance floor."""
     start = time.perf_counter()
     cands = await hybrid(session, scope, question, embedder=embedder, k=k)
     ranked = await reranker.rerank(question, cands, top=top)
@@ -134,7 +137,7 @@ async def retrieve_context(
         context = build_context(ranked, budget_tokens)
         return Retrieval(context, best, (time.perf_counter() - start) * 1000)
 
-    from zerolag_knowledge.retrieve.graph import graph_links, graph_rank, linked_names
+    from zerolag_knowledge.retrieve.graph import graph_links, hipporag_rank, linked_names
     from zerolag_knowledge.retrieve.route import LOOKUP, MULTIHOP, route_reason
 
     if account_id is None:
@@ -145,18 +148,20 @@ async def retrieve_context(
         context = build_context(ranked, budget_tokens)
         ms = (time.perf_counter() - start) * 1000
         return Retrieval(context, best, ms, LOOKUP, None)
-    g = await graph_rank(session, account_id, scope, cands, graph=graph, links=links)
-    # Reranked chunks and graph chunks alternate, after the best reranked one; no duplicates.
-    merged: list = []
-    seen: set[str] = set()
-    for i in range(max(len(ranked), len(g.chunks))):
-        for c in (
-            ranked[i] if i < len(ranked) else None,
-            g.chunks[i] if i < len(g.chunks) else None,
-        ):
-            if c is not None and c.id not in seen:
-                seen.add(c.id)
-                merged.append(c)
-    context = build_graph_context(merged, g.facts, budget_tokens)
+    g = await hipporag_rank(
+        session,
+        account_id,
+        scope,
+        question,
+        embedder=embedder,
+        graph=graph,
+        reranker=reranker if FACT_RERANK else None,
+    )
+    if g is None:  # no in-scope fact: text retrieval, as HippoRAG 2 falls back to dense
+        context = build_context(ranked, budget_tokens)
+        ms = (time.perf_counter() - start) * 1000
+        return Retrieval(context, best, ms, LOOKUP, "no_facts")
+    # HippoRAG 2 returns passages ranked by PPR mass; the kept facts go in as fact passages.
+    context = build_graph_context(g.chunks or ranked, g.fact_passages, budget_tokens)
     ms = (time.perf_counter() - start) * 1000
     return Retrieval(context, best, ms, MULTIHOP, reason)

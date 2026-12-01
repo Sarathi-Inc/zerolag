@@ -20,32 +20,23 @@ def test_multihop_rules(question):
     assert route(question) == MULTIHOP
 
 
-@pytest.mark.parametrize(
-    "question",
-    [
-        "What is the current price of a 1 BHK at Lakeview?",
-        "What is the latest possession date for Lakeview?",
-        "What are the revised prices for Lakeview?",
-        "What does a studio cost now?",
-        "What does a studio cost after the revision?",
-    ],
-)
-def test_time_sensitive_questions_get_graph_facts(question):
-    assert route_reason(question) == "temporal"
-    assert route(question) == MULTIHOP
+def test_time_words_no_longer_decide():
+    q = "What is the current price of a 1 BHK at Lakeview?"
+    assert route(q, ["Lakeview · 1 BHK"]) == LOOKUP  # one entity group, no structure
+    assert route(q) == MULTIHOP  # nothing linked: the fact retrieval decides
+    assert route_reason(q) == "no_entity"
 
 
 @pytest.mark.parametrize(
-    "question",
+    ("question", "linked"),
     [
-        "When is possession of Lakeview due?",
-        "What is the RERA number of Lakeview?",
-        "What is the reimbursement limit for client dinners?",
-        "Who signs the handover circular?",
+        ("When is possession of Lakeview due?", ["Lakeview"]),
+        ("What is the RERA number of Lakeview?", ["Lakeview", "Lakeview · Tower A"]),
+        ("What is the reimbursement limit for client dinners?", ["Expense Policy"]),
     ],
 )
-def test_lookups_stay_text(question):
-    assert route(question) == LOOKUP
+def test_single_entity_lookups_stay_text(question, linked):
+    assert route(question, linked) == LOOKUP
 
 
 def test_two_separate_linked_entities_route_to_multihop():

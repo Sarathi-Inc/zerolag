@@ -100,3 +100,9 @@ entity and passage nodes, HippoRAG 2's seed and passage-node weighting, damping 
 from [HippoRAG](https://github.com/OSU-NLP-Group/HippoRAG) (MIT licence),
 `src/hipporag/HippoRAG.py` (`graph_search_with_fact_entities`, `run_ppr`) at commit `d5c8329`
 (2026-10-06). SciPy (BSD-3-Clause) runs the power iteration.
+
+Graph round 2 (`retrieve/facts.py`, `retrieve/graph.py::hipporag_rank`) follows HippoRAG 2's
+`retrieve` at the same commit: query-to-fact scoring over embedded triples (min-max
+normalised), `linking_top_k` 5, entity seeds = fact score / passages mentioning the entity,
+dense passage seeds × 0.05 over the top 200 passages, damping 0.5, passages ranked by PPR. The
+LLM fact filter is replaced by the local cross-encoder.

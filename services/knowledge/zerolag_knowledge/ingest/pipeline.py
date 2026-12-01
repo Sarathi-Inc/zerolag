@@ -218,6 +218,12 @@ async def ingest(
                 )
         except Exception:  # noqa: BLE001 one bad chunk must not lose the whole document
             failed += 1
+    if extracted:
+        # Vectors for this document's fact sources (query-to-fact retrieval). Local embedding,
+        # no model call; it runs under the account lock like the rest of the graph writes.
+        from zerolag_knowledge.retrieve.facts import embed_fact_sources
+
+        await embed_fact_sources(session, account_id, embedder, document_id=doc_id)
     doc.graph_failed_chunks, doc.graph_cost_usd = failed, round(cost, 6)
     doc.status, doc.quality, doc.error = "indexed", parsed.quality, None
     await session.commit()

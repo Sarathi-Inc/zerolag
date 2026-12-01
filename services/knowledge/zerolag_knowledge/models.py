@@ -186,6 +186,33 @@ class FactSource(Base):
     attributes: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
 
+class FactEmbedding(Base):
+    """One vector per fact source: the fact as "subject relation object", named as that source
+    chunk names the two entities. Query-to-fact retrieval filters these rows by document id, so
+    only in-scope sources (and their own wording) ever score a fact."""
+
+    __tablename__ = "fact_embeddings"
+    __table_args__ = (
+        Index(
+            "ix_fact_embeddings_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    fact_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.facts.id", ondelete="CASCADE"), primary_key=True
+    )
+    chunk_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.chunks.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+
+
 class AttrValue(Base):
     __tablename__ = "attr_values"
 
