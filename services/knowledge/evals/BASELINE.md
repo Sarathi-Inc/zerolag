@@ -1,5 +1,44 @@
 # Knowledge engine baseline
 
+# Plan 2 Task 1 (2026-12-01): held-out baselines and a per-knowledge-base floor
+
+Settings frozen before the runs: text mode, `openai/gpt-6.2-sol`, Haiku grader, `two_pass` off. Each
+knowledge base now calibrates its own floor (`retrieve/floor.py`): the 95th percentile of the best
+rerank scores of 40 off-topic probes (`retrieve/probes.txt`, written without looking at any corpus).
+
+**Held-out baselines** (floor -3.0, fresh run, held database `zerolag_knowledge_held`; saved as
+`baseline-corpus2.json` and `baseline-corpus3.json`):
+
+| Corpus | Accuracy | Strict citation | Refusal | Wrong-doc | Cost |
+|---|---|---|---|---|---|
+| 2 (SEC 10-Ks, 41 q) | 75.6 | 67.3 | 80.5 | 0.0 | $0.285 |
+| 3 (HotpotQA, 50 q) | 88.0 | 99.3 | 96.0 | 0.0 | $0.198 |
+
+(Plan 1's single runs read 78.0 / 68.0 / 80.5 and 84.0 / 99.3 / 98.0: model noise of a few questions.)
+
+**Calibrated floors and effect** (headline metrics before to after, `--compare` verdicts):
+
+| Corpus | Floor (was -3.0) | Questions the floor now blocks | Accuracy | Strict cit. | Refusal | Wrong-doc | Verdict |
+|---|---|---|---|---|---|---|---|
+| 1 | -5.514 | 0 of 108 | 76.8 to 76.8 | 85.1 to 85.1 | 91.7 to 91.7 | 0.0 to 0.0 | ok |
+| 2 | -3.675 | 0 of 41 | 75.6 to 75.6 | 67.3 to 67.3 | 80.5 to 80.5 | 0.0 to 0.0 | ok |
+| 3 | 0.308 | 0 of 50 | 88.0 to 88.0 | 99.3 to 99.3 | 96.0 to 96.0 | 0.0 to 0.0 | ok |
+
+- **How these were measured:** `python -m zerolag_knowledge.evals.replay_floor <corpus> <baseline>`
+  calibrates on the existing eval knowledge base (no re-ingest), keeps the saved answers of every
+  question the new floor does not touch, and answers live only the questions whose behaviour
+  changes. Retrieval does not depend on the floor, so this equals a full run up to model noise. Only
+  corpus 1 had such questions (4, cost $0.01); on corpus 2 and 3 no question's best score sits
+  between the old and new floor, so nothing changed.
+- **The probe floor is not a refusal mechanism on real documents.** Off-topic probes score very low
+  on every corpus (-5.5 to 0.3), far below the best score of any question on that corpus, including
+  the unanswerable ones (corpus 2: 5.55 to 9.72; answerable 2.20 to 10.30). So the floor blocks
+  nothing and never harms an answerable question. Refusal on corpus 2 (7 of 7 unanswerable) still
+  rests on the answer model alone. Corpus 1 loses the old -3.0 floor's 4 early refusals (best scores
+  -3.35 to -3.89); the model refused all 4 itself.
+- Calibrating on corpus 2 changed nothing, as predicted: nothing was tuned on it.
+- Total spend: $0.49.
+
 # Final report (2026-12-01, Level 4 plan 1, Task 10)
 
 ## Summary
