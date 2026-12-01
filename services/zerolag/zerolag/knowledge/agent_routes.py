@@ -17,13 +17,16 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.builder.models import Project
 from zerolag.db import get_session
 from zerolag.knowledge.retrieval import retrieve_passages
 from zerolag.knowledge.scope import scope_for_agent
 from zerolag.proxy.routes import _plaintext_token
 from zerolag.proxy.tokens import authenticate
+from zerolag.runtime.models import AgentRuntime
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.routes import TOO_LARGE, UNAUTHORISED
+from zerolag_knowledge.scope import Scope
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -56,6 +59,7 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
     token = await authenticate(db, plaintext) if plaintext else None
     if token is None:
         return _refuse(401, UNAUTHORISED)
+    # TODO(plan 3): gate this route on the agent plan's knowledge capability (may_use_tool).
     if token.agent_id is None or token.purpose not in ("agent", "preview"):
         return _refuse(403, NEEDS_AGENT)
     declared = request.headers.get("content-length")
@@ -70,12 +74,19 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
         return _refuse(422, BAD_REQUEST)
 
     # Count and admit under a per-token lock; the event is committed with the check.
-    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"knowledge:{token.id}"))))
+    await db.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtext(f"knowledge:{token.owner_id}:{token.agent_id}")
+            )
+        )
+    )
     recent = await db.scalar(
         select(func.count())
         .select_from(ToolEvent)
         .where(
-            ToolEvent.token_id == token.id,
+            ToolEvent.owner_id == token.owner_id,
+            ToolEvent.agent_id == token.agent_id,
             ToolEvent.tool == TOOL,
             ToolEvent.status != "refused",
             ToolEvent.created_at > datetime.now(UTC) - timedelta(seconds=60),
@@ -89,14 +100,14 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
     db.add(event)
     await db.flush()
     event_id = event.id
-    agent_id = token.agent_id
     owner_id = token.owner_id
+    project_id = await _project_id(db, owner_id, token.agent_id)
     await db.commit()
 
     started = time.monotonic()
     status, result = "ok", None
     try:
-        agent_scope = await scope_for_agent(db, agent_id)
+        agent_scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
         passages, refused = await retrieve_passages(
             db, request.app, agent_scope, body.query, owner_id=owner_id, k=body.k
         )
@@ -118,6 +129,19 @@ async def knowledge_search(request: Request, db: Db) -> JSONResponse:
     if result is None:
         return _refuse(500, FAILED)
     return JSONResponse(result)
+
+
+async def _project_id(db: AsyncSession, owner_id: str, agent_id: str) -> str | None:
+    """Deploy and preview tokens carry the AgentRuntime id (agt_...); resolve it to its
+    project, checking the owner. Failing that, a project id counts only if the owner's."""
+    runtime = await db.scalar(
+        select(AgentRuntime).where(AgentRuntime.id == agent_id, AgentRuntime.owner_id == owner_id)
+    )
+    if runtime is not None:
+        return runtime.project_id
+    return await db.scalar(
+        select(Project.id).where(Project.id == agent_id, Project.owner_id == owner_id)
+    )
 
 
 def _event(token, *, status: str) -> ToolEvent:

@@ -214,3 +214,65 @@ async def test_metering_committed_before_response(kapp) -> None:
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def _runtime(app, project_id: str, owner_email: str) -> str:
+    from zerolag.runtime.models import AgentRuntime
+
+    async with app.state.sessionmaker() as s:
+        owner = await s.scalar(select(User.id).where(User.email == owner_email))
+        row = AgentRuntime(project_id=project_id, owner_id=owner)
+        s.add(row)
+        await s.commit()
+        return row.id
+
+
+async def test_runtime_id_tokens_resolve_to_their_project(kapp) -> None:
+    a, b, agent, _ = await _setup(kapp)
+    try:
+        runtime_id = await _runtime(kapp, agent, "a@example.com")
+        assert runtime_id.startswith("agt_")
+        for purpose in ("agent", "preview"):
+            token = await _token(kapp, "a@example.com", runtime_id, purpose)
+            r = await _ask(kapp, token, "alpha plan price email support")
+            assert r.status_code == 200 and _docs(r) == {"Alpha"}, purpose
+        # Another account's token naming A's runtime sees nothing.
+        stranger = await _token(kapp, "b@example.com", runtime_id)
+        r = await _ask(kapp, stranger, "alpha plan price email support")
+        assert r.status_code == 200 and r.json()["passages"] == [] and r.json()["refused"]
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_knowledge_budget_is_separate_and_per_agent(kapp) -> None:
+    from test_tools_gateway import _call
+
+    a, b, agent, _ = await _setup(kapp)
+    try:
+        t1 = await _token(kapp, "a@example.com", agent)
+        t2 = await _token(kapp, "a@example.com", agent)
+        async with kapp.state.sessionmaker() as s:
+            tok = (await s.scalars(select(ModelToken).where(ModelToken.agent_id == agent))).first()
+            for _ in range(120):
+                s.add(
+                    ToolEvent(
+                        owner_id=tok.owner_id,
+                        agent_id=agent,
+                        token_id=tok.id,
+                        tool="knowledge",
+                        status="ok",
+                        cost_usd=0,
+                        latency_ms=0,
+                    )
+                )
+            await s.commit()
+        # The agent's other token shares the knowledge budget...
+        assert (await _ask(kapp, t2, "alpha plan")).status_code == 429
+        # ...but the tool gateway's budget is untouched.
+        async with _http(kapp) as c:
+            r = await _call(c, t1)
+        assert r.status_code != 429
+    finally:
+        await a.aclose()
+        await b.aclose()
