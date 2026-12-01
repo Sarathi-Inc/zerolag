@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, replace
 
 from sqlalchemy import text
@@ -80,7 +81,11 @@ async def hybrid(
     if not scope.document_ids or not query.strip():
         return []
     ids = sorted(scope.document_ids)
-    qvec = "[" + ",".join(f"{x:.7g}" for x in embedder.embed_query(query)) + "]"
+    qvec = (
+        "["
+        + ",".join(f"{x:.7g}" for x in (await asyncio.to_thread(embedder.embed_query, query)))
+        + "]"
+    )
     # Keep scanning the HNSW index until k in-scope rows are found (pgvector >= 0.8).
     await session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
     vec = (await session.execute(_VECTOR_SQL, {"ids": ids, "qvec": qvec, "k": k})).all()

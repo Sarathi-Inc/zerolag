@@ -9,8 +9,10 @@ MAX_BUDGET_TOKENS = 8000
 @dataclass(frozen=True)
 class Passage:
     n: int
+    document_id: str
     doc_title: str
     unit_label: str | None
+    page: int | None
     text: str
 
 
@@ -32,6 +34,15 @@ def build_context(candidates: list[Candidate], budget_tokens: int) -> AnswerCont
     for cand in candidates[:MAX_PASSAGES]:
         if passages and used + cand.tokens > budget:
             break
-        passages.append(Passage(len(passages) + 1, cand.doc_title, cand.unit_label, cand.text))
+        passages.append(
+            Passage(
+                len(passages) + 1,
+                cand.document_id,
+                cand.doc_title,
+                cand.unit_label,
+                cand.page,
+                cand.text,
+            )
+        )
         used += cand.tokens
     return AnswerContext(passages=passages, token_count=used)

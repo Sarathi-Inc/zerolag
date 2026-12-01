@@ -80,3 +80,9 @@ REINDEX DATABASE <db>;
 - **Models** are downloaded once into `ZEROLAG_KNOWLEDGE_MODEL_CACHE_DIR`
   (default `~/.cache/zerolag/docling`); RapidOCR keeps its small models inside its package.
   Tests marked `slow` load them (they run by default).
+
+## Inference in-process
+
+`FastEmbedder` and `FastReranker` load their models lazily and hold them in memory. Keep one of
+each per process and reuse it. Calls run through `asyncio.to_thread`, so they do not block the
+event loop. `FastReranker` scores only the top `rerank_depth` (default 20) fused candidates.

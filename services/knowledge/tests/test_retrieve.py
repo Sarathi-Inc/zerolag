@@ -83,7 +83,7 @@ def test_rrf_ordering_on_constructed_case():
 
 async def test_passthrough_reranker_keeps_order_and_score():
     cs = rrf([[cand("a"), cand("b"), cand("c")]])
-    out = PassThroughReranker().rerank("q", cs, top=2)
+    out = await PassThroughReranker().rerank("q", cs, top=2)
     assert [c.id for c in out] == ["a", "b"] and out[0].score == cs[0].score
 
 
@@ -95,6 +95,7 @@ def test_context_never_truncates_and_respects_budget():
     # the first chunk alone exceeds the budget: still included whole
     ctx = build_context(cs, 100)
     assert len(ctx.passages) == 1 and ctx.passages[0].text == "text a"
+    assert (ctx.passages[0].document_id, ctx.passages[0].page) == ("d", None)
     assert build_context([], 100).passages == []
     # hard cap of 12 passages, and the 8000 max budget
     many = [cand(str(i), 1) for i in range(30)]
@@ -115,10 +116,11 @@ async def test_real_models_price_question(session):
     docs = {k: await ingest(session, "kb1", DOCS / v, embedder=emb) for k, v in names.items()}
     scope = Scope.of(docs[k].id for k in ("price", "pune", "policy"))
     q = "What is the base price of a 3 BHK Large at Skyline Heights in Pune?"
+    await rr.rerank(q, await hybrid(session, scope, q, embedder=emb))  # warm-up
     times = []
     for _ in range(5):
         t = time.perf_counter()
-        top = rr.rerank(q, await hybrid(session, scope, q, embedder=emb))
+        top = await rr.rerank(q, await hybrid(session, scope, q, embedder=emb))
         times.append((time.perf_counter() - t) * 1000)
     print(f"\nretrieval+rerank p50 = {statistics.median(times):.0f} ms over {len(times)} runs")
     assert "Skyline Heights Pune!r8" in [c.unit_label for c in top[:3]]
