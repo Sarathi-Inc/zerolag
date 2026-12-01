@@ -443,6 +443,24 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
                         return GATEWAY_DOWN
                 return None
 
+        marked = False
+
+        async def mark_done(session: AsyncSession, doc: Document) -> None:
+            # In the document's own transaction: the job never shows beside its ready document.
+            nonlocal marked
+            await session.execute(
+                update(IngestJob)
+                .where(IngestJob.id == job_id)
+                .values(
+                    status="done",
+                    error=None,
+                    document_id=doc.id,
+                    cost_usd=doc.graph_cost_usd or 0.0,
+                    finished_at=datetime.now(UTC),
+                )
+            )
+            marked = True
+
         async with app.state.sessionmaker() as s:
             try:
                 doc = await pipeline.ingest(
@@ -455,6 +473,7 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
                     llm=llm,
                     abort_if=abort_if,
                     on_supersede=carry_switches,
+                    before_commit=mark_done,
                 )
             except (pipeline.KnowledgeError, pipeline.FileTooLargeError) as exc:
                 await s.rollback()
@@ -471,7 +490,8 @@ async def run_job(app: FastAPI, job_id: str) -> bool:
                 return False
             await _after_success(app, s, kb_id, account_id, doc, ontology, embedder, reranker)
             cost = doc.graph_cost_usd or 0.0
-        await _finish(app, job_id, "done", document_id=doc.id, cost=cost)
+        if not marked:  # the same bytes were already indexed: nothing new was stored
+            await _finish(app, job_id, "done", document_id=doc.id, cost=cost)
         return True
     finally:
         if llm is not None:

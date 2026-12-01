@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   BarChart3,
   Blocks,
+  BookOpen,
   Bot,
   LayoutTemplate,
   PanelLeftClose,
@@ -72,6 +73,7 @@ export function SidebarBody({
       <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
         {item("/agents/new", "New agent", Plus, true)}
         {item("/agents", "Agents", Bot)}
+        {item("/knowledge", "Knowledge", BookOpen)}
         {item("/templates", "Templates", LayoutTemplate)}
         {item("/integrations", "Integrations", Blocks)}
         <hr className="my-2 border-border" />

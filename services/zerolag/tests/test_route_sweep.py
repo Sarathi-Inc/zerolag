@@ -157,6 +157,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PATCH", "/api/knowledge/bases/{kb_id}"): _create_kb,
     ("DELETE", "/api/knowledge/bases/{kb_id}"): _create_kb,
     ("GET", "/api/knowledge/bases/{kb_id}/documents"): _create_kb,
+    ("POST", "/api/knowledge/bases/{kb_id}/search"): _create_kb,
+    ("DELETE", "/api/knowledge/bases/{kb_id}/jobs/{job_id}"): _create_kb,
     ("POST", "/api/knowledge/bases/{kb_id}/documents"): _create_kb,
     ("DELETE", "/api/knowledge/documents/{document_id}"): _create_kb,
     ("GET", "/api/knowledge/agents/{agent_id}"): _create_project,

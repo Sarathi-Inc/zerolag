@@ -91,6 +91,7 @@ async def ingest(
     escalate_model: str | None = None,
     abort_if: Callable[[ExtractionStats], "str | None"] | None = None,
     on_supersede: Callable[[AsyncSession, str, str], object] | None = None,
+    before_commit: Callable[[AsyncSession, Document], object] | None = None,
 ) -> Document:
     """Parse, chunk, embed and store one file. Commits.
 
@@ -108,6 +109,7 @@ async def ingest(
     or stored; a returned sentence raises KnowledgeError and commits nothing, so the previous
     version stays current. `on_supersede(session, old_id, new_id)` (sync or async) runs in the
     final transaction, just before the commit, when this version replaces an older one.
+    `before_commit(session, doc)` (sync or async) runs there too, whenever a new version is stored.
     """
     path = Path(path)
     size = path.stat().st_size
@@ -258,6 +260,10 @@ async def ingest(
     doc.effective_date = document_date([d.effective_date for d in drafts])
     if previous is not None and on_supersede is not None:
         hook = on_supersede(session, previous.id, doc.id)
+        if inspect.isawaitable(hook):
+            await hook
+    if before_commit is not None:
+        hook = before_commit(session, doc)
         if inspect.isawaitable(hook):
             await hook
     await session.commit()

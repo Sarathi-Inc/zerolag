@@ -20,6 +20,7 @@ export const STEP_WORDS: Record<string, string> = {
   fetch_json: "Fetched public data",
   calculator: "Calculated",
   datetime_now: "Checked the date and time",
+  knowledge: "Knowledge search",
 };
 
 export interface TimelineEntry {

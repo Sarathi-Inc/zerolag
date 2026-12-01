@@ -36,6 +36,7 @@ from zerolag.knowledge.scope import delete_kb, ensure_agent_kb, scope_for_agent
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
+from zerolag_knowledge.scope import Scope as DocScope
 
 router = APIRouter(prefix="/api/knowledge")
 
@@ -257,15 +258,67 @@ async def list_bases(scope: Scope) -> list[dict]:
             .order_by(KnowledgeBase.name)
         )
     )
-    counts = await _counts(scope.db, [k.id for k in kbs])
+    ids = [k.id for k in kbs]
+    counts = await _counts(scope.db, ids)
     graph = set(
         await scope.db.scalars(
             select(KbSetting.kb_id).where(
-                KbSetting.kb_id.in_([k.id for k in kbs]), KbSetting.graph_enabled.is_(True)
+                KbSetting.kb_id.in_(ids), KbSetting.graph_enabled.is_(True)
             )
         )
     )
-    return [_kb_json(k, k.id in graph, counts.get(k.id, 0)) for k in kbs]
+    extra = await _list_extras(scope, ids)
+    return [{**_kb_json(k, k.id in graph, counts.get(k.id, 0)), **extra[k.id]} for k in kbs]
+
+
+async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
+    """Per base: indexed and queued counts, the latest document time, and how many of the
+    owner's agents have it connected and switched on."""
+    out = {
+        i: {"indexed_count": 0, "queued_count": 0, "updated_at": None, "connected_agents": 0}
+        for i in kb_ids
+    }
+    if not kb_ids:
+        return out
+    db = scope.db
+    rows = await db.execute(
+        select(Document.kb_id, Document.status, func.count(), func.max(Document.created_at))
+        .where(Document.kb_id.in_(kb_ids), Document.superseded_by.is_(None))
+        .group_by(Document.kb_id, Document.status)
+    )
+    for kb_id, status, n, latest in rows.all():
+        item = out[kb_id]
+        if status == "indexed":
+            item["indexed_count"] += n
+        elif status in ("queued", "parsing"):
+            item["queued_count"] += n
+        if latest and (item["updated_at"] is None or latest > item["updated_at"]):
+            item["updated_at"] = latest
+    waiting = await db.execute(
+        select(IngestJob.kb_id, func.count())
+        .where(
+            IngestJob.kb_id.in_(kb_ids),
+            IngestJob.account_id == scope.owner_id,
+            IngestJob.document_id.is_(None),
+            IngestJob.status.in_(("queued", "running")),
+        )
+        .group_by(IngestJob.kb_id)
+    )
+    for kb_id, n in waiting.all():
+        out[kb_id]["queued_count"] += n
+    agents = await db.execute(
+        select(AgentConnection.kb_id, func.count(func.distinct(AgentConnection.agent_id)))
+        .join(Project, Project.id == AgentConnection.agent_id)
+        .where(
+            AgentConnection.kb_id.in_(kb_ids),
+            AgentConnection.enabled.is_(True),
+            Project.owner_id == scope.owner_id,
+        )
+        .group_by(AgentConnection.kb_id)
+    )
+    for kb_id, n in agents.all():
+        out[kb_id]["connected_agents"] = n
+    return out
 
 
 @router.post("/bases", status_code=201)
@@ -349,6 +402,30 @@ async def delete_document_route(document_id: str, scope: Scope, request: Request
     await scope.db.commit()
     # The originals go with the document.
     jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, stored)
+    return Response(status_code=204)
+
+
+@router.delete("/bases/{kb_id}/jobs/{job_id}", status_code=204)
+async def dismiss_failed_upload(
+    kb_id: str, job_id: str, scope: Scope, request: Request
+) -> Response:
+    """Dismiss a failed upload that never became a document."""
+    kb = await _kb(scope, kb_id, level=None)  # a company base or the agent's own
+    kb_id, owner_id = kb.id, scope.owner_id
+    job = await scope.db.scalar(
+        select(IngestJob).where(
+            IngestJob.id == job_id,
+            IngestJob.kb_id == kb_id,
+            IngestJob.account_id == owner_id,
+            IngestJob.status == "failed",
+            IngestJob.document_id.is_(None),
+        )
+    )
+    if job is None:
+        raise _404()
+    await scope.db.delete(job)
+    await scope.db.commit()
+    jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, [job_id])
     return Response(status_code=204)
 
 
@@ -638,3 +715,32 @@ async def search(
         db, request.app, agent_scope, body.query, owner_id=scope.owner_id
     )
     return {"passages": passages, "refused": refused, "scope_version": agent_scope.version}
+
+
+@router.post("/bases/{kb_id}/search")
+async def search_base(
+    kb_id: str,
+    scope: Scope,
+    request: Request,
+    _json: Annotated[None, Depends(require_json)],
+    body: Query,
+) -> dict:
+    """What a question finds in one company knowledge base: its current, indexed documents."""
+    await _kb(scope, kb_id)
+    db = scope.db
+    ids = (
+        await db.scalars(
+            select(Document.id).where(
+                Document.kb_id == kb_id,
+                Document.status == "indexed",
+                Document.superseded_by.is_(None),
+            )
+        )
+    ).all()
+    kb_scope = DocScope.of(ids)
+    if not kb_scope.document_ids:
+        return {"passages": [], "refused": True, "scope_version": kb_scope.version}
+    passages, refused = await retrieve_passages(
+        db, request.app, kb_scope, body.query, owner_id=scope.owner_id
+    )
+    return {"passages": passages, "refused": refused, "scope_version": kb_scope.version}

@@ -49,7 +49,8 @@ async def _wait_jobs(app) -> None:
     for _ in range(300):
         async with app.state.sessionmaker() as s:
             rows = (await s.scalars(select(IngestJob.status))).all()
-        if rows and all(r in ("done", "failed") for r in rows):
+        # "done" now lands with the document; the floor and pruning follow, so wait for idle too.
+        if rows and all(r in ("done", "failed") for r in rows) and not jobs.runtime(app).running:
             return
         await asyncio.sleep(0.05)
     raise AssertionError("jobs did not finish")
@@ -510,4 +511,139 @@ async def test_deleting_the_current_version_removes_its_failed_uploads(kapp) -> 
         assert (await c.get(f"/api/knowledge/bases/{kb}/documents")).json() == []
         assert not list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
     finally:
+        await c.aclose()
+
+
+async def test_list_reports_counts_and_connected_agents(kapp) -> None:
+    c = await _user(kapp, "list@example.com")
+    other = await _user(kapp, "list-other@example.com")
+    try:
+        kb = await _company_kb(c)
+        empty = (await c.get("/api/knowledge/bases")).json()[0]
+        assert empty["connected_agents"] == 0
+        assert empty["indexed_count"] == 0 and empty["updated_at"] is None
+        assert (
+            await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
+        ).status_code == 202
+        await _wait_jobs(kapp)
+        on, off = await _agent(c), await _agent(c)
+        for agent, enabled in ((on, True), (off, False)):
+            r = await c.put(
+                f"/api/knowledge/agents/{agent}/connections/{kb}", json={"enabled": enabled}
+            )
+            assert r.status_code == 200
+        row = (await c.get("/api/knowledge/bases")).json()[0]
+        assert row["connected_agents"] == 1
+        assert row["indexed_count"] == 1 and row["queued_count"] == 0
+        assert row["document_count"] == 1 and row["updated_at"]
+        assert (await other.get("/api/knowledge/bases")).json() == []
+    finally:
+        await c.aclose()
+        await other.aclose()
+
+
+async def test_kb_search_is_scoped_to_that_base_and_owner(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        kb1 = await _company_kb(a, "Plans")
+        kb2 = await _company_kb(a, "Launches")
+        await _upload(a, f"/api/knowledge/bases/{kb1}/documents", "alpha.txt", ALPHA)
+        await _upload(a, f"/api/knowledge/bases/{kb2}/documents", "beta.txt", BETA)
+        await _wait_jobs(kapp)
+        await _no_floor(kapp)
+        url = f"/api/knowledge/bases/{kb1}/search"
+        found = (await a.post(url, json={"query": "Alpha plan price"})).json()
+        assert not found["refused"]
+        assert {p["document"] for p in found["passages"]} == {"Alpha"}
+        assert set(found["passages"][0]) == {
+            "n",
+            "text",
+            "document",
+            "unit",
+            "page",
+            "effective_date",
+        }
+        empty = await _company_kb(a, "Empty")
+        r = (await a.post(f"/api/knowledge/bases/{empty}/search", json={"query": "x"})).json()
+        assert r["passages"] == [] and r["refused"] is True
+        assert (await b.post(url, json={"query": "Alpha"})).status_code == 404
+        assert (await a.post(url, content=b"x")).status_code == 415
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_dismiss_failed_upload(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        kb = await _company_kb(a)
+        async with kapp.state.sessionmaker() as s:
+            owner = await s.scalar(select(KnowledgeBase.account_id))
+            failed = IngestJob(
+                account_id=owner, kb_id=kb, status="failed", filename="broken.pdf", error="No."
+            )
+            queued = IngestJob(account_id=owner, kb_id=kb, status="queued", filename="q.pdf")
+            s.add_all([failed, queued])
+            await s.commit()
+            failed_id, queued_id = failed.id, queued.id
+        base = f"/api/knowledge/bases/{kb}/jobs"
+        assert (await b.delete(f"{base}/{failed_id}")).status_code == 404
+        assert (await a.delete(f"{base}/{queued_id}")).status_code == 404
+        assert (await a.delete(f"{base}/nope")).status_code == 404
+        assert (await a.delete(f"{base}/{failed_id}")).status_code == 204
+        rows = (await a.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert [r["filename"] for r in rows] == ["q.pdf"]
+        assert (await a.delete(f"{base}/{failed_id}")).status_code == 404
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_dismiss_failed_upload_in_the_agents_own_base(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        agent = await _agent(a)
+        r = await _upload(a, f"/api/knowledge/agents/{agent}/documents", "a.txt", ALPHA)
+        assert r.status_code in (200, 201, 202)
+        await _wait_jobs(kapp)
+        async with kapp.state.sessionmaker() as s:
+            own = await s.scalar(select(KnowledgeBase).where(KnowledgeBase.level == "agent"))
+            failed = IngestJob(
+                account_id=own.account_id, kb_id=own.id, status="failed", filename="x.pdf"
+            )
+            s.add(failed)
+            await s.commit()
+            own_id, failed_id = own.id, failed.id
+        url = f"/api/knowledge/bases/{own_id}/jobs/{failed_id}"
+        assert (await b.delete(url)).status_code == 404
+        assert (await a.delete(url)).status_code == 204
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_ready_document_never_shows_beside_its_finishing_job(kapp, monkeypatch) -> None:
+    c = await _user(kapp, "a@example.com")
+    gate, reached = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        reached.set()
+        await gate.wait()
+
+    monkeypatch.setattr(jobs, "recalibrate", slow)
+    try:
+        kb = await _company_kb(c)
+        r = await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
+        assert r.status_code in (200, 201, 202)
+        await asyncio.wait_for(reached.wait(), 15)
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert [(x["filename"], x["status"]) for x in rows] == [("a.txt", "ready")]
+        listing = (await c.get("/api/knowledge/bases")).json()
+        assert listing[0]["queued_count"] == 0 and listing[0]["indexed_count"] == 1
+    finally:
+        gate.set()
+        await _wait_jobs(kapp)
         await c.aclose()
