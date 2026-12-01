@@ -160,10 +160,6 @@ async def run_eval(
                     "cited_units": [],
                     "grounded": False,
                     "correct": 0.0,
-                    "citation_precision": (0.0 if q["type"] != "unanswerable" else None),
-                    "uncited": 1.0 if q["type"] != "unanswerable" else 0.0,
-                    "wrong_document": 1.0 if sources else None,
-                    "refusal_correct": 0.0,
                     "cost_usd": 0.0,
                 }
             cost = ans.cost_usd

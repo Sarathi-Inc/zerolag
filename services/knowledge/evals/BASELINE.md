@@ -38,7 +38,7 @@ Second run, after the metric fixes: an answered question with no valid citation 
 - Superseded (33.3%) is a retrieval failure, not an answering failure: in 12 of 21 questions `price_revision_notice_prn_2026_07.pdf` page 1 never reaches the model, so the model answers from the old price list and cites it with confidence. These are silent wrong answers (not refusals), so the supersession rule in the prompt never gets the chance to apply. Highest-value fix for the next step.
 - Multihop (59.1%) fails at the second hop: all 9 failures are refusals where the second document (e.g. the company profile "Group companies" section) was not retrieved. The correct refusal behaviour, but low recall.
 - Table accuracy is good (88.9%) but citation precision is low (62%): the model often cites extra passages (brochure plus price list).
-- Superseded accuracy now also fails an answer that states the earlier price without any sign it was replaced.
+- Superseded accuracy also fails an answer that states the earlier price without a replacement word (earlier, previous, replaced, ...) within 40 characters of it ("was" only when adjacent). Re-scored from the saved run with no new model calls: no row changed, so the numbers above stand. LLM-error rows count only in the errors column and in accuracy, not in citation, refusal or wrong-doc means (none occurred in this run).
 
 ### Relevance floor: -3.0
 

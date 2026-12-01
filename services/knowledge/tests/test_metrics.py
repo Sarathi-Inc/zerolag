@@ -147,3 +147,42 @@ def test_summarise_counts_uncited_and_errors():
     g = m.summarise(rows)["lookup"]
     assert g["uncited"] == 2 and g["errors"] == 1 and g["citation_precision"] == 0.0
     assert g["wrong_doc_rate"] == 1.0
+
+
+def test_stale_marker_must_be_tied_to_the_stale_value():
+    acc, stale = ["86 lakh"], ["82.5 lakh"]
+    c = lambda a: m.answer_correct(a, acc, "superseded", stale)
+    assert not c("86 lakh and 82.5 lakh, effective from 1 Oct")
+    assert c("now 86 lakh (earlier 82.5 lakh)")
+    assert c(
+        "The current price is INR 86 lakh, effective 1 October 2026. The earlier price was INR 82.5 lakh."
+    )
+    assert c(
+        "Quote INR 86 lakh. This price took effect on 1 October 2026 and replaced the earlier price of INR 82.5 lakh."
+    )
+    assert not c(
+        "86 lakh. The old policy applies to all bookings made through any channel. Also 82.5 lakh is quoted."
+    )
+    assert c("It is 86 lakh; 82.5 lakh was the price before.")
+
+
+def test_error_rows_only_count_in_errors_and_accuracy():
+    rows = [
+        {"type": "lookup", "correct": 0.0, "error_flag": 1.0, "retrieval_ms": 1.0},
+        {
+            "type": "lookup",
+            "correct": 1.0,
+            "citation_precision": 1.0,
+            "uncited": 0.0,
+            "refusal_correct": 1.0,
+            "wrong_document": 0.0,
+            "retrieval_ms": 1.0,
+        },
+    ]
+    g = m.summarise(rows)["lookup"]
+    assert g["errors"] == 1 and g["accuracy"] == 0.5 and g["uncited"] == 0
+    assert (
+        g["citation_precision"] == 1.0
+        and g["wrong_doc_rate"] == 0.0
+        and g["refusal_correct"] == 1.0
+    )

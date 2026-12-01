@@ -29,10 +29,32 @@ def is_refusal(answer: str) -> bool:
     return normalise(answer).rstrip(".") == normalise(REFUSAL).rstrip(".")
 
 
-_SUPERSEDED_MARK = re.compile(
-    r"\b(earlier|previous|previously|prior|old|older|was|replaced|replaces|superseded|revised|"
-    r"before|from|now|updated|instead)\b"
+_MARK_NEAR = re.compile(
+    r"\b(earlier|previous|previously|prior|formerly|old|older|replaced|replaces|superseded|"
+    r"revised|before|updated|instead)\b"
 )
+_NEAR = 40
+
+
+def _stale_marked(norm: str, stale: str) -> bool:
+    """Every occurrence of the stale value sits next to a word saying it was replaced.
+
+    A marker word counts within 40 characters of the value; "was" only when adjacent to it.
+    """
+    s = normalise(stale)
+    found = False
+    for m in re.finditer(r"(?<![\w.])" + re.escape(s) + r"(?![\w]|\.\d)", norm):
+        found = True
+        before, after = norm[max(0, m.start() - _NEAR) : m.start()], norm[m.end() : m.end() + _NEAR]
+        near = (
+            _MARK_NEAR.search(before)
+            or _MARK_NEAR.search(after)
+            or re.search(r"\bwas\s*$", before)
+            or re.match(r"\s*(\(|\))?\s*was\b", after)
+        )
+        if not near:
+            return False
+    return found
 
 
 def answer_correct(
@@ -50,8 +72,10 @@ def answer_correct(
     norm = normalise(answer)
     hits = [_contains(norm, a) for a in accept]
     ok = all(hits) if qtype == "contradiction" else any(hits)
-    if ok and qtype == "superseded" and stale and any(_contains(norm, s) for s in stale):
-        ok = _SUPERSEDED_MARK.search(norm) is not None
+    if ok and qtype == "superseded" and stale:
+        for sv in stale:
+            if _contains(norm, sv) and not _stale_marked(norm, sv):
+                return False
     return ok
 
 
