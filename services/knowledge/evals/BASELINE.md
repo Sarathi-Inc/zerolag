@@ -771,3 +771,36 @@ prompt change after the first corpus-1 run):
 - Spend: $0.349 + $0.353 (corpus 1, two runs) + $0.303 + $0.209 = $1.214.
 - Results: `20261201T232126.json` and `20261201T232437.json` (corpus 1), `20261201T232724.json`
   (corpus 2), `20261201T232911.json` (corpus 3).
+
+### Plan 2 Task 3 after review (code 45e912f; supersedes the table above)
+
+- **Grader fix.** `_MARK_NEAR` did not know "up from X", "down from X", "revised/increased/
+  reduced from X" or "from X to Y", so correct superseded answers ("86 lakh, up from 82.5
+  lakh") were marked wrong. The grader now accepts these when the stale value is right after
+  the change word or between "from" and "to". The three baseline files were re-scored offline
+  with `python -m zerolag_knowledge.evals.rescore` (no model calls) and committed: corpus 1
+  accuracy 76.8 -> 78.7 (superseded 33.3 -> 42.9); corpus 2 and 3 unchanged. All comparisons
+  below use the re-scored baselines.
+- **Where the superseded gain comes from.** Retrieval: the revision notice is now in context for
+  every superseded question (hit@ctx 42.9 -> 100). The prompt line asking the model to say "the
+  earlier ..." is kept because the spec asks for the earlier value to be named, but it is not
+  credited with the gain: with the fixed grader the answers already scored.
+- Code changes: added dated chunks merge by rerank score (no prepending); dates after "after",
+  "beginning", "before", "until", "fiscal years", "for periods" are ignored; day-first
+  DD-MM-YYYY, DD.MM.YYYY and DD/MM/YYYY read after a cue; chunk dates are dropped for a document
+  with more than 2 dated chunks (filing boilerplate); prompt no longer says "whose effective date
+  has been reached".
+
+| Corpus | accuracy | strict citation | refusal | wrong-doc | superseded acc | hit@ctx strict |
+|---|---|---|---|---|---|---|
+| 1 (dev) | 78.7 -> 89.8 | 85.1 -> 93.7 | 91.7 -> 91.7 | 0 -> 0 | 42.9 -> 100 | 76.1 -> 89.1 |
+| 2 (held) | 75.6 -> 78.0 | 67.3 -> 73.1 | 80.5 -> 80.5 | 0 -> 0 | n/a | 70.6 -> 70.6 |
+| 3 (held) | 88.0 -> 90.0 | 99.3 -> 99.3 | 96.0 -> 98.0 | 0 -> 0 | n/a | 98.0 -> 98.0 |
+
+Decision: kept (no held-out headline down). Corpus 1 table strict citation 81.2, unchanged in
+substance (noise). Corpus-1 latency p50 476 ms; the corpus-2/3 latencies in these runs (7.4 s and
+0.8 s) were taken while another job loaded the machine and are not comparable.
+Spend $0.353 + $0.308 + $0.208 = $0.869. Results: `20261201T233756.json` (corpus 1),
+`20261201T235850.json` (corpus 2), `20261202T000146.json` (corpus 3). The gateway container was
+re-pointed at another database mid-run, so corpus 2 and 3 ran against a local API instance on
+the dev database.
