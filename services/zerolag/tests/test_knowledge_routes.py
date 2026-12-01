@@ -49,7 +49,8 @@ async def _wait_jobs(app) -> None:
     for _ in range(300):
         async with app.state.sessionmaker() as s:
             rows = (await s.scalars(select(IngestJob.status))).all()
-        if rows and all(r in ("done", "failed") for r in rows):
+        # "done" now lands with the document; the floor and pruning follow, so wait for idle too.
+        if rows and all(r in ("done", "failed") for r in rows) and not jobs.runtime(app).running:
             return
         await asyncio.sleep(0.05)
     raise AssertionError("jobs did not finish")
@@ -598,3 +599,51 @@ async def test_dismiss_failed_upload(kapp) -> None:
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_dismiss_failed_upload_in_the_agents_own_base(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        agent = await _agent(a)
+        r = await _upload(a, f"/api/knowledge/agents/{agent}/documents", "a.txt", ALPHA)
+        assert r.status_code in (200, 201, 202)
+        await _wait_jobs(kapp)
+        async with kapp.state.sessionmaker() as s:
+            own = await s.scalar(select(KnowledgeBase).where(KnowledgeBase.level == "agent"))
+            failed = IngestJob(
+                account_id=own.account_id, kb_id=own.id, status="failed", filename="x.pdf"
+            )
+            s.add(failed)
+            await s.commit()
+            own_id, failed_id = own.id, failed.id
+        url = f"/api/knowledge/bases/{own_id}/jobs/{failed_id}"
+        assert (await b.delete(url)).status_code == 404
+        assert (await a.delete(url)).status_code == 204
+    finally:
+        await a.aclose()
+        await b.aclose()
+
+
+async def test_ready_document_never_shows_beside_its_finishing_job(kapp, monkeypatch) -> None:
+    c = await _user(kapp, "a@example.com")
+    gate, reached = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        reached.set()
+        await gate.wait()
+
+    monkeypatch.setattr(jobs, "recalibrate", slow)
+    try:
+        kb = await _company_kb(c)
+        r = await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
+        assert r.status_code in (200, 201, 202)
+        await asyncio.wait_for(reached.wait(), 15)
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert [(x["filename"], x["status"]) for x in rows] == [("a.txt", "ready")]
+        listing = (await c.get("/api/knowledge/bases")).json()
+        assert listing[0]["queued_count"] == 0 and listing[0]["indexed_count"] == 1
+    finally:
+        gate.set()
+        await _wait_jobs(kapp)
+        await c.aclose()

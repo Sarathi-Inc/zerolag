@@ -69,7 +69,7 @@ async def _wait(app, job_ids, status=("done", "failed")):
     for _ in range(300):
         async with app.state.sessionmaker() as s:
             rows = [await s.get(IngestJob, j) for j in job_ids]
-        if all(r.status in status for r in rows):
+        if all(r.status in status for r in rows) and not jobs.runtime(app).running:
             return rows
         await asyncio.sleep(0.05)
     raise AssertionError([r.status for r in rows])

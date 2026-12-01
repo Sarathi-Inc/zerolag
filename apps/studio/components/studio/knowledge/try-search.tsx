@@ -9,8 +9,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { passageDate, passageSource, REFUSED } from "./doc-status";
 
+const NO_READY = "There are no ready documents in this knowledge base yet.";
+
 /** Ask a question and see what would be found, with where it came from. No model reply. */
-export function TrySearch({ search }: { search: (query: string) => Promise<SearchResult> }) {
+export function TrySearch({
+  search,
+  hasReady,
+}: {
+  search: (query: string) => Promise<SearchResult>;
+  /** False when the base has no ready documents: an empty answer then says so. */
+  hasReady?: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SearchResult | null>(null);
@@ -57,7 +66,7 @@ export function TrySearch({ search }: { search: (query: string) => Promise<Searc
             {error}
           </p>
         ) : empty ? (
-          <p className="text-[15px] text-muted">{REFUSED}</p>
+          <p className="text-[15px] text-muted">{hasReady === false ? NO_READY : REFUSED}</p>
         ) : result ? (
           <ol className="flex flex-col gap-3">
             {result.passages.map((p, i) => {

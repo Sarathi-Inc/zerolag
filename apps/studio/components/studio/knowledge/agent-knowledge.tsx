@@ -51,13 +51,37 @@ export function AgentKnowledge() {
     };
   }, [id, attempt, put]);
 
+  // Only the newest response is applied, and nothing is set after unmount.
+  const seq = useRef(0);
+  const inflight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const refresh = useCallback(() => {
     if (flight.current.busy) return;
+    const mine = ++seq.current;
+    inflight.current = true;
     // A reply that lands while a switch request is pending would undo the switch, so drop it.
-    agentKnowledge(id).then((d) => !flight.current.busy && put(d), () => {});
+    agentKnowledge(id)
+      .then(
+        (d) => {
+          if (mounted.current && mine === seq.current && !flight.current.busy) put(d);
+        },
+        () => {},
+      )
+      .finally(() => {
+        if (mine === seq.current) inflight.current = false;
+      });
   }, [id, put]);
+  const poll = useCallback(() => {
+    if (!inflight.current) refresh();
+  }, [refresh]);
   const allDocs = data ? [...(data.own?.documents ?? []), ...data.connected.flatMap((c) => c.documents)] : null;
-  useDocumentPolling(allDocs, refresh);
+  useDocumentPolling(allDocs, poll);
 
   /** A switch's change shows at once; only that field is undone on error. Its switch waits for the server. */
   async function change(key: string, apply: (v: Data) => Data, revert: (v: Data) => Data, call: () => Promise<unknown>) {
@@ -161,6 +185,7 @@ export function AgentKnowledge() {
           <DocumentTable
             documents={own}
             onChanged={refresh}
+            kbId={data.own?.id}
             caption="This agent's documents"
             toggle={{
               isPending: (d) => pending(`doc:${d.id}`),

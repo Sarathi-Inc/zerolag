@@ -241,7 +241,10 @@ export function KbDetail() {
         ) : (
           <DocumentTable documents={docs} onChanged={refresh} kbId={kb.id} />
         )}
-        <TrySearch search={(q) => searchBase(kb.id, q)} />
+        <TrySearch
+          search={(q) => searchBase(kb.id, q)}
+          hasReady={docs.some((d) => !d.job && d.status === "ready")}
+        />
       </div>
     </div>
   );

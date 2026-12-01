@@ -410,7 +410,7 @@ async def dismiss_failed_upload(
     kb_id: str, job_id: str, scope: Scope, request: Request
 ) -> Response:
     """Dismiss a failed upload that never became a document."""
-    kb = await _kb(scope, kb_id)
+    kb = await _kb(scope, kb_id, level=None)  # a company base or the agent's own
     kb_id, owner_id = kb.id, scope.owner_id
     job = await scope.db.scalar(
         select(IngestJob).where(

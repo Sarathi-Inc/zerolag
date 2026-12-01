@@ -30,6 +30,7 @@ export function DocumentTable({
   toggle?: { isOn: (d: KnowledgeDocument) => boolean; isPending?: (d: KnowledgeDocument) => boolean; onChange: (d: KnowledgeDocument, on: boolean) => void };
 }) {
   const [deleting, setDeleting] = useState<KnowledgeDocument | null>(null);
+  const [dismissing, setDismissing] = useState<Set<string>>(new Set());
   const showCost = documents.some((d) => d.cost_usd > 0);
 
   return (
@@ -102,12 +103,20 @@ export function DocumentTable({
                           size="sm"
                           className="text-muted"
                           aria-label={`Dismiss failed upload ${d.title}`}
+                          disabled={dismissing.has(d.id)}
                           onClick={async () => {
+                            setDismissing((s) => new Set(s).add(d.id));
                             try {
                               await dismissUpload(kbId, d.id);
                               onChanged();
                             } catch (err) {
                               toast(errorMessage(err));
+                            } finally {
+                              setDismissing((s) => {
+                                const n = new Set(s);
+                                n.delete(d.id);
+                                return n;
+                              });
                             }
                           }}
                         >

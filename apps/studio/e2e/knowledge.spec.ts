@@ -74,8 +74,9 @@ test.describe("Knowledge end to end", () => {
     await expect(async () => {
       await agentTry.getByLabel("Question").fill("How long do I have to return a Zephyrium blender?");
       await agentTry.getByRole("button", { name: "Search", exact: true }).click({ timeout: 2_000 });
+      // The box can be cleared again when the switch's reply lands: the answer must stick.
+      await expect(agentTry).toContainText("That isn't in the knowledge I have.", { timeout: 4_000 });
     }).toPass({ timeout: 20_000 });
-    await expect(agentTry).toContainText("That isn't in the knowledge I have.");
     await expect(agentTry).not.toContainText("45 days");
 
     // It stays off after a reload.
