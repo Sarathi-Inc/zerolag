@@ -10,6 +10,7 @@ from zerolag_knowledge.answer import retrieve_context
 from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.models import Document, KnowledgeBase
 from zerolag_knowledge.retrieve import build_context, hybrid, needs_second_pass
+from zerolag_knowledge.retrieve.dated import apply_dates
 from zerolag_knowledge.retrieve.floor import effective_floor
 from zerolag_knowledge.retrieve.two_pass import second_pass
 from zerolag_knowledge.scope import Scope
@@ -64,6 +65,11 @@ async def retrieve_passages(
             for c in ranked
             if floors.get(c.document_id) is None or c.score >= floors[c.document_id]
         ]
+        # Same order as the eval harness (answer.retrieve_context): dated content after the floor.
+        if cfg.dated and ranked:
+            ranked = await apply_dates(
+                db, agent_scope, query, ranked, reranker=reranker, floor=lowest, top=12
+            )
         keep = build_context(ranked, cfg.context_tokens).passages
     if k is not None:
         keep = keep[:k]
@@ -73,5 +79,15 @@ async def retrieve_passages(
         title = p.doc_title or (p.sources[0].doc_title if p.sources else "")
         unit = p.unit_label or (p.sources[0].unit_label if p.sources else None)
         page = p.page if p.page is not None else (p.sources[0].page if p.sources else None)
-        passages.append({"n": p.n, "text": p.text, "document": title, "unit": unit, "page": page})
+        eff = p.effective_date.isoformat() if p.effective_date else None
+        passages.append(
+            {
+                "n": p.n,
+                "text": p.text,
+                "document": title,
+                "unit": unit,
+                "page": page,
+                "effective_date": eff,
+            }
+        )
     return passages, refused

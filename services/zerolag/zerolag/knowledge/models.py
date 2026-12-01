@@ -92,6 +92,9 @@ class IngestJob(KnowledgeServiceBase):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     claimed_by: Mapped[str | None] = mapped_column(String, nullable=True)  # hostname:pid
+    # Re-extraction: the document it re-reads and the sha256 to put back if the job fails.
+    reextract_of: Mapped[str | None] = mapped_column(String, nullable=True)
+    prior_sha256: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

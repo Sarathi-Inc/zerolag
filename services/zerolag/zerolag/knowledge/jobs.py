@@ -35,6 +35,7 @@ from zerolag.knowledge.ontology import active_ontology
 from zerolag.knowledge.scope import carry_switches
 from zerolag.proxy.limits import cap_sentence, effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
+from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.ingest import pipeline
 from zerolag_knowledge.ingest.embed import Embedder, FastEmbedder
 from zerolag_knowledge.llm import LLM, LLMError
@@ -93,9 +94,20 @@ async def models(app: FastAPI) -> tuple[Embedder, Reranker]:
     return rt.embedder, rt.reranker
 
 
+def clean_filename(filename: str, limit: int = 200) -> str:
+    """Basename only, no leading dots, at most `limit` characters: the stem is cut, the
+    extension kept."""
+    name = Path((filename or "").replace("\\", "/")).name.strip().lstrip(".")
+    if len(name) <= limit:
+        return name
+    ext = Path(name).suffix
+    if len(ext) >= limit:
+        ext = ""
+    return name[: limit - len(ext)] + ext
+
+
 def _safe_name(filename: str) -> str:
-    name = Path(filename.replace("\\", "/")).name.strip().lstrip(".")
-    return name[:200] or "document"
+    return clean_filename(filename) or "document"
 
 
 def job_dir(app_or_settings: Any, account_id: str, kb_id: str, job_id: str) -> Path:
@@ -299,6 +311,18 @@ async def _finish(
 ) -> None:
     try:
         async with app.state.sessionmaker() as s:
+            if status == "failed":
+                # A failed re-extraction gives the document its real hash back.
+                job = await s.get(IngestJob, job_id)
+                if job is not None and job.reextract_of and job.prior_sha256:
+                    await s.execute(
+                        update(Document)
+                        .where(
+                            Document.id == job.reextract_of,
+                            Document.sha256.like("reextract-%"),
+                        )
+                        .values(sha256=job.prior_sha256)
+                    )
             await s.execute(
                 update(IngestJob)
                 .where(IngestJob.id == job_id)
@@ -469,6 +493,24 @@ async def _after_success(
     """Refresh the KB's relevance floor and record the labels the ontology did not know. Each
     step is best effort: the document is already indexed (switches were carried in its
     transaction)."""
+    try:
+        stale = list(
+            await s.scalars(
+                select(Document.id).where(
+                    Document.kb_id == kb_id,
+                    Document.filename == doc.filename,
+                    Document.status == "failed",
+                    Document.id != doc.id,
+                )
+            )
+        )
+        for stale_id in stale:  # earlier failed uploads of this file are noise once one works
+            await delete_document(s, stale_id, commit=False)
+        if stale:
+            await s.commit()
+    except Exception:
+        await s.rollback()
+        log.exception("could not remove earlier failed uploads of %s", doc.filename)
     try:
         ids = list(
             await s.scalars(

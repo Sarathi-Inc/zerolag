@@ -46,7 +46,9 @@ _CUE = re.compile(
 )
 _CUE_WINDOW = 45
 # A cue anywhere in the passage (a table column "Effective from") lets every full date in it count.
-_COLUMN_CUE = re.compile(r"effective\s+(?:from|date)|w\.?e\.?f\.?|with\s+effect\s+from", re.I)
+_COLUMN_CUE = re.compile(
+    r"effective\s+(?:from|date)|w\.?e\.?f\.?|with\s+effect\s+from", re.IGNORECASE
+)
 
 
 # Words just before a date that make it a period boundary, not a date something takes effect on:

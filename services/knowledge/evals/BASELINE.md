@@ -1,5 +1,17 @@
 # Knowledge engine baseline
 
+## Plan 2 summary
+
+- The four bars pass on corpus 1 only, which is the development set the settings were tuned on.
+  Per-type counts there are small: superseded n=7 (a gain of one question is 14 points),
+  multihop n=22.
+- Held-out corpus 2 (SEC 10-Ks, 41 q): accuracy 78.0, strict citation 73.1 (below the 90 bar).
+- Held-out corpus 3 (HotpotQA, 50 q): accuracy 90.0, strict citation 99.3.
+- Latency target unmet: corpus 1 p50 is about 480 ms. The latency work (Task 4) is deferred to
+  plan 3.
+- Two-pass retrieval was rejected (off by default). The per-knowledge-base probe floor blocks
+  no eval question.
+
 # Plan 2 Task 1 (2026-12-01): held-out baselines and a per-knowledge-base floor
 
 Settings frozen before the runs: text mode, `openai/gpt-6.2-sol`, Haiku grader, `two_pass` off. Each
@@ -676,8 +688,8 @@ entity, which suits short single-topic paragraphs.
 
 ## Plan 2 Task 2: second-pass retrieval (frozen configuration; REJECTED)
 
-Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default now false after this run, `KnowledgeSettings.two_pass`); no
-live run has been made. Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
+Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default false, `KnowledgeSettings.two_pass`).
+Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
 
 - salient terms: capitalised multi-word names (2 to 5 tokens) and numbers with units, from the top 3
   reranked passages, not already in the question (case-insensitive); at most 6 terms;
@@ -690,7 +702,7 @@ live run has been made. Frozen settings, fixed before any run and not tuned on c
 - each result row records `two_pass` (whether the second pass ran).
 
 Run from `services/knowledge`. Baselines for corpora 2 and 3 (`evals/baseline-corpus2.json`,
-`evals/baseline-corpus3.json`) are created by Task 1's pending run; run this only after they exist.
+`evals/baseline-corpus3.json`) were created in Task 1.
 Each command needs the gateway token and costs a few cents (answer and grading calls).
 
 ```bash

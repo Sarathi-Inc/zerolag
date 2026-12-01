@@ -306,9 +306,10 @@ async def patch_base(
 @router.delete("/bases/{kb_id}", status_code=204)
 async def delete_base(kb_id: str, scope: Scope, request: Request) -> Response:
     kb = await _kb(scope, kb_id)
-    await delete_kb(scope.db, kb.id, scope.owner_id)
-    await scope.db.flush()
-    jobs.remove_kb_dir(request.app.state.settings, scope.owner_id, kb.id)
+    kb_id, owner_id = kb.id, scope.owner_id
+    await delete_kb(scope.db, kb_id, owner_id)
+    await scope.db.commit()
+    jobs.remove_kb_dir(request.app.state.settings, owner_id, kb_id)
     return Response(status_code=204)
 
 
@@ -324,14 +325,19 @@ async def list_documents(kb_id: str, scope: Scope, request: Request) -> list[dic
 @router.delete("/documents/{document_id}", status_code=204)
 async def delete_document_route(document_id: str, scope: Scope, request: Request) -> Response:
     doc = await _document(scope, document_id)
-    # Every version of the file goes, not only the current one.
-    ids = list(
-        await scope.db.scalars(
-            select(Document.id).where(
-                Document.kb_id == doc.kb_id, Document.filename == doc.filename
+    kb_id, owner_id = doc.kb_id, scope.owner_id  # read before the commit expires the row
+    if doc.status == "failed":
+        # A failed re-upload goes alone: the good version of the file stays.
+        ids = [doc.id]
+    else:
+        # Every version of the file goes (failed uploads of it too), not only the current one.
+        ids = list(
+            await scope.db.scalars(
+                select(Document.id).where(
+                    Document.kb_id == doc.kb_id, Document.filename == doc.filename
+                )
             )
         )
-    )
     for doc_id in ids:
         await delete_document(scope.db, doc_id, commit=False)
     stored = list(
@@ -339,9 +345,10 @@ async def delete_document_route(document_id: str, scope: Scope, request: Request
     )
     await scope.db.execute(delete(Document).where(Document.id.in_(ids)))
     await scope.db.execute(delete(DocumentSwitch).where(DocumentSwitch.document_id.in_(ids)))
-    await scope.db.flush()
+    # Commit first: the files go only once the rows are really gone.
+    await scope.db.commit()
     # The originals go with the document.
-    jobs.remove_job_dirs(request.app.state.settings, scope.owner_id, doc.kb_id, stored)
+    jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, stored)
     return Response(status_code=204)
 
 
@@ -351,7 +358,7 @@ def _extension_ok(filename: str) -> bool:
 
 def _clean_name(filename: str) -> str:
     """Basename only: no directories, no leading dots, bounded length."""
-    return Path((filename or "").replace("\\", "/")).name.strip().lstrip(".")[:200]
+    return jobs.clean_filename(filename)
 
 
 async def _spool(upload: UploadFile, directory: Path) -> Path:

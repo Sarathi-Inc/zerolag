@@ -111,7 +111,7 @@ async def test_no_internal_ids_in_output(kapp) -> None:
         assert set(body) == {"passages", "refused", "note"}
         assert body["passages"]
         for p in body["passages"]:
-            assert set(p) == {"n", "text", "document", "unit", "page"}
+            assert set(p) == {"n", "text", "document", "unit", "page", "effective_date"}
         async with kapp.state.sessionmaker() as s:
             ids = [*await s.scalars(select(Document.id)), agent]
         text = json.dumps(body)
@@ -276,3 +276,32 @@ async def test_knowledge_budget_is_separate_and_per_agent(kapp) -> None:
     finally:
         await a.aclose()
         await b.aclose()
+
+
+OLD_PRICE = (
+    "Price list. With effect from 2026-04-01 the Hawthorn brokerage rate is 2 percent of the "
+    "sale value for every listed plot. "
+) * 2
+NEW_PRICE = (
+    "Revision notice. With effect from 2026-10-01 the Hawthorn brokerage rate is 3 percent of "
+    "the sale value for every listed plot. "
+) * 2
+
+
+async def test_search_returns_the_newer_dated_price_first(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    agent = await _agent(a)
+    up = f"/api/knowledge/agents/{agent}/documents"
+    await _upload(a, up, "old-prices.txt", OLD_PRICE)
+    await _upload(a, up, "notice.txt", NEW_PRICE)
+    await _wait_jobs(kapp)
+    await _no_floor(kapp)
+    token = await _token(kapp, "a@example.com", agent)
+    r = await _ask(kapp, token, "What is the Hawthorn brokerage rate?")
+    assert r.status_code == 200
+    ps = r.json()["passages"]
+    assert ps[0]["effective_date"] == "2026-10-01" and "3 percent" in ps[0]["text"]
+    assert any(p["effective_date"] == "2026-04-01" and "2 percent" in p["text"] for p in ps)
+    # The Studio's try-it search carries the date too.
+    t = await a.post(f"/api/knowledge/agents/{agent}/search", json={"query": "Hawthorn rate"})
+    assert any(p["effective_date"] == "2026-10-01" for p in t.json()["passages"])

@@ -428,3 +428,54 @@ async def test_job_token_revoked_after_success_and_failure(kapp, tmp_path, monke
     assert len(rows) == 2 and all(r.revoked_at is not None for r in rows)
     async with kapp.state.sessionmaker() as s:
         assert (await s.get(IngestJob, j1)).claimed_by
+
+
+def _failed_doc(doc_id: str, filename: str = "plans.txt") -> Document:
+    return Document(
+        id=doc_id, kb_id="kb1", title="Plans", filename=filename, mime="text/plain",
+        sha256=f"sha-{doc_id}", size=1, status="failed", error="x",
+    )  # fmt: skip
+
+
+async def test_success_removes_earlier_failed_rows_of_the_file(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    async with kapp.state.sessionmaker() as s:
+        s.add(_failed_doc("dfail1"))
+        s.add(_failed_doc("dother", "other.txt"))
+        await s.commit()
+    jid = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (job,) = await _wait(kapp, [jid])
+    assert job.status == "done"
+    async with kapp.state.sessionmaker() as s:
+        ids = set(await s.scalars(select(Document.id)))
+    assert ids == {job.document_id, "dother"}
+
+
+async def test_failed_reextraction_gives_the_document_its_hash_back(kapp, tmp_path) -> None:
+    await _kb(kapp)
+    j1 = await _put(kapp, tmp_path, "plans.txt", TEXT)
+    jobs.kick(kapp)
+    (first,) = await _wait(kapp, [j1])
+    async with kapp.state.sessionmaker() as s:
+        doc = await s.get(Document, first.document_id)
+        real = doc.sha256
+        doc.sha256 = "reextract-rx1"
+        await s.commit()
+    j2 = await _put(kapp, tmp_path, "plans.txt", "")  # unreadable: the job fails
+    async with kapp.state.sessionmaker() as s:
+        job = await s.get(IngestJob, j2)
+        job.reextract_of, job.prior_sha256 = first.document_id, real
+        await s.commit()
+    jobs.kick(kapp)
+    (second,) = await _wait(kapp, [j2])
+    assert second.status == "failed"
+    async with kapp.state.sessionmaker() as s:
+        assert (await s.get(Document, first.document_id)).sha256 == real
+
+
+def test_long_filenames_keep_their_extension() -> None:
+    name = "a" * 300 + ".pdf"
+    out = jobs.clean_filename(name)
+    assert len(out) == 200 and out.endswith("a.pdf") and out.count(".") == 1
+    assert jobs.clean_filename("../x/.hidden.txt") == "hidden.txt"

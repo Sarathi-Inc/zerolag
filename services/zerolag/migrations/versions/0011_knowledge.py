@@ -440,5 +440,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # A schema set aside by `upgrade` (knowledge_legacy_*) is left alone.
+    # Drops the whole new `knowledge` schema, so every document, chunk and graph row in it is
+    # lost; the uploaded files under the knowledge directory stay on disk. A schema set aside by
+    # `upgrade` (knowledge_legacy_*) is left alone.
     op.execute("DROP SCHEMA IF EXISTS knowledge CASCADE")

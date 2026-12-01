@@ -227,7 +227,14 @@ async def test_checklist_toggles_change_scope_and_search(kapp) -> None:
         found = (await c.post(search, json={"query": "Alpha plan price"})).json()
         assert not found["refused"]
         assert found["passages"][0]["document"] == "Alpha"
-        assert set(found["passages"][0]) == {"n", "text", "document", "unit", "page"}
+        assert set(found["passages"][0]) == {
+            "n",
+            "text",
+            "document",
+            "unit",
+            "page",
+            "effective_date",
+        }
 
         r = await c.put(
             f"/api/knowledge/agents/{agent}/documents/{alpha_id}", json={"enabled": False}
@@ -448,5 +455,59 @@ async def test_failed_job_shows_its_file_name(kapp) -> None:
         (row,) = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
         assert row["filename"] == "broken.pdf" and row["status"] == "failed"
         assert row["error"].startswith("This document couldn't")
+    finally:
+        await c.aclose()
+
+
+async def _add_failed(app, kb: str, filename: str, doc_id: str) -> None:
+    async with app.state.sessionmaker() as s:
+        s.add(
+            Document(
+                id=doc_id,
+                kb_id=kb,
+                title="T",
+                filename=filename,
+                mime="text/plain",
+                sha256=f"sha-{doc_id}",
+                size=1,
+                status="failed",
+                error="broken",
+            )
+        )
+        await s.commit()
+
+
+async def test_deleting_a_failed_reupload_keeps_the_good_version(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        await _add_failed(kapp, kb, "alpha.txt", "dfailed")
+        rows = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert {r["status"] for r in rows} == {"ready", "failed"}
+        assert (await c.delete("/api/knowledge/documents/dfailed")).status_code == 204
+        (row,) = (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert row["status"] == "ready" and row["filename"] == "alpha.txt"
+        stored = list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
+        assert len(stored) == 1  # the good version's original stays
+    finally:
+        await c.aclose()
+
+
+async def test_deleting_the_current_version_removes_its_failed_uploads(kapp) -> None:
+    c = await _user(kapp, "a@example.com")
+    try:
+        kb = await _company_kb(c)
+        await _upload(c, f"/api/knowledge/bases/{kb}/documents", "alpha.txt", ALPHA)
+        await _wait_jobs(kapp)
+        await _add_failed(kapp, kb, "alpha.txt", "dfailed")
+        good = next(
+            r for r in (await c.get(f"/api/knowledge/bases/{kb}/documents")).json()
+            if r["status"] == "ready"
+        )  # fmt: skip
+        assert (await c.delete(f"/api/knowledge/documents/{good['id']}")).status_code == 204
+        assert (await c.get(f"/api/knowledge/bases/{kb}/documents")).json() == []
+        assert not list((kapp.state.settings.knowledge_dir).glob("*/*/*/alpha.txt"))
     finally:
         await c.aclose()

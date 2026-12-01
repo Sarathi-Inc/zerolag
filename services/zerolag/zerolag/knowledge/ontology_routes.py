@@ -410,8 +410,8 @@ async def _requeue(
     scope: OwnerScope, request: Request, label: str
 ) -> tuple[list[dict], list[dict]]:
     """Queue extraction again for the documents of graph-enabled knowledge bases that mention the
-    label. The upload is only kept while a job is waiting, so a finished document usually can't be
-    re-read: those are listed back to the owner instead."""
+    label. A document is re-read from its stored original (the newest finished upload, kept while
+    the document is current); one whose original is gone is listed back to the owner instead."""
     db, owner = scope.db, scope.owner_id
     mention = (
         select(Chunk.id)
@@ -445,12 +445,14 @@ async def _requeue(
         # current version a marker hash makes the same bytes count as a new version of the file:
         # the job replaces the old chunks and graph (and carries the switches) in one transaction.
         # If the job fails, the old version stays current and searchable.
+        prior = await db.scalar(select(Document.sha256).where(Document.id == d.id))
         await db.execute(
             update(Document).where(Document.id == d.id).values(sha256=f"reextract-{new_id('rx')}")
         )
         job = await jobs.enqueue(
             db, owner, d.kb_id, stored, d.filename, settings=settings, commit=False
         )
+        job.reextract_of, job.prior_sha256 = d.id, prior
         queued.append({"document_id": d.id, "filename": d.filename, "job_id": job.id})
     return queued, skipped
 
