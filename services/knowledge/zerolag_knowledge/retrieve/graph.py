@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.retrieve.context import FactPassage, Source
-from zerolag_knowledge.retrieve.hybrid import Candidate, _candidate
+from zerolag_knowledge.retrieve.hybrid import _COLS, Candidate, _candidate
 from zerolag_knowledge.retrieve.link import link
 from zerolag_knowledge.retrieve.ppr import chunk_node, ppr, seed_weights
 from zerolag_knowledge.retrieve.subgraph import ScopeGraph, load_scope_graph
@@ -17,9 +17,8 @@ TOP_CHUNKS = 12
 STRUCTURAL = frozenset({"part_of"})  # kept as edges, not shown as passages
 
 _CHUNKS_SQL = text(
-    """
-    SELECT c.id, c.document_id, d.title AS doc_title, c.header, c.text, c.unit_kind,
-           c.unit_label, c.page, c.tokens
+    f"""
+    SELECT {_COLS}
     FROM knowledge.chunks c JOIN knowledge.documents d ON d.id = c.document_id
     WHERE c.id = ANY(:ids) AND c.document_id = ANY(:docs)
     """

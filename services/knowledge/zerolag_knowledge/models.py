@@ -63,6 +63,8 @@ class Document(Base):
     superseded_by: Mapped[str | None] = mapped_column(String, nullable=True)
     graph_failed_chunks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     graph_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    # The latest effective date any chunk of this document states (ingest/dates.py).
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -93,6 +95,10 @@ class Chunk(Base):
     unit_label: Mapped[str | None] = mapped_column(String, nullable=True)
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens: Mapped[int] = mapped_column(Integer, default=0)
+    # The latest effective date the chunk's text states (cue words such as "effective from").
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Table chunks: {"<data row number>": <page>}, so an answer can cite one row's own page.
+    row_units: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     tsv: Mapped[str] = mapped_column(
         TSVECTOR,
         Computed("to_tsvector('english', coalesce(header,'') || ' ' || text)", persisted=True),

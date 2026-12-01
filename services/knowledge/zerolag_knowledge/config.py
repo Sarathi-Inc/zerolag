@@ -33,3 +33,6 @@ class KnowledgeSettings(BaseSettings):
     # Off: it did not improve corpus-1 multihop (BASELINE.md, Plan 2 Task 2). Set
     # ZEROLAG_KNOWLEDGE_TWO_PASS=true to turn it on.
     two_pass: bool = False
+    # Dated content (retrieve/dated.py): add the dated chunks a price question needs, newer
+    # first, and tag passages "(dated YYYY-MM-DD)". Plan 2 Task 3.
+    dated: bool = True

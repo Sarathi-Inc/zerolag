@@ -155,10 +155,30 @@ def passage_units(
     return [(filename.get(passage.document_id, "?"), passage.unit_label)]
 
 
-def strict_scores(per_passage_strict, citations, sources, *, answered, qtype) -> dict:
+def cited_units(per_passage, passages, filename, cited) -> list[tuple[str, str | None]]:
+    """The units an answer cites. A `[n:r]` citation of a table row stands for that row's own
+    page (the passage's `row_units`); a plain `[n]` stands for the passage's unit."""
+    out: list[tuple[str, str | None]] = []
+    for n, row in cited:
+        p = passages[n - 1]
+        page = (p.row_units or {}).get(str(row)) if row is not None else None
+        if page is not None and p.kind == "chunk" and (p.unit_label or "").isdigit():
+            out.append((filename.get(p.document_id, "?"), str(page)))
+        else:
+            out.extend(per_passage[n - 1])
+    return out
+
+
+def strict_scores(
+    per_passage_strict, citations, sources, *, answered, qtype, cited_override=None
+) -> dict:
     """hit@ctx and citation precision with each fact counted as its first source only."""
     units = [u for us in per_passage_strict for u in us]
-    cited = [u for n in citations for u in per_passage_strict[n - 1]]
+    cited = (
+        cited_override
+        if cited_override is not None
+        else [u for n in citations for u in per_passage_strict[n - 1]]
+    )
     hit = metrics.hit_at_k(units, sources, len(units))
     return {
         "hit_at_ctx_strict": None if hit is None else float(hit),
@@ -342,7 +362,9 @@ async def run_eval(
                     cost += gcost
                 except LLMError:
                     pass
-        cited = [u for n in ans.citations for u in per_passage[n - 1]]
+        pairs = ans.cited or tuple((n, None) for n in ans.citations)
+        cited = cited_units(per_passage, passages, filename, pairs)
+        cited_strict = cited_units(per_passage_strict, passages, filename, pairs)
         answered = not metrics.is_refusal(ans.text)
         uncited = answered and q["type"] != "unanswerable" and not cited
         row.update(
@@ -357,7 +379,12 @@ async def run_eval(
                 else None
             ),
             **strict_scores(
-                per_passage_strict, ans.citations, sources, answered=answered, qtype=q["type"]
+                per_passage_strict,
+                ans.citations,
+                sources,
+                answered=answered,
+                qtype=q["type"],
+                cited_override=cited_strict,
             ),
             uncited=1.0 if uncited else 0.0,
             wrong_document=metrics.wrong_document(cited, sources, answered=answered),

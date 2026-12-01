@@ -1,3 +1,5 @@
+import json
+
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
@@ -28,7 +30,60 @@ async def create_schema(engine: AsyncEngine) -> None:
                 "ADD COLUMN IF NOT EXISTS relevance_floor double precision"
             )
         )
+        for ddl in _ADD_COLUMNS:
+            await conn.execute(text(ddl))
     await create_ontology_tables(engine)
+
+
+# Columns added after the first eval databases were built (create_all never alters a table).
+_ADD_COLUMNS = (
+    f"ALTER TABLE {SCHEMA}.chunks ADD COLUMN IF NOT EXISTS effective_date date",
+    f"ALTER TABLE {SCHEMA}.chunks ADD COLUMN IF NOT EXISTS row_units jsonb",
+    f"ALTER TABLE {SCHEMA}.documents ADD COLUMN IF NOT EXISTS effective_date date",
+)
+
+
+async def backfill_dates(engine: AsyncEngine) -> int:
+    """Fills `effective_date` (chunks and documents) and `row_units` for chunks stored before
+    those columns existed, from the stored text alone: no parsing, no model. A table chunk's rows
+    all get the chunk's page (what citing the chunk did already); only newly ingested tables get
+    true per-row pages. Returns the number of chunks updated."""
+    from zerolag_knowledge.ingest.chunk import _plain_row_units
+    from zerolag_knowledge.ingest.dates import MAX_DATED_CHUNKS, effective_date
+
+    n = 0
+    async with engine.begin() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT id, text, unit_kind, page FROM {SCHEMA}.chunks "
+                    "WHERE effective_date IS NULL AND row_units IS NULL"
+                )
+            )
+        ).all()
+        for r in rows:
+            d = effective_date(r.text)
+            units = _plain_row_units(r.text, r.page) if r.unit_kind == "page" and r.page else None
+            if d is None and units is None:
+                continue
+            await conn.execute(
+                text(
+                    f"UPDATE {SCHEMA}.chunks SET effective_date = :d, "
+                    "row_units = CAST(:u AS jsonb) WHERE id = :id"
+                ),
+                {"d": d, "u": None if units is None else json.dumps(units), "id": r.id},
+            )
+            n += 1
+        await conn.execute(
+            text(
+                f"UPDATE {SCHEMA}.documents d SET effective_date = s.m FROM "
+                f"(SELECT document_id, max(effective_date) AS m FROM {SCHEMA}.chunks "
+                "GROUP BY document_id HAVING count(effective_date) BETWEEN 1 AND :cap) s "
+                "WHERE s.document_id = d.id"
+            ),
+            {"cap": MAX_DATED_CHUNKS},
+        )
+    return n
 
 
 DEV_DATABASE = "zerolag"

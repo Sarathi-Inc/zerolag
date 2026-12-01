@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag_knowledge.ingest.chunk import chunk
+from zerolag_knowledge.ingest.dates import document_date
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.ingest.parse import ParseError, parse
 from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
@@ -184,6 +185,8 @@ async def ingest(
             unit_label=d.unit_label,
             page=d.page,
             tokens=d.tokens,
+            effective_date=d.effective_date,
+            row_units=d.row_units,
             embedding=v,
         )
         for d, v in zip(drafts, vectors, strict=True)
@@ -252,6 +255,7 @@ async def ingest(
         await embed_fact_sources(session, account_id, embedder, document_id=doc.id)
     doc.graph_failed_chunks, doc.graph_cost_usd = failed, round(cost, 6)
     doc.status, doc.quality, doc.error = "indexed", parsed.quality, None
+    doc.effective_date = document_date([d.effective_date for d in drafts])
     if previous is not None and on_supersede is not None:
         hook = on_supersede(session, previous.id, doc.id)
         if inspect.isawaitable(hook):
