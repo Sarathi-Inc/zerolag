@@ -86,3 +86,9 @@ REINDEX DATABASE <db>;
 `FastEmbedder` and `FastReranker` load their models lazily and hold them in memory. Keep one of
 each per process and reuse it. Calls run through `asyncio.to_thread`, so they do not block the
 event loop. `FastReranker` scores only the top `rerank_depth` (default 20) fused candidates.
+
+## Credits
+
+The extraction prompt in `zerolag_knowledge/graph/extract.py` is adapted from
+[LightRAG](https://github.com/HKUDS/LightRAG) (MIT licence), `lightrag/prompt.py` at commit
+`58a0b4f` (2026-09-01).
