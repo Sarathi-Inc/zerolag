@@ -4,20 +4,24 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { deleteDocument, type KnowledgeDocument } from "@/lib/knowledge";
+import { deleteDocument, dismissUpload, type KnowledgeDocument } from "@/lib/knowledge";
 import { formatUsd } from "@/lib/money";
 import { relativeTime } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { chipFor, deleteConfirm, LOW_QUALITY } from "./doc-status";
 
 export function DocumentTable({
   documents,
   onChanged,
+  toggle,
 }: {
   documents: KnowledgeDocument[];
   onChanged: () => void;
+  /** Optional per-document switch column (agent checklist). */
+  toggle?: { isOn: (d: KnowledgeDocument) => boolean; onChange: (d: KnowledgeDocument, on: boolean) => void };
 }) {
   const [deleting, setDeleting] = useState<KnowledgeDocument | null>(null);
   const showCost = documents.some((d) => d.cost_usd > 0);
@@ -29,6 +33,9 @@ export function DocumentTable({
           <caption className="sr-only">Documents in this knowledge base</caption>
           <thead>
             <tr className="border-b border-border text-[13px] text-muted">
+              {toggle ? (
+                <th scope="col" className="w-16 px-4 py-2.5 font-medium">Use</th>
+              ) : null}
               <th scope="col" className="px-4 py-2.5 font-medium">Name</th>
               <th scope="col" className="px-3 py-2.5 font-medium">Status</th>
               <th scope="col" className="px-3 py-2.5 text-right font-medium">Pages</th>
@@ -46,6 +53,38 @@ export function DocumentTable({
               const chip = chipFor(d);
               return (
                 <tr key={d.id} className="border-b border-border last:border-b-0 align-top">
+                  {toggle ? (
+                    <td className="px-4 py-3">
+                      {d.job ? (
+                      d.status === "failed" && kbId ? (
+                        <Button
+                          variant="tertiary"
+                          size="sm"
+                          className="text-muted"
+                          aria-label={`Dismiss failed upload ${d.title}`}
+                          onClick={async () => {
+                            try {
+                              await dismissUpload(kbId, d.id);
+                              onChanged();
+                            } catch (err) {
+                              toast(errorMessage(err));
+                            }
+                          }}
+                        >
+                          Dismiss
+                        </Button>
+                      ) : null
+                    ) : (
+                        <Switch
+                          size="sm"
+                          checked={toggle.isOn(d)}
+                          disabled={d.status !== "ready"}
+                          aria-label={`Use ${d.title}`}
+                          onCheckedChange={(on) => toggle.onChange(d, on)}
+                        />
+                      )}
+                    </td>
+                  ) : null}
                   <td className="max-w-[320px] px-4 py-3">
                     <span className="block truncate font-medium text-text">{d.title}</span>
                     {d.status === "failed" && d.filename && d.filename !== d.title ? (
@@ -69,7 +108,26 @@ export function DocumentTable({
                     </td>
                   ) : null}
                   <td className="px-3 py-2">
-                    {d.job ? null : (
+                    {d.job ? (
+                      d.status === "failed" && kbId ? (
+                        <Button
+                          variant="tertiary"
+                          size="sm"
+                          className="text-muted"
+                          aria-label={`Dismiss failed upload ${d.title}`}
+                          onClick={async () => {
+                            try {
+                              await dismissUpload(kbId, d.id);
+                              onChanged();
+                            } catch (err) {
+                              toast(errorMessage(err));
+                            }
+                          }}
+                        >
+                          Dismiss
+                        </Button>
+                      ) : null
+                    ) : (
                       <Button
                         variant="tertiary"
                         size="icon"
@@ -98,10 +156,10 @@ export function DocumentTable({
           if (!deleting) return;
           try {
             await deleteDocument(deleting.id);
+            onChanged();
           } catch (err) {
             toast(errorMessage(err));
           }
-          onChanged();
         }}
       />
     </>

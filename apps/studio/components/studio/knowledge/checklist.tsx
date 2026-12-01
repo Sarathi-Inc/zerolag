@@ -1,0 +1,149 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import type { AgentKnowledge, ChecklistDocument } from "@/lib/knowledge";
+import { relativeTime } from "@/components/studio/agent-row";
+import { StatusChip } from "@/components/studio/status-chip";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { chipFor } from "./doc-status";
+
+type Connected = AgentKnowledge["connected"][number];
+
+function ConnectedBase({
+  kb,
+  onBase,
+  onDocument,
+}: {
+  kb: Connected;
+  onBase: (on: boolean) => void;
+  onDocument: (d: ChecklistDocument, on: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ready = kb.documents.filter((d) => d.status === "ready").length;
+  const listId = `kb-docs-${kb.id}`;
+  return (
+    <li className="rounded-card border border-border bg-surface">
+      <div className="flex items-center gap-3 px-4 py-3">
+        <Button
+          variant="tertiary"
+          size="icon"
+          className="size-8 shrink-0 text-muted"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-label={`${open ? "Hide" : "Show"} documents in ${kb.name}`}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? <ChevronDown /> : <ChevronRight />}
+        </Button>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-medium text-text">{kb.name}</p>
+          <p className="text-[13px] text-muted">
+            {ready} {ready === 1 ? "document" : "documents"} ready
+          </p>
+        </div>
+        <Switch checked={kb.enabled} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
+      </div>
+      {open ? (
+        <ul id={listId} className="border-t border-border">
+          {kb.documents.length === 0 ? (
+            <li className="px-4 py-3 text-[14px] text-muted">This knowledge base has no documents yet.</li>
+          ) : (
+            kb.documents.map((d) => {
+              const chip = chipFor(d);
+              return (
+                <li key={d.id} className="flex items-center gap-3 border-b border-border px-4 py-2.5 last:border-b-0">
+                  <Switch
+                    size="sm"
+                    checked={d.enabled}
+                    disabled={!kb.enabled || d.status !== "ready"}
+                    aria-label={`Use ${d.title}`}
+                    onCheckedChange={(on) => onDocument(d, on)}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-[14px] text-text">{d.title}</span>
+                  <StatusChip status={chip.status} label={chip.label} />
+                  <span className="hidden text-[13px] text-muted sm:inline">{relativeTime(d.created_at)}</span>
+                </li>
+              );
+            })
+          )}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+export function Checklist({
+  connected,
+  available,
+  onBase,
+  onDocument,
+  onConnect,
+}: {
+  connected: Connected[];
+  available: AgentKnowledge["available"];
+  onBase: (kbId: string, on: boolean) => void;
+  onDocument: (d: ChecklistDocument, on: boolean) => void;
+  onConnect: (kbId: string) => void;
+}) {
+  const [adding, setAdding] = useState(false);
+  const connectedIds = new Set(connected.map((c) => c.id));
+  const choices = available.filter((a) => !connectedIds.has(a.id));
+  return (
+    <section aria-labelledby="company-knowledge-title">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="company-knowledge-title" className="text-xl font-semibold text-text">
+          Company knowledge
+        </h2>
+        <Button variant="secondary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+          <Plus aria-hidden="true" /> Add company knowledge
+        </Button>
+      </div>
+      {adding ? (
+        <div className="mt-3 rounded-card border border-border bg-surface p-4">
+          {choices.length === 0 ? (
+            <p className="text-[15px] text-muted">
+              There is no company knowledge to add yet.{" "}
+              <Link href="/knowledge" className="font-medium text-primary underline-offset-2 hover:underline">
+                Create a knowledge base
+              </Link>
+              .
+            </p>
+          ) : (
+            <ul aria-label="Company knowledge you can add" className="flex flex-col gap-2">
+              {choices.map((a) => (
+                <li key={a.id} className="flex items-center gap-3">
+                  <span className="min-w-0 flex-1 truncate text-[15px] text-text">{a.name}</span>
+                  <span className="text-[13px] text-muted">
+                    {a.document_count} {a.document_count === 1 ? "document" : "documents"}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    aria-label={`Add ${a.name}`}
+                    onClick={() => {
+                      onConnect(a.id);
+                      setAdding(false);
+                    }}
+                  >
+                    Add
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+      {connected.length === 0 ? (
+        <p className="mt-3 text-[15px] text-muted">No company knowledge is connected to this agent.</p>
+      ) : (
+        <ul className="mt-3 flex flex-col gap-3">
+          {connected.map((kb) => (
+            <ConnectedBase key={kb.id} kb={kb} onBase={(on) => onBase(kb.id, on)} onDocument={onDocument} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
