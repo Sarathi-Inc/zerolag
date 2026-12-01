@@ -77,6 +77,24 @@ async def _create_kb(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_suggestion(client: httpx.AsyncClient):
+    from zerolag.knowledge.models import OntologySuggestion
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = OntologySuggestion(account_id=owner, kind="type", label="Vehicle", examples=[])
+        s.add(row)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/knowledge/ontology/suggestions")).json()
+        assert [x["status"] for x in listed if x["id"] == rid] == ["open"]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -87,6 +105,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if "/ontology/suggestions/" in path:
+        return {"json": {"action": "reject"}}
     if path.endswith("/search"):
         return {"json": {"query": "x"}}
     if method == "PUT":
@@ -144,6 +164,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PUT", "/api/knowledge/agents/{agent_id}/documents/{document_id}"): _create_project,
     ("POST", "/api/knowledge/agents/{agent_id}/documents"): _create_project,
     ("POST", "/api/knowledge/agents/{agent_id}/search"): _create_project,
+    ("POST", "/api/knowledge/ontology/suggestions/{suggestion_id}"): _create_suggestion,
 }
 
 

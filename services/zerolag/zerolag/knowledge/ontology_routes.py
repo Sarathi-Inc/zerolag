@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
+from zerolag.http import require_json
 from zerolag.knowledge import jobs
 from zerolag.knowledge.models import AccountOntology, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology, active_version, load_version
@@ -268,7 +269,7 @@ def pick_samples(chunks_by_doc: dict[str, list]) -> list[tuple[str, list[str], s
     return [(d, i, t) for d, i, t, _ in picked[:DRAFT_DOCUMENTS]]
 
 
-@router.post("/draft")
+@router.post("/draft", dependencies=[Depends(require_json)])
 async def draft(body: DraftBody, scope: Scope, request: Request) -> dict:
     kb = await _kb(scope, body.kb_id, level=None)
     rows = (
@@ -329,7 +330,7 @@ async def draft(body: DraftBody, scope: Scope, request: Request) -> dict:
 # --- activate ------------------------------------------------------------------------------------
 
 
-@router.post("/activate")
+@router.post("/activate", dependencies=[Depends(require_json)])
 async def activate(body: ActivateBody, scope: Scope, request: Request) -> dict:
     try:
         ont = await load_version(_store(request), scope.owner_id, body.version)
@@ -452,7 +453,7 @@ async def _requeue(
     return queued, skipped
 
 
-@router.post("/suggestions/{suggestion_id}")
+@router.post("/suggestions/{suggestion_id}", dependencies=[Depends(require_json)])
 async def review_suggestion(
     suggestion_id: str, body: ReviewBody, scope: Scope, request: Request
 ) -> dict:
