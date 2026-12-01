@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.retrieve.hybrid import RRF_K, Candidate, hybrid, rrf
 from zerolag_knowledge.retrieve.rerank import Reranker
-from zerolag_knowledge.retrieve.route import MULTIHOP, route
+from zerolag_knowledge.retrieve.route import route_reason
 from zerolag_knowledge.scope import Scope
 
 TOP_PASSAGES = 3  # passages the terms are taken from
@@ -57,11 +57,18 @@ def salient_terms(
     return terms
 
 
-def needs_second_pass(
-    question: str, first_top_score: float | None, floor: float | None, *, linked_names=()
-) -> bool:
-    """`multihop` by the route rules, or a first-pass top score under floor + 2."""
-    if route(question, linked_names) == MULTIHOP:
+def explicit_multistep(question: str) -> bool:
+    """Explicit multi-step cues only: comparison or aggregation words, "which ... that/who", or two
+    or more separate capitalised names. A question with no entity wording is not a cue."""
+    if route_reason(question, ["x"]):  # one dummy entity: the entity-count rules stay silent
+        return True
+    return len(_NAME.findall(question)) >= 2
+
+
+def needs_second_pass(question: str, first_top_score: float | None, floor: float | None) -> bool:
+    """An explicit multi-step cue, or a FIRST-pass top score under floor + 2 (the floor is
+    calibrated on first-pass scores, so the fused score is never compared with it)."""
+    if explicit_multistep(question):
         return True
     return (
         first_top_score is not None and floor is not None and first_top_score < floor + FLOOR_MARGIN

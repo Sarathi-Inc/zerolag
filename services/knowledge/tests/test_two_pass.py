@@ -12,6 +12,7 @@ from zerolag_knowledge.retrieve import (
     salient_terms,
     two_pass,
 )
+from zerolag_knowledge.retrieve.two_pass import explicit_multistep
 from zerolag_knowledge.scope import Scope
 
 
@@ -46,20 +47,31 @@ def test_terms_cap_top_three_and_single_words_ignored():
 
 
 def test_trigger_rules():
-    lookup_q = "What is the warranty of Lakeview Towers?"
-    from zerolag_knowledge.retrieve.route import route
+    lookup_q = "What is the carpet area of the 2 BHK at Skyline Heights Pune?"
+    assert not explicit_multistep(lookup_q)
+    assert not needs_second_pass(lookup_q, 5.0, -3.0)
+    assert not needs_second_pass("what is the warranty period?", 5.0, -3.0)  # no entity: no cue
+    assert not needs_second_pass(lookup_q, -1.0, -3.0)  # == floor + 2
+    assert not needs_second_pass(lookup_q, None, -3.0)
+    assert needs_second_pass(lookup_q, -1.5, -3.0)  # weak first pass
+    for q in (
+        "Which project that Meera Rao leads is cheapest?",
+        "Compare the price of Skyline Heights and Lakeview Towers",
+        "What is the total payroll?",
+        "Who approved the budget for Skyline Heights and for Lakeview Towers?",
+    ):
+        assert needs_second_pass(q, 99.0, -3.0), q
 
-    # no linked names given -> the route rules call it multihop ("no_entity")
-    assert route("compare the two towers") == "multihop"
-    assert needs_second_pass("compare the two towers", 99.0, -3.0)
-    assert (
-        needs_second_pass(lookup_q, -2.0, -3.0, linked_names=["Lakeview Towers"]) is True
-    )  # < floor+2
-    assert needs_second_pass(lookup_q, 5.0, -3.0, linked_names=["Lakeview Towers"]) is False
-    assert (
-        needs_second_pass(lookup_q, -1.0, -3.0, linked_names=["Lakeview Towers"]) is False
-    )  # == floor+2
-    assert needs_second_pass(lookup_q, None, -3.0, linked_names=["Lakeview Towers"]) is False
+
+async def test_refusal_floor_sees_first_pass_score(session, tmp_path):
+    emb = FakeEmbedder()
+    d = await md(session, tmp_path, "t.md", FIRST, emb)
+    scope = Scope.of([d.id])
+    kw = {"embedder": emb, "reranker": PassThroughReranker(), "two_pass": True}
+    ret = await retrieve_context(session, scope, "compare zebracar lead", floor=-3.0, **kw)
+    base = await retrieve_context(session, scope, "compare zebracar lead", two_pass=False,
+                                  embedder=emb, reranker=PassThroughReranker(), floor=-3.0)  # fmt: skip
+    assert ret.two_pass and ret.best_score == base.best_score
 
 
 @pytest.fixture

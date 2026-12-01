@@ -146,7 +146,6 @@ async def retrieve_context(
                 embedder=embedder, reranker=reranker, k=k, top=top,
             )  # fmt: skip
             ran = True
-            best = ranked[0].score if ranked else best  # the refusal floor sees the final ranking
         context = build_context(ranked, budget_tokens)
         ms = (time.perf_counter() - start) * 1000
         return Retrieval(context, best, ms, two_pass=ran)
