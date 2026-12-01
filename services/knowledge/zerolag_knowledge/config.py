@@ -14,3 +14,14 @@ class KnowledgeSettings(BaseSettings):
     model_cache_dir: str = "~/.cache/zerolag/docling"
     embed_model_name: str = "nomic-ai/nomic-embed-text-v1.5"
     chunk_tokens: int = 600
+
+    # Per-stage defaults, chosen from the bake-off in evals/BASELINE.md.
+    answer_model: str = "openai/gpt-6.2-sol"
+    grader_model: str = "anthropic/claude-haiku-5-5"
+    extract_model: str = "anthropic/claude-haiku-5-5"
+    escalate_model: str = "anthropic/claude-sonnet-5-5"
+    retrieval_mode: str = "text"  # the graph did not clear the bar (BASELINE.md)
+    contextual_line: bool = False  # the ablation lost on corpus 1 (BASELINE.md)
+    # Cross-encoder score below which no passage counts as relevant. Fitted on corpus 1 only;
+    # it never fires on corpus 2 (real 10-Ks score 2 to 9 even for unanswerable questions).
+    relevance_floor: float = -3.0

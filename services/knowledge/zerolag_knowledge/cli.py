@@ -24,7 +24,7 @@ def _parser() -> argparse.ArgumentParser:
     ask.add_argument("--docs", default="", help="comma-separated document ids (default: all)")
     ask.add_argument("--model", default=None)
     ev = sub.add_parser("eval", help="run the evaluation harness")
-    ev.add_argument("--corpus", choices=["corpus1", "corpus2"], default="corpus1")
+    ev.add_argument("--corpus", choices=["corpus1", "corpus2", "corpus3"], default="corpus1")
     ev.add_argument("--mode", choices=["text", "graph"], default="text")
     ev.add_argument("--grader-model", default=None, help="grader model")
     ev.add_argument("--answer-model", default=None)

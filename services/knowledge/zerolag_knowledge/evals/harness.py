@@ -21,11 +21,11 @@ from zerolag_knowledge.retrieve import FastReranker
 from zerolag_knowledge.scope import Scope
 
 EVALS_DIR = Path(__file__).resolve().parents[2] / "evals"
-ANSWER_MODEL = "anthropic/claude-haiku-5-5"
-GRADER_MODEL = "anthropic/claude-haiku-5-5"
+ANSWER_MODEL = KnowledgeSettings().answer_model
+GRADER_MODEL = KnowledgeSettings().grader_model
 # Cross-encoder (bge-reranker-base) score below which no passage counts as relevant.
 # Chosen from the score distribution on corpus 1; the reasoning is in evals/BASELINE.md.
-DEFAULT_FLOOR = -3.0
+DEFAULT_FLOOR = KnowledgeSettings().relevance_floor
 CONCURRENCY = 4
 EVAL_ACCOUNT = "eval"
 # Hard stop for graph extraction spend in one eval run (each further call is refused).
@@ -182,11 +182,14 @@ async def run_eval(
     llm=None,
     limit: int | None = None,
     progress=print,
+    retrieval_cache: list | None = None,
 ) -> dict:
+    """`retrieval_cache`: pass an empty list to keep the retrievals of this run in it; pass the
+    filled list to a later run to answer from exactly the same contexts (a fixed retrieval)."""
     if mode not in ("text", "graph"):
         raise SystemExit("The mode must be text or graph.")
-    if corpus != "corpus1":
-        raise SystemExit("Only corpus1 is built so far.")
+    if corpus not in ("corpus1", "corpus2", "corpus3"):
+        raise SystemExit("The corpus must be corpus1, corpus2 or corpus3.")
     from zerolag_knowledge.ingest import FastEmbedder
 
     embedder = embedder or FastEmbedder()
@@ -213,7 +216,11 @@ async def run_eval(
         ingest_kwargs = {"graph": True, "ontology": ontology, "llm": guard}
 
     async with maker() as session:
-        for path in sorted((base / "documents").iterdir()):
+        # Documents may sit in sub-folders (corpus 2); the answer key names them by their path
+        # relative to `documents/` (a bare file name in corpus 1 and 3).
+        rel_path: dict[str, str] = {}
+        for path in sorted(p for p in (base / "documents").rglob("*") if p.is_file()):
+            rel_path[path.name] = path.relative_to(base / "documents").as_posix()
             await ingest(session, kb_id, path, embedder=embedder, **ingest_kwargs)
         docs = (
             await session.scalars(
@@ -224,7 +231,7 @@ async def run_eval(
                 )
             )
         ).all()
-        filename = {d.id: d.filename for d in docs}
+        filename = {d.id: rel_path.get(d.filename, d.filename) for d in docs}
         scope = Scope.of(filename)
         progress(f"{len(docs)} documents indexed; retrieving for {len(questions)} questions")
         graph_info = None
@@ -246,7 +253,9 @@ async def run_eval(
 
         # Phase 1: retrieval, one question at a time so the latency is not skewed.
         retrievals = []
-        for q in questions:
+        if retrieval_cache:
+            retrievals = list(retrieval_cache[: len(questions)])
+        for q in questions[len(retrievals) :]:
             retrievals.append(
                 await retrieve_context(
                     session,
@@ -258,6 +267,8 @@ async def run_eval(
                     account_id=EVAL_ACCOUNT,
                 )
             )
+    if retrieval_cache is not None and not retrieval_cache:
+        retrieval_cache.extend(retrievals)
     await engine.dispose()
 
     # Phase 2: answers and grading, a few at a time.
@@ -285,6 +296,7 @@ async def run_eval(
             "hit_at_ctx": metrics.hit_at_k(units, sources, len(units)),
         }
         async with sem:
+            t0 = time.perf_counter()
             try:
                 ans = await answer(
                     q["question"],
@@ -306,6 +318,7 @@ async def run_eval(
                     "correct": 0.0,
                     "cost_usd": 0.0,
                 }
+            row["answer_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             cost = ans.cost_usd
             correct = metrics.answer_correct(ans.text, q["accept"], q["type"], q.get("stale"))
             row["grader_cost_usd"] = 0.0

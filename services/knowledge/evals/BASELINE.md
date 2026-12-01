@@ -1,5 +1,163 @@
 # Knowledge engine baseline
 
+# Final report (2026-12-01, Level 4 plan 1, Task 10)
+
+## Summary
+
+**Default configuration: text retrieval, answer model `openai/gpt-6.2-sol`, no contextual line,
+relevance floor -3.0, extraction (only when the graph is on) `anthropic/claude-haiku-5-5`.** Set in
+`KnowledgeSettings` (`zerolag_knowledge/config.py`); `tests/test_config_defaults.py` asserts them.
+
+Pass or fail against the §7a bars, corpus 1, default configuration (108 questions, one run):
+
+| Bar | Target | Result | Verdict |
+|---|---|---|---|
+| Accuracy | at least 85% | 76.8% | **FAIL** |
+| Strict citation precision | at least 90% | 85.1% | **FAIL** |
+| Refusal correctness | at least 90% | 91.7% | pass (fitted on this set, see risks) |
+| Wrong-document rate | at most 5% | 0.0% | pass |
+
+- The accuracy miss is a retrieval miss, not an answering miss: superseded (33.3%) and multihop
+  (59.1%) fail because the needed passage never reaches the model (hit@ctx 42.9% and 59.1%). Every
+  answer model tested scores within one question of the others (75.9 to 77.8%).
+- **Graph verdict (unchanged): the graph does not clear the bar and is not the default.** The
+  clean frozen run moved multihop +0.0 points (the bar is +10). Graph mode reached 84.3% (run A) and
+  87.0% (run B, tuned after seeing run A) on corpus 1, but its routing words were written after
+  seeing the corpus-1 questions. It is kept as an option, off by default.
+- **Held-out, never used for tuning** (text mode, default configuration, one run each):
+  - Corpus 2 (3 real SEC 10-Ks, 41 questions): accuracy 78.0%, strict citation 68.0%, refusal
+    correctness 80.5%, wrong-document 0.0%, hit@ctx 70.6%. All 7 unanswerable questions were refused
+    correctly.
+  - Corpus 3 (HotpotQA slice, 200 documents, 50 multihop questions): accuracy 84.0%, strict citation
+    99.3%, refusal correctness 98.0%, wrong-document 0.0%, hit@ctx 98.0%.
+- **The relevance floor did not transfer.** On corpus 2 every question, answerable or not, has a best
+  rerank score between 2.2 and 9.7 (unanswerable: 5.5 to 9.7), so a floor of -3.0 never fires. The
+  7/7 unanswerable result on corpus 2 comes from the answer model refusing, not from the floor. The
+  floor is dead weight on real documents; the refusal bar on corpus 1 is passed partly because the
+  floor was fitted there.
+- Total spend for this report: about $1.52 (see "Spend").
+
+## 1. Answer-model bake-off (corpus 1, text mode, fixed retrieval)
+
+Retrieval ran once (same database, same 108 contexts) and every model answered from the identical
+contexts. Same Haiku grader, same floor (-3.0). Latency is the answer call only (p50 over questions
+that reached the model); retrieval p50 was about 610 ms for all (the machine was shared with other
+jobs, so latencies are noisy and not comparable to the earlier 476 ms).
+
+| Model | Accuracy | Lookup | Table | Multihop | Superseded | Strict citation | Refusal | Wrong-doc | Cost / question | Answer p50 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| anthropic/claude-haiku-5-5 | 75.9 | 96.0 | 88.9 | 59.1 | 33.3 | 75.2 | 91.7 | 0.0 | $0.00026 | 1.5 s |
+| anthropic/claude-sonnet-5-5 | 76.8 | 96.0 | 94.4 | 59.1 | 33.3 | 77.5 | 91.7 | 0.0 | $0.00437 | 1.3 s |
+| openai/gpt-6-luna | 77.8 | 96.0 | 94.4 | 59.1 | 42.9 | 80.0 | 91.7 | 10.8 | $0.00013 | 2.1 s |
+| openai/gpt-6.1-terra | 77.8 | 96.0 | 88.9 | 59.1 | 42.9 | 82.7 | 91.7 | 8.4 | $0.00127 | 4.4 s |
+| **openai/gpt-6.2-sol** | 76.8 | 96.0 | 94.4 | 59.1 | 33.3 | **85.1** | 91.7 | **0.0** | $0.00257 | 3.0 s |
+
+Cost includes the grader calls. One question is 0.9 points of accuracy, so the five models are tied
+on accuracy. What separates them is citation behaviour:
+
+- Luna and Terra cite the wrong document on 8 to 11% of answered questions (table questions: 33 to 44%).
+- Sol has the best strict citation precision (85.1%), 100% on multihop, 80.6% on table, and no
+  wrong-document answers. Haiku and Sonnet are in between; Sonnet costs 17 times Haiku for +1 question.
+- Refusal is identical for all five (91.7%): the 9 over-refusals are retrieval misses.
+- **Chosen: Sol.** Lookups and multihop do not differ meaningfully between models, so one model serves
+  both. Cost is about a quarter of a cent per question. Haiku is the cheap and fast alternative if
+  cost or latency matters more than citations (1.5 s, one tenth the price, -10 points citation).
+
+## 2. Extraction bake-off (corpus 1, scored against `world.yaml`)
+
+Haiku outputs came from the cached graph run (129 raw replies); Luna ran on the current 133 chunks
+(Luna calls escalate to Sonnet on bad output, as in the product). Entities are matched by qualified
+name (normalised) within the types world.yaml knows (Organisation, Person, Project, UnitType): 86
+true entities. Precision is the share of distinct extracted names (of those types) that are true names.
+
+| Model | Entity recall | Entity precision | Revision-notice facts with the right effective date | Invalid or escalated | Cost |
+|---|---|---|---|---|---|
+| anthropic/claude-haiku-5-5 | 86/86 (100%) | 93.5% (86 of 92 names) | 8/8 (2026-10-01 and 2026-11-01 as in the notice) | 0 invalid; 1 of 130 escalated to Sonnet (graph run) | $0.0756 (graph run; cached replies sum to $0.0675) |
+| openai/gpt-6-luna | 86/86 (100%) | 91.5% (86 of 94 names) | 8/8 | 0 invalid; 5 of 133 escalated to Sonnet | $0.0431 (includes the escalations) |
+
+- The two are equal on recall and on dated price facts. Luna is 43% cheaper but escalates 5 times
+  more often and writes slightly noisier names (for example "Skyline Heights, Pune").
+- **Chosen: Haiku** (higher precision, rarely escalates, already the model behind the graph numbers).
+  Luna is a viable cheaper substitute. It only matters if the graph is switched on.
+- Not done: a resolution-quality rebuild of Luna's graph (it needs a full graph ingest into a scratch
+  database; skipped to stay cheap). Haiku's resolution figures are in section "Graph against text".
+- Haiku's cached run covers 129 chunks, Luna's 133: the chunker was changed after the cached run, so
+  the two sets differ by 4 chunks.
+
+## 3. Contextual-line ablation (corpus 1, text mode, Haiku answers, scratch database)
+
+Haiku wrote one line per chunk (133 lines, $0.0111, from the whole document plus the chunk). The line
+was added to the embedded text and to the keyword index only (the model never sees it). Same database,
+same chunks, before and after.
+
+| | Accuracy | Lookup | Table | Multihop | hit@ctx | Strict citation | Refusal |
+|---|---|---|---|---|---|---|---|
+| Without | 74.1 | 96.0 | 83.3 | 59.1 | 76.1 | 75.7 | 91.7 |
+| With | 73.2 | 96.0 | 88.9 | 45.5 | 71.7 | 79.0 | 88.9 |
+
+**Off.** It lowers hit@ctx (-4.4 points) and multihop accuracy (-13.6), and the line costs money and
+an extra ingest step. (Haiku answers vary by about two questions between identical runs: this "without"
+run scored 74.1 where the bake-off run scored 75.9.)
+
+## 4. Held-out runs (default configuration, text mode)
+
+Never used for tuning. Database: `zerolag_knowledge_held`; embeddings local (no ingest cost); answer
+model Sol; grader Haiku. Corpus 2 answer keys name documents by path relative to `documents/`; the
+harness now matches on that path.
+
+| Corpus | Type | n | Accuracy | Strict citation | Refusal correct | hit@ctx | Wrong-doc |
+|---|---|---|---|---|---|---|---|
+| 2 (SEC 10-Ks) | lookup | 16 | 75.0 | 64.1 | 81.2 | 81.2 | 0.0 |
+| | table | 10 | 100.0 | 73.3 | 100.0 | 100.0 | 0.0 |
+| | multihop | 8 | 37.5 | 66.7 | 37.5 | 12.5 | 0.0 |
+| | unanswerable | 7 | 100.0 | - | 100.0 | - | - |
+| | **all** | 41 | **78.0** | **68.0** | **80.5** | 70.6 | **0.0** |
+| 3 (HotpotQA) | multihop | 50 | **84.0** | **99.3** | **98.0** | 98.0 | **0.0** |
+
+Cost: corpus 2 $0.285 ($0.0069 per question; 10-K pages are large), corpus 3 $0.199. Retrieval
+latency p50: corpus 2 2067 ms (3 documents, 447 pages, shared machine), corpus 3 1138 ms.
+
+- Corpus 2: 8 answerable questions were refused (6 had none of their source pages in context, for 10-K
+  tables and notes the chunker/search did not surface; hit@ctx 12.5% on multihop). One answered wrong
+  (Duolingo total bookings). Every other answered question was correct.
+- Corpus 3 is easier for retrieval (short Wikipedia-style documents) and passes the multihop bar
+  on its own, but it is a different kind of text from the business documents the product targets.
+
+## 5. Open risks
+
+- **Relevance floor.** Fitted on corpus 1 (margin 0.19 to the lowest answerable score) and never fires
+  on real 10-Ks. The refusal bar on corpus 1 is flattered by it; on corpus 2 refusals depend on the
+  model alone. The floor needs a per-corpus or per-question-type approach, or removal.
+- **Entity merging and resolution** were tuned on corpus 1 (the distinguishing-token merge block, the
+  unique-name tier). They have not been run on corpus 2 or 3, and the graph is off by default.
+- **Routing words** (graph mode's multihop and time-sensitive word lists) were written after seeing the
+  corpus-1 questions. The superseded gain they produce is not independently confirmed.
+- **Latency.** Retrieval p50 was 468 to 610 ms on corpus 1 (target 400 ms) and 1.1 to 2.1 s on the held-out
+  sets, with other jobs sharing the CPU. The answer call adds 1.3 to 4.4 s depending on the model. The
+  target is not met; reranker depth and hybrid candidates are the first things to cut.
+- **Table citation precision** is low: 80.6% for Sol, 48 to 65% for the other models, 73% on corpus 2.
+  Models cite extra passages next to the one that holds the number.
+- **Retrieval misses cap accuracy.** Superseded questions (the revision notice never reaches the
+  model in 12 of 21) and 10-K multihop (hit@ctx 12.5%) fail before the model is involved.
+- **Run-to-run noise.** Single runs; Haiku varies by about two questions between identical runs, so
+  differences under 3 points between models or settings are not evidence.
+- **Sol as default** costs about 10 times Haiku per question and is 1.5 s slower; chosen for citations.
+- Not run: GLiNER and RAGAS experiments (optional in the brief; no budget or need).
+
+## Spend
+
+Extraction bake-off $0.043 (Haiku was cached) + answer bake-off $0.930 + contextual ablation $0.068
+(lines $0.011, two Haiku runs $0.057) + held-out corpus 2 $0.285 and corpus 3 $0.199 = **about $1.52**
+(cap $3.50).
+
+Files: `zerolag_knowledge/evals/bakeoff.py` (answers, extraction), `zerolag_knowledge/evals/ctxline.py`
+(ablation, scratch database only). Raw results in `evals/results/` (git-ignored).
+
+---
+
+# History
+
+
 ## Text baseline, corpus 1 (2026-12-01)
 
 Command: `uv run zk eval --corpus corpus1 --mode text` (from `services/knowledge`).
