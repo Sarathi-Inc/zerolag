@@ -47,15 +47,15 @@ def test_large_markdown_table_is_never_split_mid_row(tmp_path):
     assert all(c.text.startswith("| id | name | note |") for c in chunks)  # header repeated
 
 
-def test_spreadsheet_rows_group_under_budget_and_keep_first_row_label():
+def test_each_spreadsheet_row_is_its_own_chunk_with_its_own_label():
     parsed = parse(DOCS / "price_list_2026.xlsx")
     chunks = chunk(parsed, "Price list")
-    pune = next(c for c in chunks if c.unit_label == "Skyline Heights Pune!r2")
-    assert pune.unit_kind == "sheet_row" and pune.page is None
-    assert pune.header == "[Price list › Skyline Heights Pune › rows 2-11]"
-    rows = [b.text for b in parsed.blocks if b.unit_label.startswith("Skyline Heights Pune!")]
-    assert all(r in pune.text for r in rows)
-    assert all(c.tokens <= 600 for c in chunks)
+    assert [c.unit_label for c in chunks] == [b.unit_label for b in parsed.blocks]
+    row = next(c for c in chunks if c.unit_label == "Skyline Heights Pune!r5")
+    assert row.unit_kind == "sheet_row" and row.page is None
+    assert row.header == "[Price list › Skyline Heights Pune]"
+    assert row.text.startswith("Unit type: 2 BHK Large | Carpet area (sq ft): 905")
+    assert "Base price (INR lakh): 98" in row.text
 
 
 def test_spreadsheet_rows_are_never_split(tmp_path):
@@ -70,11 +70,8 @@ def test_spreadsheet_rows_are_never_split(tmp_path):
     wb.save(f)
     parsed = parse(f)
     chunks = chunk(parsed, "Stock", max_tokens=600)
-    assert len(chunks) > 5
-    for b in parsed.blocks:
-        assert sum(b.text in c.text for c in chunks) == 1
+    assert len(chunks) == len(parsed.blocks)
+    for b, c in zip(parsed.blocks, chunks, strict=True):
+        assert c.text == b.text and c.unit_label == b.unit_label
     assert chunks[0].unit_label == "Stock!r2"
-    # the first row of each chunk is the label of the chunk
-    starts = [int(c.unit_label.split("!r")[1]) for c in chunks]
-    assert starts == sorted(starts) and len(set(starts)) == len(starts)
     assert count_tokens("abcd") == 1

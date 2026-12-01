@@ -77,7 +77,8 @@ async def test_changed_file_replaces_old_chunks(session, tmp_path):
     assert v1.superseded_by == v2.id and v2.superseded_by is None
     assert await chunks_of(session, v1.id) == []
     new = await chunks_of(session, v2.id)
-    assert "washer" in new[0].text and "nut" not in new[0].text
+    joined = " ".join(c.text for c in new)
+    assert "washer" in joined and "nut" not in joined
     remaining = {c.id for c in (await session.scalars(select(Chunk))).all()}
     assert not (remaining & old_ids)
 
@@ -167,3 +168,18 @@ def test_fast_embedder_is_nomic_768():
     unrelated = emb.embed_docs(["Annual leave carries forward up to twelve days."])[0]
     dot = lambda a, b: sum(x * y for x, y in zip(a, b, strict=True))
     assert dot(q, d) > dot(q, unrelated)
+
+
+async def test_old_content_again_becomes_the_current_version(session, tmp_path):
+    f = tmp_path / "stock.csv"
+    emb = FakeEmbedder()
+    f.write_text("Item,Qty\nbolt,3\n")
+    v1 = await ingest(session, "kb1", f, embedder=emb)
+    f.write_text("Item,Qty\nbolt,4\n")
+    v2 = await ingest(session, "kb1", f, embedder=emb)
+    f.write_text("Item,Qty\nbolt,3\n")  # back to the first content
+    v3 = await ingest(session, "kb1", f, embedder=emb)
+    assert v3.id not in (v1.id, v2.id) and v3.version == 3
+    await session.refresh(v2)
+    assert v2.superseded_by == v3.id and v3.superseded_by is None
+    assert await chunks_of(session, v2.id) == [] and await chunks_of(session, v3.id)

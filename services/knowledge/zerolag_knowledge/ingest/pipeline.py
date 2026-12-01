@@ -78,7 +78,11 @@ async def ingest(
     filename = path.name
 
     same = await session.scalar(
-        select(Document).where(Document.kb_id == kb_id, Document.sha256 == sha)
+        select(Document).where(
+            Document.kb_id == kb_id,
+            Document.sha256 == sha,
+            Document.superseded_by.is_(None),
+        )
     )
     if same is not None and same.status != "failed":
         return same

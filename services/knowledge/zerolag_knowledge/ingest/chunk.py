@@ -1,7 +1,7 @@
 """Turn a ParsedDoc into chunks that each carry one exact citation unit.
 
 Docling-parsed documents go through Docling's HybridChunker (configured, not rewritten).
-Spreadsheet rows, pypdf pages and plain text use the small block grouper below.
+Spreadsheet rows (one chunk each), pypdf pages and plain text use the small block grouper below.
 """
 
 import math
@@ -165,10 +165,6 @@ def _hard_wrap(text: str, limit: int) -> list[str]:
     return out
 
 
-def _row_number(label: str) -> str:
-    return label.rsplit("!r", 1)[-1]
-
-
 def _chunk_blocks(blocks: list[Block], title: str, budget: int) -> list[ChunkDraft]:
     out: list[ChunkDraft] = []
     group: list[Block] = []
@@ -179,10 +175,7 @@ def _chunk_blocks(blocks: list[Block], title: str, budget: int) -> list[ChunkDra
         first = group[0]
         text = "\n".join(b.text for b in group)
         if first.unit_kind == "sheet_row":
-            sheet = first.unit_label.rsplit("!r", 1)[0]
-            a, z = _row_number(first.unit_label), _row_number(group[-1].unit_label)
-            rows = f"row {a}" if a == z else f"rows {a}-{z}"
-            hdr = _header(title, [sheet, rows])
+            hdr = _header(title, [first.unit_label.rsplit("!r", 1)[0]])
         else:
             hdr = _header(title, [])
         out.append(
@@ -191,12 +184,14 @@ def _chunk_blocks(blocks: list[Block], title: str, budget: int) -> list[ChunkDra
         group.clear()
 
     def key(b: Block):
-        # Rows group per sheet; pages group per page.
-        if b.unit_kind == "sheet_row":
-            return b.unit_label.rsplit("!r", 1)[0]
         return b.page
 
     for block in blocks:
+        if block.unit_kind == "sheet_row":  # one chunk per row, cited as Sheet!r<n>
+            flush()
+            group.append(block)
+            flush()
+            continue
         pieces = [block]
         if block.unit_kind != "sheet_row" and count_tokens(block.text) > budget:
             pieces = [
