@@ -121,8 +121,8 @@ export interface ReviewResult {
   suggestion: Suggestion;
   version?: string;
   active_version?: string;
-  requeued?: unknown[];
-  not_requeued?: unknown[];
+  requeued?: { document_id: string; filename: string; job_id: string }[];
+  not_requeued?: { document_id: string; filename: string; reason: string }[];
   message?: string;
 }
 
@@ -189,6 +189,8 @@ export const updateBase = (id: string, patch: { name?: string; graph_enabled?: b
 export const deleteBase = (id: string) => api<void>(`${B}/bases/${id}`, { method: "DELETE" });
 
 export const listDocuments = (kbId: string) => api<KnowledgeDocument[]>(`${B}/bases/${kbId}/documents`);
+export const dismissUpload = (kbId: string, jobId: string) =>
+  api<void>(`${B}/bases/${kbId}/jobs/${jobId}`, { method: "DELETE" });
 export const deleteDocument = (id: string) => api<void>(`${B}/documents/${id}`, { method: "DELETE" });
 
 /** Multipart upload with progress (fetch cannot report upload progress, XHR can). */
@@ -254,10 +256,16 @@ export const getOntology = () => api<OntologyState>(O);
 export const uploadOntology = (file: File) => {
   const form = new FormData();
   form.append("file", file, file.name);
-  return sendForm<{ version: string; active: boolean; skipped: unknown[] }>(`${O}/upload`, form);
+  return sendForm<{
+    version: string;
+    active: boolean;
+    skipped: string[];
+    entity_types: number;
+    relation_types: number;
+  }>(`${O}/upload`, form);
 };
 export const draftOntology = (kbId: string) =>
-  api<{ version?: string; ontology: OntologySummary; [key: string]: unknown }>(`${O}/draft`, {
+  api<{ version: string; active: boolean; cost_usd: number; ontology: OntologySummary }>(`${O}/draft`, {
     method: "POST",
     body: { kb_id: kbId },
   });

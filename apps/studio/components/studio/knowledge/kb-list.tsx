@@ -273,6 +273,12 @@ export function KbList() {
         description="Documents your whole company shares. Connect them to any agent."
         actions={bases && bases.length > 0 ? newButton : undefined}
       />
+      <p className="mt-2 text-[13px] text-muted">
+        How Zerolag understands your documents →{" "}
+        <Link href="/knowledge/ontology" className="font-medium text-primary hover:underline">
+          Ontology
+        </Link>
+      </p>
       <div className="mt-6">
         {failed ? (
           <EmptyState
