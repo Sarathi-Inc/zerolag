@@ -405,6 +405,30 @@ async def delete_document_route(document_id: str, scope: Scope, request: Request
     return Response(status_code=204)
 
 
+@router.delete("/bases/{kb_id}/jobs/{job_id}", status_code=204)
+async def dismiss_failed_upload(
+    kb_id: str, job_id: str, scope: Scope, request: Request
+) -> Response:
+    """Dismiss a failed upload that never became a document."""
+    kb = await _kb(scope, kb_id)
+    kb_id, owner_id = kb.id, scope.owner_id
+    job = await scope.db.scalar(
+        select(IngestJob).where(
+            IngestJob.id == job_id,
+            IngestJob.kb_id == kb_id,
+            IngestJob.account_id == owner_id,
+            IngestJob.status == "failed",
+            IngestJob.document_id.is_(None),
+        )
+    )
+    if job is None:
+        raise _404()
+    await scope.db.delete(job)
+    await scope.db.commit()
+    jobs.remove_job_dirs(request.app.state.settings, owner_id, kb_id, [job_id])
+    return Response(status_code=204)
+
+
 def _extension_ok(filename: str) -> bool:
     return Path((filename or "").replace("\\", "/")).suffix.lower() in ALLOWED
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, CloudOff, FileText, Pencil } from "lucide-react";
@@ -113,19 +113,45 @@ export function KbDetail() {
     };
   }, [kbId, attempt]);
 
+  // Only the newest response is applied, and nothing is set after unmount.
+  const seq = useRef(0);
+  const inflight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const refresh = useCallback(() => {
-    listDocuments(kbId).then(setDocs, () => {});
+    const mine = ++seq.current;
+    inflight.current = true;
+    listDocuments(kbId).then(
+      (d) => {
+        if (mounted.current && mine === seq.current) setDocs(d);
+      },
+      () => {},
+    ).finally(() => {
+      if (mine === seq.current) inflight.current = false;
+    });
   }, [kbId]);
-  useDocumentPolling(docs, refresh);
+  const poll = useCallback(() => {
+    if (!inflight.current) refresh();
+  }, [refresh]);
+  useDocumentPolling(docs, poll);
+  const [graphBusy, setGraphBusy] = useState(false);
 
   async function toggleGraph(on: boolean) {
-    if (!kb) return;
+    if (!kb || graphBusy) return;
+    setGraphBusy(true);
     setKb({ ...kb, graph_enabled: on });
     try {
       await updateBase(kb.id, { graph_enabled: on });
     } catch (err) {
       setKb((k) => (k ? { ...k, graph_enabled: !on } : k));
       toast(errorMessage(err));
+    } finally {
+      if (mounted.current) setGraphBusy(false);
     }
   }
 
@@ -183,6 +209,7 @@ export function KbDetail() {
           <Switch
             id="kb-graph"
             checked={kb.graph_enabled}
+            disabled={graphBusy}
             onCheckedChange={(on) => void toggleGraph(on)}
             aria-describedby="kb-graph-help"
             className="mt-0.5"
@@ -212,7 +239,7 @@ export function KbDetail() {
             body="Add files above. Zerolag reads them and keeps them ready for your agents."
           />
         ) : (
-          <DocumentTable documents={docs} onChanged={refresh} />
+          <DocumentTable documents={docs} onChanged={refresh} kbId={kb.id} />
         )}
         <TrySearch search={(q) => searchBase(kb.id, q)} />
       </div>

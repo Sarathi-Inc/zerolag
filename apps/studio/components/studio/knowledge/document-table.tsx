@@ -17,9 +17,12 @@ export function DocumentTable({
   documents,
   onChanged,
   toggle,
+  kbId,
 }: {
   documents: KnowledgeDocument[];
   onChanged: () => void;
+  /** Lets failed uploads (rows with no document) be dismissed. */
+  kbId?: string;
   /** Optional per-document switch column (agent checklist). */
   toggle?: { isOn: (d: KnowledgeDocument) => boolean; onChange: (d: KnowledgeDocument, on: boolean) => void };
 }) {
@@ -55,26 +58,7 @@ export function DocumentTable({
                 <tr key={d.id} className="border-b border-border last:border-b-0 align-top">
                   {toggle ? (
                     <td className="px-4 py-3">
-                      {d.job ? (
-                      d.status === "failed" && kbId ? (
-                        <Button
-                          variant="tertiary"
-                          size="sm"
-                          className="text-muted"
-                          aria-label={`Dismiss failed upload ${d.title}`}
-                          onClick={async () => {
-                            try {
-                              await dismissUpload(kbId, d.id);
-                              onChanged();
-                            } catch (err) {
-                              toast(errorMessage(err));
-                            }
-                          }}
-                        >
-                          Dismiss
-                        </Button>
-                      ) : null
-                    ) : (
+                      {d.job ? null : (
                         <Switch
                           size="sm"
                           checked={toggle.isOn(d)}

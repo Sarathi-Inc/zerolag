@@ -571,3 +571,30 @@ async def test_kb_search_is_scoped_to_that_base_and_owner(kapp) -> None:
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_dismiss_failed_upload(kapp) -> None:
+    a = await _user(kapp, "a@example.com")
+    b = await _user(kapp, "b@example.com")
+    try:
+        kb = await _company_kb(a)
+        async with kapp.state.sessionmaker() as s:
+            owner = await s.scalar(select(KnowledgeBase.account_id))
+            failed = IngestJob(
+                account_id=owner, kb_id=kb, status="failed", filename="broken.pdf", error="No."
+            )
+            queued = IngestJob(account_id=owner, kb_id=kb, status="queued", filename="q.pdf")
+            s.add_all([failed, queued])
+            await s.commit()
+            failed_id, queued_id = failed.id, queued.id
+        base = f"/api/knowledge/bases/{kb}/jobs"
+        assert (await b.delete(f"{base}/{failed_id}")).status_code == 404
+        assert (await a.delete(f"{base}/{queued_id}")).status_code == 404
+        assert (await a.delete(f"{base}/nope")).status_code == 404
+        assert (await a.delete(f"{base}/{failed_id}")).status_code == 204
+        rows = (await a.get(f"/api/knowledge/bases/{kb}/documents")).json()
+        assert [r["filename"] for r in rows] == ["q.pdf"]
+        assert (await a.delete(f"{base}/{failed_id}")).status_code == 404
+    finally:
+        await a.aclose()
+        await b.aclose()
