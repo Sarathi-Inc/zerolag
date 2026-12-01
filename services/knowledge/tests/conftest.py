@@ -3,9 +3,10 @@ from collections.abc import AsyncIterator
 
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from zerolag_knowledge.db import create_schema
+from zerolag_knowledge.models import KnowledgeBase
 
 DB_NAME = "zerolag_knowledge_test"
 ADMIN_URL = "postgresql+asyncpg://zerolag:zerolag@localhost:5432/postgres"
@@ -40,3 +41,15 @@ async def kdb() -> AsyncIterator[AsyncEngine]:
     async with engine.begin() as conn:
         await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
     await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def gsession(kdb):
+    """A session with kb1, kb2 (account a1) and kbx (account a2)."""
+    maker = async_sessionmaker(kdb, expire_on_commit=False)
+    async with maker() as s:
+        s.add(KnowledgeBase(id="kb1", account_id="a1", name="Company", level="company"))
+        s.add(KnowledgeBase(id="kb2", account_id="a1", name="Agent", level="agent"))
+        s.add(KnowledgeBase(id="kbx", account_id="a2", name="Other", level="company"))
+        await s.commit()
+        yield s

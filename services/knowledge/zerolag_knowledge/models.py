@@ -1,10 +1,13 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Computed,
+    Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -13,7 +16,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 SCHEMA = "knowledge"
@@ -56,6 +59,8 @@ class Document(Base):
     quality: Mapped[str] = mapped_column(String, default="ok")
     version: Mapped[int] = mapped_column(Integer, default=1)
     superseded_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    graph_failed_chunks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    graph_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -91,3 +96,124 @@ class Chunk(Base):
         Computed("to_tsvector('english', coalesce(header,'') || ' ' || text)", persisted=True),
     )
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
+
+
+# --- The account graph (design §6.5a) -----------------------------------------------------------
+# One graph per account. Every row that came from a document carries that document's id, so a
+# scope (a set of document ids) filters the graph at query time and a delete removes exactly
+# what the document contributed.
+
+
+class Entity(Base):
+    __tablename__ = "entities"
+    __table_args__ = (
+        Index("ix_entities_lookup", "account_id", "type", "norm_name"),
+        Index(
+            "ix_entities_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    type: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)  # first remaining mention's name; never shown as-is
+    norm_name: Mapped[str] = mapped_column(String)
+    aliases: Mapped[list[str]] = mapped_column(ARRAY(String), default=list, server_default="{}")
+    place: Mapped[str | None] = mapped_column(String, nullable=True)  # normalised qualifier.place
+    parent: Mapped[str | None] = mapped_column(String, nullable=True)  # normalised qualifier.parent
+    is_value: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
+
+
+class Mention(Base):
+    __tablename__ = "mentions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    entity_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.entities.id", ondelete="CASCADE"), index=True
+    )
+    chunk_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.chunks.id", ondelete="CASCADE"), index=True
+    )
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    name: Mapped[str] = mapped_column(String)  # the surface name in this chunk
+    span: Mapped[str] = mapped_column(Text, default="")
+    qualifier: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+
+
+class Fact(Base):
+    __tablename__ = "facts"
+    __table_args__ = (
+        Index(
+            "uq_facts_key",
+            "account_id",
+            "relation",
+            "source_id",
+            "target_id",
+            "effective_date",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    relation: Mapped[str] = mapped_column(String)
+    source_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.entities.id", ondelete="CASCADE"), index=True
+    )
+    target_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.entities.id", ondelete="CASCADE"), index=True
+    )
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+class FactSource(Base):
+    __tablename__ = "fact_sources"
+
+    fact_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.facts.id", ondelete="CASCADE"), primary_key=True
+    )
+    chunk_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.chunks.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    # extraction notes for this source only, such as original_relation
+    attributes: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+
+
+class AttrValue(Base):
+    __tablename__ = "attr_values"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    entity_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.entities.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String)
+    value: Mapped[str] = mapped_column(Text)
+    chunk_id: Mapped[str] = mapped_column(
+        ForeignKey(f"{SCHEMA}.chunks.id", ondelete="CASCADE"), index=True
+    )
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    effective_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
+class MergeLog(Base):
+    """Every resolution decision, so a wrong merge can be found and undone."""
+
+    __tablename__ = "merge_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    account_id: Mapped[str] = mapped_column(String, index=True)
+    entity_id: Mapped[str] = mapped_column(String, index=True)  # no FK: the log outlives GC
+    mention_id: Mapped[str] = mapped_column(String)
+    mention: Mapped[str] = mapped_column(String)  # the mention's name
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    rule: Mapped[str] = mapped_column(String)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    signal: Mapped[str | None] = mapped_column(String, nullable=True)  # the context signal
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
