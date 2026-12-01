@@ -674,7 +674,7 @@ entity, which suits short single-topic paragraphs.
   themselves (fact retrieval, routing) were not tuned there beyond one run, but this
   configuration was still chosen with corpus 1 in view.
 
-## Plan 2 Task 2 (pending token): second-pass retrieval
+## Plan 2 Task 2: second-pass retrieval (frozen configuration; results below once run)
 
 Code is merged behind `ZEROLAG_KNOWLEDGE_TWO_PASS` (default true, `KnowledgeSettings.two_pass`); no
 live run has been made. Frozen settings, fixed before any run and not tuned on corpora 2 or 3:
@@ -683,8 +683,10 @@ live run has been made. Frozen settings, fixed before any run and not tuned on c
   reranked passages, not already in the question (case-insensitive); at most 6 terms;
 - second query = question + " " + terms; both candidate lists fused with RRF (k=60), then one rerank;
 - scope applied in the SQL of both passes;
-- trigger: `route(question) == "multihop"` or first-pass top rerank score < per-KB floor + 2.0;
-- the refusal floor sees the final (fused, reranked) top score;
+- trigger (commit 47cc0a6): an explicit multi-step cue (comparison or aggregation words, "which ... that/who",
+  two or more separate capitalised names; "no entity" is NOT a cue) or first-pass top rerank score <
+  per-KB floor + 2.0;
+- the refusal floor and the trigger both see the FIRST-pass top score (the floor is calibrated on it);
 - each result row records `two_pass` (whether the second pass ran).
 
 Run from `services/knowledge`. Baselines for corpora 2 and 3 (`evals/baseline-corpus2.json`,
