@@ -276,7 +276,7 @@ export interface BuildCase {
   flaky: boolean;
   /** plain sentences, empty when it passed */
   failures: string[];
-  /** a document check that waits until the agent has documents (not run, not failed) */
+  /** a document check that waits until the agent has documents: not run, so neither passed nor failed (`passed` is false) */
   needs_documents?: boolean;
 }
 /** The latest build, as GET /api/projects/{id}/build returns it (`round` there only). */

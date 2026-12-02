@@ -187,7 +187,7 @@ export function BuildProgress({
   }
 
   if (build.status === "build_failed") {
-    const failing = build.cases.filter((c) => !c.passed);
+    const failing = build.cases.filter((c) => !c.passed && !c.needs_documents);
     const checks = build.checks ?? [];
     return (
       <Shell>

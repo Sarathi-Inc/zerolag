@@ -158,27 +158,50 @@ def test_task_cases_cannot_check_citations():
         parse_cases(task_cases, ["knowledge_search"], "task")
 
 
-def test_cites_document_checks_the_documents_the_run_found():
+LEAVE = {"document": "Leave policy.pdf", "page": 3, "unit": None}
+
+
+def _trace(*passages):
+    return [
+        {"name": "knowledge_search", "ok": True, "called": True, "result_documents": list(passages)}
+    ]
+
+
+def test_cites_document_checks_the_passages_the_run_found():
     [case, *_] = parse_cases(DOC_CASES, ["knowledge_search"])
-    trace = [
-        {
-            "name": "knowledge_search",
-            "ok": True,
-            "called": True,
-            "result_documents": ["Leave policy.pdf"],
-        }
-    ]
+    trace = _trace(LEAVE)
     assert evaluate(case, "You get 25 days (Leave policy, p. 3).", trace) == []
-    assert evaluate(case, "You get 25 days (Handbook, p. 3).", trace) == [
-        "The reply doesn't cite a document it found."
-    ]
+    assert evaluate(case, "You get 25 days (Leave Policy.pdf, page 3).", trace) == []
+    missed = ["The reply doesn't cite a document it found."]
+    assert evaluate(case, "You get 25 days (Handbook, p. 3).", trace) == missed
+    # the right document but not the page the search returned
+    assert evaluate(case, "You get 25 days (Leave policy, p. 7).", trace) == missed
+    assert evaluate(case, "You get 25 days (Leave policy, p. 33).", trace) == missed
     # a title the agent made up, with no search behind it, doesn't count
     assert evaluate(case, "See Leave policy, p. 3.", []) == [
-        "The reply doesn't cite a document it found.",
+        *missed,
         "The agent didn't use knowledge_search.",
     ]
-    assert cites_document("see LEAVE POLICY.PDF", ["Leave policy.pdf"])
-    assert not cites_document("see it", ["a.pdf"])  # too short a stem to count
+
+
+def test_a_word_that_is_also_a_title_is_not_a_citation():
+    policy = {"document": "Policy", "page": 2, "unit": None}
+    assert not cites_document("Our policy is 25 days of leave.", [policy])
+    assert not cites_document("Our policy is 25 days of leave.", [policy], page=False)
+    assert not cites_document("See the policymakers' notes (Policyholder, p. 2).", [policy])
+    assert cites_document("25 days (Policy, p. 2).", [policy])
+    # without a page asked for: only in a citation's shape
+    assert cites_document("25 days (Policy).", [policy], page=False)
+    assert cites_document("Source: Policy", [policy], page=False)
+    # a passage with no page or unit: the title in a citation's shape is enough
+    no_page = {"document": "Policy", "page": None, "unit": None}
+    assert cites_document("25 days [Policy]", [no_page])
+    assert not cites_document("our policy says 25 days", [no_page])
+    # a unit label counts as the marker, and Unicode forms and case don't matter
+    unit = {"document": "Ｈandbook", "page": None, "unit": "Section 4.2"}
+    assert cites_document("Leave is 25 days (Handbook, section 4.2).", [unit])
+    assert not cites_document("Leave is 25 days (Handbook, section 5).", [unit])
+    assert not cites_document("see it", [{"document": "a.pdf", "page": 1, "unit": None}])
 
 
 async def test_the_tap_records_titles_from_knowledge_search_results():
@@ -186,7 +209,12 @@ async def test_the_tap_records_titles_from_knowledge_search_results():
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("/tools/knowledge_search"):
-            passages = [{"n": 1, "document": "Leave policy"}, {"n": 2, "document": "Leave policy"}]
+            passages = [
+                {"n": 1, "document": "Leave policy", "page": 3, "unit": None},
+                {"n": 2, "document": "Leave policy", "page": 3, "unit": None},
+                {"n": 3, "document": "Leave policy", "page": True, "unit": "Annex"},
+                "junk",
+            ]
             return httpx2.Response(200, json={"ok": True, "result": {"passages": passages}})
         return httpx2.Response(200, json={"ok": True, "result": {"results": []}})
 
@@ -199,10 +227,14 @@ async def test_the_tap_records_titles_from_knowledge_search_results():
         r = await c.post("/tools/knowledge_search", json={"query": "leave"})
         assert r.json()["ok"] is True  # the agent still reads the body
         await c.post("/tools/web_search", json={"query": "x"})
-    assert tap.documents == ["Leave policy"]
+    found = [
+        {"document": "Leave policy", "page": 3, "unit": None},
+        {"document": "Leave policy", "page": None, "unit": "Annex"},
+    ]
+    assert tap.documents == found
     trace = [{"name": "knowledge_search", "ok": True}, {"name": "web_search", "ok": True}]
     assert tap.attach(trace) == [
-        {"name": "knowledge_search", "ok": True, "result_documents": ["Leave policy"]},
+        {"name": "knowledge_search", "ok": True, "result_documents": found},
         {"name": "web_search", "ok": True},
     ]
     tap.reset()
@@ -301,6 +333,20 @@ async def test_connect_plan_connects_existing_names_and_reports_missing(kdb):
         assert await missing_names(db, "u1", ["Manuals", "Gone"]) == ["Gone"]
 
 
+async def test_connect_plan_dedupes_same_name_bases_and_normalises_names(kdb):
+    await _account(kdb)
+    async with kdb() as db:
+        db.add(KnowledgeBase(id="hr2", account_id="u1", name="HR Policies", level="company"))
+        db.add(KnowledgeBase(id="caf", account_id="u1", name="Café guide", level="company"))
+        await db.commit()
+        # "Ｈ" is a full-width H; "Cafe\u0301" is "Café" written with a combining accent
+        missing = await connect_plan(db, "u1", "a1", False, ["ＨR policies", "Cafe\u0301 guide"])
+        await db.commit()
+        assert missing == []
+        rows = (await db.scalars(select(AgentConnection).order_by(AgentConnection.kb_id))).all()
+        assert [r.kb_id for r in rows] == ["caf", "hr"]  # one of the two "HR policies"
+
+
 # ---- the build: knowledge cases wait for documents
 
 
@@ -343,9 +389,9 @@ async def test_knowledge_cases_need_documents_and_do_not_fail_the_build(
     assert b["status"] == "ready", b
     assert len(ran) == 1 and not is_knowledge_case(ran[0])
     assert [(x["index"], x["passed"], x["needs_documents"]) for x in b["cases"]] == [
-        (0, True, True),
+        (0, False, True),
         (1, True, False),
-        (2, True, True),
+        (2, False, True),
     ]
     assert NEEDS_DOCUMENTS == "Add documents in the Knowledge tab to run this check."
     # the build gave the agent its own knowledge base
@@ -361,8 +407,89 @@ async def test_knowledge_cases_need_documents_and_do_not_fail_the_build(
     assert draft["knowledgeMissing"] == ["HR policies", "Deleted base"]
     PrdView.model_validate(draft["prd"])  # the plan as stored: clients can validate it
     versions = (await c.get(f"/api/projects/{pid}/versions")).json()
+    assert versions[0]["build"]["casesPassed"] == 1
     assert versions[0]["build"]["casesTotal"] == 1
     await c.aclose()
+
+
+ALL_DOC_CASES = DOC_CASES.replace(
+    "checks: [{kind: max_words, value: 80}]", "checks: [{kind: used_tool, tool: knowledge_search}]"
+)
+
+
+async def test_the_agent_is_not_started_when_every_case_waits(app, upstream_mock, monkeypatch, kdb):
+    started: list[Any] = []
+
+    async def record(*args, **kwargs):
+        started.append(args)
+        return []
+
+    monkeypatch.setattr(build_mod, "run_cases", record)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", ALL_DOC_CASES), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner, tools=["knowledge_search"], knowledge=KNOWLEDGE)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "ready", b
+    assert started == []
+    assert all(x["needs_documents"] and not x["passed"] for x in b["cases"])
+    assert len(b["cases"]) == 3
+    await c.aclose()
+
+
+async def test_knowledge_is_prepared_once_per_build(app, upstream_mock, monkeypatch, kdb):
+    calls: list[str] = []
+    real = build_mod._knowledge_ready
+
+    async def counted(app_, state):
+        calls.append(state.build_id)
+        return await real(app_, state)
+
+    rounds = iter([[CaseResult(0, "q", passed=False, failures=["no"])], []])
+
+    async def record(app_, owner, files, cases, on_case, on_started=None, **kw):
+        return next(rounds, [])
+
+    monkeypatch.setattr(build_mod, "_knowledge_ready", counted)
+    monkeypatch.setattr(build_mod, "run_cases", record)
+    Upstream(
+        upstream_mock,
+        _msg([write("prompt.md", GOOD_PROMPT), write("tests/cases.yaml", DOC_CASES), done()]),
+        _msg([write("prompt.md", GOOD_PROMPT + "Be clear.\n"), done()]),
+    )
+    c, owner = await _login(app)
+    pid = await _project(app, owner, tools=["knowledge_search"], knowledge=KNOWLEDGE)
+    await c.post(f"/api/projects/{pid}/approve", json={})
+    await settle()
+    b = (await c.get(f"/api/projects/{pid}/build")).json()
+    assert b["status"] == "ready", b
+    assert b.get("round", 1) >= 1
+    assert len(calls) == 1
+    await c.aclose()
+
+
+def test_the_build_asks_for_pages_only_when_the_plan_must_cite():
+    cases = parse_cases(DOC_CASES, ["knowledge_search"])
+    no_cite = PrdView.model_validate(
+        {**_view(), "knowledge": {**KNOWLEDGE, "mustCite": False}, "tools": ["knowledge_search"]}
+    )
+    build_mod._cite_pages(no_cite, cases)
+    assert cases[0].checks[0].page is False
+    must = PrdView.model_validate(
+        {**_view(), "knowledge": KNOWLEDGE, "tools": ["knowledge_search"]}
+    )
+    build_mod._cite_pages(must, cases)
+    assert cases[0].checks[0].page is True
+
+
+def _view() -> dict:
+    from test_generate_build import PRD
+
+    return dict(PRD)
 
 
 async def test_knowledge_cases_run_once_there_are_documents(app, upstream_mock, monkeypatch, kdb):

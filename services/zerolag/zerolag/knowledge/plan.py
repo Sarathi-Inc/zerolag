@@ -3,6 +3,7 @@ build makes, and which named bases no longer exist.
 
 Names and counts only: no document text ever leaves here."""
 
+import unicodedata
 from collections.abc import Sequence
 
 from sqlalchemy import func, select
@@ -20,7 +21,8 @@ NOTE = (
 
 
 def _key(name: str) -> str:
-    return name.strip().casefold()
+    """How names match: Unicode-normalised (NFKC), case and outer spaces ignored."""
+    return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
 async def _ready_counts(db: AsyncSession, kb_ids: Sequence[str]) -> dict[str, int]:
@@ -43,7 +45,7 @@ async def _company_bases(db: AsyncSession, owner_id: str) -> list[KnowledgeBase]
         await db.scalars(
             select(KnowledgeBase)
             .where(KnowledgeBase.account_id == owner_id, KnowledgeBase.level == "company")
-            .order_by(KnowledgeBase.name)
+            .order_by(KnowledgeBase.name, KnowledgeBase.id)
         )
     )
 
@@ -91,8 +93,13 @@ async def connect_plan(
     if own_documents:
         await ensure_agent_kb(db, owner_id, project_id)
     wanted = {_key(n) for n in company_knowledge}
+    # Two bases with the same name: only the first is connected (bases have no creation
+    # time, so "first" is the lowest id: stable across builds).
+    first: dict[str, KnowledgeBase] = {}
     for kb in await _company_bases(db, owner_id):
-        if _key(kb.name) in wanted:
+        first.setdefault(_key(kb.name), kb)
+    for key, kb in first.items():
+        if key in wanted:
             await db.execute(
                 insert(AgentConnection)
                 .values(agent_id=project_id, kb_id=kb.id, enabled=True)

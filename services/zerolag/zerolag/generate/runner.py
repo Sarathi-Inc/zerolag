@@ -119,16 +119,16 @@ class CaseResult:
 
 
 _KNOWLEDGE_PATH = "/tools/knowledge_search"
-_MAX_DOCUMENTS = 50  # titles kept per request to the agent
+_MAX_DOCUMENTS = 50  # passages kept per request to the agent
 
 
 class KnowledgeTap:
-    """Records the document titles knowledge_search returns to the agent, from the tool
-    gateway's responses on the agent's own client, so `cites_document` can check a reply
-    against what this run actually found. `reset()` before each request to the agent."""
+    """Records the passages knowledge_search returns to the agent ({document, page, unit}),
+    from the tool gateway's responses on the agent's own client, so `cites_document` checks a
+    reply against what this run actually found. `reset()` before each request to the agent."""
 
     def __init__(self) -> None:
-        self.documents: list[str] = []
+        self.documents: list[dict[str, Any]] = []
 
     def reset(self) -> None:
         self.documents = []
@@ -141,17 +141,23 @@ class KnowledgeTap:
             return
         try:
             await response.aread()
-            body = response.json()
-            passages = body["result"]["passages"]
+            passages = response.json()["result"]["passages"]
         except (ValueError, KeyError, TypeError):
             return
         if not isinstance(passages, list):
             return
         for p in passages:
-            title = p.get("document") if isinstance(p, dict) else None
-            fits = len(self.documents) < _MAX_DOCUMENTS
-            if isinstance(title, str) and title not in self.documents and fits:
-                self.documents.append(title)
+            if not isinstance(p, dict) or not isinstance(p.get("document"), str):
+                continue
+            page = p.get("page")
+            unit = p.get("unit")
+            found = {
+                "document": p["document"],
+                "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
+                "unit": unit if isinstance(unit, str) else None,
+            }
+            if found not in self.documents and len(self.documents) < _MAX_DOCUMENTS:
+                self.documents.append(found)
 
     def attach(self, trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`trace` with this request's found documents on its knowledge_search calls."""

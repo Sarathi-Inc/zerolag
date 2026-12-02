@@ -5,6 +5,7 @@ import type { BuildCase, Prd } from "@/lib/data";
 import { KnowledgeSection, MISSING_LABEL, PrdFields } from "@/components/studio/prd-panel";
 import { NEEDS_DOCUMENTS_TEXT, READY_TEXT, READY_WAITING_TEXT, readyText } from "@/components/studio/build-progress";
 import { FIELD_LABEL } from "@/components/studio/project-versions";
+import { buildingText } from "@/components/studio/build-text";
 
 const KNOWLEDGE = {
   ownDocuments: true,
@@ -73,12 +74,17 @@ describe("the plan panel's Knowledge section", () => {
 
 describe("document checks waiting for documents", () => {
   const cases: BuildCase[] = [
-    { index: 0, input: "q", passed: true, flaky: false, failures: [], needs_documents: true },
+    { index: 0, input: "q", passed: false, flaky: false, failures: [], needs_documents: true },
     { index: 1, input: "q", passed: true, flaky: false, failures: [] },
   ];
   it("words the ready build and the waiting case", () => {
     expect(NEEDS_DOCUMENTS_TEXT).toBe("Add documents in the Knowledge tab to run this check.");
     expect(readyText({ cases })).toBe(READY_WAITING_TEXT);
     expect(readyText({ cases: [cases[1]] })).toBe(READY_TEXT);
+  });
+  it("never counts a waiting check as a failed test case", () => {
+    const build = { status: "building" as const, stages: [], cases, error: null, round: 1, checks: ["x"] };
+    expect(buildingText(build)).toContain("Some checks didn't pass");
+    expect(buildingText({ ...build, checks: [] })).toContain("Some checks didn't pass");
   });
 });

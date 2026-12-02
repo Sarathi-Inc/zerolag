@@ -32,7 +32,13 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.builder.prompt import generation_prompt
 from zerolag.generate import checks, templates
-from zerolag.generate.cases import Case, TaskCase, is_knowledge_case, parse_cases
+from zerolag.generate.cases import (
+    Case,
+    CitesDocument,
+    TaskCase,
+    is_knowledge_case,
+    parse_cases,
+)
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.runner import (
     CapReached,
@@ -332,6 +338,7 @@ class _State:
     files: dict[str, str] | None = None
     reports: int = 0
     last_failure: str | None = None  # the message if the build ends on the last report
+    documents: bool | None = None  # whether the agent has ready documents (checked once)
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -635,13 +642,25 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.prd.task,
     )
 
+    _cite_pages(state.prd, cases)
+    knowledge_cases = [i for i, c in enumerate(cases) if is_knowledge_case(c)]
     documents = await _prepare_knowledge(app, state)
-    waiting = [] if documents else [i for i, c in enumerate(cases) if is_knowledge_case(c)]
+    waiting = [] if documents else knowledge_cases
     positions = [i for i in range(len(cases)) if i not in waiting]
+    # Not run: neither passed nor failed (`needs_documents`; never counted either way).
     skipped = [
-        CaseResult(i, _case_shown(cases[i]), passed=True, needs_documents=True) for i in waiting
+        CaseResult(i, _case_shown(cases[i]), passed=False, needs_documents=True) for i in waiting
     ]
     state.cases = [r.to_dict() for r in skipped]
+    if not positions:  # every case waits for documents: nothing to start the agent for
+        state.set(START, "completed")
+        state.set(RUN, "completed")
+        state.set(READY, "completed")
+        await _save(app, state)
+        return True, (
+            "All checks passed. The agent is ready. "
+            f"{len(skipped)} document check(s) wait until the agent has documents."
+        )
 
     async def on_started() -> None:  # /health answered
         state.set(START, "completed")
@@ -696,10 +715,26 @@ def _case_shown(case: Case | TaskCase) -> Any:
     return case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
 
 
+def _cite_pages(prd: PrdView, cases: list[Any]) -> None:
+    """A citation check asks for the page or unit only when the plan's knowledge must cite."""
+    if prd.knowledge is None:
+        return
+    for case in cases:
+        for check in case.checks:
+            if isinstance(check, CitesDocument):
+                check.page = prd.knowledge.must_cite
+
+
 async def _prepare_knowledge(app: FastAPI, state: _State) -> bool:
     """Connect what the plan's knowledge section names (missing company bases are left out:
     the plan view shows them) and say whether the agent has any ready document. True for an
-    agent that doesn't use knowledge."""
+    agent that doesn't use knowledge. Runs once per build: fix rounds reuse the answer."""
+    if state.documents is None:
+        state.documents = await _knowledge_ready(app, state)
+    return state.documents
+
+
+async def _knowledge_ready(app: FastAPI, state: _State) -> bool:
     knowledge = state.prd.knowledge
     if knowledge is None and "knowledge_search" not in state.prd.tools:
         return True
