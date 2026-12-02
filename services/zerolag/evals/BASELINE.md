@@ -64,3 +64,26 @@ After the builder learned long-running (`task`) agents (plan 2), Sonnet 5.5, pla
 declines). Failures: `onboarding-guide` (the known `datetime_now` habit, as in the first
 baseline) and `quick-question-stays-chat` ("stuck": the builder kept asking instead of
 planning — one run, may be noise; re-run before treating it as a regression).
+
+## Level 4 check (2026-12-02)
+
+After the builder learned knowledge agents (plan 3 Task 3: a `knowledge` plan section,
+`list_knowledge`, the document rules), Sonnet 5.5, plans only, 32 cases. The Level 4
+decline case `my-documents` is now a plan case (`knowledge: true`), and three cases were
+added: `hr-policy-docs`, `manuals-support-bot` and `summarise-uploaded-pdf`.
+
+- **First full run: 25/32 (78%), all 8 declines pass, $0.87.** All 7 failures were one
+  bug, not the model: the project view added `missing` inside the plan's knowledge section,
+  so the stored plan no longer validated as a `PrdView` (the eval driver reads it back).
+  Fixed by returning `knowledgeMissing` beside the plan instead. The same run showed the
+  builder planning knowledge for agents that don't need documents (`onboarding-guide`,
+  `quick-question-stays-chat`, `hr-leave-faq`), so the prompt now says to plan knowledge
+  only when the answers live in documents, and to put facts given in the message in the rules.
+- **Re-run of those 7 plus 3 controls, after both fixes: 9/10, $0.30.** All four knowledge
+  cases plan a knowledge section with `knowledge_search` and own documents (the one-off
+  "summarise this PDF I upload" plans a chat agent with own documents). The three agents
+  that don't need documents plan none. The one failure is `hr-leave-faq` adding
+  `calculator` (the over-tooling habit seen before with `datetime_now`, not knowledge).
+- **Combined (latest result per case): 31/32 (97%), declines 8/8.** Total spend $1.17.
+  Not one clean full run of the final prompt: re-run the whole suite before treating a
+  one-case difference as a regression.
