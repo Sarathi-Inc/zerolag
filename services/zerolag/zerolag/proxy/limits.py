@@ -118,6 +118,31 @@ async def tool_calls_in_run(db: AsyncSession, token_id: str, run_id: str) -> int
     return int(count or 0)
 
 
+# Both paths to the knowledge search (POST /knowledge/search and the knowledge_search tool)
+# count against one budget, separate from the tool gateway's.
+KNOWLEDGE_TOOLS = ("knowledge", "knowledge_search")
+KNOWLEDGE_MINUTE_LIMIT = 120
+
+
+async def knowledge_calls_last_minute(db: AsyncSession, owner_id: str, agent_id: str) -> int:
+    """Knowledge searches that ran in the last 60 s for one agent, over both paths and all
+    of its tokens. Refusals don't count."""
+    return int(
+        await db.scalar(
+            select(func.count())
+            .select_from(ToolEvent)
+            .where(
+                ToolEvent.owner_id == owner_id,
+                ToolEvent.agent_id == agent_id,
+                ToolEvent.tool.in_(KNOWLEDGE_TOOLS),
+                ToolEvent.status != "refused",
+                ToolEvent.created_at > datetime.now(UTC) - timedelta(seconds=60),
+            )
+        )
+        or 0
+    )
+
+
 async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datetime) -> int:
     """Tool calls that ran in the last 60 s: per agent for agent tokens (across all of that
     agent's tokens), per token otherwise. Refusals don't count, so a refused caller isn't
@@ -128,8 +153,8 @@ async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datet
         .where(
             ToolEvent.owner_id == token.owner_id,
             ToolEvent.status != "refused",
-            # Knowledge searches have their own budget (knowledge/agent_routes.py).
-            ToolEvent.tool != "knowledge",
+            # Knowledge searches have their own budget (knowledge_calls_last_minute).
+            ToolEvent.tool.not_in(KNOWLEDGE_TOOLS),
             ToolEvent.created_at > now - timedelta(seconds=60),
         )
     )

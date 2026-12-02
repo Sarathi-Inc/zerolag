@@ -63,6 +63,7 @@ def test_prd_tool_names_are_the_registry_and_each_has_plain_words():
         "fetch_json": "Fetch public data",
         "calculator": "Calculate exactly",
         "datetime_now": "Know today's date and time zones",
+        "knowledge_search": "Search its documents",
     }
     assert tool_words(["calculator", "web_search"]) == ["Calculate exactly", "Search the web"]
 

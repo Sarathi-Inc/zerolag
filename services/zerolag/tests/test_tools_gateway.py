@@ -174,9 +174,17 @@ async def test_dev_token_may_call_every_tool(app):
                     "fetch_json": {"url": "https://example.com"},
                     "calculator": {"expression": "1"},
                     "datetime_now": {},
+                    "knowledge_search": {"query": "q"},
                 }[name]
                 seen[name] = (await _call(c, plaintext, name, body)).status_code
-    assert set(seen) == {"web_search", "read_page", "fetch_json", "calculator", "datetime_now"}
+    assert set(seen) == {
+        "web_search",
+        "read_page",
+        "fetch_json",
+        "calculator",
+        "datetime_now",
+        "knowledge_search",
+    }
     assert all(code == 200 for code in seen.values()), seen
 
 

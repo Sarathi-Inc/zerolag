@@ -27,8 +27,11 @@ TOOL_WORDS: dict[str, str] = {
     "fetch_json": "Fetch public data",
     "calculator": "Calculate exactly",
     "datetime_now": "Know today's date and time zones",
+    "knowledge_search": "Search its documents",
 }
-ToolName = Literal["web_search", "read_page", "fetch_json", "calculator", "datetime_now"]
+ToolName = Literal[
+    "web_search", "read_page", "fetch_json", "calculator", "datetime_now", "knowledge_search"
+]
 
 
 def tool_words(tools: list[str]) -> list[str]:
