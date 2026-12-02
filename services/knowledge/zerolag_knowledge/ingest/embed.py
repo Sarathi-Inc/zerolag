@@ -2,6 +2,8 @@ import hashlib
 import math
 import os
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Protocol
 
@@ -18,6 +20,11 @@ class Embedder(Protocol):
     def embed_query(self, text: str) -> list[float]: ...
 
 
+QUERY_CACHE_SIZE = 1024
+_LOAD_LOCK = threading.Lock()
+_MODELS: dict[tuple[str, str], object] = {}  # one loaded model per process and cache folder
+
+
 class FastEmbedder:
     """nomic-embed-text-v1.5 (768-d, Apache-2.0) through fastembed (Apache-2.0), on CPU."""
 
@@ -26,13 +33,19 @@ class FastEmbedder:
         self.model_name = model or settings.embed_model_name
         self.cache_dir = str(Path(cache_dir or settings.model_cache_dir).expanduser() / "fastembed")
         self._model = None
+        self._cache: OrderedDict[str, list[float]] = OrderedDict()  # LRU of query vectors
+        self._cache_lock = threading.Lock()
 
     def _load(self):
         if self._model is None:
-            from fastembed import TextEmbedding
+            with _LOAD_LOCK:  # a single load, however many threads ask at once
+                key = (self.model_name, self.cache_dir)
+                if key not in _MODELS:
+                    from fastembed import TextEmbedding
 
-            os.makedirs(self.cache_dir, exist_ok=True)
-            self._model = TextEmbedding(self.model_name, cache_dir=self.cache_dir)
+                    os.makedirs(self.cache_dir, exist_ok=True)
+                    _MODELS[key] = TextEmbedding(self.model_name, cache_dir=self.cache_dir)
+                self._model = _MODELS[key]
         return self._model
 
     def _run(self, texts: list[str]) -> list[list[float]]:
@@ -42,7 +55,17 @@ class FastEmbedder:
         return self._run([DOC_PREFIX + t for t in texts])
 
     def embed_query(self, text: str) -> list[float]:
-        return self._run([QUERY_PREFIX + text])[0]
+        with self._cache_lock:
+            hit = self._cache.get(text)
+            if hit is not None:
+                self._cache.move_to_end(text)
+                return list(hit)
+        vec = self._run([QUERY_PREFIX + text])[0]
+        with self._cache_lock:
+            self._cache[text] = vec
+            while len(self._cache) > QUERY_CACHE_SIZE:
+                self._cache.popitem(last=False)
+        return list(vec)
 
 
 class FakeEmbedder:

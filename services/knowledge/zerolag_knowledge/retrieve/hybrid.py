@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from zerolag_knowledge.ingest.embed import Embedder
 from zerolag_knowledge.scope import Scope
@@ -85,12 +85,9 @@ def rrf(rankings: list[list[Candidate]], k: int = RRF_K) -> list[Candidate]:
     return [replace(first[i], score=scores[i]) for i in order]
 
 
-async def hybrid(
-    session: AsyncSession, scope: Scope, query: str, *, embedder: Embedder, k: int = 40
-) -> list[Candidate]:
-    if not scope.document_ids or not query.strip():
-        return []
-    ids = sorted(scope.document_ids)
+async def _vector_rows(
+    session: AsyncSession, embedder: Embedder, ids: list[str], query: str, k: int
+):
     qvec = (
         "["
         + ",".join(f"{x:.7g}" for x in (await asyncio.to_thread(embedder.embed_query, query)))
@@ -98,6 +95,38 @@ async def hybrid(
     )
     # Keep scanning the HNSW index until k in-scope rows are found (pgvector >= 0.8).
     await session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-    vec = (await session.execute(_VECTOR_SQL, {"ids": ids, "qvec": qvec, "k": k})).all()
-    kw = (await session.execute(_KEYWORD_SQL, {"ids": ids, "q": query, "k": k})).all()
+    return (await session.execute(_VECTOR_SQL, {"ids": ids, "qvec": qvec, "k": k})).all()
+
+
+async def _keyword_rows(session: AsyncSession, ids: list[str], query: str, k: int):
+    return (await session.execute(_KEYWORD_SQL, {"ids": ids, "q": query, "k": k})).all()
+
+
+async def hybrid(
+    session: AsyncSession,
+    scope: Scope,
+    query: str,
+    *,
+    embedder: Embedder,
+    k: int = 40,
+    concurrent: bool = True,
+) -> list[Candidate]:
+    """Vector and keyword search fused with RRF. With an engine behind the session, the keyword
+    query runs on its own connection while the query is embedded and searched by vector; the
+    candidates are the same as when run one after the other (the session sees only committed
+    rows on the second connection, which is all a read request has)."""
+    if not scope.document_ids or not query.strip():
+        return []
+    ids = sorted(scope.document_ids)
+    engine = session.bind if concurrent else None
+    if isinstance(engine, AsyncEngine):
+
+        async def keyword():
+            async with AsyncSession(engine, expire_on_commit=False) as other:
+                return await _keyword_rows(other, ids, query, k)
+
+        vec, kw = await asyncio.gather(_vector_rows(session, embedder, ids, query, k), keyword())
+    else:
+        vec = await _vector_rows(session, embedder, ids, query, k)
+        kw = await _keyword_rows(session, ids, query, k)
     return rrf([[_candidate(r) for r in vec], [_candidate(r) for r in kw]])[:k]
