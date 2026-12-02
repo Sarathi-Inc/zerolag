@@ -25,9 +25,9 @@ from zerolag.builder.models import PrdVersion
 from zerolag.builder.prd import PrdView
 from zerolag.generate import templates
 from zerolag.generate.models import Build, BuildFile
-from zerolag.runtime import images
 from zerolag.knowledge import snapshot
 from zerolag.knowledge.models import AgentConnection
+from zerolag.runtime import images
 from zerolag.tools import knowledge_local
 from zerolag_knowledge.ingest.embed import FakeEmbedder
 from zerolag_knowledge.models import Document
