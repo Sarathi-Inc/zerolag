@@ -658,6 +658,15 @@ def _shippable(path: str) -> bool:
     return not any(p.startswith(".env") and p != ".env.example" for p in path.split("/"))
 
 
+def _add(z: zipfile.ZipFile, name: str, data: bytes | str) -> None:
+    """One file in the package, readable by others: `writestr` with a plain name stores 0600,
+    and the non-root user in the image could not read the unzipped files."""
+    info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
+    z.writestr(info, data)
+
+
 @router.get("/{project_id}/package.zip")
 async def package_zip(request: Request, project: Owned) -> Response:
     async with request.app.state.sessionmaker() as s:
@@ -686,10 +695,10 @@ async def package_zip(request: Request, project: Owned) -> Response:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(files):
             if _shippable(path):
-                z.writestr(f"{folder}/{path}", files[path])
+                _add(z, f"{folder}/{path}", files[path])
         if knowledge is not None:
             for name in sorted(knowledge.files):
-                z.writestr(f"{folder}/knowledge/{name}", knowledge.files[name])
+                _add(z, f"{folder}/knowledge/{name}", knowledge.files[name])
             if knowledge.large:
                 headers[LARGE_HEADER] = LARGE_SNAPSHOT
     return Response(buf.getvalue(), media_type="application/zip", headers=headers)

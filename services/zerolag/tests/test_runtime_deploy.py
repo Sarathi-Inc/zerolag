@@ -514,6 +514,9 @@ async def test_package_zip(app, upstream_mock, agents):
     for secret in (out["apiKey"], container.env["MODEL_API_KEY"], "test-upstream-key"):
         assert secret.encode() not in blob
     assert z.read("refund-helper/prompt.md").decode() == files["prompt.md"]
+    # unzipped, every file must be readable by the image's non-root user
+    for info in z.infolist():
+        assert (info.external_attr >> 16) & 0o044 == 0o044, info.filename
     await c.aclose()
 
 
