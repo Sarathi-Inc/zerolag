@@ -42,6 +42,8 @@ from sqlalchemy.exc import IntegrityError
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.models import Build
+from zerolag.generate.templates import uses_knowledge
+from zerolag.knowledge import snapshot
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
 from zerolag.runtime import agents, images, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
@@ -72,6 +74,10 @@ DID_NOT_START_MESSAGE = "Your agent didn't start — deploy again."
 IMAGE_FAILED_MESSAGE = "Zerolag couldn't build your agent's image — try again."
 STOPPED_MESSAGE = "The agent stopped — deploy again."
 NO_PACKAGE_MESSAGE = "Build the agent before downloading it."
+LARGE_HEADER = "X-Zerolag-Warning"
+LARGE_SNAPSHOT = (
+    "This agent's documents are large (over 200 MB), so the download and its image are too."
+)
 STOP_FAILED_MESSAGE = "Zerolag couldn't stop your agent — try again."
 NOT_DEPLOYED_MESSAGE = "Deploy the agent before rotating its webhook secret."
 NOT_TASK_MESSAGE = "Only long-running agents have a webhook secret."
@@ -658,14 +664,23 @@ async def package_zip(request: Request, project: Owned) -> Response:
         if build is None:
             raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
         files = await images.package_files(s, build.id)
+        knowledge = None
+        if uses_knowledge(await agents.tools_of(s, build)):
+            # The agent's documents as they are now, for its in-process knowledge_search.
+            try:
+                knowledge = await snapshot.export_snapshot(s, project.id)
+            except snapshot.SnapshotTooLarge as e:
+                raise HTTPException(status_code=409, detail=str(e)) from None
     folder = slugify(project.title, set())
+    headers = {"Content-Disposition": f'attachment; filename="{folder}.zip"'}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(files):
             if _shippable(path):
                 z.writestr(f"{folder}/{path}", files[path])
-    return Response(
-        buf.getvalue(),
-        media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{folder}.zip"'},
-    )
+        if knowledge is not None:
+            for name in sorted(knowledge.files):
+                z.writestr(f"{folder}/knowledge/{name}", knowledge.files[name])
+            if knowledge.large:
+                headers[LARGE_HEADER] = LARGE_SNAPSHOT
+    return Response(buf.getvalue(), media_type="application/zip", headers=headers)

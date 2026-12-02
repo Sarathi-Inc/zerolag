@@ -20,5 +20,8 @@ dependencies = [
   "asyncpg>=0.29",
   "pyyaml>=6",
   "mcp>=2.3,<3",
-  "a2a-sdk[http-server]>=1.3,<2",
+  "a2a-sdk[http-server]>=1.3,<2",{% if knowledge %}
+  # knowledge_search over the knowledge/ snapshot (Apache-2.0, BSD-3-Clause).
+  "numpy==2.5.5",
+  "fastembed==0.9.1",{% endif %}
 ]

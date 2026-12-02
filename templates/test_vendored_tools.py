@@ -40,6 +40,7 @@ SOURCES = {
     "extract_worker.py": "extract_worker.py",
     "search.py": "search.py",
     "registry.py": "registry.py",
+    "knowledge_local.py": "knowledge_local.py",
 }
 # Package-only files (no Zerolag original): the package marker and the Settings shim.
 LOCAL = {"__init__.py", "config.py"}
@@ -74,6 +75,11 @@ EXPECTED: dict[str, set[str]] = {
     "registry.py": {
         "ToolInputError", "ToolResult", "ToolContext", "ToolDef", "register",
         "validate_input", "_calculator", "_datetime_now",
+    },
+    "knowledge_local.py": {
+        "_Index", "_tokens", "_load", "_index", "_bm25", "_cosine", "_fuse",
+        "default_embedder", "search_snapshot", "pack_snapshot", "snapshot_dir",
+        "_knowledge_search",
     },
 }  # fmt: skip
 
@@ -174,7 +180,7 @@ def test_vendored_copies_have_no_zerolag_imports() -> None:
 def test_the_package_registers_every_tool() -> None:
     tree = ast.parse((VENDORED / "__init__.py").read_text())
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert {"search", "web_safe"} <= imported
+    assert {"search", "web_safe", "knowledge_local"} <= imported
 
 
 # ---- the drift test itself catches drift ----
@@ -435,16 +441,31 @@ def _lock_version(name: str) -> str:
     return block.split('version = "', 1)[1].split('"', 1)[0]
 
 
-@pytest.mark.parametrize("template", ["chat", "io"])
-def test_package_pins_the_tools_dependencies_to_the_lockfile(template: str) -> None:
+def _dependencies(template: str, knowledge: bool) -> list[str]:
     import tomllib
 
-    project = tomllib.loads((ROOT / "templates" / template / "skeleton/pyproject.toml").read_text())
-    deps = project["project"]["dependencies"]
+    import jinja2
+
+    text = (ROOT / "templates" / template / "skeleton/pyproject.toml.j2").read_text()
+    rendered = jinja2.Template(text, undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    return tomllib.loads(rendered.render(knowledge=knowledge))["project"]["dependencies"]
+
+
+@pytest.mark.parametrize("template", ["chat", "io"])
+def test_package_pins_the_tools_dependencies_to_the_lockfile(template: str) -> None:
+    deps = _dependencies(template, knowledge=False)
     for name in ("httpx", "httpcore", "trafilatura", "lxml"):
         assert f"{name}=={_lock_version(name)}" in deps, name
     names = {d.split("[")[0].split(">")[0].split("=")[0].split("<")[0] for d in deps}
     assert "jsonschema" in names
+    assert not names & {"numpy", "fastembed"}
+
+
+@pytest.mark.parametrize("template", ["chat", "io", "task"])
+def test_knowledge_packages_pin_numpy_and_fastembed_to_the_lockfile(template: str) -> None:
+    plain, deps = _dependencies(template, False), _dependencies(template, True)
+    assert deps[: len(plain)] == plain
+    assert deps[len(plain) :] == [f"{n}=={_lock_version(n)}" for n in ("numpy", "fastembed")]
 
 
 def test_the_settings_shim_has_exactly_what_the_vendored_search_reads() -> None:

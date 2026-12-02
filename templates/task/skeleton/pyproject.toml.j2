@@ -21,5 +21,8 @@ dependencies = [
   "pyyaml>=6",
   "mcp>=2.3,<3",
   "a2a-sdk[http-server]>=1.3,<2",
-  "dbos==3.7.0",  # durable execution (MIT); only app/durable.py and app/workflows.py import it
+  "dbos==3.7.0",  # durable execution (MIT); only app/durable.py and app/workflows.py import it{% if knowledge %}
+  # knowledge_search over the knowledge/ snapshot (Apache-2.0, BSD-3-Clause).
+  "numpy==2.5.5",
+  "fastembed==0.9.1",{% endif %}
 ]

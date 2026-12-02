@@ -10,6 +10,7 @@ from typing import Any
 import jinja2
 import yaml
 
+import zerolag.knowledge.tool  # registers knowledge_search
 import zerolag.tools  # noqa: F401  (importing registers every tool)
 from zerolag.builder.prd import PrdView
 from zerolag.models_catalog.catalog import Catalog
@@ -39,6 +40,11 @@ def tool_specs(names: list[str]) -> list[dict[str, Any]]:
         }
         for n in names
     ]
+
+
+def uses_knowledge(tools: Any) -> bool:
+    """Whether a plan's tools include knowledge_search."""
+    return isinstance(tools, list | tuple) and "knowledge_search" in tools
 
 
 def template_version(name: str) -> str:
@@ -81,6 +87,9 @@ def context(
         "output_format": prd.output_format,
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
+        # A knowledge agent's package also gets numpy and fastembed, the embedding model in
+        # its image, and a README section; its download adds the knowledge/ snapshot.
+        "knowledge": uses_knowledge(prd.tools),
     }
 
 

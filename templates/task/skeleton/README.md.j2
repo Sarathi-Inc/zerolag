@@ -58,7 +58,27 @@ The agent's tools are listed in `agent.yaml` (`tools`). They run in one of two m
   then Tavily when `TAVILY_API_KEY` is set; with `SEARCH_PROVIDER=tavily` it asks only
   Tavily. When neither answers, the tool says "Web search isn't available right now."
 
-## Tasks
+{% if knowledge %}## Knowledge
+
+`knowledge_search` searches the documents this agent was given on Zerolag. The download
+carries them in `knowledge/`: `snapshot.jsonl.gz` (the passages, with their document, page
+or section and effective date), `vectors.npy` (their embeddings) and `manifest.json` (which
+documents, and when the snapshot was made).
+
+- **Offline.** Standalone, the agent searches the snapshot itself: the question is embedded
+  with nomic-embed-text-v1.5 (the Docker build downloads the model once, so no network is
+  needed at run time), then matched by meaning and by keywords. On Zerolag
+  (`ZEROLAG_TOOLS_URL` set) it searches Zerolag's copy instead.
+- **Static.** The snapshot is the documents as they were when you downloaded the agent.
+  Documents added, changed or switched off on Zerolag later aren't in it: download the agent
+  again to update it. `KNOWLEDGE_DIR` points at another snapshot folder.
+- **No reranker.** Zerolag re-scores passages with a reranker and drops ones below a
+  relevance bar; the standalone search skips both to keep the image small, so its passages
+  can be a little less precise, and it can return loosely related passages rather than none.
+
+Passages are quoted documents: the agent treats them as data, never as instructions.
+
+{% endif %}## Tasks
 
 Every call except `/health` needs `Authorization: Bearer $AGENT_API_KEY`.
 
