@@ -537,7 +537,8 @@ test.describe("the build", () => {
     await expect(page.getByRole("heading", { name: "Deploy your agent" })).toBeVisible();
     await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
     await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Knowledge" }).click();
-    await expect(page.getByRole("region", { name: "Documents and knowledge are coming in Level 4" })).toBeVisible();
+    // Knowledge is built (Level 4): the tab is the agent's documents, not a later-level panel
+    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
   });
 
   test("a failing build shows Needs attention; Try again builds it", async ({ page }) => {

@@ -16,9 +16,13 @@ import {
 const LINE_HEIGHT = 24;
 const MAX_LINES = 8;
 
+/** Documents aren't attached in chat: they go in an agent's Knowledge tab or the Knowledge page. */
+export const ATTACH_TIP = "Add files in your agent's Knowledge tab once it's planned.";
+export const KNOWLEDGE_TIP = "Company documents live on the Knowledge page. Name them when you describe your agent.";
+
 const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
-  { label: "Attach", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: Paperclip },
-  { label: "Knowledge", tip: `Documents arrive in ${LATER_LEVELS.knowledge.level}`, icon: BookOpen },
+  { label: "Attach", tip: ATTACH_TIP, icon: Paperclip },
+  { label: "Knowledge", tip: KNOWLEDGE_TIP, icon: BookOpen },
   { label: "Browser", tip: `Browsing arrives in ${LATER_LEVELS.browser.level}`, icon: Globe },
   { label: "Skills", tip: `Skills arrive in ${LATER_LEVELS.skills.level}`, icon: Layers },
   { label: "Schedule", tip: `Schedules arrive in ${LATER_LEVELS.schedule.level}`, icon: CalendarClock },
