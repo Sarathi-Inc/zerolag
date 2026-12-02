@@ -106,7 +106,24 @@ class MaxToolCalls(_Strict):
     n: Annotated[int, Field(ge=1, le=MAX_TOOL_CALLS)]
 
 
-TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls)
+class CitesDocument(_Strict):
+    """The reply names a document that knowledge_search returned in the same run."""
+
+    kind: Literal["cites_document"]
+
+
+TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls, CitesDocument)
+KNOWLEDGE_TOOL = "knowledge_search"
+NEEDS_DOCUMENTS = "Add documents in the Knowledge tab to run this check."
+
+
+def is_knowledge_case(case: "Case | TaskCase") -> bool:
+    """A case that needs the agent's documents: it checks a citation or knowledge_search use."""
+    return any(
+        isinstance(c, CitesDocument) or (isinstance(c, UsedTool) and c.tool == KNOWLEDGE_TOOL)
+        for c in case.checks
+    )
+
 
 Check = Annotated[
     Contains
@@ -119,7 +136,8 @@ Check = Annotated[
     | UsedTool
     | DidNotUseTool
     | CitesUrl
-    | MaxToolCalls,
+    | MaxToolCalls
+    | CitesDocument,
     Field(discriminator="kind"),
 ]
 
@@ -278,6 +296,11 @@ def _parse_task_cases(
             raise ValueError(_invalid(i, e)) from None
         _vet_task_case(i, cases[-1], task)
         _vet_tool_checks(i, cases[-1], tools)
+        if any(isinstance(c, CitesDocument) for c in cases[-1].checks):
+            raise ValueError(
+                f"Test case {i} checks a document citation, which a long-running agent's tests "
+                "can't check yet. Use used_tool knowledge_search instead."
+            )
     if not any(c.kill_after_events is not None for c in cases):
         raise ValueError(NO_KILL_CASE)
     return cases
@@ -334,6 +357,11 @@ def _vet_tool_checks(i: int, case: "Case | TaskCase", tools: Sequence[str]) -> N
             raise ValueError(
                 f"Test case {i} checks that the reply cites a source, but this agent has no "
                 "tool that finds one (web_search, read_page or fetch_json)."
+            )
+        if isinstance(check, CitesDocument) and KNOWLEDGE_TOOL not in tools:
+            raise ValueError(
+                f"Test case {i} checks that the reply cites a document, but this agent doesn't "
+                "search documents (knowledge_search)."
             )
 
 
@@ -400,6 +428,26 @@ def _trace_urls(trace: Iterable[dict[str, Any]]) -> set[str]:
     return found
 
 
+def _trace_documents(trace: Iterable[dict[str, Any]]) -> set[str]:
+    return {
+        d.strip()
+        for call in trace
+        for d in call.get("result_documents") or ()
+        if isinstance(d, str) and d.strip()
+    }
+
+
+def _names(title: str) -> set[str]:
+    """A document title as a reply may name it: as given, and without a file extension."""
+    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", title).strip()
+    return {n.casefold() for n in (title, stem) if len(n) >= 3}
+
+
+def cites_document(output: str, documents: Iterable[str]) -> bool:
+    text = output.casefold()
+    return any(n in text for d in documents for n in _names(d))
+
+
 def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str | None:
     # only calls that ran count: a refused call (limit, deadline, unknown tool, bad input)
     # didn't use the tool. Agents from before `called` was recorded ran every call they list.
@@ -417,6 +465,9 @@ def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str |
         case CitesUrl():
             if not urls_in(output) & _trace_urls(trace):
                 return "The reply doesn't cite a source it found."
+        case CitesDocument():
+            if not cites_document(output, _trace_documents(trace)):
+                return "The reply doesn't cite a document it found."
     return None
 
 
@@ -482,7 +533,8 @@ def _check(check: Check, output: str) -> str | None:
 
 def evaluate(case: Case, output: str, tool_trace: list[dict[str, Any]] | None = None) -> list[str]:
     """Plain-sentence failures for one case; empty when every check passes. `tool_trace` is
-    the tools the run (its last turn) called: [{name, ok, called, error, result_urls}]."""
+    the tools the run (its last turn) called: [{name, ok, called, error, result_urls}], plus
+    `result_documents` on knowledge_search calls (the titles of the passages it returned)."""
     return _failures(case.checks, output, tool_trace)
 
 

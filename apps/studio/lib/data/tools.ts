@@ -7,6 +7,7 @@ export const TOOL_WORDS: Record<ToolName, string> = {
   fetch_json: "Fetch public data",
   calculator: "Calculate exactly",
   datetime_now: "Know today's date and time zones",
+  knowledge_search: "Search its documents",
 };
 
 /** A plan's tools in plain words, in the plan's order; an unknown name is shown as is. */

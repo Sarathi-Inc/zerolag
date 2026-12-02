@@ -25,6 +25,7 @@ class Expect(_Strict):
     tools_exact: list[ToolName] | None = None
     tier: Literal["small", "standard"] | None = None
     output_format: Literal["text", "json"] | None = None
+    knowledge: bool | None = None  # whether the plan has a knowledge section
     max_turns: int = 5
     max_cost_usd: Decimal = Decimal("0.15")
 

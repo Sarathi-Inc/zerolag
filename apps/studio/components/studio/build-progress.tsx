@@ -10,6 +10,10 @@ import { buildingText } from "./build-text";
 import { cn } from "@/lib/utils";
 
 export const READY_TEXT = "Your agent is ready — every test case passed.";
+/** Ready, with document checks still waiting for documents (Level 4 knowledge agents). */
+export const READY_WAITING_TEXT = "Your agent is ready. Its document checks run once it has documents.";
+/** A document check skipped because the agent has no ready documents yet. */
+export const NEEDS_DOCUMENTS_TEXT = "Add documents in the Knowledge tab to run this check.";
 
 const STAGE_ICON: Record<BuildStageStatus, { icon: LucideIcon; className: string }> = {
   waiting: { icon: Circle, className: "text-muted" },
@@ -17,6 +21,11 @@ const STAGE_ICON: Record<BuildStageStatus, { icon: LucideIcon; className: string
   completed: { icon: CircleCheck, className: "text-success" },
   failed: { icon: CircleX, className: "text-danger" },
 };
+
+/** The ready card's title: every case passed, or some document checks still wait for documents. */
+export function readyText(build: Pick<Build, "cases">): string {
+  return build.cases.some((c) => c.needs_documents) ? READY_WAITING_TEXT : READY_TEXT;
+}
 
 /** A test case's input as one line: the text, or a conversation's user turns. */
 export function caseInputText(input: BuildCase["input"]): string {
@@ -28,6 +37,7 @@ export function caseInputText(input: BuildCase["input"]): string {
 }
 
 function CaseMark({ c }: { c: BuildCase }) {
+  if (c.needs_documents) return <StatusChip status="needs_attention" label="Needs documents" className="shrink-0" />;
   if (!c.passed) return <StatusChip status="failed" label="Failed" className="shrink-0" />;
   if (c.flaky) return <StatusChip status="needs_attention" label="Flaky" className="shrink-0" />;
   return <StatusChip status="completed" label="Passed" className="shrink-0" />;
@@ -38,7 +48,8 @@ export function CaseList({ cases, className }: { cases: BuildCase[]; className?:
   return (
     <ul aria-label="Test cases" className={cn("flex flex-col divide-y divide-border", className)}>
       {cases.map((c) => {
-        const Icon = !c.passed ? CircleX : c.flaky ? CircleDashed : CircleCheck;
+        const waiting = !!c.needs_documents;
+        const Icon = waiting ? CircleDashed : !c.passed ? CircleX : c.flaky ? CircleDashed : CircleCheck;
         return (
           <li
             key={c.index}
@@ -46,7 +57,10 @@ export function CaseList({ cases, className }: { cases: BuildCase[]; className?:
           >
             <Icon
               aria-hidden="true"
-              className={cn("mt-0.5 size-4 shrink-0", !c.passed ? "text-danger" : c.flaky ? "text-warning" : "text-success")}
+              className={cn(
+                "mt-0.5 size-4 shrink-0",
+                waiting ? "text-muted" : !c.passed ? "text-danger" : c.flaky ? "text-warning" : "text-success",
+              )}
             />
             <div className="min-w-0 flex-1">
               <div className="flex items-start justify-between gap-3">
@@ -56,7 +70,8 @@ export function CaseList({ cases, className }: { cases: BuildCase[]; className?:
                 </p>
                 <CaseMark c={c} />
               </div>
-              {c.flaky ? <p className="mt-0.5 text-[13px] text-muted">Passed on the second try.</p> : null}
+              {waiting ? <p className="mt-0.5 text-[13px] text-muted">{NEEDS_DOCUMENTS_TEXT}</p> : null}
+              {c.flaky && !waiting ? <p className="mt-0.5 text-[13px] text-muted">Passed on the second try.</p> : null}
               {!c.passed && c.failures.length ? (
                 <ul className="mt-1 flex flex-col gap-0.5 text-[13px] text-muted">
                   {c.failures.map((f, i) => (
@@ -160,7 +175,7 @@ export function BuildProgress({
   if (build.status === "ready") {
     return (
       <Shell>
-        <Title icon={CircleCheck} tone="text-success" title={READY_TEXT} />
+        <Title icon={CircleCheck} tone="text-success" title={readyText(build)} />
         {build.cases.length ? <CaseList cases={build.cases} className="mt-4 border-t border-border pt-4" /> : null}
         <Actions>
           <Link href={`/agents/${projectId}`} className={cn(buttonVariants(), "w-full sm:w-fit")}>

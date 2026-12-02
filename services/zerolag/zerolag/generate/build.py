@@ -12,6 +12,7 @@ rendered from the template and the PRD, and every check's status is computed her
 
 import asyncio
 import copy
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -31,7 +32,7 @@ from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.builder.prompt import generation_prompt
 from zerolag.generate import checks, templates
-from zerolag.generate.cases import parse_cases
+from zerolag.generate.cases import Case, TaskCase, is_knowledge_case, parse_cases
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.runner import (
     CapReached,
@@ -40,7 +41,9 @@ from zerolag.generate.runner import (
     StartFailed,
     run_cases,
 )
+from zerolag.generate.task_runner import _shown as _task_shown
 from zerolag.generate.task_runner import run_task_cases
+from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
 
@@ -632,13 +635,22 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.prd.task,
     )
 
+    documents = await _prepare_knowledge(app, state)
+    waiting = [] if documents else [i for i, c in enumerate(cases) if is_knowledge_case(c)]
+    positions = [i for i in range(len(cases)) if i not in waiting]
+    skipped = [
+        CaseResult(i, _case_shown(cases[i]), passed=True, needs_documents=True) for i in waiting
+    ]
+    state.cases = [r.to_dict() for r in skipped]
+
     async def on_started() -> None:  # /health answered
         state.set(START, "completed")
         state.set(RUN, "in_progress")
         await _save(app, state)
 
     async def on_case(result: CaseResult) -> None:
-        state.cases = [*state.cases, result.to_dict()]
+        result = dataclasses.replace(result, index=positions[result.index])
+        state.cases = sorted([*state.cases, result.to_dict()], key=lambda c: c["index"])
         await _save(app, state)
 
     run = run_task_cases if state.prd.template == "task" else run_cases
@@ -647,7 +659,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
             app,
             state.owner_id,
             files,
-            cases,
+            [cases[i] for i in positions],
             on_case,
             on_started,
             project_id=state.project_id,
@@ -662,14 +674,47 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
     if failing:
         state.set(RUN, "failed")
         lines = [
-            f'- Test case {r.index + 1} (input: "{_shown(r.input)}"): ' + "; ".join(r.failures)
+            f'- Test case {positions[r.index] + 1} (input: "{_shown(r.input)}"): '
+            + "; ".join(r.failures)
             for r in failing
         ]
         return await _failed(app, state, CASES_FAIL_MESSAGE, "Some test cases failed:", lines)
     state.set(RUN, "completed")
     state.set(READY, "completed")
     await _save(app, state)
+    if skipped:
+        return True, (
+            "All checks passed. The agent is ready. "
+            f"{len(skipped)} document check(s) wait until the agent has documents."
+        )
     return True, "All checks passed. The agent is ready."
+
+
+def _case_shown(case: Case | TaskCase) -> Any:
+    if isinstance(case, TaskCase):
+        return _task_shown(case)
+    return case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
+
+
+async def _prepare_knowledge(app: FastAPI, state: _State) -> bool:
+    """Connect what the plan's knowledge section names (missing company bases are left out:
+    the plan view shows them) and say whether the agent has any ready document. True for an
+    agent that doesn't use knowledge."""
+    knowledge = state.prd.knowledge
+    if knowledge is None and "knowledge_search" not in state.prd.tools:
+        return True
+    async with app.state.sessionmaker() as s:
+        if knowledge is not None:
+            await connect_plan(
+                s,
+                state.owner_id,
+                state.project_id,
+                knowledge.own_documents,
+                knowledge.company_knowledge,
+            )
+        ready = await has_ready_documents(s, state.project_id)
+        await s.commit()
+    return ready
 
 
 async def _failed(

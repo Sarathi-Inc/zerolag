@@ -1,9 +1,10 @@
 "use client";
 
 import { useId, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { FileText, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { taskWords, toolWords, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { taskWords, toolWords, type KnowledgePlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { StatusChip } from "./status-chip";
@@ -35,6 +36,10 @@ export interface PrdPanelProps {
   onRequestChanges: () => void;
   /** Where focus goes when a sheet closes; call preventDefault to take it. */
   onCloseAutoFocus?: (e: Event) => void;
+  /** the agent (project) id, for the link to its Knowledge tab */
+  agentId?: string;
+  /** company knowledge names in the plan that match no knowledge base now */
+  knowledgeMissing?: string[];
 }
 
 function VersionChip({ version }: { version: number }) {
@@ -123,6 +128,58 @@ function TierSwitch({ value, onChange }: { value: ModelTierName; onChange: (t: M
   );
 }
 
+export const MISSING_LABEL = "Missing";
+
+/** A knowledge agent's documents: its own (yes/no), the company knowledge bases it names
+ *  (a name that matches no base now is marked missing) and a link to its Knowledge tab. */
+export function KnowledgeSection({
+  knowledge,
+  agentId,
+  missing: missingNames = [],
+}: {
+  knowledge: KnowledgePlan;
+  agentId?: string;
+  missing?: string[];
+}) {
+  const missing = new Set(missingNames);
+  return (
+    <div className="flex flex-col gap-2">
+      <p>{knowledge.purpose}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[14px]">
+        <dt className="text-muted">Own documents</dt>
+        <dd>{knowledge.ownDocuments ? "Yes" : "No"}</dd>
+        <dt className="text-muted">Company knowledge</dt>
+        <dd>
+          {knowledge.companyKnowledge.length ? (
+            <ul aria-label="Company knowledge" className="flex flex-col gap-1">
+              {knowledge.companyKnowledge.map((name) => (
+                <li key={name} className="flex flex-wrap items-center gap-2">
+                  <span>{name}</span>
+                  {missing.has(name) ? (
+                    <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-danger">
+                      {MISSING_LABEL}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            "None"
+          )}
+        </dd>
+      </dl>
+      {knowledge.mustCite ? <p className="text-[13px] text-muted">Cites the document and page for each answer.</p> : null}
+      {agentId ? (
+        <Link href={`/agents/${agentId}/knowledge`} className="w-fit text-[13px] font-medium text-primary-ink underline-offset-2 hover:underline">
+          Add documents in the Knowledge tab
+        </Link>
+      ) : (
+        <p className="text-[13px] text-muted">Add documents in the agent&rsquo;s Knowledge tab.</p>
+      )}
+    </div>
+  );
+}
+
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** The server's reason for the model size, as a sentence (its "small: " prefix dropped). */
 export const tierReason = (prd: Prd) => capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
@@ -131,11 +188,15 @@ export function PrdFields({
   prd,
   tier,
   onTier,
+  agentId,
+  knowledgeMissing,
 }: {
   prd: Prd;
   tier: ModelTierName;
   /** null when read only */
   onTier: ((t: ModelTierName) => void) | null;
+  agentId?: string;
+  knowledgeMissing?: string[];
 }) {
   const changed = (f: PrdField) => !!prd.changed?.includes(f);
   const reason = tierReason(prd);
@@ -165,6 +226,7 @@ export function PrdFields({
           )
         : null}
       {prd.template === "task" && prd.task ? f("task", "Long task", <Bullets items={taskWords(prd.task)} />) : null}
+      {prd.knowledge ? f("knowledge", "Knowledge", <KnowledgeSection knowledge={prd.knowledge} agentId={agentId} missing={knowledgeMissing} />) : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
       {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}
       {f("tone", "Tone", prd.tone)}
@@ -259,7 +321,7 @@ function Actions({
  * The plan for review. A side panel beside the chat on desktop, an overlay
  * sheet on tablet and a full-screen sheet on mobile.
  */
-export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCloseAutoFocus }: PrdPanelProps) {
+export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCloseAutoFocus, agentId, knowledgeMissing }: PrdPanelProps) {
   const desktop = useMediaQuery(DESKTOP);
   const mobile = useMediaQuery(MOBILE);
   const titleId = useId();
@@ -294,7 +356,13 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCl
       tabIndex={0}
       className="min-h-0 flex-1 overflow-y-auto px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
     >
-      <PrdFields prd={prd} tier={tier} onTier={onApprove ? (t) => setPicked({ version: prd.version, tier: t }) : null} />
+      <PrdFields
+        prd={prd}
+        tier={tier}
+        onTier={onApprove ? (t) => setPicked({ version: prd.version, tier: t }) : null}
+        agentId={agentId}
+        knowledgeMissing={knowledgeMissing}
+      />
     </div>
   );
   const footer = (

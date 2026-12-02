@@ -31,8 +31,10 @@ from zerolag.evals.cases import EvalCase, load_cases
 from zerolag.evals.driver import check_eval_url, run_case
 from zerolag.evals.scoring import Outcome, score, summarize
 from zerolag.generate.build import stop_builds
+from zerolag.knowledge.models import KnowledgeServiceBase
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routing import resolve_model_name
+from zerolag_knowledge.db import create_schema
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CASES = SERVICE_ROOT / "evals" / "builder_cases.yaml"
@@ -99,6 +101,11 @@ async def prepare_database(url: str) -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
             await conn.run_sync(Base.metadata.create_all)
+            # the knowledge tables, empty (the builder's list_knowledge reads them)
+            await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
+        await create_schema(engine)
+        async with engine.begin() as conn:
+            await conn.run_sync(KnowledgeServiceBase.metadata.create_all)
     finally:
         await engine.dispose()
 

@@ -60,7 +60,7 @@ For each level:
 
 ---
 
-## Level 4 — Knowledge agent (RAG)
+## Level 4 — Knowledge agent (RAG) (built)
 
 **Agent can**
 - Answer from the user's own documents.

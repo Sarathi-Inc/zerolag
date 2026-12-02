@@ -41,7 +41,7 @@ export function LaterLevel({ area }: { area: LaterArea }) {
       {caps ? (
         <>
           <ul className="mt-2 flex flex-col gap-2 text-[15px] text-text" aria-label="What Zerolag can build">
-            {[caps.can_build, caps.tools, caps.checked, caps.use, caps.history].filter(Boolean).map((line) => (
+            {[caps.can_build, caps.tools, caps.knowledge, caps.checked, caps.use, caps.history].filter(Boolean).map((line) => (
               <li key={line} className="flex gap-2">
                 <span aria-hidden="true" className="mt-2.5 size-1.5 shrink-0 rounded-full bg-primary" />
                 <span>{line}</span>

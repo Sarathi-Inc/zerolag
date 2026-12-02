@@ -17,8 +17,8 @@ only the rules and the map.
 
 ## Levels
 
-- Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–3 are built;
-  Level 4 (documents and knowledge) is next.
+- Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–4 are built;
+  Level 5 (app integrations, schedules and approvals) is next.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

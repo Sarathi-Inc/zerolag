@@ -24,6 +24,7 @@ export const FIELD_LABEL: Record<string, string> = {
   tone: "Tone",
   examples: "Examples",
   tools: "Tools",
+  knowledge: "Knowledge",
   modelTier: "Model",
   outputFormat: "Output format",
 };

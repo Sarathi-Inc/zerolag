@@ -173,6 +173,7 @@ async def test_failing_twice_is_a_failure_with_sentences(app, upstream_mock):
         "passed": False,
         "flaky": False,
         "failures": ["The reply mentions 'refund', which it shouldn't"],
+        "needs_documents": False,
     }
     assert [x.passed for x in seen] == [True, False, True]
 
