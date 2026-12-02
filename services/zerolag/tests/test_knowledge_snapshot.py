@@ -23,7 +23,9 @@ from test_knowledge_routes import (
 
 from zerolag.builder.models import PrdVersion
 from zerolag.builder.prd import PrdView
+from zerolag.generate import templates
 from zerolag.generate.models import Build, BuildFile
+from zerolag.runtime import images
 from zerolag.knowledge import snapshot
 from zerolag.knowledge.models import AgentConnection
 from zerolag.tools import knowledge_local
@@ -146,7 +148,9 @@ async def test_a_snapshot_over_the_limit_is_refused(kapp, monkeypatch) -> None:
         await a.aclose()
 
 
-async def _ready_build(kapp, client, project_id: str, tools: list[str]) -> dict[str, str]:
+async def _ready_build(
+    kapp, client, project_id: str, tools: list[str], *, variants: bool = True
+) -> dict[str, str]:
     owner = (await client.get("/api/auth/me")).json()["id"]
     files, _ = package(tools=tools)
     data = PrdView.model_validate({**copy.deepcopy(PRD), "tools": tools}).model_dump(
@@ -158,6 +162,13 @@ async def _ready_build(kapp, client, project_id: str, tools: list[str]) -> dict[
         s.add(b)
         await s.flush()
         s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
+        if variants and "knowledge_search" in tools:
+            prd = PrdView.model_validate(data)
+            rendered = templates.standalone_files(prd, files, build_id=b.id)
+            s.add_all(
+                BuildFile(build_id=b.id, path=f".standalone/{p}", content=rendered[p])
+                for p in templates.STANDALONE_PATHS
+            )
         await s.commit()
     return files
 
@@ -257,3 +268,49 @@ async def test_other_accounts_and_unconnected_bases_are_never_exported(kapp) -> 
     finally:
         await a.aclose()
         await b.aclose()
+
+
+async def test_a_template_change_after_the_build_does_not_change_the_download(
+    kapp, monkeypatch
+) -> None:
+    a, agent = await _agent_with_docs(kapp)
+    try:
+        await _ready_build(kapp, a, agent, ["knowledge_search"])
+        before = _zip(await a.get(f"/api/projects/{agent}/package.zip"))
+        monkeypatch.setattr(
+            templates,
+            "standalone_files",
+            lambda prd, files, **kw: {**files, "Dockerfile": "FROM changed\n"},
+        )
+        r = await a.get(f"/api/projects/{agent}/package.zip")
+        assert _zip(r)["Dockerfile"] == before["Dockerfile"]
+        assert b"changed" not in _zip(r)["Dockerfile"]
+    finally:
+        await a.aclose()
+
+
+async def test_the_hosted_file_list_excludes_the_standalone_variants(kapp) -> None:
+    a, agent = await _agent_with_docs(kapp)
+    try:
+        await _ready_build(kapp, a, agent, ["knowledge_search"])
+        async with kapp.state.sessionmaker() as s:
+            build_id = await s.scalar(select(Build.id).where(Build.project_id == agent))
+            hosted = await images.package_files(s, build_id)
+            variants = await images.standalone_variants(s, build_id)
+        assert not any(p.startswith(".standalone/") for p in hosted)
+        assert set(variants) == set(templates.STANDALONE_PATHS)
+        assert "fastembed" not in hosted["pyproject.toml"]
+        assert "fastembed" in variants["pyproject.toml"]
+    finally:
+        await a.aclose()
+
+
+async def test_an_older_knowledge_build_must_be_built_again_to_download(kapp) -> None:
+    a, agent = await _agent_with_docs(kapp)
+    try:
+        await _ready_build(kapp, a, agent, ["knowledge_search"], variants=False)
+        r = await a.get(f"/api/projects/{agent}/package.zip")
+        assert r.status_code == 409
+        assert r.json()["detail"] == "Build the agent again to download it."
+    finally:
+        await a.aclose()

@@ -461,7 +461,7 @@ def _titles(title: str) -> list[str]:
 # A title counts as cited (when no page is needed, or the passage has none) only in a
 # citation's shape: in brackets or quotes, or after "source" / "see" / "according to".
 _CITE_BEFORE = re.compile(r"(?:[(\[\"'“‘*_]|source[s]?\s*:|(?<!\w)see|according\s+to)\s*$")
-_WINDOW = 80  # characters after the title where its page or unit must appear
+_WINDOW = 80  # characters before or after the title where its page or unit must appear
 
 
 def _marker(passage: dict[str, Any]) -> str | None:
@@ -481,7 +481,12 @@ def _cites(text: str, passage: dict[str, Any], page: bool) -> bool:
     for title in _titles(passage["document"]):
         for m in re.finditer(_phrase(_norm(title)), text):
             if marker is not None:
-                if re.search(marker, text[m.end() : m.end() + _WINDOW]):
+                near = (
+                    text[max(0, m.start() - _WINDOW) : m.start()]
+                    + " "
+                    + text[m.end() : m.end() + _WINDOW]
+                )
+                if re.search(marker, near):
                     return True
             elif _CITE_BEFORE.search(text[max(0, m.start() - 20) : m.start()]):
                 return True

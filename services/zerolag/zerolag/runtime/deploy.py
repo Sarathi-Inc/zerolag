@@ -40,7 +40,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from zerolag.builder.models import Project
-from zerolag.builder.prd import PrdView
 from zerolag.builder.routes import Json
 from zerolag.generate import templates
 from zerolag.generate.models import Build
@@ -648,6 +647,9 @@ async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[
     return _view(app, runtime)
 
 
+REBUILD_MESSAGE = "Build the agent again to download it."
+
+
 def _shippable(path: str) -> bool:
     """Defence in depth: a package never holds secrets, but no `.env*` file (other than
     `.env.example`) and no path outside the package ever leaves anyway."""
@@ -685,10 +687,10 @@ async def package_zip(request: Request, project: Owned) -> Response:
                 )
             except snapshot.SnapshotTooLarge as e:
                 raise HTTPException(status_code=409, detail=str(e)) from None
-            prd = PrdView.model_validate(await agents.plan_of(s, build))
-            files = templates.standalone_files(
-                prd, files, build_id=build.id, catalog=request.app.state.catalog
-            )
+            variants = await images.standalone_variants(s, build.id)
+            if not variants:
+                raise HTTPException(status_code=409, detail=REBUILD_MESSAGE)
+            files = {**files, **{p: c for p, c in variants.items() if p in files}}
     folder = slugify(project.title, set())
     headers = {"Content-Disposition": f'attachment; filename="{folder}.zip"'}
     buf = io.BytesIO()

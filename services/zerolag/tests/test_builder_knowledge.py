@@ -512,3 +512,10 @@ async def test_knowledge_cases_run_once_there_are_documents(app, upstream_mock, 
         conn = await s.scalar(select(AgentConnection).where(AgentConnection.agent_id == pid))
         assert conn is not None and conn.kb_id == "kb_hr"
     await c.aclose()
+
+
+def test_the_page_may_come_before_the_title():
+    handbook = {"document": "Handbook", "page": 4, "unit": None}
+    assert cites_document("See page 4 of Handbook for the rules.", [handbook])
+    assert cites_document("See Handbook, p. 4 for the rules.", [handbook])
+    assert not cites_document("See page 5 of Handbook for the rules.", [handbook])
