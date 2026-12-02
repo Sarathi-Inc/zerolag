@@ -182,10 +182,10 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
-export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now";
+export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now" | "knowledge_search";
 
 export type ModelTierName = "small" | "standard";
 
@@ -205,6 +205,15 @@ export interface TaskPlan {
   summary: boolean;
 }
 
+/** Where a knowledge agent's answers come from (prd.py KnowledgePlan). */
+export interface KnowledgePlan {
+  ownDocuments: boolean;
+  /** company knowledge base names */
+  companyKnowledge: string[];
+  purpose: string;
+  mustCite: boolean;
+}
+
 export interface Prd {
   version: number;
   name: string;
@@ -220,6 +229,8 @@ export interface Prd {
   tools: ToolName[];
   /** the job settings of a long-running (`task`) agent; absent for the other templates */
   task?: TaskPlan;
+  /** a knowledge agent's documents; absent for other agents */
+  knowledge?: KnowledgePlan;
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */
@@ -265,6 +276,8 @@ export interface BuildCase {
   flaky: boolean;
   /** plain sentences, empty when it passed */
   failures: string[];
+  /** a document check that waits until the agent has documents: not run, so neither passed nor failed (`passed` is false) */
+  needs_documents?: boolean;
 }
 /** The latest build, as GET /api/projects/{id}/build returns it (`round` there only). */
 export interface Build {
@@ -289,6 +302,8 @@ export interface Draft {
   status: DraftStatus;
   messages: DraftMessage[];
   prd: Prd | null;
+  /** the plan's company knowledge names that match no knowledge base now (deleted or renamed) */
+  knowledgeMissing?: string[];
   /** the latest build, or null before the plan is approved */
   build: Build | null;
   createdAt: string;

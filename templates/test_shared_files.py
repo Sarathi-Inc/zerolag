@@ -12,7 +12,7 @@ SHARED_ALL = [
     "app/model.py",
     "app/tools.py",
     "app/auth.py",
-    "Dockerfile",
+    "Dockerfile.j2",
     ".dockerignore",
 ]
 # The same in chat and io only (task has its own).

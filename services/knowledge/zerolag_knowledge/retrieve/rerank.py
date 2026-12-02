@@ -1,5 +1,6 @@
 import asyncio
 import os
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
@@ -8,6 +9,11 @@ from zerolag_knowledge.config import KnowledgeSettings
 from zerolag_knowledge.retrieve.hybrid import Candidate
 
 DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-base"  # MIT, via fastembed (Apache-2.0)
+# Candidates the cross-encoder scores. fastembed offers no int8 build of bge-reranker-base, so
+# the cost (linear in depth) is cut by scoring fewer candidates (BASELINE.md, Plan 3 Task 4).
+DEFAULT_RERANK_DEPTH = 16
+_LOAD_LOCK = threading.Lock()
+_MODELS: dict[tuple[str, str], object] = {}  # one loaded model per process and cache folder
 
 
 class Reranker(Protocol):
@@ -29,7 +35,10 @@ class FastReranker:
     """Cross-encoder reranker on CPU; `score` becomes the cross-encoder score."""
 
     def __init__(
-        self, model: str | None = None, cache_dir: str | None = None, rerank_depth: int = 20
+        self,
+        model: str | None = None,
+        cache_dir: str | None = None,
+        rerank_depth: int = DEFAULT_RERANK_DEPTH,
     ):
         self.rerank_depth = rerank_depth
         settings = KnowledgeSettings()
@@ -39,10 +48,14 @@ class FastReranker:
 
     def _load(self):
         if self._model is None:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
+            with _LOAD_LOCK:  # a single load, however many threads ask at once
+                key = (self.model_name, self.cache_dir)
+                if key not in _MODELS:
+                    from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-            os.makedirs(self.cache_dir, exist_ok=True)
-            self._model = TextCrossEncoder(self.model_name, cache_dir=self.cache_dir)
+                    os.makedirs(self.cache_dir, exist_ok=True)
+                    _MODELS[key] = TextCrossEncoder(self.model_name, cache_dir=self.cache_dir)
+                self._model = _MODELS[key]
         return self._model
 
     def _score(self, query: str, docs: list[str]) -> list[float]:

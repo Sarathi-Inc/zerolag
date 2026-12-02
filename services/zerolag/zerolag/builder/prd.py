@@ -27,8 +27,11 @@ TOOL_WORDS: dict[str, str] = {
     "fetch_json": "Fetch public data",
     "calculator": "Calculate exactly",
     "datetime_now": "Know today's date and time zones",
+    "knowledge_search": "Search its documents",
 }
-ToolName = Literal["web_search", "read_page", "fetch_json", "calculator", "datetime_now"]
+ToolName = Literal[
+    "web_search", "read_page", "fetch_json", "calculator", "datetime_now", "knowledge_search"
+]
 
 
 def tool_words(tools: list[str]) -> list[str]:
@@ -77,6 +80,54 @@ def task_words(plan: TaskPlan) -> list[str]:
     return words
 
 
+MAX_COMPANY_KNOWLEDGE = 10
+
+
+class KnowledgePlan(_Strict):
+    """Where a knowledge agent's answers come from. `company_knowledge` holds company
+    knowledge base names; a build connects the ones that exist (a missing name is shown as
+    missing, never an error). Document text never goes in the plan."""
+
+    own_documents: bool
+    company_knowledge: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        Field(max_length=MAX_COMPANY_KNOWLEDGE),
+    ] = Field(default_factory=list)
+    purpose: Text
+    must_cite: bool = True
+
+    @field_validator("company_knowledge")
+    @classmethod
+    def _unique_names(cls, names: list[str]) -> list[str]:
+        names = [n.strip() for n in names]
+        if any(not n for n in names):
+            raise ValueError("a knowledge base name can't be blank")
+        if len({n.casefold() for n in names}) != len(names):
+            raise ValueError("each knowledge base can be listed only once")
+        return names
+
+    @model_validator(mode="after")
+    def _has_a_source(self) -> "KnowledgePlan":
+        if not self.own_documents and not self.company_knowledge:
+            raise ValueError(
+                "A knowledge agent needs its own documents or at least one company knowledge base."
+            )
+        return self
+
+
+def knowledge_words(plan: KnowledgePlan) -> list[str]:
+    words = [
+        "Answers from its own documents (add them in its Knowledge tab)"
+        if plan.own_documents
+        else "No documents of its own"
+    ]
+    if plan.company_knowledge:
+        words.append("Company knowledge: " + ", ".join(plan.company_knowledge))
+    if plan.must_cite:
+        words.append("Cites the document and page for each answer")
+    return words
+
+
 class Example(_Strict):
     input: Text
     checks: Annotated[list[Text], Field(min_length=1, max_length=4)]
@@ -107,6 +158,14 @@ class Prd(_Strict):
     output_schema: dict[str, Any] | None = None
     tools: list[ToolName] = Field(default_factory=list)
     task: TaskPlan | None = None
+    knowledge: KnowledgePlan | None = None
+
+    @model_validator(mode="after")
+    def _knowledge_tool(self) -> "Prd":
+        """A knowledge agent searches its documents with knowledge_search: added when missing."""
+        if self.knowledge is not None and "knowledge_search" not in self.tools:
+            self.tools = [*self.tools, "knowledge_search"]
+        return self
 
     @model_validator(mode="after")
     def _task_settings(self) -> "Prd":
@@ -183,7 +242,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task",
+    "tools", "task", "knowledge",
 )  # fmt: skip
 
 

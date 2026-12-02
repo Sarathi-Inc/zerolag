@@ -128,3 +128,80 @@ async def test_real_models_price_question(session):
     mumbai_q = "Skyline Heights Mumbai possession date"
     out = await hybrid(session, scope, mumbai_q, embedder=emb)
     assert all(c.document_id != docs["mumbai"].id for c in out)
+
+
+async def test_concurrent_and_sequential_queries_return_the_same_candidates(session, tmp_path):
+    emb = FakeEmbedder()
+    d1 = await md(
+        session, tmp_path, "a.md", "# Cars\n\nThe zebracar warranty lasts nine years.\n", emb
+    )
+    d2 = await md(
+        session,
+        tmp_path,
+        "b.md",
+        "# Fees\n\nThe booking fee is refundable in zebracar sales.\n",
+        emb,
+    )
+    scope = Scope.of([d1.id, d2.id])
+    for q in ("zebracar warranty", "how long is the booking fee refundable"):
+        both = await hybrid(session, scope, q, embedder=emb, concurrent=True)
+        one = await hybrid(session, scope, q, embedder=emb, concurrent=False)
+        assert both and [(c.id, c.score) for c in both] == [(c.id, c.score) for c in one]
+
+
+def test_query_embedding_cache_skips_the_model_and_is_bounded():
+    from zerolag_knowledge.ingest import embed as embed_mod
+
+    class Counting(FastEmbedder):
+        runs = 0
+
+        def _run(self, texts):
+            Counting.runs += 1
+            return [[0.0] * 768 for _ in texts]
+
+    e = Counting()
+    a = e.embed_query("price of a flat")
+    a[0] = 9.0  # callers cannot corrupt the cache
+    assert e.embed_query("price of a flat")[0] == 0.0
+    assert Counting.runs == 1
+    for i in range(embed_mod.QUERY_CACHE_SIZE + 5):
+        e.embed_query(f"q{i}")
+    assert len(e._cache) == embed_mod.QUERY_CACHE_SIZE
+    assert "price of a flat" not in e._cache  # the oldest entry went first
+
+
+def test_models_load_once_across_threads(monkeypatch):
+    import sys
+    import threading
+    import time
+    import types
+
+    from zerolag_knowledge.ingest import embed as embed_mod
+    from zerolag_knowledge.retrieve import rerank as rerank_mod
+
+    loads = []
+
+    class Slow:
+        def __init__(self, *a, **k):
+            loads.append(1)
+            time.sleep(0.05)
+
+    monkeypatch.setitem(sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=Slow))
+    monkeypatch.setitem(
+        sys.modules,
+        "fastembed.rerank.cross_encoder",
+        types.SimpleNamespace(TextCrossEncoder=Slow),
+    )
+    monkeypatch.setattr(embed_mod, "_MODELS", {})
+    monkeypatch.setattr(rerank_mod, "_MODELS", {})
+    for make, load in ((FastEmbedder, lambda o: o._load()), (FastReranker, lambda o: o._load())):
+        loads.clear()
+        objs = [make(cache_dir="/tmp/zl-test-cache") for _ in range(6)]
+        threads = [threading.Thread(target=load, args=(o,)) for o in objs]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert len(loads) == 1
+
+
+def test_default_rerank_depth_is_16():
+    assert FastReranker().rerank_depth == 16

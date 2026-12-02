@@ -110,6 +110,7 @@ def render(
     }
     if tools is not None:
         context["tools"] = tools
+    context["knowledge"] = any(t["name"] == "knowledge_search" for t in tools or [])
     context.update(extra or {})  # e.g. `build`, `model_prices` (the task template)
     for shared, into in SHARED_DIRS.items():  # as Zerolag's renderer does
         shutil.copytree(

@@ -51,6 +51,11 @@ async def _plan_of(db: AsyncSession, build: Build) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+async def plan_of(db: AsyncSession, build: Build) -> dict[str, Any]:
+    """The plan (PRD data) of the version the build was made from; {} if it's gone."""
+    return await _plan_of(db, build)
+
+
 async def model_of(db: AsyncSession, build: Build) -> str:
     """The PRD's `modelTier.modelId` for the plan version the build was made from."""
     return str(((await _plan_of(db, build)).get("modelTier") or {}).get("modelId") or "")

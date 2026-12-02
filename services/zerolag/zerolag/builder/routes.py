@@ -27,6 +27,7 @@ from zerolag.generate.build import (
 )
 from zerolag.generate.models import Build
 from zerolag.http import require_json
+from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
@@ -75,6 +76,18 @@ async def _retitle(db: AsyncSession, project: Project) -> None:
         project.title = latest.data["name"]
 
 
+async def _knowledge_missing(
+    db: AsyncSession, owner_id: str, prd: dict[str, Any] | None
+) -> list[str]:
+    """The plan's company knowledge bases that match none of the owner's now (deleted or
+    renamed since), for the plan view to mark. The stored plan is left as it is."""
+    knowledge = (prd or {}).get("knowledge")
+    if not isinstance(knowledge, dict):
+        return []
+    names = [n for n in knowledge.get("companyKnowledge") or [] if isinstance(n, str)]
+    return await missing_names(db, owner_id, names)
+
+
 async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
@@ -85,6 +98,9 @@ async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
         "status": project.status,
         "messages": project.messages,
         "prd": latest.data if latest else None,
+        "knowledgeMissing": await _knowledge_missing(
+            db, project.owner_id, latest.data if latest else None
+        ),
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
         "build": await build_summary(db, project.id),
@@ -208,8 +224,11 @@ async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
                 else {
                     "status": b.status,
                     "finishedAt": _iso(b.finished_at) if b.finished_at else None,
-                    "casesPassed": sum(1 for c in b.cases if c.get("passed")),
-                    "casesTotal": len(b.cases),
+                    # document checks waiting for documents ran nowhere: not counted
+                    "casesPassed": sum(
+                        1 for c in b.cases if c.get("passed") and not c.get("needs_documents")
+                    ),
+                    "casesTotal": sum(1 for c in b.cases if not c.get("needs_documents")),
                 },
             }
         )

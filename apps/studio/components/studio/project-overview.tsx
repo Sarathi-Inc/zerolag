@@ -73,12 +73,16 @@ export function TestResults({ project }: { project: ProjectAgent }) {
       </p>
     );
   }
-  const passed = build.cases.filter((c) => c.passed).length;
-  const flaky = build.cases.filter((c) => c.flaky).length;
+  // document checks waiting for documents ran nowhere: neither passed nor failed
+  const ran = build.cases.filter((c) => !c.needs_documents);
+  const passed = ran.filter((c) => c.passed).length;
+  const flaky = ran.filter((c) => c.flaky).length;
+  const waiting = build.cases.length - ran.length;
   return (
     <>
       <p className="mb-4 text-[13px] text-muted">
-        {passed} of {build.cases.length} passed
+        {passed} of {ran.length} passed
+        {waiting ? ` · ${waiting} waiting for documents` : ""}
         {flaky ? ` · ${flaky} passed on the second try` : ""}
         {build.status === "build_failed" && build.error ? ` · ${build.error}` : ""}
       </p>

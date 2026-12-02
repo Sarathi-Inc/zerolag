@@ -83,7 +83,7 @@ DECLINE = {
     "explanation": "I can't build that yet. Reading your Gmail needs an app connection.",
     "not_yet": [
         "App integrations (Gmail, Slack…), schedules and approvals",
-        "Documents and knowledge",
+        "Memory across conversations",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
     "Want that?",
@@ -148,6 +148,7 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
         "ask_question",
         "show_summary",
         "submit_prd",
+        "list_knowledge",
         "decline_out_of_scope",
     }
     assert p.status == "conversing"
@@ -447,7 +448,7 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     prompt = system_prompt(caps)
-    assert "Level 3" in prompt and "Level 2)" not in prompt
+    assert "Level 4" in prompt and "Level 3)" not in prompt
     for name, tool in REGISTRY.items():
         assert f"- {name} ({TOOL_WORDS[name]}): {tool.description}" in prompt
     assert "tools:" in prompt  # how to put them in the plan
@@ -530,6 +531,7 @@ def _expected_decline(app, explanation, names, closest) -> str:
             "**What I can build today:**",
             f"- {c.can_build}",
             f"- {c.tools}",
+            f"- {c.knowledge}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -556,9 +558,9 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 4 before Level 5)
-    assert rendered.index("Documents and knowledge (Level 4)") < rendered.index("(Level 5)")
-    assert "Level 6" not in rendered and "Voice agents" not in rendered
+    # only the named items, in capabilities() order (Level 5 before Level 6)
+    assert rendered.index("(Level 5)") < rendered.index("Memory across conversations (Level 6)")
+    assert "Level 7" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
 
@@ -605,7 +607,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     "over",
     [
         {"not_yet": []},
-        {"not_yet": ["Documents and knowledge"] * 5},
+        {"not_yet": ["Memory across conversations"] * 5},
         {"explanation": "Sorry, no."},
         {"closest_version": "I can build a drafting agent."},
     ],

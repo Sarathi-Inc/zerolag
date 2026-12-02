@@ -4,6 +4,7 @@ Handlers never trust the model's input: each validates it and, on failure, retur
 error the model sees as an `is_error` tool_result.
 """
 
+import json
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
@@ -15,6 +16,7 @@ from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, diff_fields, tier_for
 from zerolag.ids import new_id
+from zerolag.knowledge.plan import list_for_builder
 
 PLAN_MESSAGE = "Here's the plan. Have a look and approve it, or ask for changes."
 WAITING_FOR_ANSWER = "Waiting for the person's answer."
@@ -145,6 +147,15 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": _schema(Prd),
     },
     {
+        "name": "list_knowledge",
+        "description": (
+            "List the person's company knowledge bases and this agent's own documents: names "
+            "and ready-document counts only, never document text. Call it before planning an "
+            "agent that answers from documents, to name bases that exist."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "decline_out_of_scope",
         "description": (
             "Tell the person a request needs something Zerolag can't build yet. Zerolag "
@@ -211,6 +222,7 @@ def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
             "**What I can build today:**",
             f"- {c.can_build}",
             f"- {c.tools}",
+            f"- {c.knowledge}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -289,6 +301,13 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
     )
 
 
+async def list_knowledge(data: Any, *, db: AsyncSession, project: Project) -> Outcome:
+    if data not in (None, {}):
+        return Outcome("list_knowledge takes no input.", is_error=True)
+    listed = await list_for_builder(db, project.owner_id, project.id)
+    return Outcome(json.dumps(listed, ensure_ascii=False))
+
+
 async def dispatch(
     name: str, data: Any, *, db: AsyncSession, project: Project, app: Any
 ) -> Outcome:
@@ -300,4 +319,6 @@ async def dispatch(
         return await submit_prd(data, db=db, project=project, app=app)
     if name == "decline_out_of_scope":
         return decline_out_of_scope(data, app=app)
+    if name == "list_knowledge":
+        return await list_knowledge(data, db=db, project=project)
     return Outcome(f"There is no tool named '{name}'.", is_error=True)

@@ -12,6 +12,41 @@
 - Two-pass retrieval was rejected (off by default). The per-knowledge-base probe floor blocks
   no eval question.
 
+# Plan 3 Task 4 (2026-12-02): retrieval speed
+
+**Where the time goes** (retrieval only, no model cost, corpus 1 on a machine under load average
+about 10 from other jobs, so absolute times are inflated): query embedding p50 13 to 18 ms, vector
+SQL 2 ms, keyword SQL 1 ms, cross-encoder rerank 700 to 1000 ms (over 98% of retrieval). Corpus 2
+(longer chunks): rerank 2.3 s under the same load. Concurrency and the query cache therefore save
+only about 20 ms; the lever is the rerank.
+
+**Changes** (`perf(knowledge): concurrent queries, query cache, lighter rerank`): vector and keyword
+queries run concurrently on two connections (same candidates as sequential, tested); a 1024-entry
+LRU of query embeddings; embedder and reranker load once per process under a lock; rerank depth
+20 to 16. fastembed lists no int8 build of `bge-reranker-base` (only of `bge-reranker-v2-m3`), so
+the brief's fallback applies. A community int8 ONNX exists (`Xenova/bge-reranker-base`,
+`onnx/model_quantized.onnx`, 279 MB) but its repository states no licence; not adopted.
+
+**Speed**, paired runs on the same loaded machine, corpus 1, 108 questions: depth 20 rerank p50
+963 ms, retrieval p50 976 ms; depth 16 rerank p50 699 ms, retrieval p50 741 ms (24% lower). Applied
+to the quiet-machine figure of about 480 ms, that is about 365 ms. The loaded-machine eval runs read
+corpus 1 p50 890 ms / p95 1779 ms, corpus 2 1738 / 1926 ms, corpus 3 1027 / 1630 ms; they cannot be
+compared with the quiet-machine baselines.
+
+**Accuracy** (`--compare` against the saved baselines, text mode, floors recalibrated):
+
+| Corpus | Accuracy | Strict citation | Refusal | hit@ctx strict | Verdict | Cost |
+|---|---|---|---|---|---|---|
+| 1 | 78.7 to 90.7 | 85.1 to 93.2 | 91.7 to 92.6 | 76.1 to 90.2 | ok | $0.352 |
+| 2 | 75.6 to 78.0 | 67.3 to 71.6 | 80.5 to 82.9 | 70.6 to 67.7 | WORSE (hit@ctx, -2.9) | $0.306 |
+| 3 | 88.0 to 88.0 | 99.3 to 99.3 | 96.0 to 98.0 | 98.0 to 98.0 | ok | $0.210 |
+
+- Corpus 1's saved baseline file predates later plan 2 work, so its gains are not from this change.
+- Corpus 2's one failing metric is a single question (lookup-010: its source chunk fell out of the
+  16 reranked candidates; 1 of 41 is 2.4 points, and retrieval is deterministic). Accuracy, citation
+  and refusal rose. Depth 18 or 20 would likely restore it but was not tried: choosing depth by one
+  held-out question breaks the held-out rule. Total spend $0.87.
+
 # Plan 2 Task 1 (2026-12-01): held-out baselines and a per-knowledge-base floor
 
 Settings frozen before the runs: text mode, `openai/gpt-6.2-sol`, Haiku grader, `two_pass` off. Each

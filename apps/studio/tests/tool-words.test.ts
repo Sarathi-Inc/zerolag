@@ -10,6 +10,7 @@ describe("toolWords", () => {
       fetch_json: "Fetch public data",
       calculator: "Calculate exactly",
       datetime_now: "Know today's date and time zones",
+      knowledge_search: "Search its documents",
     });
   });
 

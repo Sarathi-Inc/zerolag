@@ -50,6 +50,9 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
             fails.append(f"tier was {prd.model_tier.tier}, expected {expect.tier}")
         if expect.output_format is not None and prd.output_format != expect.output_format:
             fails.append(f"output format was {prd.output_format}, expected {expect.output_format}")
+        if expect.knowledge is not None and (prd.knowledge is not None) != expect.knowledge:
+            want = "a knowledge section" if expect.knowledge else "no knowledge section"
+            fails.append(f"expected {want}")
     if outcome.turns > expect.max_turns:
         fails.append(_turns(outcome, case))
     if outcome.cost_usd > expect.max_cost_usd:

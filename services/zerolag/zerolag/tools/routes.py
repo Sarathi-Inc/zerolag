@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -22,7 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.db import get_session
+from zerolag.knowledge import tool as knowledge_tool
 from zerolag.proxy.limits import (
+    KNOWLEDGE_MINUTE_LIMIT,
+    knowledge_calls_last_minute,
     spend_refusal,
     tool_calls_in_run,
     tool_calls_last_minute,
@@ -141,7 +145,12 @@ async def _input(request: Request) -> dict:
     return data
 
 
-async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settings) -> str | None:
+KNOWLEDGE_TOO_FAST = "This agent is searching its knowledge too often — slow down."
+
+
+async def _limit(
+    db: AsyncSession, token: ModelToken, run_id: str | None, settings, name: str = ""
+) -> str | None:
     """Steps 5-7: the sentence to refuse with, or None.
 
     Runs while the token's row is locked (authenticate's last_used_at update) and, for an
@@ -151,6 +160,21 @@ async def _limit(db: AsyncSession, token: ModelToken, run_id: str | None, settin
     if token.purpose == "agent" and token.agent_id is not None:
         key = f"tools:{token.owner_id}:{token.agent_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+    if name == knowledge_tool.NAME and token.agent_id is not None:
+        # Knowledge searches have their own per-agent budget, shared with /knowledge/search
+        # (same lock key), and don't count toward the minute budget below.
+        await db.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtext(f"knowledge:{token.owner_id}:{token.agent_id}")
+                )
+            )
+        )
+        if (
+            await knowledge_calls_last_minute(db, token.owner_id, token.agent_id)
+            >= KNOWLEDGE_MINUTE_LIMIT
+        ):
+            return KNOWLEDGE_TOO_FAST
     now = datetime.now(UTC)
     run_cap = token.max_tool_calls if token.max_tool_calls is not None else RUN_LIMIT
     if run_id is not None and await tool_calls_in_run(db, token.id, run_id) >= run_cap:
@@ -233,6 +257,8 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
         return _refuse(404, f"There's no tool called {name[:MAX_NAME_SHOWN]}.")
     # 3. allowed for this token
     if not token.may_use_tool(name):
+        if name == knowledge_tool.NAME:
+            return _refuse(403, knowledge_tool.NOT_BUILT_FOR)
         return _refuse(403, f"This agent isn't set up to use {name}.")
     # 4. input (the run id header included)
     run_id = request.headers.get(RUN_HEADER)
@@ -245,7 +271,7 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
     except _TooLarge:
         return _refuse(413, TOO_LARGE)
     # 5-7. per-run, per-minute, daily cap: refusals are recorded, at no cost
-    if sentence := await _limit(db, token, run_id, settings):
+    if sentence := await _limit(db, token, run_id, settings, name):
         db.add(_event(token, name, run_id, status="refused", cost_usd=Decimal(0), latency_ms=0))
         await db.commit()
         return _refuse(429, sentence)
@@ -265,5 +291,7 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
         settings=settings,
         resolver=request.app.state.tools_resolver,
     )
+    if name == knowledge_tool.NAME:
+        tool = replace(tool, run=knowledge_tool.runner(request, token))
     # Shielded: a cancelled request can't skip recording a call a provider may bill.
     return await run_to_completion(lambda: _run_and_record(request, event_id, tool, data, ctx))

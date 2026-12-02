@@ -7,6 +7,8 @@ export interface NotYet {
 
 export interface Capabilities {
   can_build: string;
+  /** what knowledge agents can do (Level 4) */
+  knowledge?: string;
   /** the tool agents line, e.g. "Agents that search the web, read pages, …" */
   tools: string;
   checked: string;

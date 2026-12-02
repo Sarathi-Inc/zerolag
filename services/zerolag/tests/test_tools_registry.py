@@ -10,7 +10,7 @@ from zerolag.tools.registry import (
     validate_input,
 )
 
-NAMES = {"web_search", "read_page", "fetch_json", "calculator", "datetime_now"}
+NAMES = {"web_search", "read_page", "fetch_json", "calculator", "datetime_now", "knowledge_search"}
 
 
 def test_registry_has_exactly_the_five_tools():

@@ -13,7 +13,7 @@ import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-type CardKey = Exclude<LaterArea, "integrations"> | "tools";
+type CardKey = Exclude<LaterArea, "integrations"> | "tools" | "knowledge";
 const CARDS: { key: CardKey; name: string; icon: LucideIcon }[] = [
   { key: "knowledge", name: "Knowledge", icon: BookOpen },
   { key: "tools", name: "Tools", icon: Plug },
@@ -139,6 +139,17 @@ function toolsSummary(tools: Prd["tools"] | undefined): string {
   return words.length ? words.join(", ") : "No tools";
 }
 
+/** The Knowledge card is live too (Level 4): whether the agent answers from documents. */
+function knowledgeSummary(tools: Prd["tools"] | undefined): string {
+  return tools?.includes("knowledge_search") ? "Answers from its documents" : "Add documents in its Knowledge tab";
+}
+
+function summaryFor(key: CardKey, tools: Prd["tools"] | undefined): string {
+  if (key === "tools") return toolsSummary(tools);
+  if (key === "knowledge") return knowledgeSummary(tools);
+  return `Arrives in ${LATER_LEVELS[key].level}`;
+}
+
 function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"] }) {
   return (
     <Section id="cap-h" title="Agent capabilities">
@@ -149,8 +160,8 @@ function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"
             href={`/agents/${agentId}/${c.key}`}
             icon={c.icon}
             name={c.name}
-            summary={c.key === "tools" ? toolsSummary(tools) : `Arrives in ${LATER_LEVELS[c.key].level}`}
-            later={c.key !== "tools"}
+            summary={summaryFor(c.key, tools)}
+            later={c.key !== "tools" && c.key !== "knowledge"}
           />
         ))}
       </div>

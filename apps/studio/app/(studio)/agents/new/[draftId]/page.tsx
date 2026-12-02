@@ -397,6 +397,8 @@ function DraftView({
         {prd ? (
           <PrdPanel
             prd={prd}
+            agentId={draft.id}
+            knowledgeMissing={draft.knowledgeMissing}
             open={panelOpen}
             onClose={closePanel}
             onApprove={reviewing ? approve : null}

@@ -24,6 +24,7 @@ export const FIELD_LABEL: Record<string, string> = {
   tone: "Tone",
   examples: "Examples",
   tools: "Tools",
+  knowledge: "Knowledge",
   modelTier: "Model",
   outputFormat: "Output format",
 };
@@ -95,7 +96,7 @@ function TemplateRebuild({ projectId, onDone }: { projectId: string; onDone: () 
   const [started, setStarted] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const [attempt] = useState(0);
 
   useEffect(() => {
     let live = true;

@@ -4,7 +4,6 @@ import { LATER_LEVELS } from "../lib/later-levels";
 const SUPPORT = "/agents/customer-support-agent";
 
 const PANELS = [
-  { path: `${SUPPORT}/knowledge`, feature: "Documents and knowledge", level: "Level 4" },
   { path: `${SUPPORT}/browser`, feature: "Browser tasks", level: "a later release" },
   { path: `${SUPPORT}/skills`, feature: "Skills", level: "Level 9" },
   { path: `${SUPPORT}/memory`, feature: "Saved memories", level: "Level 6" },
@@ -36,7 +35,7 @@ for (const p of PANELS) {
 for (const theme of ["light", "dark"] as const) {
   test(`later-level panel a11y (${theme})`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
-    for (const path of [`${SUPPORT}/knowledge`, "/integrations"]) {
+    for (const path of [`${SUPPORT}/memory`, "/integrations"]) {
       await page.goto(path);
       await expect(page.getByRole("list", { name: "Not yet available" })).toBeVisible();
       await expectNoA11yViolations(page);
@@ -48,8 +47,9 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
   await page.goto("/home");
   const box = page.getByPlaceholder("What would you like to build?");
   const tips: Record<string, string> = {
-    Attach: "Documents arrive in Level 4",
-    Knowledge: "Documents arrive in Level 4",
+    // documents are built (Level 4): these two point to where documents go
+    Attach: "Add files in your agent's Knowledge tab once it's planned.",
+    Knowledge: "Company documents live on the Knowledge page.",
     Browser: "Browsing arrives in a later release",
     Skills: "Skills arrive in Level 9",
     Schedule: "Schedules arrive in Level 5",
@@ -67,15 +67,18 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
   await expect(box).toHaveValue("A research helper");
 });
 
-test("overview cards say later level, except Tools", async ({ page }) => {
+test("overview cards say later level, except Tools and Knowledge", async ({ page }) => {
   await page.goto(SUPPORT);
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(6);
   for (const link of await caps.getByRole("link").all()) {
-    if ((await link.textContent())?.startsWith("Tools")) await expect(link).not.toContainText("Later level");
+    const text = (await link.textContent()) ?? "";
+    if (text.startsWith("Tools") || text.startsWith("Knowledge")) await expect(link).not.toContainText("Later level");
     else await expect(link).toContainText("Later level");
   }
   await expect(caps.getByRole("link", { name: /^Tools/ })).toContainText("No tools");
+  await expect(caps.getByRole("link", { name: /^Knowledge/ })).toContainText("Add documents in its Knowledge tab");
+  await expect(page.getByRole("main")).not.toContainText("Level 4");
 });
 
 test("the Tools tab of an agent without tools says so", async ({ page }) => {
@@ -100,7 +103,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   await page.goto(SUPPORT);
   const cards = page.getByRole("region", { name: "Agent capabilities" });
   for (const [name, area] of [
-    ["Knowledge", "knowledge"],
     ["Browser use", "browser"],
     ["Skills", "skills"],
     ["Memory", "memory"],
@@ -112,7 +114,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   }
   // and what the pages render agrees with the API
   const PAGES: Record<string, string> = {
-    knowledge: `${SUPPORT}/knowledge`,
     browser: `${SUPPORT}/browser`,
     skills: `${SUPPORT}/skills`,
     memory: `${SUPPORT}/memory`,
@@ -128,8 +129,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   }
   await page.goto("/home");
   for (const [chip, area] of [
-    ["Attach", "knowledge"],
-    ["Knowledge", "knowledge"],
     ["Browser", "browser"],
     ["Skills", "skills"],
     ["Schedule", "schedule"],
@@ -143,8 +142,8 @@ test("the later-level panel says so when the list can't load", async ({ page }) 
   await page.route("**/api/capabilities", (route) =>
     route.fulfill({ status: 500, json: { detail: "Zerolag hit a problem." } }),
   );
-  await page.goto(`${SUPPORT}/knowledge`);
-  const panel = page.getByRole("region", { name: "Documents and knowledge are coming in Level 4" });
+  await page.goto(`${SUPPORT}/memory`);
+  const panel = page.getByRole("region", { name: "Saved memories are coming in Level 6" });
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("Couldn't load the list just now. Reload the page to try again.");
   await expect(panel.getByRole("list")).toHaveCount(0);

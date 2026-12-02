@@ -111,9 +111,62 @@ class CaseResult:
     passed: bool
     flaky: bool = False
     failures: list[str] = field(default_factory=list)
+    # a document check skipped because the agent has no ready documents yet (not a failure)
+    needs_documents: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+_KNOWLEDGE_PATH = "/tools/knowledge_search"
+_MAX_DOCUMENTS = 50  # passages kept per request to the agent
+
+
+class KnowledgeTap:
+    """Records the passages knowledge_search returns to the agent ({document, page, unit}),
+    from the tool gateway's responses on the agent's own client, so `cites_document` checks a
+    reply against what this run actually found. `reset()` before each request to the agent."""
+
+    def __init__(self) -> None:
+        self.documents: list[dict[str, Any]] = []
+
+    def reset(self) -> None:
+        self.documents = []
+
+    async def on_response(self, response: httpx2.Response) -> None:
+        request = response.request
+        if request.method != "POST" or not request.url.path.endswith(_KNOWLEDGE_PATH):
+            return
+        if response.status_code != 200:
+            return
+        try:
+            await response.aread()
+            passages = response.json()["result"]["passages"]
+        except (ValueError, KeyError, TypeError):
+            return
+        if not isinstance(passages, list):
+            return
+        for p in passages:
+            if not isinstance(p, dict) or not isinstance(p.get("document"), str):
+                continue
+            page = p.get("page")
+            unit = p.get("unit")
+            found = {
+                "document": p["document"],
+                "page": page if isinstance(page, int) and not isinstance(page, bool) else None,
+                "unit": unit if isinstance(unit, str) else None,
+            }
+            if found not in self.documents and len(self.documents) < _MAX_DOCUMENTS:
+                self.documents.append(found)
+
+    def attach(self, trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """`trace` with this request's found documents on its knowledge_search calls."""
+        return [
+            {**c, "result_documents": list(self.documents)}
+            if c["name"] == "knowledge_search" and c["ok"]
+            else c
+            for c in trace
+        ]
 
 
 async def _runtime_id(s: Any, project: Project) -> str:
@@ -187,8 +240,11 @@ async def run_cases(
         package = _write(tmp / "package", files)
         template = _template(files)
         plaintext, token_id = await issue_preview_token(app, owner_id, project_id, tools)
+        tap = KnowledgeTap()
         async with httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url=BASE_URL
+            transport=httpx2.ASGITransport(app=app),
+            base_url=BASE_URL,
+            event_hooks={"response": [tap.on_response]},
         ) as gateway:
             agent_key = secrets.token_urlsafe(32)
             agent = _build(module_name, package, tmp, plaintext, agent_key, gateway)
@@ -199,7 +255,7 @@ async def run_cases(
                 raise StartFailed(f"The agent didn't start: {e}") from e
             try:
                 return await _serve(
-                    app, owner_id, agent, agent_key, template, cases, on_case, on_started
+                    app, owner_id, agent, agent_key, template, cases, on_case, on_started, tap
                 )
             finally:
                 try:
@@ -225,6 +281,7 @@ async def _serve(
     cases: list[Case],
     on_case: OnCase,
     on_started: OnStarted | None,
+    tap: KnowledgeTap | None = None,
 ) -> list[CaseResult]:
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=agent),
@@ -238,7 +295,7 @@ async def _serve(
                 await started
         results: list[CaseResult] = []
         for index, case in enumerate(cases):
-            result = await _run_case(app, owner_id, client, template, index, case)
+            result = await _run_case(app, owner_id, client, template, index, case, tap)
             results.append(result)
             done = on_case(result)
             if inspect.isawaitable(done):
@@ -465,12 +522,13 @@ async def _run_case(
     template: str,
     index: int,
     case: Case,
+    tap: KnowledgeTap | None = None,
 ) -> CaseResult:
     shown = case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
-    failures = await _timed_attempt(app, owner_id, client, template, case)
+    failures = await _timed_attempt(app, owner_id, client, template, case, tap)
     if not failures:
         return CaseResult(index, shown, passed=True)
-    if not await _timed_attempt(app, owner_id, client, template, case):
+    if not await _timed_attempt(app, owner_id, client, template, case, tap):
         return CaseResult(index, shown, passed=True, flaky=True)
     return CaseResult(index, shown, passed=False, failures=failures)
 
@@ -481,12 +539,13 @@ async def _timed_attempt(
     client: httpx2.AsyncClient,
     template: str,
     case: Case,
+    tap: KnowledgeTap | None = None,
 ) -> list[str]:
     """A timed-out attempt is a failure like any other: each request to the agent (each user
     turn of a conversation) has ATTEMPT_TIMEOUT_S to itself. The gateway runs an in-flight model
     call to completion in its own task, so its usage is still recorded."""
     try:
-        return await _attempt(app, owner_id, client, template, case)
+        return await _attempt(app, owner_id, client, template, case, tap)
     except TimeoutError:
         return [TIMEOUT_MESSAGE]
 
@@ -497,9 +556,11 @@ async def _attempt(
     client: httpx2.AsyncClient,
     template: str,
     case: Case,
+    tap: KnowledgeTap | None = None,
 ) -> list[str]:
     """One try of a case: plain-sentence failures, empty when it passes. Tool checks see
     the calls of the last turn only (a reply cites what this turn found)."""
+    tap = tap or KnowledgeTap()
     called: list[dict[str, Any]] = []  # every turn's tool calls
     if isinstance(case.input, str):
         turns = [case.input]
@@ -515,6 +576,7 @@ async def _attempt(
         conversation_id = r.json()["conversation_id"]
         result: dict[str, Any] = {}
         for turn in turns:
+            tap.reset()
             result, failure = await _post(
                 client, f"/v1/conversations/{conversation_id}/messages", {"message": turn}
             )
@@ -525,6 +587,7 @@ async def _attempt(
                 break
     else:
         text = turns[0] if len(turns) == 1 else "\n\n".join(turns)
+        tap.reset()
         result, failure = await _post(client, "/v1/runs", {"input": text})
         if failure:
             return [failure]
@@ -537,7 +600,7 @@ async def _attempt(
             raise CapReached(message)
         return [error]
     # CPU-bound (regex, JSON Schema): off the event loop.
-    last = tool_trace(result)
+    last = tap.attach(tool_trace(result))
     return await asyncio.to_thread(evaluate, case, result.get("output") or "", last)
 
 

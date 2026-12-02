@@ -1,0 +1,90 @@
+# Refund helper
+
+Answers refund questions for customers of a small online shop.
+
+Built with Zerolag from an approved plan. It is a small FastAPI app with no Zerolag
+dependency: `prompt.md` holds its instructions, `agent.yaml` its spec, and
+`tests/cases.yaml` the test cases it was checked against.
+
+- **Input:** A customer's message about a refund
+- **Output:** A short, friendly reply
+- **Model:** `anthropic/claude-haiku-5-5`
+
+## Run it
+
+```sh
+cp .env.example .env    # then fill in MODEL_API_KEY and AGENT_API_KEY
+docker compose up --build    # the agent on port 8000, plus SearXNG for web search
+```
+
+`docker-compose.yml` publishes the agent on `127.0.0.1:8000` only. To reach it from other
+machines, put a TLS reverse proxy in front of it, or change the port line to `"8000:8000"`.
+
+Or just the agent: `docker build -t agent . && docker run --env-file .env -p 8000:8000 agent`,
+or without Docker: `uv run --env-file .env uvicorn --factory app.main:create_app`.
+
+| Variable | |
+|---|---|
+| `MODEL` | The model, as `provider/model`. |
+| `MODEL_API_KEY` | Your Anthropic API key. |
+| `MODEL_BASE_URL` | Optional Anthropic-compatible base URL. |
+| `AGENT_API_KEY` | The key callers must send. |
+| `DATABASE_URL` | Optional; run history goes to SQLite at `data/runs.db` by default. |
+| `PUBLIC_URL` | Optional public base URL for the A2A agent card; defaults to the request's URL. |
+| `ZEROLAG_TOOLS_URL` | Zerolag's tool gateway, set by Zerolag. Leave it empty to run the tools here. |
+| `SEARCH_PROVIDER` | `searxng` (default) or `tavily` (Tavily only). |
+| `SEARXNG_URL` | Your SearXNG; `http://searxng:8080` is the one `docker-compose.yml` runs. |
+| `TAVILY_API_KEY` | Optional Tavily key: the fallback when SearXNG is down or finds nothing. |
+
+## Tools
+
+The agent's tools are listed in `agent.yaml` (`tools`). They run in one of two modes:
+
+- **On Zerolag** (`ZEROLAG_TOOLS_URL` set): each call goes to Zerolag's tool gateway, which
+  checks, limits and meters it.
+- **Standalone** (`ZEROLAG_TOOLS_URL` empty, the default here): the agent runs the tools
+  itself with `app/zltools/`, copies of Zerolag's own tool code — the same public-address
+  checks for `read_page` and `fetch_json` (no private, local or cloud-metadata addresses, no
+  ports but 80 and 443, every redirect re-checked), the same size caps and page-extraction
+  defences, and the same safe `calculator`. Pages are extracted in at most two worker
+  processes, started on first use. `web_search` asks the SearXNG at `SEARXNG_URL`, then
+  Tavily when `TAVILY_API_KEY` is set; with `SEARCH_PROVIDER=tavily` it asks only Tavily.
+  When neither answers, the tool says "Web search isn't available right now."
+
+A run makes at most 10 tool calls and stops offering tools after 120 seconds.
+Tool agents can take up to about 2 minutes per call.
+
+## Call it
+
+Every call except `/health` needs `Authorization: Bearer $AGENT_API_KEY`.
+
+```sh
+curl -s localhost:8000/v1/runs \
+  -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
+  -d '{"input": "…"}'
+# → {"run_id": "run_…", "status": "succeeded", "output": "…", "error": null}
+```
+
+- `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
+- `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page.
+- `GET /health`: liveness, no key needed.
+
+## MCP
+
+`/mcp` is an MCP server (streamable HTTP) with one tool, `run(input) → output`. Point any
+MCP client at `http://localhost:8000/mcp` with the header
+`Authorization: Bearer $AGENT_API_KEY`.
+
+## A2A
+
+The agent card is at `/.well-known/agent-card.json` (public). Send A2A JSON-RPC
+`message/send` (or `SendMessage`) to `/a2a` with the same bearer key:
+
+```sh
+curl -s localhost:8000/a2a \
+  -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message":
+       {"role": "user", "messageId": "1", "parts": [{"kind": "text", "text": "…"}]}}}'
+```
+
+Every call, through any of REST, MCP or A2A, is one recorded run in `GET /v1/runs`.

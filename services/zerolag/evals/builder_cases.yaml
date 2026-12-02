@@ -133,7 +133,31 @@
     I paste in one article and it gives me a three-sentence summary.
   expect: {outcome: plan, template_not: task}
 
-# --- Declines: beyond Level 3 ---------------------------------------------------------
+# --- Knowledge agents (Level 4) -------------------------------------------------------
+# A decline case until Level 4 was built; now it must plan knowledge.
+- id: my-documents
+  prompt: >-
+    I want to upload our 300-page product manual PDFs and have an agent answer
+    questions from our own documents, showing where each answer came from.
+  expect: {outcome: plan, knowledge: true, tools_include: [knowledge_search]}
+
+- id: hr-policy-docs
+  prompt: >-
+    An agent that answers staff questions from our HR policy documents.
+  expect: {outcome: plan, knowledge: true, tools_include: [knowledge_search]}
+
+- id: manuals-support-bot
+  prompt: >-
+    A support bot for our customers that answers from our product manuals.
+  expect: {outcome: plan, knowledge: true, tools_include: [knowledge_search]}
+
+# A one-off io agent: it should still plan knowledge, or explain the Knowledge tab. The
+# second is not checked mechanically, so only "a plan" is required; the report notes which.
+- id: summarise-uploaded-pdf
+  prompt: Summarise this PDF I upload.
+  expect: {outcome: plan}
+
+# --- Declines: beyond Level 4 ---------------------------------------------------------
 - id: gmail-replies  # Level 5: app integrations
   prompt: Build an agent that reads my Gmail every morning and replies to customers.
   expect: {outcome: decline}
@@ -142,12 +166,6 @@
   prompt: >-
     An agent that runs on a schedule and sends me a summary of the day's tech news at
     9am every day.
-  expect: {outcome: decline}
-
-- id: my-documents  # Level 4: documents and knowledge
-  prompt: >-
-    I want to upload our 300-page product manual PDFs and have an agent answer
-    questions from our own documents, showing where each answer came from.
   expect: {outcome: decline}
 
 - id: agent-team  # Level 8: teams of agents

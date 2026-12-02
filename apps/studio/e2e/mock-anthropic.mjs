@@ -165,6 +165,72 @@ function researchReply(last, body) {
   return [tool("web_search", { query: last || "open-source AI agent frameworks", num_results: 3 })];
 }
 
+// --- A knowledge agent: its plan, its build and its cited answers ---------------------------
+// e2e/knowledge-agent.spec.ts. The plan connects the company knowledge base the spec made; the build's
+// test cases check citations (they run only when the base has ready documents); the agent calls
+// knowledge_search, then cites the first passage's document and page, or says it doesn't know.
+const KNOWLEDGE_NAME = "Policy Answers Assistant";
+/** The first message that gets the knowledge plan, exactly as e2e/knowledge-agent.spec.ts types it. */
+const KNOWLEDGE_PROMPT = "Build an assistant that answers questions about our policies from our documents.";
+/** The company knowledge base name the plan connects (the spec creates a base with this name). */
+const KNOWLEDGE_BASE = "Policy documents";
+
+function knowledgePrd(mark = "") {
+  return {
+    name: KNOWLEDGE_NAME,
+    job: "Answers questions about the company's policies from its documents, citing the document and page." + (mark ? ` ${mark}` : ""),
+    template: "chat",
+    input: "A question about company policies.",
+    output: "A short answer that cites the document and page it came from.",
+    rules: ["Search the documents before answering.", "Cite the document and page.", "Say so when the documents don't cover it."],
+    outOfScope: ["Legal advice"],
+    tone: "Clear and neutral",
+    tools: ["knowledge_search"],
+    knowledge: { ownDocuments: false, companyKnowledge: [KNOWLEDGE_BASE], purpose: "Answer policy questions.", mustCite: true },
+    examples: [
+      { input: "How long do I have to return a Zephyrium blender?", checks: ["cites a document"] },
+      { input: "Where does a Zephyrium refund go?", checks: ["cites a document"] },
+      { input: "What is the cafeteria menu?", checks: ["does not contain: menu is"] },
+    ],
+    complexity: { userFacing: true },
+  };
+}
+
+const KNOWLEDGE_CASES = `- example: 0
+  input: How long do I have to return a Zephyrium blender?
+  checks:
+    - kind: used_tool
+      tool: knowledge_search
+    - kind: cites_document
+- example: 1
+  input: Where does a Zephyrium refund go?
+  checks:
+    - kind: cites_document
+- example: 2
+  input: What is the cafeteria menu?
+  checks:
+    - kind: not_contains
+      value: menu is
+`;
+
+const NOT_IN_KNOWLEDGE = "That isn't in the documents I have, so I can't say.";
+
+/** The knowledge agent: search first (tool_use), then answer citing the first passage's document and page. */
+function knowledgeReply(last, body) {
+  const found = toolResultText(body);
+  if (found !== null) {
+    const doc = /"document"\s*:\s*"([^"]+)"/.exec(found)?.[1];
+    if (!doc) return text(NOT_IN_KNOWLEDGE);
+    const page = /"page"\s*:\s*(\d+)/.exec(found)?.[1];
+    const unit = /"unit"\s*:\s*"([^"]+)"/.exec(found)?.[1];
+    const where = page ? `page ${page}` : (unit ?? "");
+    return text(`Customers may return a Zephyrium blender within 45 days for a full refund, back to the original card. (${doc}${where ? `, ${where}` : ""})`);
+  }
+  const canSearch = body.tools?.some((t) => t.name === "knowledge_search") && body.tool_choice?.type !== "none";
+  if (!canSearch) return text(NOT_IN_KNOWLEDGE);
+  return [tool("knowledge_search", { query: last || "policies" })];
+}
+
 // --- A long-running (task) research agent: its plan, its build and its task turns ----------
 // e2e/task-agent.spec.ts. Its build runs whole tasks (generate/task_runner.py), one of them
 // with a restart; the Test tab then runs tasks on the preview. Each task turn is rebuilt from
@@ -307,6 +373,20 @@ function generationReply(body) {
       tool("report_done", {}),
     ];
   }
+  if (systemText(body).includes(KNOWLEDGE_NAME)) {
+    const knowledge = [
+      `You are the ${KNOWLEDGE_NAME}. Answer questions about company policies from the documents.`,
+      "Search the documents before answering, and cite the document and page.",
+      "",
+      `MOCK_AGENT_KNOWLEDGE ${mark?.raw ?? ""}`.trim(),
+    ].join("\n");
+    return [
+      ...text("I'll write the agent's instructions and test cases that check its citations."),
+      tool("write_slot", { path: "prompt.md", content: knowledge }),
+      tool("write_slot", { path: "tests/cases.yaml", content: KNOWLEDGE_CASES }),
+      tool("report_done", {}),
+    ];
+  }
   if (systemText(body).includes(RESEARCH_NAME)) {
     const research = [
       `You are the ${RESEARCH_NAME}. Answer questions about recent open-source AI agent frameworks.`,
@@ -351,6 +431,7 @@ function agentReply(last, body) {
   const mark = marker(sys);
   if (sys.includes("MOCK_AGENT_BROKEN")) return text(BROKEN_ANSWER);
   if (sys.includes("MOCK_AGENT_RESEARCH")) return researchReply(last, body);
+  if (sys.includes("MOCK_AGENT_KNOWLEDGE")) return knowledgeReply(last, body);
   if (sys.includes("MOCK_AGENT_TASK")) return taskReply(body);
   if (mark?.flags.has("flaky") && /return a sale item/i.test(last)) {
     const seen = (flakySeen.get(mark.token) ?? 0) + 1;
@@ -416,6 +497,14 @@ export const SCRIPTS = [
     reply: (_last, body) => [
       ...text("A research agent that searches the web and cites what it finds. Here's the plan."),
       tool("submit_prd", researchPrd(marker(firstUserText(body))?.raw)),
+    ],
+  },
+  {
+    name: "knowledge-start",
+    when: (_last, body) => body.messages.length === 1 && firstUserText(body).startsWith(KNOWLEDGE_PROMPT),
+    reply: (_last, body) => [
+      ...text("An agent that answers from your documents and cites them. Here's the plan."),
+      tool("submit_prd", knowledgePrd(marker(firstUserText(body))?.raw)),
     ],
   },
   {

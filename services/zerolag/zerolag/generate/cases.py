@@ -3,6 +3,7 @@
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -106,7 +107,27 @@ class MaxToolCalls(_Strict):
     n: Annotated[int, Field(ge=1, le=MAX_TOOL_CALLS)]
 
 
-TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls)
+class CitesDocument(_Strict):
+    """The reply cites a passage that knowledge_search returned in the same run: the
+    document's title as a whole phrase, and (with `page`, which the build sets from the plan's
+    mustCite) that passage's page or unit label next to it."""
+
+    kind: Literal["cites_document"]
+    page: bool = True
+
+
+TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls, CitesDocument)
+KNOWLEDGE_TOOL = "knowledge_search"
+NEEDS_DOCUMENTS = "Add documents in the Knowledge tab to run this check."
+
+
+def is_knowledge_case(case: "Case | TaskCase") -> bool:
+    """A case that needs the agent's documents: it checks a citation or knowledge_search use."""
+    return any(
+        isinstance(c, CitesDocument) or (isinstance(c, UsedTool) and c.tool == KNOWLEDGE_TOOL)
+        for c in case.checks
+    )
+
 
 Check = Annotated[
     Contains
@@ -119,7 +140,8 @@ Check = Annotated[
     | UsedTool
     | DidNotUseTool
     | CitesUrl
-    | MaxToolCalls,
+    | MaxToolCalls
+    | CitesDocument,
     Field(discriminator="kind"),
 ]
 
@@ -278,6 +300,11 @@ def _parse_task_cases(
             raise ValueError(_invalid(i, e)) from None
         _vet_task_case(i, cases[-1], task)
         _vet_tool_checks(i, cases[-1], tools)
+        if any(isinstance(c, CitesDocument) for c in cases[-1].checks):
+            raise ValueError(
+                f"Test case {i} checks a document citation, which a long-running agent's tests "
+                "can't check yet. Use used_tool knowledge_search instead."
+            )
     if not any(c.kill_after_events is not None for c in cases):
         raise ValueError(NO_KILL_CASE)
     return cases
@@ -334,6 +361,11 @@ def _vet_tool_checks(i: int, case: "Case | TaskCase", tools: Sequence[str]) -> N
             raise ValueError(
                 f"Test case {i} checks that the reply cites a source, but this agent has no "
                 "tool that finds one (web_search, read_page or fetch_json)."
+            )
+        if isinstance(check, CitesDocument) and KNOWLEDGE_TOOL not in tools:
+            raise ValueError(
+                f"Test case {i} checks that the reply cites a document, but this agent doesn't "
+                "search documents (knowledge_search)."
             )
 
 
@@ -400,6 +432,76 @@ def _trace_urls(trace: Iterable[dict[str, Any]]) -> set[str]:
     return found
 
 
+def _trace_passages(trace: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The passages knowledge_search returned: [{document, page, unit}] (see runner.KnowledgeTap)."""
+    return [
+        p
+        for call in trace
+        for p in call.get("result_documents") or ()
+        if isinstance(p, dict) and isinstance(p.get("document"), str) and p["document"].strip()
+    ]
+
+
+def _norm(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _phrase(text: str) -> str:
+    """`text` as a whole-phrase pattern: word boundaries at both ends, any run of spaces."""
+    words = [re.escape(w) for w in text.split()]
+    return r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)"
+
+
+def _titles(title: str) -> list[str]:
+    """A document title as a reply may name it: as given, and without a file extension."""
+    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", title).strip()
+    return [n for n in dict.fromkeys((title.strip(), stem)) if len(n) >= 3]
+
+
+# A title counts as cited (when no page is needed, or the passage has none) only in a
+# citation's shape: in brackets or quotes, or after "source" / "see" / "according to".
+_CITE_BEFORE = re.compile(r"(?:[(\[\"'“‘*_]|source[s]?\s*:|(?<!\w)see|according\s+to)\s*$")
+_WINDOW = 80  # characters before or after the title where its page or unit must appear
+
+
+def _marker(passage: dict[str, Any]) -> str | None:
+    """The pattern for the passage's page ("p. 4", "page 4", "pp. 4") or unit label."""
+    parts = []
+    page = passage.get("page")
+    if isinstance(page, int) and not isinstance(page, bool):
+        parts.append(rf"(?<!\w)(?:p|pp|page|pg)\.?\s*{page}(?!\d)")
+    unit = passage.get("unit")
+    if isinstance(unit, str) and len(unit.strip()) >= 2:
+        parts.append(_phrase(_norm(unit)))
+    return "|".join(parts) or None
+
+
+def _cites(text: str, passage: dict[str, Any], page: bool) -> bool:
+    marker = _marker(passage) if page else None
+    for title in _titles(passage["document"]):
+        for m in re.finditer(_phrase(_norm(title)), text):
+            if marker is not None:
+                near = (
+                    text[max(0, m.start() - _WINDOW) : m.start()]
+                    + " "
+                    + text[m.end() : m.end() + _WINDOW]
+                )
+                if re.search(marker, near):
+                    return True
+            elif _CITE_BEFORE.search(text[max(0, m.start() - 20) : m.start()]):
+                return True
+    return False
+
+
+def cites_document(output: str, passages: Iterable[dict[str, Any]], page: bool = True) -> bool:
+    """Whether `output` cites one of the passages knowledge_search returned: its document
+    title as a whole phrase (case and Unicode form ignored), followed within a few words by
+    that passage's page or unit when `page` and the passage has one; otherwise in a
+    citation's shape (brackets, quotes, "source:")."""
+    text = _norm(output)
+    return any(_cites(text, p, page) for p in passages)
+
+
 def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str | None:
     # only calls that ran count: a refused call (limit, deadline, unknown tool, bad input)
     # didn't use the tool. Agents from before `called` was recorded ran every call they list.
@@ -417,6 +519,9 @@ def _tool_check(check: Check, output: str, trace: list[dict[str, Any]]) -> str |
         case CitesUrl():
             if not urls_in(output) & _trace_urls(trace):
                 return "The reply doesn't cite a source it found."
+        case CitesDocument():
+            if not cites_document(output, _trace_passages(trace), check.page):
+                return "The reply doesn't cite a document it found."
     return None
 
 
@@ -482,7 +587,9 @@ def _check(check: Check, output: str) -> str | None:
 
 def evaluate(case: Case, output: str, tool_trace: list[dict[str, Any]] | None = None) -> list[str]:
     """Plain-sentence failures for one case; empty when every check passes. `tool_trace` is
-    the tools the run (its last turn) called: [{name, ok, called, error, result_urls}]."""
+    the tools the run (its last turn) called: [{name, ok, called, error, result_urls}], plus
+    `result_documents` on knowledge_search calls (the passages it returned: document, page,
+    unit)."""
     return _failures(case.checks, output, tool_trace)
 
 

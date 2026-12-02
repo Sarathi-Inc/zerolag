@@ -1,7 +1,6 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("Documents and knowledge", "Level 4"),
     ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
     ("Memory across conversations", "Level 6"),
     ("Learning from feedback", "Level 7"),
@@ -67,5 +66,23 @@ def test_can_build_mentions_long_running_tasks(app):
     text = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     assert "long research and batch tasks, up to 4 hours, with progress, stop and webhooks" in text
     assert "Long-running tasks" not in text
-    for left in ("schedules", "approvals", "Documents", "Memory", "Teams", "Browser"):
+    for left in ("schedules", "approvals", "Memory", "Teams", "Browser"):
         assert left in text
+
+
+KNOWLEDGE_LINE = (
+    "Agents that answer from your documents and your company's knowledge, with page citations."
+)
+
+
+async def test_knowledge_moved_from_not_yet_to_can_build(app, client):
+    c = capabilities(app.state.catalog, app.state.provider_keys)
+    assert c.knowledge == KNOWLEDGE_LINE
+    assert all("Documents" not in n.feature for n in c.not_yet)
+    text = capability_text(c)
+    assert f"- {KNOWLEDGE_LINE}" in text
+    assert text.index(KNOWLEDGE_LINE) < text.index("Not yet:")
+    assert "Documents and knowledge" not in text
+    body = (await client.get("/api/capabilities")).json()
+    assert body["knowledge"] == KNOWLEDGE_LINE
+    assert all(n["feature"] != "Documents and knowledge" for n in body["not_yet"])

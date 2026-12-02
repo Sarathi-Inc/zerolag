@@ -8,6 +8,8 @@ members = ["services/*"]
 
 [tool.ruff]
 line-length = 100
+# Pinned renders the template tests compare against, byte for byte.
+extend-exclude = ["templates/fixtures"]
 
 [tool.ruff.lint]
 extend-select = ["I"]

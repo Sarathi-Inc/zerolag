@@ -164,3 +164,14 @@ def test_template_not_and_shape() -> None:
     assert score(case(shape="research"), plan(tp), built=False) == [
         "task shape was batch, expected research"
     ]
+
+
+def test_knowledge_expectation() -> None:
+    knowledge = {"ownDocuments": True, "purpose": "Answer from the HR policies."}
+    with_knowledge = prd(knowledge=knowledge)
+    assert score(case(knowledge=True), plan(with_knowledge), built=False) == []
+    assert score(case(knowledge=True), plan(), built=False) == ["expected a knowledge section"]
+    assert score(case(knowledge=False), plan(with_knowledge), built=False) == [
+        "expected no knowledge section"
+    ]
+    assert score(case(), plan(with_knowledge), built=False) == []
