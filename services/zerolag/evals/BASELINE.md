@@ -72,18 +72,23 @@ After the builder learned knowledge agents (plan 3 Task 3: a `knowledge` plan se
 decline case `my-documents` is now a plan case (`knowledge: true`), and three cases were
 added: `hr-policy-docs`, `manuals-support-bot` and `summarise-uploaded-pdf`.
 
-- **First full run: 25/32 (78%), all 8 declines pass, $0.87.** All 7 failures were one
-  bug, not the model: the project view added `missing` inside the plan's knowledge section,
-  so the stored plan no longer validated as a `PrdView` (the eval driver reads it back).
-  Fixed by returning `knowledgeMissing` beside the plan instead. The same run showed the
-  builder planning knowledge for agents that don't need documents (`onboarding-guide`,
-  `quick-question-stays-chat`, `hr-leave-faq`), so the prompt now says to plan knowledge
-  only when the answers live in documents, and to put facts given in the message in the rules.
-- **Re-run of those 7 plus 3 controls, after both fixes: 9/10, $0.30.** All four knowledge
-  cases plan a knowledge section with `knowledge_search` and own documents (the one-off
-  "summarise this PDF I upload" plans a chat agent with own documents). The three agents
-  that don't need documents plan none. The one failure is `hr-leave-faq` adding
-  `calculator` (the over-tooling habit seen before with `datetime_now`, not knowledge).
-- **Combined (latest result per case): 31/32 (97%), declines 8/8.** Total spend $1.17.
-  Not one clean full run of the final prompt: re-run the whole suite before treating a
-  one-case difference as a regression.
+**Clean full run on the final prompt (code at `7a87a49`): 31/32 (97%), all 8 declines pass,
+$0.86.** Level 3 was 27/29 (93%).
+
+- All four knowledge cases plan a chat agent with a knowledge section, own documents,
+  `knowledge_search` and citations. The one-off "summarise this PDF I upload" also plans
+  own documents.
+- No agent that doesn't need documents got a knowledge section.
+- The one failure is `meeting-notes-json` adding `datetime_now`: the over-tooling habit
+  seen in the first baseline, not knowledge.
+
+History (earlier runs while the prompt changed, not comparable):
+
+- First full run: 25/32, $0.87. All 7 failures were one bug, not the model: the project
+  view added `missing` inside the plan's knowledge section, so the stored plan no longer
+  validated as a `PrdView` (the eval driver reads it back). Fixed by returning
+  `knowledgeMissing` beside the plan. The run also showed knowledge planned for agents that
+  don't need documents, so the prompt now plans knowledge only when the answers live in
+  documents and puts facts given in the message in the rules.
+- Re-run of those 7 plus 3 controls after both fixes: 9/10, $0.30 (`hr-leave-faq` added
+  `calculator`).
