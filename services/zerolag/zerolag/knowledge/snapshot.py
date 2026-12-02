@@ -3,11 +3,20 @@
 The agent's current checklist scope (`scope_for_agent`), as the three files of
 `zerolag.tools.knowledge_local` (which the downloaded agent searches in-process). The stored
 chunk embeddings are reused, never recomputed. A snapshot over 1 GB is refused; over 200 MB
-it is marked large, so the download can say so."""
+it is marked large, so the download can say so.
 
+The manifest's `cosine_floor` stands in for Zerolag's reranker floor standalone: the off-topic
+probe questions (the knowledge package's `retrieve/probes.txt`, the same ones that calibrate
+the reranker floor) are embedded as queries, and the 95th percentile of their best cosine
+against this snapshot is the bar a passage's cosine must reach (or it must match a word)."""
+
+import asyncio
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib import resources
 
+import numpy as np
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +31,11 @@ TOO_LARGE = (
     "documents off for this agent, then download it again."
 )
 FORMAT = 1
+
+
+def probe_questions() -> list[str]:
+    text = (resources.files("zerolag_knowledge.retrieve") / "probes.txt").read_text("utf-8")
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 class SnapshotTooLarge(Exception):
@@ -48,8 +62,16 @@ def _estimate(count: int, text_chars: int) -> int:
     return count * knowledge_local.DIMENSIONS * 4 + text_chars
 
 
-async def export_snapshot(db: AsyncSession, project_id: str) -> SnapshotFiles:
-    """The agent's switched-on documents as snapshot files. Raises SnapshotTooLarge."""
+async def export_snapshot(
+    db: AsyncSession,
+    project_id: str,
+    *,
+    embed_query: Callable[[str], Sequence[float]] | None = None,
+) -> SnapshotFiles:
+    """The agent's switched-on documents as snapshot files. Raises SnapshotTooLarge.
+
+    `embed_query` (Zerolag's embedder: question -> vector, the query prefix its own) embeds the
+    probe questions for `cosine_floor`; without it the manifest has none (word matches only)."""
     scope = await scope_for_agent(db, project_id)
     ids = sorted(scope.document_ids)
     rows: list[dict] = []
@@ -114,6 +136,13 @@ async def export_snapshot(db: AsyncSession, project_id: str) -> SnapshotFiles:
             vectors.append(
                 [0.0] * knowledge_local.DIMENSIONS if embedding is None else list(embedding)
             )
+    array = np.asarray(vectors, dtype=np.float32).reshape(len(rows), knowledge_local.DIMENSIONS)
+    norms = np.linalg.norm(array, axis=1)
+    array = array / np.where(norms == 0, 1.0, norms)[:, None]
+    floor = None
+    if rows and embed_query is not None:
+        probes = await asyncio.to_thread(lambda: [embed_query(q) for q in probe_questions()])
+        floor = knowledge_local.cosine_floor(array, probes)
     manifest = {
         "format": FORMAT,
         "embed_model": knowledge_local.EMBED_MODEL,
@@ -121,9 +150,10 @@ async def export_snapshot(db: AsyncSession, project_id: str) -> SnapshotFiles:
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "documents": documents,
         "counts": {"documents": len(documents), "chunks": len(rows)},
+        "cosine_floor": floor,
     }
     out = SnapshotFiles(
-        files=knowledge_local.pack_snapshot(rows, vectors, manifest),
+        files=knowledge_local.pack_snapshot(rows, array, manifest),
         documents=len(documents),
         chunks=len(rows),
     )

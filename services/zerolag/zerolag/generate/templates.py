@@ -76,9 +76,14 @@ def model_prices(model_id: str, catalog: Catalog | None = None) -> dict[str, flo
 
 
 def context(
-    prd: PrdView, *, build_id: str = "local", catalog: Catalog | None = None
+    prd: PrdView,
+    *,
+    build_id: str = "local",
+    catalog: Catalog | None = None,
+    standalone: bool = False,
 ) -> dict[str, Any]:
-    """What the skeleton's templates are rendered with."""
+    """What the skeleton's templates are rendered with. `standalone`: the package as
+    downloaded (see `standalone_files`), not as Zerolag builds and hosts it."""
     return {
         "build": build_id,
         "model_prices": model_prices(prd.model_tier.model_id, catalog),
@@ -87,9 +92,10 @@ def context(
         "output_format": prd.output_format,
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
-        # A knowledge agent's package also gets numpy and fastembed, the embedding model in
-        # its image, and a README section; its download adds the knowledge/ snapshot.
-        "knowledge": uses_knowledge(prd.tools),
+        # A downloaded knowledge agent searches its knowledge/ snapshot itself, so its package
+        # also gets numpy and fastembed, the embedding model in its image, and a README
+        # section. Hosted on Zerolag it searches through the gateway: none of that.
+        "knowledge": standalone and uses_knowledge(prd.tools),
     }
 
 
@@ -99,6 +105,7 @@ def render(
     *,
     build_id: str = "local",
     catalog: Catalog | None = None,
+    standalone: bool = False,
 ) -> dict[str, str]:
     """Every file of the agent package, keyed by path. Slots are inserted verbatim."""
     skeleton = TEMPLATES_DIR / prd.template / "skeleton"
@@ -108,7 +115,7 @@ def render(
         keep_trailing_newline=True,
         autoescape=False,
     )
-    context_ = context(prd, build_id=build_id, catalog=catalog)
+    context_ = context(prd, build_id=build_id, catalog=catalog, standalone=standalone)
     files: dict[str, str] = {}
     for shared, into in SHARED_DIRS.items():
         root = TEMPLATES_DIR / "_shared" / shared
@@ -129,3 +136,24 @@ def render(
         if path in slots:
             files[path] = slots[path]
     return files
+
+
+# The files a standalone render can change (knowledge agents only).
+STANDALONE_PATHS = ("Dockerfile", "pyproject.toml", "README.md")
+
+
+def standalone_files(
+    prd: PrdView,
+    files: dict[str, str],
+    *,
+    build_id: str = "local",
+    catalog: Catalog | None = None,
+) -> dict[str, str]:
+    """A built package as downloaded: for a knowledge agent, its Dockerfile, pyproject.toml
+    and README.md rendered for standalone use (the search dependencies, the model baked into
+    the image, how knowledge works offline). Every other file, and every other agent's
+    package, is returned as built."""
+    if not uses_knowledge(prd.tools):
+        return files
+    rendered = render(prd, {}, build_id=build_id, catalog=catalog, standalone=True)
+    return {**files, **{p: rendered[p] for p in STANDALONE_PATHS if p in files}}

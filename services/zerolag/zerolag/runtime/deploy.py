@@ -40,10 +40,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from zerolag.builder.models import Project
+from zerolag.builder.prd import PrdView
 from zerolag.builder.routes import Json
+from zerolag.generate import templates
 from zerolag.generate.models import Build
-from zerolag.generate.templates import uses_knowledge
-from zerolag.knowledge import snapshot
+from zerolag.knowledge import jobs, snapshot
 from zerolag.proxy.tokens import ModelToken, hash_token, issue_token
 from zerolag.runtime import agents, images, proxy
 from zerolag.runtime.models import AgentRuntime, slugify
@@ -665,12 +666,20 @@ async def package_zip(request: Request, project: Owned) -> Response:
             raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
         files = await images.package_files(s, build.id)
         knowledge = None
-        if uses_knowledge(await agents.tools_of(s, build)):
-            # The agent's documents as they are now, for its in-process knowledge_search.
+        if templates.uses_knowledge(await agents.tools_of(s, build)):
+            # Downloaded, the agent searches its documents itself: the snapshot as they are
+            # now, and the package files that install and explain that search.
+            embedder, _ = await jobs.models(request.app)
             try:
-                knowledge = await snapshot.export_snapshot(s, project.id)
+                knowledge = await snapshot.export_snapshot(
+                    s, project.id, embed_query=embedder.embed_query
+                )
             except snapshot.SnapshotTooLarge as e:
                 raise HTTPException(status_code=409, detail=str(e)) from None
+            prd = PrdView.model_validate(await agents.plan_of(s, build))
+            files = templates.standalone_files(
+                prd, files, build_id=build.id, catalog=request.app.state.catalog
+            )
     folder = slugify(project.title, set())
     headers = {"Content-Disposition": f'attachment; filename="{folder}.zip"'}
     buf = io.BytesIO()

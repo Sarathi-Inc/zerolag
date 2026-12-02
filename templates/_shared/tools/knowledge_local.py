@@ -3,13 +3,16 @@
 A snapshot is a folder of three files, written by Zerolag when the package is downloaded:
 `snapshot.jsonl.gz` (one chunk per line: text, header, document, unit, page,
 effective_date), `vectors.npy` (float32, one 768-d normalised row per chunk, same order) and
-`manifest.json` (embed model, created at, documents, counts).
+`manifest.json` (embed model, created at, documents, counts, and `cosine_floor`).
 
 Search embeds the query with nomic-embed-text-v1.5 (fastembed, `search_query: ` prefix),
-ranks by cosine and by a small BM25 over each chunk's header and text, and fuses the two
-with RRF (k=60). There is no reranker or relevance floor here (Zerolag's own search has
-both): it keeps the package small. The result has the same shape as Zerolag's
-`knowledge_search`. numpy and fastembed are imported only when a search runs, so agents
+ranks by cosine and by a small BM25 over each chunk's header and text (stopwords left out),
+and fuses the two with RRF (k=60). There is no reranker here (Zerolag's own search has one):
+it keeps the package small. Instead, a passage is kept only when it matches a query word
+(BM25) or its cosine reaches the snapshot's `cosine_floor` (the 95th percentile of the best
+cosine that off-topic questions got at export); with no floor in the manifest (older
+snapshots), only word matches count. Nothing kept means refused. The result has the same
+shape as Zerolag's `knowledge_search`. numpy and fastembed are imported only when a search runs, so agents
 without knowledge never need them.
 
 The ToolDef is the one Zerolag offers the model too (same name, description and schema);
@@ -46,6 +49,23 @@ BM25_B = 0.75
 DIR_ENV = "KNOWLEDGE_DIR"  # where a downloaded agent's snapshot is; default <package>/knowledge
 NO_SNAPSHOT = "This agent's documents aren't in this package."
 
+FLOOR_PERCENTILE = 95
+# fmt: off
+STOPWORDS = frozenset({
+    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are",
+    "as", "at", "be", "because", "been", "before", "being", "below", "between", "both", "but",
+    "by", "can", "could", "did", "do", "does", "doing", "down", "during", "each", "few", "for",
+    "from", "further", "had", "has", "have", "having", "he", "her", "here", "hers", "him",
+    "his", "how", "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more",
+    "most", "my", "no", "nor", "not", "now", "of", "off", "on", "once", "only", "or", "other",
+    "our", "ours", "out", "over", "own", "same", "she", "should", "so", "some", "such", "than",
+    "that", "the", "their", "theirs", "them", "then", "there", "these", "they", "this", "those",
+    "through", "to", "too", "under", "until", "up", "very", "was", "we", "were", "what", "when",
+    "where", "which", "while", "who", "whom", "why", "will", "with", "would", "you", "your",
+    "yours",
+})
+# fmt: on
+
 _TOKEN = re.compile(r"\w+")
 _LOCK = threading.Lock()
 _INDEXES: dict[str, "_Index"] = {}
@@ -59,6 +79,7 @@ class _Index:
     postings: dict[str, list[tuple[int, int]]]  # term -> [(row, term frequency)]
     lengths: list[int]
     avg_length: float
+    cosine_floor: float | None  # None: only word matches keep a passage
 
 
 def _tokens(text: str) -> list[str]:
@@ -87,7 +108,12 @@ def _load(folder: Path) -> _Index:
         for term, tf in counts.items():
             postings.setdefault(term, []).append((i, tf))
     avg = (sum(lengths) / len(lengths)) if lengths else 0.0
-    return _Index(rows, vectors, postings, lengths, avg)
+    floor = None
+    if (folder / MANIFEST_FILE).is_file():
+        value = json.loads((folder / MANIFEST_FILE).read_text(encoding="utf-8")).get("cosine_floor")
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            floor = float(value)
+    return _Index(rows, vectors, postings, lengths, avg, floor)
 
 
 def _index(folder: Path) -> _Index:
@@ -100,10 +126,10 @@ def _index(folder: Path) -> _Index:
 
 
 def _bm25(index: _Index, query: str) -> list[int]:
-    """Rows with any query term, best BM25 first (at most DEPTH)."""
+    """Rows with any query term (stopwords aside), best BM25 first (at most DEPTH)."""
     n = len(index.rows)
     scores: dict[int, float] = {}
-    for term in set(_tokens(query)):
+    for term in set(_tokens(query)) - STOPWORDS:
         posting = index.postings.get(term)
         if not posting:
             continue
@@ -114,19 +140,34 @@ def _bm25(index: _Index, query: str) -> list[int]:
     return sorted(scores, key=lambda r: (-scores[r], r))[:DEPTH]
 
 
-def _cosine(index: _Index, vector: Sequence[float]) -> list[int]:
-    """Rows by cosine similarity to the query, best first (at most DEPTH)."""
+def _similarities(vectors: Any, vector: Sequence[float]) -> Any:
+    """Each row's cosine with `vector` (rows are unit length), as a numpy array."""
     import numpy as np
 
-    if not index.rows:
-        return []
     q = np.asarray(vector, dtype=np.float32)
     norm = float(np.linalg.norm(q))
-    if norm == 0:
-        return []
-    sims = np.asarray(index.vectors @ (q / norm))
-    top = np.argsort(-sims, kind="stable")[:DEPTH]
-    return [int(r) for r in top]
+    if norm == 0 or len(vectors) == 0:
+        return np.zeros(len(vectors), dtype=np.float32)
+    return np.asarray(vectors @ (q / norm))
+
+
+def _cosine(sims: Any) -> list[int]:
+    """Rows by cosine similarity, best first (at most DEPTH)."""
+    import numpy as np
+
+    return [int(r) for r in np.argsort(-sims, kind="stable")[:DEPTH]]
+
+
+def cosine_floor(vectors: Any, probe_vectors: Sequence[Sequence[float]]) -> float | None:
+    """The FLOOR_PERCENTILE-th percentile of the best cosine each off-topic probe question
+    gets against `vectors` (unit rows): a passage that scores below it is no closer to the
+    query than an unrelated question would be. None when there are no rows or probes."""
+    import numpy as np
+
+    if len(vectors) == 0 or not probe_vectors:
+        return None
+    best = [float(_similarities(vectors, p).max()) for p in probe_vectors]
+    return round(float(np.percentile(best, FLOOR_PERCENTILE)), 6)
 
 
 def _fuse(*rankings: list[int]) -> list[int]:
@@ -162,8 +203,15 @@ def search_snapshot(
     k = max(1, min(int(k), MAX_PASSAGES))
     ranked: list[int] = []
     if index.rows:
-        vector = (embed or default_embedder())(QUERY_PREFIX + query)
-        ranked = _fuse(_cosine(index, vector), _bm25(index, query))[:k]
+        sims = _similarities(index.vectors, (embed or default_embedder())(QUERY_PREFIX + query))
+        words = _bm25(index, query)
+        matched = set(words)
+        floor = index.cosine_floor
+        ranked = [
+            r
+            for r in _fuse(_cosine(sims), words)
+            if r in matched or (floor is not None and float(sims[r]) >= floor)
+        ][:k]
     passages = []
     for n, row in enumerate(ranked, start=1):
         chunk = index.rows[row]

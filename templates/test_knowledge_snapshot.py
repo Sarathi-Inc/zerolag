@@ -67,11 +67,14 @@ def fake_embed(text: str) -> list[float]:
     return list(v)
 
 
-def write_snapshot(kl, folder: Path, chunks: list[dict]) -> Path:
-    """A snapshot as Zerolag's export writes it (same packer), embedded with fake_embed."""
+def write_snapshot(kl, folder: Path, chunks: list[dict], floor: float | None = None) -> Path:
+    """A snapshot as Zerolag's export writes it (same packer), embedded with fake_embed.
+    `floor` is the manifest's cosine_floor (left out when None, as in older snapshots)."""
     folder.mkdir(parents=True, exist_ok=True)
     vectors = [fake_embed(f"{c['header']} {c['text']}") for c in chunks]
     manifest = {"embed_model": kl.EMBED_MODEL, "counts": {"chunks": len(chunks)}}
+    if floor is not None:
+        manifest["cosine_floor"] = floor
     for name, content in kl.pack_snapshot(chunks, vectors, manifest).items():
         (folder / name).write_bytes(content)
     return folder
@@ -290,3 +293,101 @@ def test_the_readme_explains_knowledge_for_knowledge_agents_only(template: str) 
 def test_the_manifest_is_json(kl, tmp_path) -> None:
     folder = write_snapshot(kl, tmp_path / "knowledge", CHUNKS)
     assert json.loads((folder / "manifest.json").read_text())["counts"] == {"chunks": 3}
+
+
+# ---- relevance: word matches, or a cosine at or above the snapshot's floor ----
+
+
+def test_without_a_floor_only_word_matches_count(kl, tmp_path) -> None:
+    """An older snapshot (no cosine_floor): a passage needs a query word, stopwords aside."""
+    folder = write_snapshot(kl, tmp_path / "knowledge", CHUNKS)
+    for off_topic in ("volcano eruption Iceland", "what is the", "zzz"):
+        out = kl.search_snapshot(folder, off_topic, embed=fake_embed)
+        assert out["passages"] == [] and out["refused"] is True, off_topic
+    out = kl.search_snapshot(folder, "What is the annual leave?", embed=fake_embed)
+    assert [p["document"] for p in out["passages"]] == ["HR policy"]
+
+
+def test_the_floor_keeps_close_passages_that_share_no_words(kl, tmp_path) -> None:
+    leave = fake_embed(f"{CHUNKS[0]['header']} {CHUNKS[0]['text']}")
+    close = kl.search_snapshot(
+        write_snapshot(kl, tmp_path / "a", CHUNKS, floor=0.5), "zzz", embed=lambda _: leave
+    )
+    assert [p["document"] for p in close["passages"]] == ["HR policy"]
+    too_high = kl.search_snapshot(
+        write_snapshot(kl, tmp_path / "b", CHUNKS, floor=1.01), "zzz", embed=lambda _: leave
+    )
+    assert too_high["refused"] is True and too_high["passages"] == []
+
+
+def test_an_off_topic_question_is_refused_and_an_on_topic_one_found(kl, tmp_path) -> None:
+    # Zerolag's own off-topic probes, embedded as queries, as the export does.
+    text = (ROOT / "services/knowledge/zerolag_knowledge/retrieve/probes.txt").read_text()
+    probes = [fake_embed(kl.QUERY_PREFIX + q) for q in text.splitlines() if q.strip()]
+    vectors = np.asarray([fake_embed(f"{c['header']} {c['text']}") for c in CHUNKS])
+    vectors /= np.linalg.norm(vectors, axis=1)[:, None]
+    floor = kl.cosine_floor(vectors, probes)
+    assert floor is not None
+    folder = write_snapshot(kl, tmp_path / "knowledge", CHUNKS, floor=floor)
+    assert kl.search_snapshot(folder, "Who won the 2010 World Cup?", embed=fake_embed)["refused"]
+    found = kl.search_snapshot(folder, "paid annual leave", embed=fake_embed)
+    assert found["passages"][0]["document"] == "HR policy"
+
+
+def test_cosine_floor_is_the_95th_percentile_of_the_probes_best_cosine(kl) -> None:
+    vectors = np.eye(768, dtype=np.float32)[:2]
+    probes = [np.eye(768)[0] * (i / 100) + np.eye(768)[5] for i in range(101)]
+    best = sorted(float(max(p[0], p[1]) / np.linalg.norm(p)) for p in probes)
+    assert kl.cosine_floor(vectors, probes) == pytest.approx(np.percentile(best, 95), abs=1e-5)
+    assert kl.cosine_floor(vectors[:0], probes) is None
+    assert kl.cosine_floor(vectors, []) is None
+
+
+# ---- hosted vs downloaded: only the download installs the local search ----
+
+FIXTURES = TEMPLATES / "fixtures" / "pre_knowledge"
+
+
+def _prd(template: str, tools: list[str]):
+    from zerolag.builder.prd import PrdView
+
+    extra = {"task": {"shape": "research"}} if template == "task" else {}
+    return PrdView.model_validate({**_c.PRD, **extra, "template": template, "tools": tools})
+
+
+@pytest.mark.parametrize("template", ["chat", "io", "task"])
+def test_packages_without_the_local_search_match_the_pre_knowledge_render(template) -> None:
+    """Pinned against the files as rendered before knowledge existed (commit 3912e12): an
+    agent without knowledge (hosted or downloaded) and a knowledge agent hosted on Zerolag."""
+    from zerolag.generate import templates
+
+    want = {p: (FIXTURES / template / p).read_text() for p in templates.STANDALONE_PATHS}
+    plain = _prd(template, ["web_search"])
+    for files in (
+        templates.render(plain, {}),
+        templates.render(plain, {}, standalone=True),
+        templates.standalone_files(plain, templates.render(plain, {})),
+    ):
+        assert {p: files[p] for p in want} == want
+    hosted = templates.render(_prd(template, ["web_search", "knowledge_search"]), {})
+    for path in ("Dockerfile", "pyproject.toml"):
+        assert hosted[path] == want[path], path
+    assert "## Knowledge" not in hosted["README.md"]
+    assert not any(p.startswith("knowledge/") for p in hosted)
+
+
+@pytest.mark.parametrize("template", ["chat", "io", "task"])
+def test_a_downloaded_knowledge_agent_gets_the_local_search(template) -> None:
+    from zerolag.generate import templates
+
+    prd = _prd(template, ["web_search", "knowledge_search"])
+    hosted = templates.render(prd, {"prompt.md": "Hello.\n"})
+    downloaded = templates.standalone_files(prd, hosted)
+    assert set(downloaded) == set(hosted)
+    changed = {p for p in hosted if hosted[p] != downloaded[p]}
+    assert changed == set(templates.STANDALONE_PATHS)
+    assert downloaded["prompt.md"] == "Hello.\n"
+    assert '"fastembed==0.9.1"' in downloaded["pyproject.toml"]
+    assert "nomic-ai/nomic-embed-text-v1.5" in downloaded["Dockerfile"]
+    assert "## Knowledge" in downloaded["README.md"]
+    assert "fastembed" not in hosted["pyproject.toml"] + hosted["Dockerfile"]

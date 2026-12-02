@@ -77,7 +77,8 @@ EXPECTED: dict[str, set[str]] = {
         "validate_input", "_calculator", "_datetime_now",
     },
     "knowledge_local.py": {
-        "_Index", "_tokens", "_load", "_index", "_bm25", "_cosine", "_fuse",
+        "_Index", "_tokens", "_load", "_index", "_bm25", "_similarities", "_cosine",
+        "cosine_floor", "_fuse",
         "default_embedder", "search_snapshot", "pack_snapshot", "snapshot_dir",
         "_knowledge_search",
     },

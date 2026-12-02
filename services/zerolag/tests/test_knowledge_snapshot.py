@@ -14,6 +14,7 @@ from test_knowledge_routes import (
     ALPHA,
     BETA,
     _agent,
+    _company_kb,
     _upload,
     _user,
     _wait_jobs,
@@ -24,11 +25,15 @@ from zerolag.builder.models import PrdVersion
 from zerolag.builder.prd import PrdView
 from zerolag.generate.models import Build, BuildFile
 from zerolag.knowledge import snapshot
+from zerolag.knowledge.models import AgentConnection
 from zerolag.tools import knowledge_local
 from zerolag_knowledge.ingest.embed import FakeEmbedder
 from zerolag_knowledge.models import Document
 
 EMBED = FakeEmbedder().embed_query
+DELTA = "The Delta archive keeps seventeen thousand maps of the northern coast. " * 3
+OWN_UNCONNECTED = "The unconnected handbook lists every office plant and its watering day. " * 3
+B_AGENT = "Agent B's own notes describe a private launch plan for next spring. " * 3
 GAMMA = "The Gamma ferry sails from Oslo to Kiel every Tuesday with room for two hundred cars. " * 3
 
 
@@ -59,7 +64,7 @@ async def test_export_then_search_finds_the_right_chunk(kapp, tmp_path) -> None:
     a, agent = await _agent_with_docs(kapp)
     try:
         async with kapp.state.sessionmaker() as s:
-            out = await snapshot.export_snapshot(s, agent)
+            out = await snapshot.export_snapshot(s, agent, embed_query=EMBED)
         assert set(out.files) == {"snapshot.jsonl.gz", "vectors.npy", "manifest.json"}
         folder = _write(tmp_path, out.files)
         rows = [json.loads(x) for x in gzip.decompress(out.files["snapshot.jsonl.gz"]).splitlines()]
@@ -72,6 +77,7 @@ async def test_export_then_search_finds_the_right_chunk(kapp, tmp_path) -> None:
         assert manifest["embed_model"] == "nomic-ai/nomic-embed-text-v1.5"
         assert manifest["counts"] == {"documents": 2, "chunks": len(rows)}
         assert out.documents == 2 and not out.large
+        assert isinstance(manifest["cosine_floor"], float)
 
         result = knowledge_local.search_snapshot(
             folder, "How much does the Alpha plan cost?", 3, embed=EMBED
@@ -85,6 +91,9 @@ async def test_export_then_search_finds_the_right_chunk(kapp, tmp_path) -> None:
             folder, "When does the ferry sail to Kiel?", 3, embed=EMBED
         )
         assert "Gamma ferry" in ferry["passages"][0]["text"]
+        # Off-topic: nothing passes the floor or matches a word, so the agent hears "refused".
+        off = knowledge_local.search_snapshot(folder, "Who painted the Mona Lisa?", embed=EMBED)
+        assert off == {"passages": [], "refused": True, "note": knowledge_local.NOTE}
     finally:
         await a.aclose()
 
@@ -175,6 +184,12 @@ async def test_a_knowledge_agents_download_carries_its_snapshot(kapp, tmp_path) 
         assert b"fastembed==" in got["pyproject.toml"]
         assert b"nomic-ai/nomic-embed-text-v1.5" in got["Dockerfile"]
         assert b"## Knowledge" in got["README.md"]
+        # The floor came from Zerolag's embedder (the app's, a fake here).
+        assert isinstance(json.loads(got["knowledge/manifest.json"])["cosine_floor"], float)
+        # Hosted, the same build installs none of it: the stored files stay lean.
+        assert "fastembed" not in files["pyproject.toml"] + files["Dockerfile"]
+        assert "## Knowledge" not in files["README.md"]
+        assert got["app/main.py"].decode() == files["app/main.py"]
     finally:
         await a.aclose()
 
@@ -203,3 +218,42 @@ async def test_an_agent_without_knowledge_downloads_no_snapshot(kapp) -> None:
         assert b"fastembed" not in got["Dockerfile"]
     finally:
         await a.aclose()
+
+
+async def test_without_an_embedder_the_manifest_has_no_floor(kapp) -> None:
+    a, agent = await _agent_with_docs(kapp)
+    try:
+        async with kapp.state.sessionmaker() as s:
+            out = await snapshot.export_snapshot(s, agent)
+        assert json.loads(out.files["manifest.json"])["cosine_floor"] is None
+    finally:
+        await a.aclose()
+
+
+async def test_other_accounts_and_unconnected_bases_are_never_exported(kapp) -> None:
+    """Only the agent's own documents and its connected company bases, in its owner's account:
+    another account's base (even with a forged connection row) and an unconnected base of the
+    owner's own stay out."""
+    a, agent = await _agent_with_docs(kapp)
+    b = await _user(kapp, "b@example.com")
+    try:
+        kb_a = await _company_kb(a, "A unconnected")
+        await _upload(a, f"/api/knowledge/bases/{kb_a}/documents", "own.txt", OWN_UNCONNECTED)
+        kb_b = await _company_kb(b, "B docs")
+        await _upload(b, f"/api/knowledge/bases/{kb_b}/documents", "delta.txt", DELTA)
+        agent_b = await _agent(b)
+        await _upload(b, f"/api/knowledge/agents/{agent_b}/documents", "b.txt", B_AGENT)
+        await _wait_jobs(kapp)
+        async with kapp.state.sessionmaker() as s:
+            s.add(AgentConnection(agent_id=agent, kb_id=kb_b, enabled=True))  # forged
+            await s.commit()
+        async with kapp.state.sessionmaker() as s:
+            out = await snapshot.export_snapshot(s, agent)
+        text = gzip.decompress(out.files["snapshot.jsonl.gz"]).decode()
+        assert "Alpha plan" in text and "Gamma ferry" in text
+        for other in ("Delta archive", "unconnected handbook", "Agent B's own"):
+            assert other not in text, other
+        assert out.documents == 2
+    finally:
+        await a.aclose()
+        await b.aclose()
