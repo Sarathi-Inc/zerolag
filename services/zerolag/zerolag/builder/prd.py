@@ -28,9 +28,20 @@ TOOL_WORDS: dict[str, str] = {
     "calculator": "Calculate exactly",
     "datetime_now": "Know today's date and time zones",
     "knowledge_search": "Search its documents",
+    "apps_list": "See the apps connected",
+    "app_actions": "See what an app can do",
+    "app_run": "Use connected apps",
 }
 ToolName = Literal[
-    "web_search", "read_page", "fetch_json", "calculator", "datetime_now", "knowledge_search"
+    "web_search",
+    "read_page",
+    "fetch_json",
+    "calculator",
+    "datetime_now",
+    "knowledge_search",
+    "apps_list",
+    "app_actions",
+    "app_run",
 ]
 
 

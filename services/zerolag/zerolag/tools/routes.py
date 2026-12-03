@@ -22,6 +22,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.connections import tools as app_tools
 from zerolag.db import get_session
 from zerolag.knowledge import tool as knowledge_tool
 from zerolag.proxy.limits import (
@@ -293,5 +294,7 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
     )
     if name == knowledge_tool.NAME:
         tool = replace(tool, run=knowledge_tool.runner(request, token))
+    elif name in app_tools.NAMES:
+        tool = replace(tool, run=app_tools.runner(name, request, token))
     # Shielded: a cancelled request can't skip recording a call a provider may bill.
     return await run_to_completion(lambda: _run_and_record(request, event_id, tool, data, ctx))
