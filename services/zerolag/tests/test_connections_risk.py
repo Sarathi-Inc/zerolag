@@ -28,8 +28,8 @@ def test_override_beats_hint_and_pattern():
     assert classify("gmail", a("GMAIL_FETCH_EMAILS", "destructiveHint")) == "read"
 
 
-def test_hint_beats_pattern():
-    assert classify("x", a("FOO_DELETE_BAR", "readOnlyHint")) == "read"
+def test_hint_and_pattern_stronger_wins():
+    assert classify("x", a("FOO_DELETE_BAR", "readOnlyHint")) == "delete"
     assert classify("x", a("FOO_GET_BAR", "destructiveHint")) == "delete"
     assert classify("x", a("FOO_GET_BAR", "pay")) == "pay"
 
