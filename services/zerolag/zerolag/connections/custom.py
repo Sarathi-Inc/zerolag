@@ -42,6 +42,14 @@ MSG_TIMEOUT = "That app didn't answer in time."
 MSG_RECONNECT = "That app needs reconnecting."
 MSG_UNREACHABLE = "Zerolag couldn't reach that app."
 MSG_BAD_PATH = "That path isn't allowed. Use a path inside the app's own address."
+MSG_USERINFO = "Put the key in the key field, not in the address."
+MSG_BAD_HEADER = "That header name isn't allowed. Use letters, digits and dashes only."
+MSG_BAD_PREFIX = "That key prefix isn't allowed. Use plain printable characters."
+HIDDEN = "[hidden]"
+MAX_TOOLS = 200
+SCHEMA_CAP = 20_000
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_BAD_HEADERS = {"host", "content-length", "transfer-encoding", "connection"}
 MSG_BAD_METHOD = "That method isn't supported."
 MSG_BAD_CONFIG = "That app's saved settings aren't valid; reconnect the app."
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
@@ -67,11 +75,30 @@ def build_connection(
     if not isinstance(url, str):
         raise CustomError(MSG_BAD_CONFIG)
     try:
+        if httpx.URL(url).userinfo:
+            raise CustomError(MSG_USERINFO)
         _check_url(url)
+    except httpx.InvalidURL:
+        raise CustomError("That isn't a valid web address.") from None
     except NotPublic:
         raise CustomError(NOT_PUBLIC) from None
     except FetchFailed as exc:
         raise CustomError(str(exc)) from None
+    if kind == "http":
+        header = config.get("auth_header", "Authorization")
+        prefix = config.get("auth_prefix", "Bearer ")
+        if (
+            not isinstance(header, str)
+            or not _HEADER_NAME.match(header)
+            or header.lower() in _BAD_HEADERS
+        ):
+            raise CustomError(MSG_BAD_HEADER)
+        if (
+            not isinstance(prefix, str)
+            or len(prefix) > 64
+            or not all(" " <= c <= "~" for c in prefix)
+        ):
+            raise CustomError(MSG_BAD_PREFIX)
     keep = {"base_url", "auth_header", "auth_prefix"} if kind == "http" else {"url"}
     clean = {k: v for k, v in config.items() if k in keep and isinstance(v, str)}
     try:
@@ -135,10 +162,30 @@ class _PinnedTransport(httpx2.AsyncBaseTransport):
         await self._inner.aclose()
 
 
+def _redact(value: Any, secret: str | None) -> Any:
+    """The value with every occurrence of the secret hidden, in any nested string."""
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, HIDDEN)
+    if isinstance(value, list):
+        return [_redact(v, secret) for v in value]
+    if isinstance(value, dict):
+        return {_redact(k, secret): _redact(v, secret) for k, v in value.items()}
+    return value
+
+
 def _clean_path(path: Any) -> str:
     if not isinstance(path, str) or not path or len(path) > 2000:
         raise CustomError(MSG_BAD_PATH)
-    decoded = unquote(unquote(path))
+    decoded = path
+    for _ in range(5):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    else:
+        raise CustomError(MSG_BAD_PATH)
     if (
         "://" in decoded
         or decoded.startswith("//")
@@ -163,10 +210,6 @@ def _target_url(base_url: str, path: str, query: Any) -> httpx.URL:
     if url.host != base.host or url.scheme != base.scheme or url.port != base.port:
         raise CustomError(MSG_BAD_PATH)
     return url
-
-
-def _request_risk(method: str) -> str:
-    return "read" if method == "GET" else "delete" if method == "DELETE" else "write"
 
 
 _REQUEST_SCHEMA = {
@@ -315,7 +358,8 @@ class CustomProvider:
             raise CustomError("That app has no such action.")
         url = _target_url(base_url, args.get("path"), args.get("query"))
         headers = {"Accept": "application/json, text/plain;q=0.9, */*;q=0.1"}
-        if key := self._secret(conn):
+        key = self._secret(conn)
+        if key:
             headers[cfg.get("auth_header") or "Authorization"] = (
                 cfg.get("auth_prefix", "Bearer ") + key
             )
@@ -342,7 +386,8 @@ class CustomProvider:
         async with client:
             for i, (target, hdrs, ext) in enumerate(targets):
                 try:
-                    return await self._http_once(client, method, target, hdrs, ext, body)
+                    out = await self._http_once(client, method, target, hdrs, ext, body)
+                    return _redact(out, key)
                 except httpx.ConnectError:
                     if i == len(targets) - 1:
                         raise
@@ -423,10 +468,14 @@ class CustomProvider:
             out: list[ActionInfo] = []
             cursor = None
             for _ in range(20):
+                if len(out) >= MAX_TOOLS:
+                    break
                 page = await session.list_tools(
                     params=PaginatedRequestParams(cursor=cursor) if cursor else None
                 )
                 for tool in page.tools:
+                    if len(out) >= MAX_TOOLS:
+                        break
                     ann = tool.annotations
                     hint = None
                     if ann is not None:
@@ -434,14 +483,12 @@ class CustomProvider:
                             hint = "read"
                         elif ann.destructive_hint is True:
                             hint = "delete"
-                    out.append(
-                        ActionInfo(
-                            tool.name,
-                            (tool.description or "")[:400],
-                            tool.input_schema or {},
-                            hint or "write",
-                        )
-                    )
+                    schema = tool.input_schema or {}
+                    desc = (tool.description or "")[:400]
+                    if len(json.dumps(schema, default=str)) > SCHEMA_CAP:
+                        schema = {"type": "object"}
+                        desc = (desc + " (Its input schema was too large to show.)").strip()
+                    out.append(ActionInfo(tool.name, desc, schema, hint or "write"))
                 cursor = page.next_cursor
                 if not cursor:
                     break
@@ -452,16 +499,26 @@ class CustomProvider:
     async def _mcp_call(
         self, conn: Connection, action: str, args: dict[str, Any]
     ) -> dict[str, Any]:
+        key = self._secret(conn)
+
         async def work(session) -> dict[str, Any]:
             res = await session.call_tool(action, args or {})
             text = "\n".join(
                 getattr(block, "text", "") for block in res.content if hasattr(block, "text")
             )
-            out: dict[str, Any] = {"content": text}
+            truncated = len(text) > BODY_CAP
+            out: dict[str, Any] = {"content": text[:BODY_CAP]}
             if res.structured_content is not None:
-                out["structured"] = res.structured_content
+                dumped = json.dumps(res.structured_content, default=str)
+                if len(dumped) > BODY_CAP:
+                    out["structured"] = dumped[:BODY_CAP]
+                    truncated = True
+                else:
+                    out["structured"] = res.structured_content
             if res.is_error:
                 out["is_error"] = True
-            return out
+            if truncated:
+                out["truncated"] = True
+            return _redact(out, key)
 
         return await self._mcp_session(conn, work)

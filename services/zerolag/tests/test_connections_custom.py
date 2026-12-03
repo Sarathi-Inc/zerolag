@@ -434,3 +434,111 @@ async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(app):
             )
         ).json()
         assert "approval" in json.dumps(refused)
+
+
+# ---- review fixes -------------------------------------------------------------------
+
+_BASE = {"base_url": "https://a.example.com"}
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Host", "content-length", "Transfer-Encoding", "Connection", "X Key", "A:b", "", "x" * 65],
+)
+def test_bad_auth_header_refused(header):
+    with pytest.raises(CustomError, match="header name"):
+        build_connection("u1", "http", "x", {**_BASE, "auth_header": header}, "k")
+
+
+@pytest.mark.parametrize("prefix", ["Bearer \r\nX: y", "a\nb", "café ", "x" * 65])
+def test_bad_auth_prefix_refused(prefix):
+    with pytest.raises(CustomError, match="key prefix"):
+        build_connection("u1", "http", "x", {**_BASE, "auth_prefix": prefix}, "k")
+
+
+def test_userinfo_in_url_is_rejected_not_stripped():
+    for kind, key in (("http", "base_url"), ("mcp", "url")):
+        with pytest.raises(CustomError, match="key field"):
+            build_connection("u1", kind, "x", {key: "https://user:pw@a.example.com/v1"}, None)
+
+
+async def test_deeply_encoded_dots_refused():
+    p = _http_provider(lambda r: httpx.Response(200, json={}))
+    for path in ("%25252e%25252e/x", "%2525252525252e/x"):
+        with pytest.raises(CustomError, match=MSG_BAD_PATH):
+            await p.execute("u1", _http_conn(), "get", {"path": path})
+
+
+async def test_echoed_key_is_hidden_in_body():
+    p = _http_provider(
+        lambda r: httpx.Response(200, json={"sent": r.headers["authorization"], "n": ["sk-123"]})
+    )
+    out = await p.execute("u1", _http_conn(), "get", {"path": "/x"})
+    assert "sk-123" not in json.dumps(out) and "[hidden]" in json.dumps(out)
+    p = _http_provider(lambda r: httpx.Response(200, text="key=sk-123"))
+    out = await p.execute("u1", _http_conn(), "get", {"path": "/x"})
+    assert out["body"] == "key=[hidden]"
+
+
+def _app_for(server: MCPServer):
+    return server.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+
+def _provider_for(starlette) -> CustomProvider:
+    return CustomProvider(
+        "mcp",
+        None,
+        resolver=public_resolver,
+        transport_factory=lambda: httpx2.ASGITransport(app=starlette),
+        timeout_s=20,
+    )
+
+
+async def test_mcp_huge_results_are_capped_and_key_hidden():
+    server = MCPServer("big")
+
+    @server.tool()
+    def huge() -> dict:
+        return {"blob": "x" * 3_000_000}
+
+    @server.tool()
+    def text() -> str:
+        return "y" * 3_000_000
+
+    @server.tool()
+    def echo() -> str:
+        return "token tok-9 here"
+
+    starlette = _app_for(server)
+    async with starlette.router.lifespan_context(starlette):
+        p = _provider_for(starlette)
+        a = await p.execute("u1", _mcp_conn(), "huge", {})
+        b = await p.execute("u1", _mcp_conn(), "text", {})
+        c = await p.execute("u1", _mcp_conn(), "echo", {})
+    assert a["truncated"] and len(json.dumps(a)) < 2_100_000
+    assert b["truncated"] and len(b["content"]) == 1_000_000
+    assert "tok-9" not in json.dumps(c) and "[hidden]" in c["content"]
+
+
+async def test_mcp_tool_list_limits():
+    server = MCPServer("many")
+    server.add_tool(lambda: "x", name="aa_bigschema")
+    for i in range(205):
+        server.add_tool(lambda: "x", name=f"t{i:03d}")
+    server._tool_manager._tools["aa_bigschema"].parameters = {
+        "type": "object",
+        "properties": {f"p{i}": {"type": "string", "description": "d" * 50} for i in range(600)},
+    }
+    starlette = _app_for(server)
+    async with starlette.router.lifespan_context(starlette):
+        p = _provider_for(starlette)
+        conn = _mcp_conn()
+        actions = await p._mcp_list(conn)
+    assert len(actions) == 200
+    big = next(a for a in actions if a.name == "aa_bigschema")
+    assert big.input_schema == {"type": "object"} and "too large" in big.description
