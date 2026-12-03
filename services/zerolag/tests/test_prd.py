@@ -64,6 +64,9 @@ def test_prd_tool_names_are_the_registry_and_each_has_plain_words():
         "calculator": "Calculate exactly",
         "datetime_now": "Know today's date and time zones",
         "knowledge_search": "Search its documents",
+        "apps_list": "See the apps connected",
+        "app_actions": "See what an app can do",
+        "app_run": "Use connected apps",
     }
     assert tool_words(["calculator", "web_search"]) == ["Calculate exactly", "Search the web"]
 

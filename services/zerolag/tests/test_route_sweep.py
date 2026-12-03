@@ -95,6 +95,21 @@ async def _create_suggestion(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_connection(client: httpx.AsyncClient):
+    r = await client.post(
+        "/api/connections/custom",
+        json={"kind": "mcp", "label": "Docs", "url": "https://mcp.example.com/mcp"},
+    )
+    assert r.status_code == 201
+    rid = r.json()["id"]
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/connections")).json()["connections"]
+        assert rid in [c["id"] for c in listed]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -167,6 +182,8 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/knowledge/agents/{agent_id}/documents"): _create_project,
     ("POST", "/api/knowledge/agents/{agent_id}/search"): _create_project,
     ("POST", "/api/knowledge/ontology/suggestions/{suggestion_id}"): _create_suggestion,
+    ("POST", "/api/connections/{connection_id}/refresh"): _create_connection,
+    ("DELETE", "/api/connections/{connection_id}"): _create_connection,
 }
 
 

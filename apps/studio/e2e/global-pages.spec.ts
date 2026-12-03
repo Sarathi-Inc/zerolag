@@ -21,7 +21,7 @@ for (const path of ["/usage", "/settings", "/integrations"]) {
   test(`a11y ${path}`, async ({ page }) => {
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByText(/No model calls yet|No model tokens yet|Right now Zerolag can build/).first()).toBeVisible();
+    await expect(page.getByText(/No model calls yet|No model tokens yet|Your connections/).first()).toBeVisible();
     await expectNoA11yViolations(page);
   });
 }

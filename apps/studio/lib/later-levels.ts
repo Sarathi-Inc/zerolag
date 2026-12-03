@@ -3,7 +3,7 @@
 // later-level panels, the agent Overview cards and the composer chips, so they
 // all agree; e2e/later-level.spec.ts checks it against GET /api/capabilities.
 
-export type LaterArea = "browser" | "skills" | "memory" | "schedule" | "integrations";
+export type LaterArea = "browser" | "skills" | "memory" | "schedule";
 
 export interface LaterFeature {
   /** panel heading: "<feature> are coming in <level>" */
@@ -20,5 +20,4 @@ export const LATER_LEVELS: Record<LaterArea, LaterFeature> = {
   skills: { feature: "Skills", level: "Level 9", capability: "Finding new skills on its own" },
   memory: { feature: "Saved memories", level: "Level 6", capability: "Memory across conversations" },
   schedule: { feature: "Schedules", level: "Level 5", capability: INTEGRATIONS_SCHEDULES },
-  integrations: { feature: "App integrations", level: "Level 5", capability: INTEGRATIONS_SCHEDULES },
 };
