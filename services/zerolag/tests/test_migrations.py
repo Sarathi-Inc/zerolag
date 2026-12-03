@@ -117,3 +117,50 @@ def test_connections_migration_downgrades_and_upgrades() -> None:
     assert not wanted & asyncio.run(tables())
     command.upgrade(cfg, "head")
     assert wanted <= asyncio.run(tables())
+
+
+def test_approvals_migration_downgrades_and_upgrades() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    tables_sql = "SELECT table_name FROM information_schema.tables WHERE table_schema='public'"
+    wanted = {"approvals", "approval_items", "standing_permissions"}
+    command.upgrade(cfg, "head")
+    assert wanted <= {r[0] for r in asyncio.run(run(tables_sql))}
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1','a@b.c','x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO model_tokens (id, owner_id, purpose, name, token_hash, prefix, "
+            "created_at) VALUES ('m1','u1','dev','t','h','p', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO tool_events (id, owner_id, token_id, tool, status, cost_usd, "
+            "latency_ms, created_at) VALUES ('t1','u1','m1','app_run','pending',0,0, now())"
+        )
+    )
+    command.downgrade(cfg, "0016")
+    assert not wanted & {r[0] for r in asyncio.run(run(tables_sql))}
+    assert asyncio.run(run("SELECT status FROM tool_events"))[0][0] == "refused"
+    command.upgrade(cfg, "head")
+    assert wanted <= {r[0] for r in asyncio.run(run(tables_sql))}

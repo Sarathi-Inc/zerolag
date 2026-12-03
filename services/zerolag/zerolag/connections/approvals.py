@@ -1,0 +1,392 @@
+"""The approval service: create (with dedupe and limits), owner lookup, the decision state
+machine, expiry and standing permissions.
+
+Only the owner decides; callers pass the owner id from the Studio session, never from a token.
+A decision locks the approval row (`SELECT … FOR UPDATE`) and only moves it out of `pending`,
+so a second decision is a no-op that returns the same state. Execution is the executor's job.
+Arguments and results are stored encrypted with Fernet (ZEROLAG_SECRET_KEY).
+"""
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from jsonschema import exceptions as js_exceptions
+from jsonschema import validators
+from sqlalchemy import and_, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.config import Settings
+from zerolag.connections import crypto
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
+from zerolag.connections.provider import ConnectionProvider
+
+MAX_ITEMS = 50
+MAX_PENDING_PER_AGENT = 20
+RISKS = ("read", "write", "send", "delete", "pay")
+STANDING_RISKS = ("write", "send")
+
+MSG_WAITING = "Waiting for your approval in Zerolag."
+MSG_REJECTED = "You declined this action."
+MSG_EXPIRED = "That approval expired."
+MSG_TOO_MANY_PENDING = "This agent has too many approvals waiting."
+MSG_TOO_MANY_ITEMS = f"An approval can hold at most {MAX_ITEMS} actions."
+MSG_NO_ITEMS = "An approval needs at least one action."
+MSG_NOT_FOUND = "That approval wasn't found."
+MSG_PICK_ONE = "Pick at least one action to approve."
+MSG_UNKNOWN_ITEM = "Some of those actions aren't part of this approval."
+MSG_EDIT_UNSELECTED = "Only actions you approve can be edited."
+MSG_EDIT_UNCHECKED = "That action can't be checked right now, so the edit wasn't saved."
+MSG_CONFIRM_PAY = "Confirm the payment before approving it."
+MSG_NO_STANDING = "Only writes and sends can be always allowed."
+MSG_BAD_RISK = "That action's risk level isn't recognised."
+MSG_NO_KEY = "Approvals need ZEROLAG_SECRET_KEY set."
+
+DECIDED = ("approved", "partly_approved", "rejected", "done")
+
+SchemaLookup = Callable[[str, str], Awaitable[dict[str, Any] | None]]
+
+
+class ApprovalError(ConnectionsError):
+    """A plain sentence that is safe to show."""
+
+
+@dataclass(frozen=True)
+class ItemIn:
+    app: str
+    action: str
+    risk: str
+    args: dict[str, Any] = field(default_factory=dict)
+    label: str = ""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _encrypt(plain: str, settings: Settings | None) -> str:
+    try:
+        return crypto.encrypt(plain, settings)
+    except ConnectionsError as exc:
+        raise ApprovalError(MSG_NO_KEY) from exc
+
+
+def args_hash(args: dict[str, Any]) -> str:
+    # Same canonical form as the app_run audit hash (connections/tools.py).
+    from zerolag.connections.tools import args_hash as _hash
+
+    return _hash(args)
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def item_args(item: ApprovalItem, settings: Settings | None = None) -> dict[str, Any]:
+    """The item's decrypted arguments, for the owner's view and the executor."""
+    return json.loads(crypto.decrypt(item.args_ciphertext, settings))
+
+
+def store_result(item: ApprovalItem, result: dict, settings: Settings | None = None) -> None:
+    """Keep the item's result capped at 50,000 characters and encrypted."""
+    from zerolag.connections.tools import cap_result
+
+    item.result_json = _encrypt(_dumps(cap_result(result)), settings)
+
+
+def item_result(item: ApprovalItem, settings: Settings | None = None) -> dict | None:
+    if item.result_json is None:
+        return None
+    return json.loads(crypto.decrypt(item.result_json, settings))
+
+
+def _dedupe_key(items: list[tuple[str, str, str]]) -> str:
+    canonical = json.dumps(sorted(items), separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _same_agent(agent_id: str | None):
+    return Approval.agent_id.is_(None) if agent_id is None else Approval.agent_id == agent_id
+
+
+async def create(
+    db: AsyncSession,
+    *,
+    owner_id: str,
+    agent_id: str | None,
+    token_id: str | None,
+    summary: str,
+    items: list[ItemIn],
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> Approval:
+    """A new pending approval, or the existing pending one for the same actions and args."""
+    if not items:
+        raise ApprovalError(MSG_NO_ITEMS)
+    if len(items) > MAX_ITEMS:
+        raise ApprovalError(MSG_TOO_MANY_ITEMS)
+    if any(i.risk not in RISKS for i in items):
+        raise ApprovalError(MSG_BAD_RISK)
+    settings = settings or Settings()
+    now = now or _now()
+    hashes = [args_hash(i.args) for i in items]
+    key = _dedupe_key([(i.app, i.action, h) for i, h in zip(items, hashes, strict=True)])
+
+    # Serialise creates for one (owner, agent) so dedupe and the pending limit hold under races.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+        {"k": f"approvals:{owner_id}:{agent_id or ''}"},
+    )
+    live = and_(
+        Approval.owner_id == owner_id,
+        _same_agent(agent_id),
+        Approval.status == "pending",
+        Approval.expires_at > now,
+    )
+    existing = await db.scalar(
+        select(Approval).where(live, Approval.dedupe_key == key).order_by(Approval.created_at)
+    )
+    if existing is not None:
+        return existing
+    waiting = await db.scalar(select(func.count()).select_from(Approval).where(live))
+    if (waiting or 0) >= MAX_PENDING_PER_AGENT:
+        raise ApprovalError(MSG_TOO_MANY_PENDING)
+
+    approval = Approval(
+        owner_id=owner_id,
+        agent_id=agent_id,
+        token_id=token_id,
+        summary=summary,
+        status="pending",
+        dedupe_key=key,
+        created_at=now,
+        expires_at=now + timedelta(hours=settings.approval_ttl_hours),
+        edited=False,
+    )
+    approval.items = [
+        ApprovalItem(
+            position=n,
+            app=i.app,
+            action=i.action,
+            risk=i.risk,
+            label=i.label,
+            args_ciphertext=_encrypt(_dumps(i.args), settings),
+            args_sha256=h,
+            selected=True,
+            edited=False,
+            status="pending",
+        )
+        for n, (i, h) in enumerate(zip(items, hashes, strict=True))
+    ]
+    db.add(approval)
+    await db.flush()
+    return approval
+
+
+async def get_for_owner(db: AsyncSession, owner_id: str, approval_id: str) -> Approval | None:
+    return await db.scalar(
+        select(Approval).where(Approval.id == approval_id, Approval.owner_id == owner_id)
+    )
+
+
+async def get_for_agent(
+    db: AsyncSession, owner_id: str, agent_id: str | None, approval_id: str
+) -> Approval | None:
+    """The approval only if it belongs to this owner and was requested by this agent."""
+    return await db.scalar(
+        select(Approval).where(
+            Approval.id == approval_id, Approval.owner_id == owner_id, _same_agent(agent_id)
+        )
+    )
+
+
+def schema_lookup(provider: ConnectionProvider, owner_id: str) -> SchemaLookup:
+    """Find an action's input schema through the provider (None when it isn't offered)."""
+
+    async def lookup(app: str, action: str) -> dict[str, Any] | None:
+        for info in await provider.list_actions(owner_id, app):
+            if info.name == action:
+                return info.input_schema or {}
+        return None
+
+    return lookup
+
+
+def _check_edit(schema: dict[str, Any], args: Any, label: str) -> None:
+    name = label or "this action"
+    if not isinstance(args, dict):
+        raise ApprovalError(f"The edited details for {name} aren't valid.")
+    try:
+        cls = validators.validator_for(schema)
+        cls.check_schema(schema)
+        error = js_exceptions.best_match(cls(schema).iter_errors(args))
+    except js_exceptions.SchemaError as exc:
+        raise ApprovalError(MSG_EDIT_UNCHECKED) from exc
+    if error is None:
+        return
+    where = ".".join(str(p) for p in error.absolute_path)
+    if where:
+        raise ApprovalError(f"The edited {where} for {name} isn't valid.")
+    raise ApprovalError(f"The edited details for {name} aren't valid.")
+
+
+async def decide(
+    db: AsyncSession,
+    owner_id: str,
+    approval_id: str,
+    *,
+    approve: bool,
+    selected: set[str] | None = None,
+    edits: dict[str, dict[str, Any]] | None = None,
+    confirm_pay: bool = False,
+    schema_for: SchemaLookup | None = None,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+) -> Approval:
+    """Record the owner's decision. Atomic: the row is locked, and only `pending` moves.
+
+    A decided approval is returned unchanged (a second decision is a no-op). An expired one is
+    refused with "That approval expired." Nothing changes unless every check passes.
+    """
+    now = now or _now()
+    approval = await db.scalar(
+        select(Approval)
+        .where(Approval.id == approval_id, Approval.owner_id == owner_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if approval is None:
+        raise ApprovalError(MSG_NOT_FOUND)
+    if approval.status == "expired":
+        raise ApprovalError(MSG_EXPIRED)
+    if approval.status != "pending":
+        return approval
+    if approval.expires_at <= now:
+        raise ApprovalError(MSG_EXPIRED)
+
+    items = list(
+        (
+            await db.scalars(
+                select(ApprovalItem)
+                .where(ApprovalItem.approval_id == approval.id)
+                .order_by(ApprovalItem.position)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    by_id = {i.id: i for i in items}
+
+    if not approve:
+        for item in items:
+            item.selected = False
+            item.status = "skipped"
+        approval.status = "rejected"
+        approval.decided_at = now
+        await db.flush()
+        return approval
+
+    chosen = set(by_id) if selected is None else set(selected)
+    if not chosen <= set(by_id):
+        raise ApprovalError(MSG_UNKNOWN_ITEM)
+    if not chosen:
+        raise ApprovalError(MSG_PICK_ONE)
+    edits = edits or {}
+    if not set(edits) <= set(by_id):
+        raise ApprovalError(MSG_UNKNOWN_ITEM)
+    if not set(edits) <= chosen:
+        raise ApprovalError(MSG_EDIT_UNSELECTED)
+    if any(by_id[i].risk == "pay" for i in chosen) and not confirm_pay:
+        raise ApprovalError(MSG_CONFIRM_PAY)
+
+    settings = settings or Settings()
+    new_args: dict[str, tuple[str, str]] = {}
+    for item_id, args in edits.items():
+        item = by_id[item_id]
+        schema = await schema_for(item.app, item.action) if schema_for else None
+        if schema is None:
+            raise ApprovalError(MSG_EDIT_UNCHECKED)
+        _check_edit(schema, args, item.label)
+        digest = args_hash(args)
+        if digest != item.args_sha256:
+            new_args[item_id] = (_encrypt(_dumps(args), settings), digest)
+
+    for item in items:
+        if item.id in chosen:
+            item.selected = True
+            if item.id in new_args:
+                item.args_ciphertext, item.args_sha256 = new_args[item.id]
+                item.edited = True
+        else:
+            item.selected = False
+            item.status = "skipped"
+    approval.edited = bool(new_args)
+    approval.status = "approved" if chosen == set(by_id) else "partly_approved"
+    approval.decided_at = now
+    await db.flush()
+    return approval
+
+
+async def expire_due(db: AsyncSession, now: datetime | None = None) -> list[str]:
+    """Mark pending approvals past their expiry as expired; returns their ids.
+
+    The UPDATE waits on a decision's row lock and re-checks `status = 'pending'`, so an approval
+    decided at the same moment is left alone.
+    """
+    now = now or _now()
+    ids = list(
+        (
+            await db.scalars(
+                update(Approval)
+                .where(Approval.status == "pending", Approval.expires_at <= now)
+                .values(status="expired")
+                .returning(Approval.id)
+            )
+        ).all()
+    )
+    if ids:
+        await db.execute(
+            update(ApprovalItem)
+            .where(ApprovalItem.approval_id.in_(ids), ApprovalItem.status == "pending")
+            .values(status="skipped", selected=False)
+        )
+    return ids
+
+
+async def allowed_by_standing(
+    db: AsyncSession, owner_id: str, agent_id: str | None, app: str, action: str, risk: str
+) -> bool:
+    """True only for a write or send the owner has always allowed for this agent."""
+    if risk not in STANDING_RISKS or agent_id is None:
+        return False
+    row = await db.get(StandingPermission, (owner_id, agent_id, app, action))
+    return row is not None
+
+
+async def grant_standing(
+    db: AsyncSession, owner_id: str, agent_id: str, app: str, action: str, risk: str
+) -> None:
+    """Always allow this agent's write or send action. Never pay, delete or read."""
+    if risk not in STANDING_RISKS:
+        raise ApprovalError(MSG_NO_STANDING)
+    await db.execute(
+        pg_insert(StandingPermission)
+        .values(owner_id=owner_id, agent_id=agent_id, app=app, action=action, created_at=_now())
+        .on_conflict_do_nothing()
+    )
+
+
+async def revoke_standing(
+    db: AsyncSession, owner_id: str, agent_id: str, app: str, action: str
+) -> bool:
+    row = await db.get(StandingPermission, (owner_id, agent_id, app, action))
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.flush()
+    return True

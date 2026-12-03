@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from zerolag.db import Base
 from zerolag.ids import new_id
 
-ToolStatus = Literal["ok", "error", "refused"]
+ToolStatus = Literal["ok", "error", "refused", "pending"]
 
 
 def _now() -> datetime:
@@ -20,7 +20,9 @@ def _now() -> datetime:
 class ToolEvent(Base):
     __tablename__ = "tool_events"
     __table_args__ = (
-        CheckConstraint("status IN ('ok','error','refused')", name="ck_tool_events_status"),
+        CheckConstraint(
+            "status IN ('ok','error','refused','pending')", name="ck_tool_events_status"
+        ),
         Index("ix_tool_events_owner_id_created_at", "owner_id", "created_at"),
         Index("ix_tool_events_token_id_run_id", "token_id", "run_id"),
     )
