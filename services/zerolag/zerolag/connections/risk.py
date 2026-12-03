@@ -1,0 +1,72 @@
+"""Risk levels for app actions: read | write | send | delete | pay.
+
+Precedence: YAML overrides, the provider's hint, name patterns, then `write`.
+When a name matches several levels, the stronger one wins.
+"""
+
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+import yaml
+
+from zerolag.config import REPO_ROOT
+from zerolag.connections.provider import ActionInfo
+
+Risk = Literal["read", "write", "send", "delete", "pay"]
+
+RISK_CONFIG = REPO_ROOT / "config" / "app_risk.yaml"
+
+# Strongest first.
+_RANK: tuple[Risk, ...] = ("pay", "delete", "send", "write", "read")
+_LEVELS = set(_RANK)
+
+_WORDS: dict[Risk, str] = {
+    "read": "FETCH|GET|LIST|SEARCH|READ|FIND|RETRIEVE|DOWNLOAD",
+    "send": "SEND|POST_MESSAGE|REPLY|FORWARD|INVITE",
+    "delete": "DELETE|TRASH|REMOVE|ARCHIVE|DESTROY",
+    "pay": "PAY|CHARGE|PAYMENT|REFUND|TRANSFER",
+    "write": "CREATE|UPDATE|UPLOAD|MOVE|ADD|SET|PATCH|PUT|INSERT|MODIFY",
+}
+_PATTERNS: dict[Risk, re.Pattern[str]] = {
+    level: re.compile(rf"(?<![A-Z0-9])(?:{words})(?![A-Z0-9])") for level, words in _WORDS.items()
+}
+
+
+@lru_cache(maxsize=4)
+def _load_overrides(path: Path) -> dict[str, Risk]:
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    raw = data.get("overrides") or {}
+    return {str(k): v for k, v in raw.items() if v in _LEVELS}
+
+
+def _from_hint(hint: str | None) -> Risk | None:
+    if not hint:
+        return None
+    h = hint.strip().lower()
+    if h in _LEVELS:
+        return h  # type: ignore[return-value]
+    if h in ("readonlyhint", "readonly", "read_only"):
+        return "read"
+    if h in ("destructivehint", "destructive"):
+        return "delete"
+    return None
+
+
+def _from_name(name: str) -> Risk | None:
+    upper = name.upper()
+    for level in _RANK:
+        if _PATTERNS[level].search(upper):
+            return level
+    return None
+
+
+def classify(app: str, action: ActionInfo, overrides_path: Path | None = None) -> Risk:
+    overrides = _load_overrides(overrides_path or RISK_CONFIG)
+    if action.name in overrides:
+        return overrides[action.name]
+    return _from_hint(action.risk_hint) or _from_name(action.name) or "write"
