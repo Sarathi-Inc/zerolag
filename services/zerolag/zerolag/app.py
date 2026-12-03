@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator, Mapping
@@ -12,6 +13,8 @@ from zerolag.accounts.routes import router as auth_router
 from zerolag.builder.capabilities import router as capabilities_router
 from zerolag.builder.routes import router as projects_router
 from zerolag.config import Settings
+from zerolag.connections.approval_routes import router as approvals_router
+from zerolag.connections.approval_routes import sweep_forever
 from zerolag.connections.routes import router as connections_router
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.generate.build import recover_interrupted, stop_builds
@@ -54,9 +57,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.exception("could not recover knowledge ingest jobs")
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
+    sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
     try:
         yield
     finally:
+        sweeper.cancel()
         try:
             try:
                 await preview.shutdown(app)
@@ -161,6 +166,7 @@ def create_app(
     app.include_router(deploy.router)
     app.include_router(activity.router)
     app.include_router(connections_router)
+    app.include_router(approvals_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools

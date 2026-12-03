@@ -1,0 +1,366 @@
+"""The /api/approvals routes, standing permissions and the expiry sweep."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy import select
+from test_builder_loop import PW
+from test_commit_before_response import ProbeOnResponse, _as, _signed_up
+
+from zerolag.builder.models import Project
+from zerolag.connections import approvals as svc
+from zerolag.connections.approval_routes import MSG_STOPPED, sweep
+from zerolag.connections.approvals import ItemIn
+from zerolag.connections.fake import FakeProvider
+from zerolag.connections.models import (
+    AgentAppPermission,
+    Approval,
+    ApprovalItem,
+    Connection,
+    StandingPermission,
+)
+from zerolag.connections.provider import ActionInfo, AppInfo
+
+SEND = "GMAIL_SEND_EMAIL"
+SCHEMA = {
+    "type": "object",
+    "properties": {"to": {"type": "string", "format": "email"}, "body": {"type": "string"}},
+    "required": ["to", "body"],
+    "additionalProperties": False,
+}
+
+
+@pytest.fixture
+def fake(app) -> FakeProvider:
+    f = FakeProvider()
+    f.apps = [AppInfo("gmail", "Gmail")]
+    f.actions["gmail"] = [ActionInfo(SEND, "Send an email", SCHEMA)]
+    f.results[("gmail", SEND)] = {"sent": True}
+    app.state.connection_providers = {"composio": f}
+    return f
+
+
+@pytest.fixture(autouse=True)
+def secret_key(app) -> None:
+    key = SecretStr(Fernet.generate_key().decode())
+    app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": key})
+
+
+def _http(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _user(app, email="a@example.com") -> tuple[httpx.AsyncClient, str]:
+    c = _http(app)
+    r = await c.post("/api/auth/signup", json={"email": email, "password": PW})
+    assert r.status_code == 201
+    return c, r.json()["id"]
+
+
+async def _project(app, owner_id, title="Mailer") -> str:
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner_id, title=title, prompt="x")
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+async def _connect(app, owner_id, agent_id=None):
+    async with app.state.sessionmaker() as s:
+        s.add(Connection(owner_id=owner_id, provider="composio", app="gmail", status="active"))
+        if agent_id:
+            s.add(AgentAppPermission(agent_id=agent_id, app="gmail", actions=None))
+        await s.commit()
+
+
+async def _make(app, owner_id, agent_id, *, risk="send", to="a@b.co", n=1) -> Approval:
+    items = [
+        ItemIn("gmail", SEND, risk, {"to": to if i == 0 else f"{i}{to}", "body": "hi"}, f"Mail {i}")
+        for i in range(n)
+    ]
+    async with app.state.sessionmaker() as s:
+        a = await svc.create(
+            s,
+            owner_id=owner_id,
+            agent_id=agent_id,
+            token_id=None,
+            summary="Send mail",
+            items=items,
+            settings=app.state.settings,
+        )
+        await s.commit()
+        return a
+
+
+async def _approval(app, approval_id) -> Approval:
+    async with app.state.sessionmaker() as s:
+        return await s.get(Approval, approval_id)
+
+
+async def _items(app, approval_id) -> list[ApprovalItem]:
+    async with app.state.sessionmaker() as s:
+        stmt = select(ApprovalItem).where(ApprovalItem.approval_id == approval_id)
+        return list((await s.scalars(stmt.order_by(ApprovalItem.position))).all())
+
+
+async def _settled(app, approval_id, status="done"):
+    for _ in range(100):
+        if (await _approval(app, approval_id)).status == status:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("approval never reached " + status)
+
+
+async def test_model_tokens_cannot_answer_even_with_a_session(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    a = await _make(app, owner, agent)
+    try:
+        for headers in ({"x-api-key": "zlm_x"}, {"Authorization": "Bearer zlm_x"}):
+            for method, url in (
+                ("GET", "/api/approvals"),
+                ("GET", "/api/approvals/count"),
+                ("GET", f"/api/approvals/{a.id}"),
+                ("POST", f"/api/approvals/{a.id}/decision"),
+                ("GET", f"/api/agents/{agent}/permissions"),
+            ):
+                r = await c.request(method, url, json={"approve": True}, headers=headers)
+                assert r.status_code == 403, (method, url, headers)
+                assert r.json()["detail"] == "Only you can answer approvals."
+        assert (await _approval(app, a.id)).status == "pending"
+        async with _http(app) as raw:  # a token alone, no cookie, is simply not signed in
+            r = await raw.get("/api/approvals", headers={"Authorization": "Bearer zlm_x"})
+            assert r.status_code == 403
+    finally:
+        await c.aclose()
+
+
+async def test_list_count_detail_and_names(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner, "Mailer")
+    named = await _make(app, owner, agent)
+    dev = await _make(app, owner, None, to="z@b.co")
+    try:
+        assert (await c.get("/api/approvals/count")).json() == {"pending": 2}
+        listed = (await c.get("/api/approvals")).json()["approvals"]
+        names = {a["id"]: a["agent_name"] for a in listed}
+        assert names == {named.id: "Mailer", dev.id: "Developer token"}
+        row = next(a for a in listed if a["id"] == named.id)
+        assert row["item_count"] == 1 and row["risk_counts"] == {"send": 1}
+        assert "args" not in row["items"][0]
+        d = (await c.get(f"/api/approvals/{named.id}")).json()
+        assert d["items"][0]["args"] == {"to": "a@b.co", "body": "hi"}
+        assert d["expires_at"] and d["created_at"]
+        await c.post(f"/api/approvals/{named.id}/decision", json={"approve": False})
+        assert (await c.get("/api/approvals/count")).json() == {"pending": 1}
+        assert len((await c.get("/api/approvals?status=all")).json()["approvals"]) == 2
+        assert len((await c.get("/api/approvals")).json()["approvals"]) == 1
+    finally:
+        await c.aclose()
+
+
+async def test_owner_scoping(app, fake):
+    a_client, a_owner = await _user(app, "a@example.com")
+    b_client, _ = await _user(app, "b@example.com")
+    agent = await _project(app, a_owner)
+    a = await _make(app, a_owner, agent)
+    try:
+        assert (await b_client.get("/api/approvals")).json() == {"approvals": []}
+        assert (await b_client.get("/api/approvals/count")).json() == {"pending": 0}
+        assert (await b_client.get(f"/api/approvals/{a.id}")).status_code == 404
+        r = await b_client.post(f"/api/approvals/{a.id}/decision", json={"approve": True})
+        assert r.status_code == 404
+        assert (await b_client.get(f"/api/agents/{agent}/permissions")).status_code == 404
+        assert (await _approval(app, a.id)).status == "pending"
+    finally:
+        await a_client.aclose()
+        await b_client.aclose()
+
+
+async def test_approve_runs_once_even_when_posted_twice(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    a = await _make(app, owner, agent)
+    try:
+        url = f"/api/approvals/{a.id}/decision"
+        r1, r2 = await asyncio.gather(
+            c.post(url, json={"approve": True}), c.post(url, json={"approve": True})
+        )
+        assert r1.status_code == r2.status_code == 200
+        assert r1.json()["status"] in ("approved", "done")
+        await _settled(app, a.id)
+        assert len(fake.calls) == 1
+        again = await c.post(url, json={"approve": True})
+        assert again.status_code == 200
+        await asyncio.sleep(0.2)
+        assert len(fake.calls) == 1
+        (item,) = await _items(app, a.id)
+        assert item.status == "ok"
+    finally:
+        await c.aclose()
+
+
+async def test_reject_runs_nothing(app, fake):
+    c, owner = await _user(app)
+    a = await _make(app, owner, await _project(app, owner))
+    try:
+        r = await c.post(f"/api/approvals/{a.id}/decision", json={"approve": False})
+        assert r.json()["status"] == "rejected"
+        assert r.json()["items"][0]["status"] == "skipped"
+        await asyncio.sleep(0.1)
+        assert fake.calls == []
+    finally:
+        await c.aclose()
+
+
+async def test_edited_send_is_validated_and_flagged(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    a = await _make(app, owner, agent)
+    (item,) = await _items(app, a.id)
+    url = f"/api/approvals/{a.id}/decision"
+    try:
+        bad = await c.post(url, json={"approve": True, "edits": {item.id: {"to": "nope"}}})
+        assert bad.status_code == 400 and "valid" in bad.json()["detail"]
+        extra = await c.post(
+            url,
+            json={"approve": True, "edits": {item.id: {"to": "a@b.co", "body": "x", "bcc": "e"}}},
+        )
+        assert extra.status_code == 400
+        assert (await _approval(app, a.id)).status == "pending"
+        ok = await c.post(
+            url, json={"approve": True, "edits": {item.id: {"to": "new@b.co", "body": "hey"}}}
+        )
+        assert ok.status_code == 200 and ok.json()["edited"] is True
+        assert ok.json()["items"][0]["edited"] is True
+        await _settled(app, a.id)
+        assert fake.calls[0][3] == {"to": "new@b.co", "body": "hey"}
+    finally:
+        await c.aclose()
+
+
+async def test_always_allow_only_write_and_send(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    try:
+        for risk in ("delete", "pay"):
+            a = await _make(app, owner, agent, risk=risk, to=f"{risk}@b.co")
+            (item,) = await _items(app, a.id)
+            r = await c.post(
+                f"/api/approvals/{a.id}/decision",
+                json={"approve": True, "confirm_pay": True, "always_allow": [item.id]},
+            )
+            assert r.status_code == 400
+            assert r.json()["detail"] == "Only writes and sends can be always allowed."
+            assert (await _approval(app, a.id)).status == "pending"  # nothing half-applied
+        pay = await _make(app, owner, agent, risk="pay", to="p@b.co")
+        r = await c.post(f"/api/approvals/{pay.id}/decision", json={"approve": True})
+        assert r.status_code == 400 and "Confirm the payment" in r.json()["detail"]
+
+        a = await _make(app, owner, agent)
+        (item,) = await _items(app, a.id)
+        r = await c.post(
+            f"/api/approvals/{a.id}/decision", json={"approve": True, "always_allow": [item.id]}
+        )
+        assert r.status_code == 200
+        listed = (await c.get(f"/api/agents/{agent}/permissions")).json()["permissions"]
+        assert [(p["app"], p["action"]) for p in listed] == [("gmail", SEND)]
+        gone = await c.delete(f"/api/agents/{agent}/permissions/gmail/{SEND}")
+        assert gone.status_code == 204
+        assert (await c.get(f"/api/agents/{agent}/permissions")).json() == {"permissions": []}
+        assert (await c.delete(f"/api/agents/{agent}/permissions/gmail/{SEND}")).status_code == 404
+        async with app.state.sessionmaker() as s:
+            assert (await s.scalars(select(StandingPermission))).all() == []
+    finally:
+        await c.aclose()
+
+
+async def test_always_allow_for_an_unselected_item_is_refused(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    a = await _make(app, owner, agent, n=2)
+    first, second = await _items(app, a.id)
+    try:
+        r = await c.post(
+            f"/api/approvals/{a.id}/decision",
+            json={"approve": True, "selected": [first.id], "always_allow": [second.id]},
+        )
+        assert r.status_code == 400
+        assert (await _approval(app, a.id)).status == "pending"
+    finally:
+        await c.aclose()
+
+
+async def test_expired_is_refused_and_read_time_expires(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner)
+    a = await _make(app, owner, agent)
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Approval, a.id)
+        row.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        await s.commit()
+    try:
+        assert (await c.get("/api/approvals/count")).json() == {"pending": 0}
+        d = (await c.get(f"/api/approvals/{a.id}")).json()
+        assert d["status"] == "expired" and d["items"][0]["status"] == "skipped"
+        r = await c.post(f"/api/approvals/{a.id}/decision", json={"approve": True})
+        assert r.status_code == 409 and r.json()["detail"] == "That approval expired."
+    finally:
+        await c.aclose()
+
+
+async def test_sweep_expires_and_fails_stuck_running_items(app, fake):
+    _, owner = await _user(app)
+    agent = await _project(app, owner)
+    stale = await _make(app, owner, agent, to="s@b.co")
+    stuck = await _make(app, owner, agent, to="k@b.co")
+    fresh = await _make(app, owner, agent, to="f@b.co")
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as s:
+        (await s.get(Approval, stale.id)).expires_at = now - timedelta(seconds=1)
+        for approval, age in ((stuck, 20), (fresh, 5)):
+            row = await s.get(Approval, approval.id)
+            row.status, row.decided_at = "approved", now - timedelta(minutes=age)
+            (await s.scalars(select(ApprovalItem).where(ApprovalItem.approval_id == row.id))).all()
+        await s.execute(
+            ApprovalItem.__table__.update()
+            .where(ApprovalItem.approval_id.in_([stuck.id, fresh.id]))
+            .values(status="running")
+        )
+        await s.commit()
+    await sweep(app.state.sessionmaker)
+    assert (await _approval(app, stale.id)).status == "expired"
+    (item,) = await _items(app, stuck.id)
+    assert (item.status, item.error) == ("error", MSG_STOPPED)
+    assert (await _approval(app, stuck.id)).status == "done"
+    (item,) = await _items(app, fresh.id)
+    assert item.status == "running"
+    assert (await _approval(app, fresh.id)).status == "approved"
+    assert fake.calls == []  # never re-run
+
+
+async def test_decision_is_committed_before_the_response(app, fake):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+    owner = (await c.get("/api/auth/me")).json()["id"]
+    a = await _make(app, owner, await _project(app, owner))
+
+    async def status(_: bytes) -> str:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/approvals/{a.id}")).json()["status"]
+
+    try:
+        probed.arm("POST", f"/api/approvals/{a.id}/decision", status)
+        r = await c.post(f"/api/approvals/{a.id}/decision", json={"approve": False})
+        assert r.status_code == 200
+        assert probed.result == "rejected"
+    finally:
+        await c.aclose()
