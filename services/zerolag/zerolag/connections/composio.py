@@ -1,0 +1,234 @@
+"""Composio provider over the REST API v3 (managed auth).
+
+Errors are plain sentences. The key, URL and headers never appear in them.
+"""
+
+import logging
+import time
+from typing import Any
+
+import httpx
+
+from zerolag.config import Settings
+from zerolag.connections.models import Connection
+from zerolag.connections.provider import ActionInfo, AppInfo, ConnectStart
+
+log = logging.getLogger(__name__)
+
+CATALOGUE_TTL_SECONDS = 3600
+DESCRIPTION_CAP = 400
+MSG_DOWN = "Composio didn't answer. Try again."
+MSG_RECONNECT = "That app needs reconnecting."
+MSG_REFUSED = "Composio refused that action."
+
+_STATUS_MAP = {
+    "ACTIVE": "active",
+    "EXPIRED": "expired",
+    "INACTIVE": "expired",
+    "INITIATED": "pending",
+    "INITIALIZING": "pending",
+    "FAILED": "error",
+}
+
+
+class ComposioError(Exception):
+    """Carries a plain sentence that is safe to show to people."""
+
+
+def composio_configured(settings: Settings | None = None) -> bool:
+    return bool((settings or Settings()).composio_api_key.get_secret_value().strip())
+
+
+def map_status(raw: str | None, reason: str | None = None) -> str:
+    if (raw or "").upper() == "EXPIRED" and "did not complete" in (reason or "").lower():
+        return "error"  # an abandoned attempt, not a grant that died
+    return _STATUS_MAP.get((raw or "").upper(), "error")
+
+
+def _items(body: Any) -> list[dict[str, Any]]:
+    if isinstance(body, list):
+        return body
+    return list((body or {}).get("items") or [])
+
+
+class ComposioProvider:
+    def __init__(self, api_key: str, base_url: str, http: httpx.AsyncClient) -> None:
+        self._key = api_key
+        self._base = base_url.rstrip("/")
+        self._http = http
+        self._apps: tuple[float, list[AppInfo]] | None = None
+        self._auth_configs: dict[str, str] = {}
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        account_call: bool = False,
+    ) -> Any:
+        try:
+            r = await self._http.request(
+                method,
+                f"{self._base}{path}",
+                params=params,
+                json=json,
+                headers={"x-api-key": self._key},
+                timeout=30,
+            )
+        except httpx.HTTPError:
+            raise ComposioError(MSG_DOWN) from None
+        if r.status_code >= 500 or r.status_code == 429:
+            raise ComposioError(MSG_DOWN)
+        if r.status_code in (401, 410) or (account_call and r.status_code == 404):
+            raise ComposioError(MSG_RECONNECT)
+        if r.status_code >= 400:
+            raise ComposioError(MSG_REFUSED)
+        if not r.content:
+            return {}
+        try:
+            return r.json()
+        except ValueError:
+            raise ComposioError(MSG_DOWN) from None
+
+    @staticmethod
+    def user_id(owner_id: str) -> str:
+        return f"zl_{owner_id}"
+
+    async def _catalogue(self) -> list[AppInfo]:
+        now = time.monotonic()
+        if self._apps and now - self._apps[0] < CATALOGUE_TTL_SECONDS:
+            return self._apps[1]
+        apps: list[AppInfo] = []
+        cursor: str | None = None
+        for _ in range(30):
+            params: dict[str, Any] = {"limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            body = await self._call("GET", "/toolkits", params=params)
+            for t in _items(body):
+                if t.get("no_auth") or not t.get("slug"):
+                    continue
+                meta = t.get("meta") or {}
+                schemes = [s.upper() for s in (t.get("auth_schemes") or [])]
+                managed = t.get("composio_managed_auth_schemes") or []
+                if managed:
+                    auth = "oauth"
+                elif "API_KEY" in schemes:
+                    auth = "api_key"
+                else:
+                    continue  # custom-OAuth only: we hold no client credentials
+                apps.append(
+                    AppInfo(
+                        slug=t["slug"].lower(),
+                        name=t.get("name") or t["slug"],
+                        logo_url=meta.get("logo"),
+                        categories=[
+                            c["name"] for c in (meta.get("categories") or []) if c.get("name")
+                        ],
+                        auth=auth,
+                    )
+                )
+            cursor = (body or {}).get("next_cursor") if isinstance(body, dict) else None
+            if not cursor:
+                break
+        self._apps = (now, apps)
+        return apps
+
+    async def list_apps(self, owner_id: str, query: str, limit: int) -> list[AppInfo]:
+        q = query.strip().lower()
+        apps = await self._catalogue()
+        hits = [a for a in apps if not q or q in a.slug or q in a.name.lower()]
+        return hits[:limit]
+
+    async def list_actions(self, owner_id: str, app: str) -> list[ActionInfo]:
+        body = await self._call(
+            "GET", "/tools", params={"toolkit_slug": app.lower(), "limit": 1000}
+        )
+        out: list[ActionInfo] = []
+        for t in _items(body):
+            name = t.get("slug") or t.get("name")
+            if not name:
+                continue
+            tags = t.get("tags") or []
+            hint = ",".join(str(x) for x in tags) if tags else None
+            out.append(
+                ActionInfo(
+                    name=name,
+                    description=(t.get("description") or "")[:DESCRIPTION_CAP],
+                    input_schema=t.get("input_parameters") or {},
+                    risk_hint=hint,
+                )
+            )
+        return out
+
+    async def _auth_config_id(self, app: str) -> str:
+        slug = app.lower()
+        if slug in self._auth_configs:
+            return self._auth_configs[slug]
+        body = await self._call("GET", "/auth_configs", params={"toolkit_slug": slug, "limit": 50})
+        for cfg in _items(body):
+            cfg_slug = ((cfg.get("toolkit") or {}).get("slug") or "").lower()
+            if cfg_slug == slug and cfg.get("id") and cfg.get("status") != "DISABLED":
+                self._auth_configs[slug] = cfg["id"]
+                return cfg["id"]
+        created = await self._call(
+            "POST",
+            "/auth_configs",
+            json={"toolkit": {"slug": slug}, "auth_config": {"type": "use_composio_managed_auth"}},
+        )
+        cid = (created.get("auth_config") or {}).get("id") or created.get("id")
+        if not cid:
+            raise ComposioError(MSG_REFUSED)
+        self._auth_configs[slug] = cid
+        return cid
+
+    async def connect(self, owner_id: str, app: str, redirect_url: str) -> ConnectStart:
+        cid = await self._auth_config_id(app)
+        body = await self._call(
+            "POST",
+            "/connected_accounts/link",
+            json={
+                "auth_config_id": cid,
+                "user_id": self.user_id(owner_id),
+                "callback_url": redirect_url,
+            },
+        )
+        account_id = body.get("connected_account_id") or body.get("id")
+        if not account_id:
+            raise ComposioError(MSG_REFUSED)
+        return ConnectStart(connection_id=account_id, redirect_url=body.get("redirect_url"))
+
+    async def refresh_status(self, owner_id: str, connection: Connection) -> str:
+        if not connection.provider_ref:
+            return "error"
+        body = await self._call(
+            "GET", f"/connected_accounts/{connection.provider_ref}", account_call=True
+        )
+        return map_status(body.get("status"), body.get("status_reason"))
+
+    async def execute(
+        self, owner_id: str, connection: Connection, action: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        body = await self._call(
+            "POST",
+            f"/tools/execute/{action}",
+            json={
+                "user_id": self.user_id(owner_id),
+                "connected_account_id": connection.provider_ref,
+                "arguments": args,
+            },
+        )
+        if body.get("successful") is False:
+            log.info("composio action %s reported failure", action)
+            raise ComposioError(MSG_REFUSED)
+        data = body.get("data")
+        return data if isinstance(data, dict) else {"result": data}
+
+    async def disconnect(self, owner_id: str, connection: Connection) -> None:
+        if not connection.provider_ref:
+            return
+        await self._call(
+            "DELETE", f"/connected_accounts/{connection.provider_ref}", account_call=True
+        )
