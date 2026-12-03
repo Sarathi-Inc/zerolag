@@ -99,7 +99,7 @@ def read_state(request: Request, state: str) -> str | None:
 
 
 def _callback_url(request: Request, connection_id: str) -> str:
-    base = request.app.state.settings.public_base_url.rstrip("/")
+    base = request.app.state.settings.studio_base_url.rstrip("/")
     return f"{base}/api/connections/callback?state={quote(sign_state(request, connection_id))}"
 
 

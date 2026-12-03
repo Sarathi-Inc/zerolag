@@ -121,6 +121,27 @@ async def test_connect_then_callback_refreshes_status(app, fake):
         await c.aclose()
 
 
+async def test_callback_returns_through_studio(app, fake, monkeypatch):
+    """Composio sends the browser back via Studio, which forwards /api to the API, so the
+    relative redirect afterwards lands on Studio's Connections page."""
+    seen: list[str] = []
+    real = fake.connect
+
+    async def spy(owner_id, slug, redirect_url):
+        seen.append(redirect_url)
+        return await real(owner_id, slug, redirect_url)
+
+    monkeypatch.setattr(fake, "connect", spy)
+    monkeypatch.setattr(app.state.settings, "studio_base_url", "https://studio.example")
+    c = await _user(app, "studio@example.com")
+    try:
+        r = await c.post("/api/connections/composio", json={"app": "gmail"})
+        assert r.status_code == 200
+        assert seen and seen[0].startswith("https://studio.example/api/connections/callback?state=")
+    finally:
+        await c.aclose()
+
+
 class _FakeReq:
     def __init__(self, app) -> None:
         self.app = app

@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     agent_tools_url: str = "http://api:8000"
     # Where people reach Zerolag; deployed agents live under <base>/agents/<slug>.
     public_base_url: str = "http://localhost:8000"
+    # Where people open Studio. OAuth callbacks return here (Studio forwards /api to the API),
+    # so the redirect after connecting lands on the Connections page.
+    studio_base_url: str = "http://localhost:3000"
     # Uploaded knowledge files wait here until their ingest job has run.
     knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
 
