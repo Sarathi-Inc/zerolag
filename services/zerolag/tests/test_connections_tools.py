@@ -160,6 +160,8 @@ async def test_a_send_is_refused_with_the_exact_sentence_and_audited(app, fake):
     assert fake.calls == []
     (call,) = await _calls(app)
     assert (call.outcome, call.risk, call.action) == ("refused", "send", "GMAIL_SEND_EMAIL")
+    (event,) = [e for e in await _tool_events(app) if e.tool == "app_run"]
+    assert event.status == "refused"
 
 
 async def test_unknown_action_is_refused_as_write(app, fake):
@@ -261,6 +263,8 @@ async def test_provider_failure_is_a_plain_sentence(app, fake):
     result = r.json()["result"]
     assert result["ok"] is False and "SECRET" not in r.text
     assert (await _calls(app))[0].outcome == "error"
+    (event,) = [e for e in await _tool_events(app) if e.tool == "app_run"]
+    assert event.status == "error"
 
 
 async def test_revoked_grant_marks_the_connection_expired(app, fake):
@@ -300,3 +304,83 @@ async def test_no_providers_means_no_apps_and_no_500(app):
     async with _client(app) as c:
         r = await c.post("/tools/apps_list", json={}, headers=_auth(plain))
     assert r.status_code == 200 and r.json()["result"] == {"apps": []}
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "gmail_fetch_emails",  # case variant of a listed read
+        "GMAIL_FETCH_EMAILS ",  # trailing space
+        "GMAIL_FETCH_ANYTHING",  # read-looking, not listed
+    ],
+)
+async def test_only_exactly_listed_actions_run(app, fake, action):
+    plain, row = await _token(app)
+    await _connect(app, row.owner_id)
+    async with _client(app) as c:
+        r = (await _run(c, plain, action=action)).json()
+    result = r["result"]
+    assert result["ok"] is False and fake.calls == []
+    assert result["error"] in (REFUSAL, "That action isn't available.")
+    (call,) = await _calls(app)
+    assert call.outcome == "refused"
+    (event,) = [e for e in await _tool_events(app) if e.tool == "app_run"]
+    assert event.status == "refused"
+
+
+async def test_unlisted_read_name_is_refused_as_write_with_the_approval_sentence(app, fake):
+    plain, row = await _token(app)
+    await _connect(app, row.owner_id)
+    async with _client(app) as c:
+        result = (await _run(c, plain, action="GMAIL_FETCH_ANYTHING")).json()["result"]
+    assert result["error"] == REFUSAL and result["risk"] == "write"
+
+
+@pytest.mark.parametrize("action", ["GET/../../x", "A B", "x?y=1", "../x", "a%2Fb"])
+async def test_path_like_action_names_are_refused_first(app, fake, action):
+    plain, _row = await _token(app)
+    async with _client(app) as c:  # not even connected: the name check comes first
+        result = (await _run(c, plain, action=action)).json()["result"]
+    assert result["error"] == "That action isn't available."
+    assert fake.calls == []
+
+
+async def test_listing_failure_fails_closed(app, fake):
+    async def boom(owner_id, app_slug):
+        raise RuntimeError("down")
+
+    fake.list_actions = boom
+    plain, row = await _token(app)
+    await _connect(app, row.owner_id)
+    async with _client(app) as c:
+        result = (await _run(c, plain)).json()["result"]
+    assert result["ok"] is False and result["error"] == "That app didn't answer. Try again."
+    assert fake.calls == []
+    (call,) = await _calls(app)
+    assert call.outcome == "error"
+    (event,) = [e for e in await _tool_events(app) if e.tool == "app_run"]
+    assert event.status == "error"
+
+
+async def test_apps_list_for_agents_shows_only_permitted_apps(app, fake):
+    plain, row = await _token(app, "agent", tools=ALL, agent_id="agt_1")
+    await _connect(app, row.owner_id, slug="slack")
+    await _connect(app, row.owner_id, slug="gmail")
+    await _allow(app, "agt_1", slug="gmail")
+    async with _client(app) as c:
+        r = await c.post("/tools/apps_list", json={}, headers=_auth(plain))
+    assert [a["app"] for a in r.json()["result"]["apps"]] == ["gmail"]
+
+
+async def test_audit_failure_after_execute_still_returns_the_result(app, fake, monkeypatch):
+    from zerolag.connections import tools as app_tools
+
+    async def broken(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(app_tools, "_write_audit", broken)
+    plain, row = await _token(app)
+    await _connect(app, row.owner_id)
+    async with _client(app) as c:
+        result = (await _run(c, plain)).json()["result"]
+    assert result["ok"] is True and result["result"] == {"emails": ["hi"]}

@@ -6,6 +6,7 @@ Errors are plain sentences. The key, URL and headers never appear in them.
 import logging
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -224,7 +225,7 @@ class ComposioProvider:
     ) -> dict[str, Any]:
         body = await self._call(
             "POST",
-            f"/tools/execute/{action}",
+            f"/tools/execute/{quote(action, safe='')}",
             json={
                 "user_id": self.user_id(owner_id),
                 "connected_account_id": connection.provider_ref,

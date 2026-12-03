@@ -224,7 +224,7 @@ async def _run_and_record(
                 .where(ToolEvent.id == event_id)
                 .values(
                     provider=out.provider,
-                    status="ok" if out.ok else "error",
+                    status=out.status or ("ok" if out.ok else "error"),
                     cost_usd=cost,
                     latency_ms=latency_ms,
                 )
