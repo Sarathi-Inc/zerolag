@@ -10,7 +10,8 @@ import {
   canReconnect,
   connectApp,
   disconnectConnection,
-  flashFor,
+  flashText,
+  parseFlash,
   kindLabel,
   listConnections,
   refreshConnection,
@@ -168,7 +169,8 @@ function ConnectionRow({
 function Content() {
   const router = useRouter();
   const params = useSearchParams();
-  const [flash, setFlash] = useState(() => flashFor(params));
+  const [seed, setSeed] = useState(() => parseFlash(params));
+  const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -181,7 +183,7 @@ function Content() {
 
   useEffect(() => {
     // Drop ?connected / ?failed from the address once it has been shown.
-    if (flashFor(params)) router.replace("/integrations");
+    if (parseFlash(params)) router.replace("/integrations");
   }, [params, router]);
 
   useEffect(() => {
@@ -224,6 +226,8 @@ function Content() {
     </Button>
   );
 
+  const flash = notice ?? (seed ? flashText(seed, connections ?? []) : null);
+
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
       <PageHeader title="Connections" description="Apps and services your agents can use, like Gmail, Slack or your own API." actions={addButton} />
@@ -239,7 +243,10 @@ function Content() {
             <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
           )}
           <span className="flex-1">{flash.text}</span>
-          <button type="button" aria-label="Dismiss" className="text-muted hover:text-text" onClick={() => setFlash(null)}>
+          <button type="button" aria-label="Dismiss" className="text-muted hover:text-text" onClick={() => {
+            setSeed(null);
+            setNotice(null);
+          }}>
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
@@ -304,7 +311,7 @@ function Content() {
         onOpenChange={setAdding}
         onAdded={(c) => {
           setConnections((prev) => [c, ...(prev ?? [])]);
-          setFlash({ tone: "success", text: `${c.label} is connected.` });
+          setNotice({ tone: "success", text: `${c.label} is connected.` });
         }}
       />
       <ConfirmDialog

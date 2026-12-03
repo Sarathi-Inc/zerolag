@@ -8,14 +8,16 @@ are never returned (`has_secret` says whether one is stored). Errors are plain s
 import hashlib
 import hmac
 import logging
+import secrets
 from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete
+from sqlalchemy import select
 
+from zerolag.accounts.deps import Db, current_user
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.custom import CustomError, build_connection
 from zerolag.connections.models import Connection
@@ -32,6 +34,7 @@ router = APIRouter(prefix="/api/connections", dependencies=[Depends(require_json
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
 NOT_FOUND = "That connection isn't yours or no longer exists."
+NOT_IN_CATALOGUE = "That app isn't in the catalogue."
 NOT_SET_UP = "App connections aren't set up on this Zerolag."
 PAGE_SIZE = 24
 MAX_PAGE_SIZE = 60
@@ -72,8 +75,13 @@ def _composio(request: Request) -> ConnectionProvider | None:
 
 
 def _mac(request: Request, connection_id: str) -> str:
-    s = request.app.state.settings
-    key = s.zerolag_secret_key.get_secret_value() or s.composio_api_key.get_secret_value()
+    key = request.app.state.settings.zerolag_secret_key.get_secret_value()
+    if not key:
+        # No server key: a random per-process one. A callback that outlives a restart fails
+        # with the plain "sign-in link didn't work" notice. Never derived from another key.
+        key = getattr(request.app.state, "callback_state_key", None)
+        if key is None:
+            key = request.app.state.callback_state_key = secrets.token_hex(32)
     msg = f"zl-connections-state:{connection_id}".encode()
     return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()[:32]
 
@@ -143,7 +151,10 @@ async def connect_composio(body: ComposioConnect, request: Request, scope: Scope
     conn_id = new_id("con")
     try:
         hits = await provider.list_apps(scope.owner_id, slug, 20)
-        name = next((a.name for a in hits if a.slug == slug), slug)
+        found = next((a for a in hits if a.slug == slug), None)
+        if found is None:
+            raise HTTPException(status_code=400, detail=NOT_IN_CATALOGUE)
+        name = found.name
         start = await provider.connect(scope.owner_id, slug, _callback_url(request, conn_id))
     except ComposioError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None
@@ -166,7 +177,7 @@ async def connect_composio(body: ComposioConnect, request: Request, scope: Scope
 
 
 @router.post("/custom", status_code=201)
-async def add_custom(body: CustomConnect, scope: Scope) -> dict:
+async def add_custom(body: CustomConnect, request: Request, scope: Scope) -> dict:
     def clean(v: str | None) -> str | None:
         return v.strip() if v and v.strip() else None
 
@@ -186,9 +197,18 @@ async def add_custom(body: CustomConnect, scope: Scope) -> dict:
             body.label.strip(),
             {k: v for k, v in config.items() if v is not None},
             clean(body.secret),
+            request.app.state.settings,
         )
     except CustomError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    # A custom slug never matches a Composio app or another of this owner's connections.
+    taken = set(
+        await scope.db.scalars(select(Connection.app).where(Connection.owner_id == scope.owner_id))
+    )
+    base, n = conn.app, 1
+    while conn.app in taken:
+        n += 1
+        conn.app = f"{base}-{n}"
     scope.add(conn)
     await scope.db.commit()
     return _dto(conn)
@@ -212,22 +232,32 @@ async def _refresh(request: Request, scope: OwnerScope, conn: Connection) -> Non
     conn.status = status  # type: ignore[assignment]
     if status == "active" and conn.provider == "composio":
         # A reconnect replaces the old, dead entry for the same app.
-        await scope.db.execute(
-            delete(Connection).where(
-                Connection.owner_id == scope.owner_id,
-                Connection.app == conn.app,
-                Connection.provider == "composio",
-                Connection.id != conn.id,
-                Connection.status != "active",
-            )
+        old = await scope.list(
+            Connection,
+            Connection.app == conn.app,
+            Connection.provider == "composio",
+            Connection.id != conn.id,
+            Connection.status != "active",
         )
+        for row in old:
+            try:
+                await provider.disconnect(scope.owner_id, row)
+            except ComposioError:
+                log.info("disconnect at the provider failed for %s", row.id)
+            await scope.db.delete(row)
     await scope.db.commit()
 
 
 @router.get("/callback")
-async def callback(request: Request, scope: Scope, state: str = "") -> RedirectResponse:
+async def callback(request: Request, db: Db, state: str = "") -> RedirectResponse:
     """Where Composio sends the browser back. The signed state names the connection, and it
-    must belong to the signed-in owner, so a tampered or borrowed link refreshes nothing."""
+    must belong to the signed-in owner, so a tampered or borrowed link refreshes nothing.
+    Signed out, the browser lands on the Connections page with the plain notice."""
+    try:
+        user = await current_user(request, db)
+    except HTTPException:
+        return RedirectResponse("/integrations?failed=connection", status_code=303)
+    scope = OwnerScope(db, user.id)
     cid = read_state(request, state)
     conn = await scope.db.get(Connection, cid) if cid else None
     if conn is None or conn.owner_id != scope.owner_id:

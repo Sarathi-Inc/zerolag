@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import BaseModel
 
 import zerolag.tools  # noqa: F401  (importing registers every tool)
-from zerolag.builder.prd import TOOL_WORDS, TaskLimits, TaskPlan
+from zerolag.builder.prd import BUILDER_TOOLS, TOOL_WORDS, TaskLimits, TaskPlan
 from zerolag.builder.tools import OUT_OF_SCOPE_OPENER
 from zerolag.generate.cases import (
     CASE_MAX_COST_USD,
@@ -193,6 +193,7 @@ def tool_library() -> str:
     return "\n".join(
         f"- {name} ({TOOL_WORDS[name]}): {tool.description} {_WHEN.get(name, '')}".rstrip()
         for name, tool in REGISTRY.items()
+        if name in BUILDER_TOOLS
     )
 
 

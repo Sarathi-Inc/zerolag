@@ -76,7 +76,8 @@ def test_submit_prd_schema_offers_the_tool_names_as_an_enum():
 
     [submit] = [t for t in TOOLS if t["name"] == "submit_prd"]
     items = submit["input_schema"]["properties"]["tools"]["items"]
-    assert sorted(items["enum"]) == sorted(REGISTRY)
+    app_tools = {"apps_list", "app_actions", "app_run"}
+    assert sorted(items["enum"]) == sorted(set(REGISTRY) - app_tools)
 
 
 def test_diff_fields_sees_a_removed_tool():

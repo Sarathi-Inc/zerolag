@@ -16,7 +16,9 @@ def test_crypto_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_crypto_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ZEROLAG_SECRET_KEY", "")
-    with pytest.raises(ConnectionError, match="Custom connections need ZEROLAG_SECRET_KEY set."):
+    with pytest.raises(
+        crypto.ConnectionsError, match="Custom connections need ZEROLAG_SECRET_KEY set."
+    ):
         crypto.encrypt("x")
 
 

@@ -104,9 +104,13 @@ describe("status mapping", () => {
 describe("the notice after returning from the sign-in", () => {
   const p = (q: string) => new URLSearchParams(q);
   it("reads connected and failed", () => {
-    expect(flashFor(p("connected=gmail"))).toEqual({ tone: "success", text: "gmail is connected." });
+    expect(flashFor(p("connected=gmail"))).toEqual({ tone: "success", text: "the app is connected." });
+    expect(flashFor(p("connected=gmail"), [{ app: "gmail", label: "Gmail" }])?.text).toBe("Gmail is connected.");
     expect(flashFor(p("failed=slack"))?.tone).toBe("error");
     expect(flashFor(p("failed=connection"))?.text).toMatch(/sign-in link/);
     expect(flashFor(p(""))).toBeNull();
+    // only slug-shaped values are shown: nothing a crafted link can word itself
+    expect(flashFor(p("connected=Your%20account%20is%20locked"))).toBeNull();
+    expect(flashFor(p("failed=%3Cb%3Ex%3C%2Fb%3E"))).toBeNull();
   });
 });

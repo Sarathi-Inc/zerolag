@@ -206,7 +206,7 @@ async def test_secret_without_key_is_a_plain_error(monkeypatch):
 
 def test_slug():
     assert custom_app_slug("My  CRM (prod)!") == "my-crm-prod"
-    assert _http_conn().app == "my-api"
+    assert _http_conn().app == "custom-my-api"
 
 
 # ---- private addresses --------------------------------------------------------------
@@ -411,12 +411,12 @@ async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(app):
     app.state.custom_providers["http"]._sessionmaker = app.state.sessionmaker
     async with _client(app) as c:
         listed = (await c.post("/tools/apps_list", json={}, headers=_auth(plain))).json()
-        mine = [a for a in listed["result"]["apps"] if a["app"] == "my-api"]
+        mine = [a for a in listed["result"]["apps"] if a["app"] == "custom-my-api"]
         assert mine and mine[0]["name"] == "My API" and mine[0]["connected"] is True
         ok = (
             await c.post(
                 "/tools/app_run",
-                json={"app": "my-api", "action": "get", "args": {"path": "/x"}},
+                json={"app": "custom-my-api", "action": "get", "args": {"path": "/x"}},
                 headers=_auth(plain),
             )
         ).json()
@@ -426,7 +426,7 @@ async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(app):
             await c.post(
                 "/tools/app_run",
                 json={
-                    "app": "my-api",
+                    "app": "custom-my-api",
                     "action": "request",
                     "args": {"method": "POST", "path": "/x"},
                 },

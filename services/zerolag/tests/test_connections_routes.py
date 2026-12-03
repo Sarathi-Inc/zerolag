@@ -3,6 +3,7 @@
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import select
 from test_builder_loop import PW
 from test_commit_before_response import ProbeOnResponse, _as, _signed_up
@@ -11,7 +12,7 @@ from zerolag.connections.composio import ComposioError
 from zerolag.connections.fake import FakeProvider
 from zerolag.connections.models import Connection
 from zerolag.connections.provider import AppInfo
-from zerolag.connections.routes import sign_state
+from zerolag.connections.routes import read_state, sign_state
 
 JSON = {"Content-Type": "application/json"}
 
@@ -27,8 +28,12 @@ def fake(app) -> FakeProvider:
 
 
 @pytest.fixture(autouse=True)
-def secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ZEROLAG_SECRET_KEY", Fernet.generate_key().decode())
+def secret_key(app, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("ZEROLAG_SECRET_KEY", key)
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(key)}
+    )
 
 
 def _http(app) -> httpx.AsyncClient:
@@ -149,11 +154,11 @@ async def test_callback_state_tampering_and_other_owner(app, fake):
         r = await b.get("/api/connections/callback", params={"state": good})
         assert r.headers["location"] == "/integrations?failed=connection"
         assert (await _row(app, cid)).status == "pending"
-        # signed out: 401
+        # signed out: back to the Connections page with the plain notice, not a raw 401
         async with _http(app) as anon:
-            assert (
-                await anon.get("/api/connections/callback", params={"state": good})
-            ).status_code == 401
+            r = await anon.get("/api/connections/callback", params={"state": good})
+            assert r.status_code == 303
+            assert r.headers["location"] == "/integrations?failed=connection"
     finally:
         await a.aclose()
         await b.aclose()
@@ -201,6 +206,67 @@ async def test_reconnect_replaces_the_dead_entry(app, fake):
         assert ids == [new]
     finally:
         await c.aclose()
+
+
+async def test_connect_refuses_an_app_not_in_the_catalogue(app, fake):
+    c = await _user(app, "a@example.com")
+    try:
+        r = await c.post("/api/connections/composio", json={"app": "not-a-real-app"})
+        assert r.status_code == 400 and r.json()["detail"] == "That app isn't in the catalogue."
+        assert (await c.get("/api/connections")).json()["connections"] == []
+    finally:
+        await c.aclose()
+
+
+async def test_reconnect_disconnects_and_clears_old_attempts(app, fake):
+    c = await _user(app, "a@example.com")
+    try:
+        dead = (await c.post("/api/connections/composio", json={"app": "gmail"})).json()["id"]
+        fake.statuses[dead] = "expired"
+        await c.post(f"/api/connections/{dead}/refresh", json={})
+        abandoned = (await c.post("/api/connections/composio", json={"app": "gmail"})).json()["id"]
+        new = (await c.post("/api/connections/composio", json={"app": "gmail"})).json()["id"]
+        fake.statuses[new] = "active"
+        await c.post(f"/api/connections/{new}/refresh", json={})
+        ids = [x["id"] for x in (await c.get("/api/connections")).json()["connections"]]
+        assert ids == [new]
+        assert sorted(fake.disconnected) == sorted([dead, abandoned])
+    finally:
+        await c.aclose()
+
+
+async def test_custom_slugs_are_namespaced_and_deduped(app, fake):
+    c = await _user(app, "a@example.com")
+    try:
+        body = {"kind": "mcp", "label": "Gmail", "url": "https://mcp.example.com/mcp"}
+        ids = [(await c.post("/api/connections/custom", json=body)).json()["id"] for _ in range(2)]
+        apps = [(await _row(app, i)).app for i in ids]
+        assert apps == ["custom-gmail", "custom-gmail-2"]
+    finally:
+        await c.aclose()
+
+
+async def test_callback_state_key_is_the_server_key_never_composio(app, monkeypatch):
+    class Req:
+        pass
+
+    req = Req()
+    req.app = app
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(""), "composio_api_key": SecretStr("ck_1")}
+    )
+    app.state.callback_state_key = None
+    state = sign_state(req, "con_1")
+    # signed with a random per-process key, so the Composio key can't forge it
+    import hashlib
+    import hmac
+
+    forged = hmac.new(b"ck_1", b"zl-connections-state:con_1", hashlib.sha256).hexdigest()[:32]
+    assert state != f"con_1.{forged}"
+    assert read_state(req, state) == "con_1"
+    assert read_state(req, f"con_1.{forged}") is None
+    app.state.callback_state_key = "another-process"
+    assert read_state(req, state) is None
 
 
 async def test_custom_connections_never_return_secrets(app):
@@ -255,6 +321,7 @@ async def test_custom_refuses_private_addresses_in_plain_words(app):
 
 async def test_custom_secret_without_server_key_is_a_plain_sentence(app, monkeypatch):
     monkeypatch.setenv("ZEROLAG_SECRET_KEY", "")
+    app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": SecretStr("")})
     c = await _user(app, "a@example.com")
     try:
         r = await c.post(

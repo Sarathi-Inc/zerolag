@@ -38,7 +38,10 @@ def providers(app: Any) -> dict[str, ConnectionProvider]:
         found["composio"] = cached
     custom = getattr(app.state, "custom_providers", None)
     if custom is None:
-        custom = {kind: CustomProvider(kind, app.state.sessionmaker) for kind in ("http", "mcp")}
+        custom = {
+            kind: CustomProvider(kind, app.state.sessionmaker, settings=settings)
+            for kind in ("http", "mcp")
+        }
         app.state.custom_providers = custom
     found.update(custom)
     return found

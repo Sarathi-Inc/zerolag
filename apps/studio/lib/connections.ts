@@ -97,12 +97,35 @@ export function kindLabel(kind: ConnectionKind): string {
 /** Only apps connected through Composio can be signed in to again. */
 export const canReconnect = (c: Connection) => c.provider === "composio" && c.status !== "active";
 
-/** The notice after Composio returns to /integrations?connected=<app> or ?failed=<app>. */
-export function flashFor(params: { get(name: string): string | null }): { tone: "success" | "error"; text: string } | null {
+const SLUG = /^[a-z0-9][a-z0-9_-]{0,99}$/;
+
+export type FlashSeed = { tone: "success" | "error"; slug: string | null };
+export type Flash = { tone: "success" | "error"; text: string };
+
+/** What the address says after Composio returns: ?connected=<slug> or ?failed=<slug>. Anything
+ *  that isn't a plain app slug is ignored, so a crafted link can't put its own words on screen. */
+export function parseFlash(params: { get(name: string): string | null }): FlashSeed | null {
   const ok = params.get("connected");
-  if (ok) return { tone: "success", text: `${ok} is connected.` };
+  if (ok && SLUG.test(ok)) return { tone: "success", slug: ok };
   const bad = params.get("failed");
-  if (bad === "connection") return { tone: "error", text: "That sign-in link didn't work. Start again from the list." };
-  if (bad) return { tone: "error", text: `${bad} wasn't connected. Try again.` };
+  if (bad === "connection") return { tone: "error", slug: null };
+  if (bad && SLUG.test(bad)) return { tone: "error", slug: bad };
   return null;
+}
+
+/** The notice for a seed, naming the app by its label (or "the app" when it isn't listed). */
+export function flashText(seed: FlashSeed, connections: Pick<Connection, "app" | "label">[]): Flash {
+  if (seed.slug === null) return { tone: "error", text: "That sign-in link didn't work. Start again from the list." };
+  const name = connections.find((c) => c.app === seed.slug)?.label || "the app";
+  return seed.tone === "success"
+    ? { tone: "success", text: `${name} is connected.` }
+    : { tone: "error", text: `${name} wasn't connected. Try again.` };
+}
+
+export function flashFor(
+  params: { get(name: string): string | null },
+  connections: Pick<Connection, "app" | "label">[] = [],
+): Flash | null {
+  const seed = parseFlash(params);
+  return seed ? flashText(seed, connections) : null;
 }

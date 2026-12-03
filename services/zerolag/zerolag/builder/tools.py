@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
-from zerolag.builder.prd import Prd, PrdView, diff_fields, tier_for
+from zerolag.builder.prd import BUILDER_TOOLS, Prd, PrdView, diff_fields, tier_for
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder
 
@@ -116,6 +116,12 @@ def _inline(schema: dict[str, Any]) -> dict[str, Any]:
     return walk(schema)
 
 
+def _prd_schema() -> dict[str, Any]:
+    schema = _schema(Prd)
+    schema["properties"]["tools"]["items"]["enum"] = list(BUILDER_TOOLS)
+    return schema
+
+
 def _schema(model: type[BaseModel]) -> dict[str, Any]:
     return _inline(model.model_json_schema(by_alias=True))
 
@@ -144,7 +150,7 @@ TOOLS: list[dict[str, Any]] = [
             "for you to fix. A valid plan is shown to the person for approval and ends "
             "your turn."
         ),
-        "input_schema": _schema(Prd),
+        "input_schema": _prd_schema(),
     },
     {
         "name": "list_knowledge",

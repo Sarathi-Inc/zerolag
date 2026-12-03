@@ -45,6 +45,12 @@ ToolName = Literal[
 ]
 
 
+# The app tools exist for the tool gateway, but nothing grants an agent app access until a later
+# plan, so the builder neither lists nor offers them yet.
+APP_TOOLS: tuple[str, ...] = ("apps_list", "app_actions", "app_run")
+BUILDER_TOOLS: tuple[str, ...] = tuple(t for t in TOOL_WORDS if t not in APP_TOOLS)
+
+
 def tool_words(tools: list[str]) -> list[str]:
     return [TOOL_WORDS[t] for t in tools]
 

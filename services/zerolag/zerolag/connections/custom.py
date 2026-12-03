@@ -20,6 +20,7 @@ import httpx
 import httpx2
 from sqlalchemy import select
 
+from zerolag.config import Settings
 from zerolag.connections import crypto
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.models import Connection
@@ -65,7 +66,12 @@ def custom_app_slug(label: str) -> str:
 
 
 def build_connection(
-    owner_id: str, kind: str, label: str, config: dict[str, Any], secret: str | None
+    owner_id: str,
+    kind: str,
+    label: str,
+    config: dict[str, Any],
+    secret: str | None,
+    settings: Settings | None = None,
 ) -> Connection:
     """A new, active custom Connection with its secret encrypted. Raises CustomError for a
     URL that can never be public (private literal, bad scheme, odd port, local name)."""
@@ -102,13 +108,13 @@ def build_connection(
     keep = {"base_url", "auth_header", "auth_prefix"} if kind == "http" else {"url"}
     clean = {k: v for k, v in config.items() if k in keep and isinstance(v, str)}
     try:
-        cipher = crypto.encrypt(secret) if secret else None
-    except ConnectionError as exc:
+        cipher = crypto.encrypt(secret, settings) if secret else None
+    except crypto.ConnectionsError as exc:
         raise CustomError(str(exc)) from None
     return Connection(
         owner_id=owner_id,
         provider=kind,
-        app=custom_app_slug(label),
+        app=f"custom-{custom_app_slug(label)}",
         label=label,
         status="active",
         config=clean,
@@ -235,8 +241,10 @@ class CustomProvider:
         resolver=system_resolver,
         transport_factory: Callable[[], Any] | None = None,
         timeout_s: float = TIMEOUT_S,
+        settings: Settings | None = None,
     ) -> None:
         self.kind = kind
+        self._settings = settings
         self._sessionmaker = sessionmaker
         self._resolver = resolver
         self._transport_factory = transport_factory
@@ -335,8 +343,8 @@ class CustomProvider:
         if not conn.secret_ciphertext:
             return None
         try:
-            return crypto.decrypt(conn.secret_ciphertext)
-        except ConnectionError:
+            return crypto.decrypt(conn.secret_ciphertext, self._settings)
+        except crypto.ConnectionsError:
             raise CustomError(MSG_RECONNECT) from None
 
     # ---- http ---------------------------------------------------------------------
