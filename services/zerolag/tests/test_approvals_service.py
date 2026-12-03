@@ -315,7 +315,7 @@ async def test_unchanged_edit_is_not_flagged(sm, cfg, lookup):
 async def test_invalid_edit_refused_and_nothing_changes(sm, cfg, lookup):
     a = await _create(sm, cfg, [_send("a@b.co")])
     (item,) = (await _load(sm, a.id)).items
-    for bad in ({"to": 5, "body": "x"}, {"body": "x"}, {"to": "a", "body": "x", "bcc": "z"}, []):
+    for bad in ({"to": 5, "body": "x"}, {"body": "x"}, []):
         with pytest.raises(ApprovalError) as exc:
             await _decide(sm, cfg, a.id, approve=True, edits={item.id: bad}, schema_for=lookup)
         assert "isn't valid" in str(exc.value) or "aren't valid" in str(exc.value)
@@ -366,13 +366,28 @@ async def test_pay_needs_confirmation(sm, cfg):
 # --- standing permissions ----------------------------------------------------------------
 
 
-async def test_standing_permission_only_for_write_and_send(sm):
+async def _items(sm, cfg, items, agent=AGENT):
+    a = await _create(sm, cfg, items, agent=agent)
+    return [i.id for i in (await _load(sm, a.id)).items]
+
+
+async def test_standing_permission_only_for_write_and_send(sm, cfg):
+    risky = [
+        ItemIn("stripe", "GMAIL_SEND_EMAIL", "pay", {"n": 1}),
+        ItemIn("gmail", "GMAIL_SEND_EMAIL", "delete", {"n": 2}),
+        ItemIn("gmail", "GMAIL_SEND_EMAIL", "read", {"n": 3}),
+    ]
+    pay_id, delete_id, read_id = await _items(sm, cfg, risky)
+    (send_id,) = await _items(sm, cfg, [_send()])
     async with sm() as s:
-        for risk in ("pay", "delete", "read"):
+        for item_id in (pay_id, delete_id, read_id):
             with pytest.raises(ApprovalError, match="Only writes and sends"):
-                await svc.grant_standing(s, OWNER, AGENT, "gmail", "X", risk)
-        await svc.grant_standing(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send")
-        await svc.grant_standing(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send")
+                await svc.grant_standing(s, OWNER, item_id)
+        # Another owner can't grant from this owner's item.
+        with pytest.raises(ApprovalError, match="aren't part of this approval"):
+            await svc.grant_standing(s, OTHER, send_id)
+        await svc.grant_standing(s, OWNER, send_id)
+        await svc.grant_standing(s, OWNER, send_id)
         await s.commit()
     async with sm() as s:
         allowed = svc.allowed_by_standing
@@ -385,6 +400,33 @@ async def test_standing_permission_only_for_write_and_send(sm):
         assert not await allowed(s, OWNER, None, "gmail", "GMAIL_SEND_EMAIL", "send")
         assert await svc.revoke_standing(s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL")
         await s.commit()
+    async with sm() as s:
+        assert not await svc.allowed_by_standing(
+            s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send"
+        )
+
+
+async def test_standing_permission_needs_an_agent(sm, cfg):
+    (item_id,) = await _items(sm, cfg, [_send()], agent=None)
+    async with sm() as s:
+        with pytest.raises(ApprovalError, match="Only an agent's actions"):
+            await svc.grant_standing(s, OWNER, item_id)
+
+
+async def test_forget_agent(sm, cfg):
+    (send_id,) = await _items(sm, cfg, [_send()])
+    other = await _create(sm, cfg, [_send("x@y.co")], agent="agt_2")
+    async with sm() as s:
+        await svc.grant_standing(s, OWNER, send_id)
+        await s.commit()
+    async with sm() as s:
+        item = await s.get(ApprovalItem, send_id)
+        expired = await svc.forget_agent(s, OWNER, AGENT)
+        await s.commit()
+    assert expired == [item.approval_id]
+    loaded = await _load(sm, item.approval_id)
+    assert loaded.status == "expired" and [i.status for i in loaded.items] == ["skipped"]
+    assert (await _load(sm, other.id)).status == "pending"
     async with sm() as s:
         assert not await svc.allowed_by_standing(
             s, OWNER, AGENT, "gmail", "GMAIL_SEND_EMAIL", "send"
@@ -430,3 +472,62 @@ async def test_create_without_secret_key_refused(sm):
     no_key = Settings(_env_file=None, zerolag_secret_key="")
     with pytest.raises(ApprovalError, match="ZEROLAG_SECRET_KEY"):
         await _create(sm, no_key, [_send()])
+
+
+# --- review fixes: described fields only, size caps -------------------------------------
+
+
+async def test_edit_refused_without_described_fields(sm, cfg):
+    a = await _create(sm, cfg, [_send()])
+    (item,) = (await _load(sm, a.id)).items
+    new = {"to": "x@y.co", "body": "b"}
+    for schema in ({}, {"type": "object"}, {"type": "object", "properties": {}}):
+        f = FakeProvider()
+        f.actions["gmail"] = [ActionInfo("GMAIL_SEND_EMAIL", "Send", schema)]
+        with pytest.raises(ApprovalError) as exc:
+            await _decide(
+                sm,
+                cfg,
+                a.id,
+                approve=True,
+                edits={item.id: new},
+                schema_for=svc.schema_lookup(f, OWNER),
+            )
+        assert str(exc.value) == "This action can't be edited — approve or reject it as it is."
+    assert (await _load(sm, a.id)).status == "pending"
+
+
+async def test_edit_cannot_add_keys(sm, cfg):
+    loose = {"type": "object", "properties": {"to": {"type": "string"}}}
+    f = FakeProvider()
+    f.actions["gmail"] = [ActionInfo("GMAIL_SEND_EMAIL", "Send", loose)]
+    a = await _create(sm, cfg, [_send()])
+    (item,) = (await _load(sm, a.id)).items
+    with pytest.raises(ApprovalError, match="bcc for Email a@b.co isn't something"):
+        await _decide(
+            sm,
+            cfg,
+            a.id,
+            approve=True,
+            edits={item.id: {"to": "x@y.co", "bcc": "evil@z.co"}},
+            schema_for=svc.schema_lookup(f, OWNER),
+        )
+    assert (await _load(sm, a.id)).status == "pending"
+
+
+async def test_args_capped_at_50k_characters(sm, cfg, lookup):
+    with pytest.raises(ApprovalError) as exc:
+        await _create(sm, cfg, [_send(body="x" * 50_000)])
+    assert str(exc.value) == "These details are too long to approve here."
+    a = await _create(sm, cfg, [_send()])
+    (item,) = (await _load(sm, a.id)).items
+    with pytest.raises(ApprovalError, match="too long to approve here"):
+        await _decide(
+            sm,
+            cfg,
+            a.id,
+            approve=True,
+            edits={item.id: {"to": "a@b.co", "body": "y" * 50_000}},
+            schema_for=lookup,
+        )
+    assert (await _load(sm, a.id)).status == "pending"

@@ -16,7 +16,7 @@ from typing import Any
 
 from jsonschema import exceptions as js_exceptions
 from jsonschema import validators
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from zerolag.connections.provider import ConnectionProvider
 
 MAX_ITEMS = 50
 MAX_PENDING_PER_AGENT = 20
+MAX_ARGS_CHARS = 50_000
 RISKS = ("read", "write", "send", "delete", "pay")
 STANDING_RISKS = ("write", "send")
 
@@ -42,6 +43,9 @@ MSG_PICK_ONE = "Pick at least one action to approve."
 MSG_UNKNOWN_ITEM = "Some of those actions aren't part of this approval."
 MSG_EDIT_UNSELECTED = "Only actions you approve can be edited."
 MSG_EDIT_UNCHECKED = "That action can't be checked right now, so the edit wasn't saved."
+MSG_NOT_EDITABLE = "This action can't be edited — approve or reject it as it is."
+MSG_TOO_LONG = "These details are too long to approve here."
+MSG_NO_AGENT = "Only an agent's actions can be always allowed."
 MSG_CONFIRM_PAY = "Confirm the payment before approving it."
 MSG_NO_STANDING = "Only writes and sends can be always allowed."
 MSG_BAD_RISK = "That action's risk level isn't recognised."
@@ -85,6 +89,14 @@ def args_hash(args: dict[str, Any]) -> str:
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _dumps_args(args: dict[str, Any]) -> str:
+    """Serialised args, refused above 50,000 characters."""
+    plain = _dumps(args)
+    if len(plain) > MAX_ARGS_CHARS:
+        raise ApprovalError(MSG_TOO_LONG)
+    return plain
 
 
 def item_args(item: ApprovalItem, settings: Settings | None = None) -> dict[str, Any]:
@@ -134,6 +146,7 @@ async def create(
         raise ApprovalError(MSG_BAD_RISK)
     settings = settings or Settings()
     now = now or _now()
+    plains = [_dumps_args(i.args) for i in items]
     hashes = [args_hash(i.args) for i in items]
     key = _dedupe_key([(i.app, i.action, h) for i, h in zip(items, hashes, strict=True)])
 
@@ -175,13 +188,13 @@ async def create(
             action=i.action,
             risk=i.risk,
             label=i.label,
-            args_ciphertext=_encrypt(_dumps(i.args), settings),
+            args_ciphertext=_encrypt(plain, settings),
             args_sha256=h,
             selected=True,
             edited=False,
             status="pending",
         )
-        for n, (i, h) in enumerate(zip(items, hashes, strict=True))
+        for n, (i, h, plain) in enumerate(zip(items, hashes, plains, strict=True))
     ]
     db.add(approval)
     await db.flush()
@@ -218,9 +231,17 @@ def schema_lookup(provider: ConnectionProvider, owner_id: str) -> SchemaLookup:
 
 
 def _check_edit(schema: dict[str, Any], args: Any, label: str) -> None:
+    """Edits are allowed only on the fields the action's schema describes, then the schema
+    is applied as given."""
     name = label or "this action"
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict) or not properties:
+        raise ApprovalError(MSG_NOT_EDITABLE)
     if not isinstance(args, dict):
         raise ApprovalError(f"The edited details for {name} aren't valid.")
+    extra = sorted(k for k in args if k not in properties)
+    if extra:
+        raise ApprovalError(f"The edited {extra[0]} for {name} isn't something this action takes.")
     try:
         cls = validators.validator_for(schema)
         cls.check_schema(schema)
@@ -312,9 +333,10 @@ async def decide(
         if schema is None:
             raise ApprovalError(MSG_EDIT_UNCHECKED)
         _check_edit(schema, args, item.label)
+        plain = _dumps_args(args)
         digest = args_hash(args)
         if digest != item.args_sha256:
-            new_args[item_id] = (_encrypt(_dumps(args), settings), digest)
+            new_args[item_id] = (_encrypt(plain, settings), digest)
 
     for item in items:
         if item.id in chosen:
@@ -368,15 +390,33 @@ async def allowed_by_standing(
     return row is not None
 
 
-async def grant_standing(
-    db: AsyncSession, owner_id: str, agent_id: str, app: str, action: str, risk: str
-) -> None:
-    """Always allow this agent's write or send action. Never pay, delete or read."""
-    if risk not in STANDING_RISKS:
+async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
+    """Always allow the agent's action in this owner's approval item. The app, action, risk and
+    agent come from the stored item and its approval, never from the caller. Write and send
+    only; never pay, delete or read."""
+    row = (
+        await db.execute(
+            select(ApprovalItem, Approval.agent_id)
+            .join(Approval, Approval.id == ApprovalItem.approval_id)
+            .where(ApprovalItem.id == item_id, Approval.owner_id == owner_id)
+        )
+    ).first()
+    if row is None:
+        raise ApprovalError(MSG_UNKNOWN_ITEM)
+    item, agent_id = row
+    if item.risk not in STANDING_RISKS:
         raise ApprovalError(MSG_NO_STANDING)
+    if agent_id is None:
+        raise ApprovalError(MSG_NO_AGENT)
     await db.execute(
         pg_insert(StandingPermission)
-        .values(owner_id=owner_id, agent_id=agent_id, app=app, action=action, created_at=_now())
+        .values(
+            owner_id=owner_id,
+            agent_id=agent_id,
+            app=item.app,
+            action=item.action,
+            created_at=_now(),
+        )
         .on_conflict_do_nothing()
     )
 
@@ -390,3 +430,34 @@ async def revoke_standing(
     await db.delete(row)
     await db.flush()
     return True
+
+
+async def forget_agent(db: AsyncSession, owner_id: str, agent_id: str) -> list[str]:
+    """For a deleted agent: drop its standing permissions and expire its pending approvals.
+    Returns the ids of the approvals it expired."""
+    await db.execute(
+        delete(StandingPermission).where(
+            StandingPermission.owner_id == owner_id, StandingPermission.agent_id == agent_id
+        )
+    )
+    ids = list(
+        (
+            await db.scalars(
+                update(Approval)
+                .where(
+                    Approval.owner_id == owner_id,
+                    Approval.agent_id == agent_id,
+                    Approval.status == "pending",
+                )
+                .values(status="expired")
+                .returning(Approval.id)
+            )
+        ).all()
+    )
+    if ids:
+        await db.execute(
+            update(ApprovalItem)
+            .where(ApprovalItem.approval_id.in_(ids), ApprovalItem.status == "pending")
+            .values(status="skipped", selected=False)
+        )
+    return ids
