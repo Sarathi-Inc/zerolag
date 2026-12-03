@@ -67,6 +67,8 @@ def test_prd_tool_names_are_the_registry_and_each_has_plain_words():
         "apps_list": "See the apps connected",
         "app_actions": "See what an app can do",
         "app_run": "Use connected apps",
+        "app_propose": "Propose app actions for approval",
+        "approval_status": "Check an approval",
     }
     assert tool_words(["calculator", "web_search"]) == ["Calculate exactly", "Search the web"]
 
@@ -76,7 +78,7 @@ def test_submit_prd_schema_offers_the_tool_names_as_an_enum():
 
     [submit] = [t for t in TOOLS if t["name"] == "submit_prd"]
     items = submit["input_schema"]["properties"]["tools"]["items"]
-    app_tools = {"apps_list", "app_actions", "app_run"}
+    app_tools = {"apps_list", "app_actions", "app_run", "app_propose", "approval_status"}
     assert sorted(items["enum"]) == sorted(set(REGISTRY) - app_tools)
 
 

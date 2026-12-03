@@ -1,0 +1,185 @@
+"""Run the items the owner approved, each exactly once.
+
+Task 3's decision route schedules `run_approved(app, approval_id)` as a background task after
+the decision commits. Each selected item is claimed with an atomic
+`UPDATE … SET status='running' WHERE status='pending'`, committed before the provider is called,
+so two runners (a decision posted twice, a retry) can't both execute it. The connection is
+re-checked at execution time: one that expired since the request fails the item with
+"That app needs reconnecting." When no selected item is left pending or running, the approval
+ends `done`.
+
+An item claimed by a runner that then dies stays `running`: it is never retried, because the
+action may have happened. Exactly once, or not at all.
+"""
+
+import logging
+import time
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select, update
+
+from zerolag.connections import approvals
+from zerolag.connections import tools as app_tools
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.connections.models import Approval, ApprovalItem
+from zerolag.connections.service import (
+    NEEDS_RECONNECT,
+    connection_for,
+    provider_for,
+    refusal_for,
+)
+from zerolag.tools.models import ToolEvent
+
+log = logging.getLogger(__name__)
+
+RUNNABLE = ("approved", "partly_approved")
+UNREADABLE_ARGS = "That action's details can't be read."
+
+
+class _Who:
+    def __init__(self, approval: Approval) -> None:
+        self.approval_id = approval.id
+        self.owner_id = approval.owner_id
+        self.agent_id = approval.agent_id
+        self.token_id = approval.token_id
+
+
+async def run_approved(app: Any, approval_id: str) -> None:
+    """Execute the approved approval's selected, still-pending items in position order.
+
+    Safe to call more than once and concurrently. Does nothing unless the approval is
+    approved or partly approved. Never raises: failures end up on the items.
+    """
+    sm = app.state.sessionmaker
+    try:
+        async with sm() as db:
+            approval = await db.get(Approval, approval_id)
+            if approval is None or approval.status not in RUNNABLE:
+                return
+            who = _Who(approval)
+            item_ids = [i.id for i in approval.items if i.selected and i.status == "pending"]
+    except Exception as exc:  # noqa: BLE001 - a background task: log, never raise
+        log.error("approval run couldn't start: %s", type(exc).__name__)
+        return
+    for item_id in item_ids:
+        try:
+            await _run_item(app, who, item_id)
+        except Exception as exc:  # noqa: BLE001
+            log.error("approval item run failed: %s", type(exc).__name__)
+    try:
+        await _finish(sm, approval_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("approval couldn't be closed: %s", type(exc).__name__)
+
+
+async def _claim(sm: Any, item_id: str) -> bool:
+    async with sm() as db:
+        claimed = await db.scalar(
+            update(ApprovalItem)
+            .where(
+                ApprovalItem.id == item_id,
+                ApprovalItem.status == "pending",
+                ApprovalItem.selected.is_(True),
+            )
+            .values(status="running")
+            .returning(ApprovalItem.id)
+        )
+        await db.commit()
+    return claimed is not None
+
+
+async def _run_item(app: Any, who: _Who, item_id: str) -> None:
+    sm = app.state.sessionmaker
+    settings = app.state.settings
+    if not await _claim(sm, item_id):
+        return  # another runner has it, or it's no longer pending
+    started = time.monotonic()
+    async with sm() as db:
+        item = await db.get(ApprovalItem, item_id)
+        assert item is not None
+        app_slug, action, risk = item.app, item.action, item.risk
+        conn = await connection_for(db, who.owner_id, app_slug)
+        try:
+            args: dict | None = approvals.item_args(item, settings)
+        except (ConnectionsError, ValueError):
+            args = None
+
+    ok, out = False, UNREADABLE_ARGS
+    if args is not None:
+        if sentence := refusal_for(conn):
+            ok, out = False, sentence
+        else:
+            assert conn is not None
+            provider = provider_for(app, conn)
+            if provider is None:
+                ok, out = False, NEEDS_RECONNECT
+            else:
+                ok, out = await app_tools.execute(sm, who.owner_id, conn, provider, action, args)
+
+    async with sm() as db:
+        item = await db.get(ApprovalItem, item_id)
+        assert item is not None
+        if ok:
+            item.status = "ok"
+            try:
+                approvals.store_result(item, out, settings)
+            except ConnectionsError as exc:  # it ran; only the result couldn't be kept
+                log.error("approval result not stored: %s", type(exc).__name__)
+        else:
+            item.status = "error"
+            item.error = out
+        await db.commit()
+
+    duration_ms = int((time.monotonic() - started) * 1000)
+    try:
+        await app_tools.record_app_call(
+            sm,
+            owner_id=who.owner_id,
+            agent_id=who.agent_id,
+            token_id=who.token_id,
+            app_slug=app_slug,
+            action=action,
+            risk=risk,
+            outcome="ok" if ok else "error",
+            duration_ms=duration_ms,
+            args=args or {},
+        )
+        if who.token_id is not None:
+            async with sm() as db:
+                db.add(
+                    ToolEvent(
+                        owner_id=who.owner_id,
+                        agent_id=who.agent_id,
+                        token_id=who.token_id,
+                        tool=app_tools.APP_RUN,
+                        status="ok" if ok else "error",
+                        cost_usd=Decimal(0),
+                        latency_ms=duration_ms,
+                    )
+                )
+                await db.commit()
+    except Exception as exc:  # noqa: BLE001 - the action already happened
+        log.error("failed to write approval audit: %s", type(exc).__name__)
+
+
+async def _finish(sm: Any, approval_id: str) -> None:
+    """Close the approval once none of its selected items is pending or running."""
+    async with sm() as db:
+        open_items = await db.scalar(
+            select(func.count())
+            .select_from(ApprovalItem)
+            .where(
+                ApprovalItem.approval_id == approval_id,
+                ApprovalItem.selected.is_(True),
+                ApprovalItem.status.in_(("pending", "running")),
+            )
+        )
+        if open_items:
+            return
+        await db.execute(
+            update(Approval)
+            .where(Approval.id == approval_id, Approval.status.in_(RUNNABLE))
+            .values(status="done")
+        )
+        await db.commit()

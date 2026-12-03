@@ -65,11 +65,17 @@ class AgentAppPermission(Base):
 
 
 class AppCall(Base):
-    """Audit row for one app_run call. Holds a hash of the arguments, never the arguments."""
+    """Audit row for one app call. Holds a hash of the arguments, never the arguments.
+
+    outcome: ok, refused, error; pending (waiting for the owner's approval); auto_approved
+    (ran under a standing permission)."""
 
     __tablename__ = "app_calls"
     __table_args__ = (
-        CheckConstraint("outcome IN ('ok','refused','error')", name="ck_app_calls_outcome"),
+        CheckConstraint(
+            "outcome IN ('ok','refused','error','pending','auto_approved')",
+            name="ck_app_calls_outcome",
+        ),
         Index("ix_app_calls_owner_id_created_at", "owner_id", "created_at"),
     )
 
