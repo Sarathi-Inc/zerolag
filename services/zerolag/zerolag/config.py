@@ -26,6 +26,17 @@ class Settings(BaseSettings):
     )
     # Tavily pay-as-you-go: 1 credit per basic search at $0.008 per credit (docs.tavily.com, 2026-11-28).
     tavily_cost_usd: Decimal = Decimal("0.008")
+    # Level 5 app connections (Composio). Empty key hides the feature.
+    composio_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("COMPOSIO_API_KEY", "ZEROLAG_COMPOSIO_API_KEY"),
+    )
+    composio_base_url: str = "https://backend.composio.dev/api/v3"
+    # Fernet key for custom-connection secrets.
+    zerolag_secret_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("ZEROLAG_SECRET_KEY"),
+    )
     searxng_url: str = "http://searxng:8080"
     models_config: Path = REPO_ROOT / "config" / "models.yaml"
     default_daily_cap_usd: Decimal = Decimal("20.00")
@@ -48,6 +59,9 @@ class Settings(BaseSettings):
     agent_tools_url: str = "http://api:8000"
     # Where people reach Zerolag; deployed agents live under <base>/agents/<slug>.
     public_base_url: str = "http://localhost:8000"
+    # Where people open Studio. OAuth callbacks return here (Studio forwards /api to the API),
+    # so the redirect after connecting lands on the Connections page.
+    studio_base_url: str = "http://localhost:3000"
     # Uploaded knowledge files wait here until their ingest job has run.
     knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
 

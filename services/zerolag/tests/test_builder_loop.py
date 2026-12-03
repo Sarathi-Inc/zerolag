@@ -450,6 +450,9 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
     prompt = system_prompt(caps)
     assert "Level 4" in prompt and "Level 3)" not in prompt
     for name, tool in REGISTRY.items():
+        if name in ("apps_list", "app_actions", "app_run"):
+            assert name not in prompt  # the builder doesn't offer app tools yet
+            continue
         assert f"- {name} ({TOOL_WORDS[name]}): {tool.description}" in prompt
     assert "tools:" in prompt  # how to put them in the plan
 
@@ -689,3 +692,13 @@ def test_system_prompt_states_task_limits_from_the_plan_model(app):
     assert "limits.timeMinutes 1 to 240 (default 30)" in prompt
     assert "limits.costUsd 0.01 to 20 (default 2)" in prompt
     assert "still needs 3 to 5 small, realistic examples" in prompt
+
+
+def test_builder_prompt_and_tools_mention_no_app_tools_yet():
+    import json
+
+    from zerolag.builder.tools import TOOLS
+
+    text = system_prompt("CAPS") + json.dumps(TOOLS)
+    for name in ("apps_list", "app_actions", "app_run"):
+        assert name not in text

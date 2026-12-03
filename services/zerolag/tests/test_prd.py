@@ -64,6 +64,9 @@ def test_prd_tool_names_are_the_registry_and_each_has_plain_words():
         "calculator": "Calculate exactly",
         "datetime_now": "Know today's date and time zones",
         "knowledge_search": "Search its documents",
+        "apps_list": "See the apps connected",
+        "app_actions": "See what an app can do",
+        "app_run": "Use connected apps",
     }
     assert tool_words(["calculator", "web_search"]) == ["Calculate exactly", "Search the web"]
 
@@ -73,7 +76,8 @@ def test_submit_prd_schema_offers_the_tool_names_as_an_enum():
 
     [submit] = [t for t in TOOLS if t["name"] == "submit_prd"]
     items = submit["input_schema"]["properties"]["tools"]["items"]
-    assert sorted(items["enum"]) == sorted(REGISTRY)
+    app_tools = {"apps_list", "app_actions", "app_run"}
+    assert sorted(items["enum"]) == sorted(set(REGISTRY) - app_tools)
 
 
 def test_diff_fields_sees_a_removed_tool():

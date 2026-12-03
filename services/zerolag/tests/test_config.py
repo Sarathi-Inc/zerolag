@@ -29,3 +29,16 @@ def test_agent_share_default_and_bounds() -> None:
         with pytest.raises(ValidationError):
             Settings(_env_file=None, agent_share_of_cap=Decimal(bad))
     assert Settings(_env_file=None, agent_share_of_cap=Decimal(1)).agent_share_of_cap == 1
+
+
+def test_connection_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COMPOSIO_API_KEY", raising=False)
+    monkeypatch.delenv("ZEROLAG_SECRET_KEY", raising=False)
+    s = Settings(_env_file=None)
+    assert s.composio_api_key.get_secret_value() == ""
+    assert s.composio_base_url == "https://backend.composio.dev/api/v3"
+    monkeypatch.setenv("COMPOSIO_API_KEY", "ck")
+    monkeypatch.setenv("ZEROLAG_SECRET_KEY", "sk")
+    s = Settings(_env_file=None)
+    assert s.composio_api_key.get_secret_value() == "ck"
+    assert s.zerolag_secret_key.get_secret_value() == "sk"

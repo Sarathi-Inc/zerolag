@@ -36,6 +36,7 @@ services:
       ZEROLAG_DOCKER_NETWORK: zerolag_agents
       ZEROLAG_AGENT_GATEWAY_URL: http://api:8000/gateway
       ZEROLAG_PUBLIC_BASE_URL: http://localhost:8000
+      ZEROLAG_STUDIO_BASE_URL: http://localhost:3000
       # Uploaded knowledge files (kept as each document's original) live on a named volume.
       ZEROLAG_KNOWLEDGE_DIR: /var/lib/zerolag/knowledge
     # LOCAL USE ONLY. The Docker socket is root-equivalent on this machine: whoever

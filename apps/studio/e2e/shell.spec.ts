@@ -13,7 +13,7 @@ test.describe("sidebar", () => {
       "New agent",
       "Agents",
       "Templates",
-      "Integrations",
+      "Connections",
       "Usage",
       "Settings",
     ]);

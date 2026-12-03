@@ -153,8 +153,8 @@ async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datet
         .where(
             ToolEvent.owner_id == token.owner_id,
             ToolEvent.status != "refused",
-            # Knowledge searches have their own budget (knowledge_calls_last_minute).
-            ToolEvent.tool.not_in(KNOWLEDGE_TOOLS),
+            # Knowledge searches and app_run have their own budgets.
+            ToolEvent.tool.not_in((*KNOWLEDGE_TOOLS, "app_run")),
             ToolEvent.created_at > now - timedelta(seconds=60),
         )
     )

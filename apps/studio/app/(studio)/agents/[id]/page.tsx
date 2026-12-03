@@ -13,7 +13,7 @@ import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-type CardKey = Exclude<LaterArea, "integrations"> | "tools" | "knowledge";
+type CardKey = LaterArea | "tools" | "knowledge";
 const CARDS: { key: CardKey; name: string; icon: LucideIcon }[] = [
   { key: "knowledge", name: "Knowledge", icon: BookOpen },
   { key: "tools", name: "Tools", icon: Plug },

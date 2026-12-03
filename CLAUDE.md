@@ -18,7 +18,7 @@ only the rules and the map.
 ## Levels
 
 - Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–4 are built;
-  Level 5 (app integrations, schedules and approvals) is next.
+  Level 5 (AI employees: apps, browser, approvals, the Assistant) is in progress.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never
@@ -28,8 +28,10 @@ only the rules and the map.
 
 ## Hard rules
 
-- **Open-source, self-hostable dependencies only.** No managed or proprietary services.
-  Licence traps: HashiCorp Vault is BSL (use OpenBao), Redis changed licence (use Valkey).
+- **Open-source, self-hostable dependencies for Zerolag itself.** No managed or proprietary
+  services, except by user decision 2026-12-03: app integrations use **Composio** and browsers use
+  **Browserbase** (paid external services; Zerolag runs without them and hides those features when
+  their keys are unset). Licence traps: HashiCorp Vault is BSL (use OpenBao), Redis changed licence (use Valkey).
   Check a licence before adding any dependency.
 - **Models only through Zerolag's gateway** (`/gateway`, `services/zerolag/zerolag/proxy/`),
   metered against the owner's daily cap. Agents never hold provider keys.

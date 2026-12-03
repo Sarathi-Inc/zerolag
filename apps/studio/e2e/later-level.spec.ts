@@ -8,7 +8,6 @@ const PANELS = [
   { path: `${SUPPORT}/skills`, feature: "Skills", level: "Level 9" },
   { path: `${SUPPORT}/memory`, feature: "Saved memories", level: "Level 6" },
   { path: `${SUPPORT}/schedule`, feature: "Schedules", level: "Level 5" },
-  { path: "/integrations", feature: "App integrations", level: "Level 5" },
 ];
 
 for (const p of PANELS) {
@@ -35,7 +34,7 @@ for (const p of PANELS) {
 for (const theme of ["light", "dark"] as const) {
   test(`later-level panel a11y (${theme})`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
-    for (const path of [`${SUPPORT}/memory`, "/integrations"]) {
+    for (const path of [`${SUPPORT}/memory`]) {
       await page.goto(path);
       await expect(page.getByRole("list", { name: "Not yet available" })).toBeVisible();
       await expectNoA11yViolations(page);
@@ -118,7 +117,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
     skills: `${SUPPORT}/skills`,
     memory: `${SUPPORT}/memory`,
     schedule: `${SUPPORT}/schedule`,
-    integrations: "/integrations",
   };
   for (const [area, path] of Object.entries(PAGES)) {
     const f = LATER_LEVELS[area as keyof typeof LATER_LEVELS];
@@ -148,10 +146,4 @@ test("the later-level panel says so when the list can't load", async ({ page }) 
   await expect(panel).toContainText("Couldn't load the list just now. Reload the page to try again.");
   await expect(panel.getByRole("list")).toHaveCount(0);
   await expect(panel.locator('[aria-busy="true"]')).toHaveCount(0);
-});
-
-test("the Integrations page says it isn't available yet", async ({ page }) => {
-  await page.goto("/integrations");
-  await expect(page.getByText("Connections to apps like Gmail and Slack. Not available in Level 1.")).toBeVisible();
-  await expect(page.getByText("Connect the systems your agents work with.")).toHaveCount(0);
 });

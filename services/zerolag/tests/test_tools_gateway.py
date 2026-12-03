@@ -175,6 +175,9 @@ async def test_dev_token_may_call_every_tool(app):
                     "calculator": {"expression": "1"},
                     "datetime_now": {},
                     "knowledge_search": {"query": "q"},
+                    "apps_list": {},
+                    "app_actions": {"app": "gmail"},
+                    "app_run": {"app": "gmail", "action": "GMAIL_FETCH_EMAILS"},
                 }[name]
                 seen[name] = (await _call(c, plaintext, name, body)).status_code
     assert set(seen) == {
@@ -184,6 +187,9 @@ async def test_dev_token_may_call_every_tool(app):
         "calculator",
         "datetime_now",
         "knowledge_search",
+        "apps_list",
+        "app_actions",
+        "app_run",
     }
     assert all(code == 200 for code in seen.values()), seen
 

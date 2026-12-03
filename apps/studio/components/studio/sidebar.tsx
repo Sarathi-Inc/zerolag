@@ -75,7 +75,7 @@ export function SidebarBody({
         {item("/agents", "Agents", Bot)}
         {item("/knowledge", "Knowledge", BookOpen)}
         {item("/templates", "Templates", LayoutTemplate)}
-        {item("/integrations", "Integrations", Blocks)}
+        {item("/integrations", "Connections", Blocks)}
         <hr className="my-2 border-border" />
         {item("/usage", "Usage", BarChart3)}
         {item("/settings", "Settings", Settings)}
