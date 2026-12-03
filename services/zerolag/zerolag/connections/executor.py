@@ -3,9 +3,10 @@
 Task 3's decision route schedules `run_approved(app, approval_id)` as a background task after
 the decision commits. Each selected item is claimed with an atomic
 `UPDATE … SET status='running' WHERE status='pending'`, committed before the provider is called,
-so two runners (a decision posted twice, a retry) can't both execute it. The connection is
-re-checked at execution time: one that expired since the request fails the item with
-"That app needs reconnecting." When no selected item is left pending or running, the approval
+so two runners (a decision posted twice, a retry) can't both execute it. The agent's app
+permission and the connection are re-checked at execution time: a permission removed since
+the request fails the item with "This agent isn't allowed to use that app.", a connection that
+expired with "That app needs reconnecting." When no selected item is left pending or running, the approval
 ends `done`.
 
 An item claimed by a runner that then dies stays `running`: it is never retried, because the
@@ -99,6 +100,10 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
         item = await db.get(ApprovalItem, item_id)
         assert item is not None
         app_slug, action, risk = item.app, item.action, item.risk
+        # The agent's app permission, as of now (dev tokens have no agent: unchanged).
+        allowed = who.agent_id is None or await app_tools._agent_may_use(
+            db, who.owner_id, who.agent_id, app_slug, action
+        )
         conn = await connection_for(db, who.owner_id, app_slug)
         try:
             args: dict | None = approvals.item_args(item, settings)
@@ -106,7 +111,9 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             args = None
 
     ok, out = False, UNREADABLE_ARGS
-    if args is not None:
+    if not allowed:
+        ok, out = False, app_tools.NOT_ALLOWED
+    elif args is not None:
         if sentence := refusal_for(conn):
             ok, out = False, sentence
         else:

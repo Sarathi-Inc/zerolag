@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi import Request
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.connections import approvals
@@ -361,13 +362,49 @@ async def _calls_last_minute(db: AsyncSession, token: ModelToken) -> int:
     return int(await db.scalar(stmt) or 0)
 
 
-async def _too_fast(request: Request, token: ModelToken, extra: int = 0) -> bool:
-    """The per-agent app rate limit (own placeholder event included); `extra` counts the
-    further reads a batch will run."""
+async def _admit(request: Request, token: ModelToken, reads: int = 0) -> list[str] | None:
+    """The per-agent app rate limit (the call's own placeholder event included).
+
+    `reads` is how many reads a batch will run: each counts as an app call. In one transaction,
+    under the per-agent lock, the count is checked and an `app_run` event is written for each
+    of those reads, so concurrent calls can't race past the limit. Returns the new events' ids,
+    or None when the call is refused (then nothing is written).
+    """
     async with request.app.state.sessionmaker() as db:
         key = f"app_run:{token.owner_id}:{token.agent_id or token.id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-        return await _calls_last_minute(db, token) + extra > APP_RUN_MINUTE_LIMIT
+        if await _calls_last_minute(db, token) + reads > APP_RUN_MINUTE_LIMIT:
+            return None
+        events = [
+            ToolEvent(
+                owner_id=token.owner_id,
+                agent_id=token.agent_id,
+                token_id=token.id,
+                tool=APP_RUN,
+                status="ok",
+                cost_usd=0,
+                latency_ms=0,
+            )
+            for _ in range(reads)
+        ]
+        db.add_all(events)
+        await db.flush()
+        ids = [e.id for e in events]
+        await db.commit()
+        return ids
+
+
+async def _settle_event(request: Request, event_id: str, ok: bool, latency_ms: int) -> None:
+    try:
+        async with request.app.state.sessionmaker() as db:
+            await db.execute(
+                sa_update(ToolEvent)
+                .where(ToolEvent.id == event_id)
+                .values(status="ok" if ok else "error", latency_ms=latency_ms)
+            )
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - the event still counts toward the limit
+        log.error("failed to record a batch read: %s", type(exc).__name__)
 
 
 async def record_app_call(
@@ -578,7 +615,7 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
                 db, token.owner_id, token.agent_id, app_slug, action, risk
             )
     # 5. the per-agent rate limit. Refused calls count too: an agent can't probe the gate free.
-    if await _too_fast(request, token):
+    if await _admit(request, token) is None:
         return await refuse(TOO_FAST, risk=risk)
     if risk != "read" and not standing:
         # 6a. the owner decides in Studio; the agent waits
@@ -634,8 +671,9 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
         gated.append(g)
     reads = [i for i, g in enumerate(gated) if g.risk == "read"]
     asks = [i for i, g in enumerate(gated) if g.risk != "read"]
-    # 5. the rate limit, counting each read the batch will run
-    if await _too_fast(request, token, extra=max(len(reads) - 1, 0)):
+    # 5. the rate limit: each read the batch will run counts (and is recorded) as an app call
+    read_events = await _admit(request, token, reads=len(reads))
+    if read_events is None:
         return ToolResult(
             ok=True, result={"ok": False, "error": TOO_FAST, "note": NOTE}, status="refused"
         )
@@ -664,12 +702,13 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
     # The reads run a few at a time, so a batch fits in the gateway's time limit.
     gate = asyncio.Semaphore(PROPOSE_READS_AT_ONCE)
 
-    async def read(i: int) -> dict:
+    async def read(i: int, event_id: str) -> dict:
         a, g = actions[i], gated[i]
         args = a.get("args") or {}
         async with gate:
             one = time.monotonic()
             ok, out = await execute(sm, token.owner_id, g.conn, g.provider, a["action"], args)
+        await _settle_event(request, event_id, ok, int((time.monotonic() - one) * 1000))
         await _audit(
             request, token, a["app"], a["action"], "read", "ok" if ok else "error", one, args
         )
@@ -681,7 +720,7 @@ async def app_propose(request: Request, token: ModelToken, data: dict) -> ToolRe
         entry.update({"status": "ok", "result": out} if ok else {"status": "error", "error": out})
         return entry
 
-    ran = list(await asyncio.gather(*(read(i) for i in reads)))
+    ran = list(await asyncio.gather(*(read(i, e) for i, e in zip(reads, read_events, strict=True))))
     counts = {"read_ran": len(reads), "waiting": len(asks)}
     if approval_id is None:
         return ToolResult(

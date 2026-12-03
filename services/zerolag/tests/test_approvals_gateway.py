@@ -396,3 +396,50 @@ async def test_too_many_waiting_is_a_plain_refusal(app, fake):
             assert (await _send(c, plain, to=f"{n}@b.co"))["status"] == "approval_required"
         r = await _send(c, plain, to="last@b.co")
     assert r["ok"] is False and r["error"] == "This agent has too many approvals waiting."
+
+
+async def test_permission_removed_before_the_run_fails_the_item(app, fake):
+    plain, row = await _agent(app)
+    await _connect(app, row.owner_id)
+    async with _client(app) as c:
+        aid = (await _send(c, plain))["approval_id"]
+        await _decide(app, row.owner_id, aid, approve=True)
+        async with app.state.sessionmaker() as s:
+            await s.delete(await s.get(AgentAppPermission, ("agt_1", "gmail")))
+            await s.commit()
+        await run_approved(app, aid)
+        r = await _status(c, plain, aid)
+    assert fake.calls == []
+    assert r["status"] == "done"
+    assert r["items"][0]["status"] == "error"
+    assert r["items"][0]["error"] == "This agent isn't allowed to use that app."
+
+
+async def test_batch_reads_count_toward_the_rate_limit(app, fake):
+    plain, row = await _agent(app)
+    await _connect(app, row.owner_id)
+    body = {"summary": "s", "actions": [{"app": "gmail", "action": FETCH}] * 50}
+    async with _client(app) as c:
+        first = await _post(c, plain, "app_propose", body)
+        second = await _post(c, plain, "app_propose", body)
+        one_more = await _post(c, plain, "app_run", {"app": "gmail", "action": FETCH})
+    assert first["ok"] is True and first["counts"] == {"read_ran": 50, "waiting": 0}
+    assert second["ok"] is False and "too often" in second["error"]
+    assert one_more["ok"] is True  # 52 of 60 used: single reads still fit
+    assert len(fake.calls) == 51  # the refused batch ran none of its reads
+    async with app.state.sessionmaker() as s:
+        events = (await s.scalars(select(ToolEvent).where(ToolEvent.tool == "app_run"))).all()
+    assert len(events) == 51  # 50 batch reads + the single app_run
+
+
+async def test_failed_batch_read_is_recorded_as_an_error(app, fake):
+    fake.results[("gmail", FETCH)] = RuntimeError("boom")
+    plain, row = await _agent(app)
+    await _connect(app, row.owner_id)
+    body = {"summary": "s", "actions": [{"app": "gmail", "action": FETCH}]}
+    async with _client(app) as c:
+        r = await _post(c, plain, "app_propose", body)
+    assert r["reads"][0]["status"] == "error"
+    async with app.state.sessionmaker() as s:
+        (event,) = (await s.scalars(select(ToolEvent).where(ToolEvent.tool == "app_run"))).all()
+    assert event.status == "error"
