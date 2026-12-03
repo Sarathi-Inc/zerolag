@@ -281,8 +281,8 @@ async def revoke_permission(agent_id: str, app_slug: str, action: str, db: Db, u
 async def sweep(sm: Any, now: datetime | None = None) -> None:
     """Expire approvals past their time, and fail items stuck `running` for over 15 minutes.
 
-    A stuck item is never re-run: the action may have happened. The item has no start time of
-    its own, so the approval's decision time stands in for it (the runner starts right after).
+    A stuck item is never re-run: the action may have happened. It is judged by its own
+    `started_at`, so a long batch's item that is running right now is left alone.
     """
     now = now or datetime.now(UTC)
     async with sm() as db:
@@ -290,12 +290,10 @@ async def sweep(sm: Any, now: datetime | None = None) -> None:
         stuck = list(
             (
                 await db.scalars(
-                    select(ApprovalItem.id)
-                    .join(Approval, Approval.id == ApprovalItem.approval_id)
-                    .where(
+                    select(ApprovalItem.id).where(
                         ApprovalItem.status == "running",
-                        Approval.decided_at.is_not(None),
-                        Approval.decided_at <= now - STUCK_AFTER,
+                        ApprovalItem.started_at.is_not(None),
+                        ApprovalItem.started_at <= now - STUCK_AFTER,
                     )
                 )
             ).all()

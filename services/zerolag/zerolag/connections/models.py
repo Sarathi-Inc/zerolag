@@ -157,6 +157,9 @@ class ApprovalItem(Base):
     # Encrypted JSON of the (capped) result; never plaintext.
     result_json: Mapped[str | None] = mapped_column(Text, default=None)
     error: Mapped[str | None] = mapped_column(String, default=None)
+    # Set when the executor claims the item (status becomes running); the sweep fails items
+    # that have been running too long.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class StandingPermission(Base):

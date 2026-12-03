@@ -328,13 +328,13 @@ async def test_sweep_expires_and_fails_stuck_running_items(app, fake):
         (await s.get(Approval, stale.id)).expires_at = now - timedelta(seconds=1)
         for approval, age in ((stuck, 20), (fresh, 5)):
             row = await s.get(Approval, approval.id)
-            row.status, row.decided_at = "approved", now - timedelta(minutes=age)
-            (await s.scalars(select(ApprovalItem).where(ApprovalItem.approval_id == row.id))).all()
-        await s.execute(
-            ApprovalItem.__table__.update()
-            .where(ApprovalItem.approval_id.in_([stuck.id, fresh.id]))
-            .values(status="running")
-        )
+            # Decided long ago (a long batch): only the item's own start time counts.
+            row.status, row.decided_at = "approved", now - timedelta(hours=2)
+            await s.execute(
+                ApprovalItem.__table__.update()
+                .where(ApprovalItem.approval_id == approval.id)
+                .values(status="running", started_at=now - timedelta(minutes=age))
+            )
         await s.commit()
     await sweep(app.state.sessionmaker)
     assert (await _approval(app, stale.id)).status == "expired"
@@ -364,3 +364,36 @@ async def test_decision_is_committed_before_the_response(app, fake):
         assert probed.result == "rejected"
     finally:
         await c.aclose()
+
+
+async def test_executor_never_flips_a_swept_item_back(app, fake, monkeypatch):
+    from zerolag.connections import executor
+    from zerolag.connections import tools as app_tools
+
+    _, owner = await _user(app)
+    agent = await _project(app, owner)
+    await _connect(app, owner, agent)
+    a = await _make(app, owner, agent)
+    async with app.state.sessionmaker() as s:
+        (await s.get(Approval, a.id)).status = "approved"
+        await s.commit()
+    real = app_tools.execute
+
+    async def slow(*args, **kw):
+        # The sweep fails the item while the action is still in flight.
+        async with app.state.sessionmaker() as s:
+            await s.execute(
+                ApprovalItem.__table__.update()
+                .where(ApprovalItem.approval_id == a.id)
+                .values(started_at=datetime.now(UTC) - timedelta(minutes=30))
+            )
+            await s.commit()
+        await sweep(app.state.sessionmaker)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(app_tools, "execute", slow)
+    await executor.run_approved(app, a.id)
+    (item,) = await _items(app, a.id)
+    assert (item.status, item.error) == ("error", MSG_STOPPED)
+    assert item.result_json is None
+    assert item.started_at is not None

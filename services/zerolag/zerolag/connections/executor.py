@@ -83,7 +83,7 @@ async def _claim(sm: Any, item_id: str) -> bool:
                 ApprovalItem.status == "pending",
                 ApprovalItem.selected.is_(True),
             )
-            .values(status="running")
+            .values(status="running", started_at=func.now())
             .returning(ApprovalItem.id)
         )
         await db.commit()
@@ -125,17 +125,23 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
                 ok, out = await app_tools.execute(sm, who.owner_id, conn, provider, action, args)
 
     async with sm() as db:
-        item = await db.get(ApprovalItem, item_id)
-        assert item is not None
-        if ok:
-            item.status = "ok"
-            try:
-                approvals.store_result(item, out, settings)
-            except ConnectionsError as exc:  # it ran; only the result couldn't be kept
-                log.error("approval result not stored: %s", type(exc).__name__)
-        else:
-            item.status = "error"
-            item.error = out
+        # Lock the row and write only while it is still `running`: an item the sweep already
+        # failed ("Zerolag stopped while this ran") is never flipped back.
+        item = await db.scalar(
+            select(ApprovalItem)
+            .where(ApprovalItem.id == item_id, ApprovalItem.status == "running")
+            .with_for_update()
+        )
+        if item is not None:
+            if ok:
+                item.status = "ok"
+                try:
+                    approvals.store_result(item, out, settings)
+                except ConnectionsError as exc:  # it ran; only the result couldn't be kept
+                    log.error("approval result not stored: %s", type(exc).__name__)
+            else:
+                item.status = "error"
+                item.error = out
         await db.commit()
 
     duration_ms = int((time.monotonic() - started) * 1000)
