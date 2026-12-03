@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.connections.composio import ComposioProvider, composio_configured
+from zerolag.connections.custom import CustomProvider
 from zerolag.connections.models import Connection
 from zerolag.connections.provider import ConnectionProvider
 
@@ -35,8 +36,11 @@ def providers(app: Any) -> dict[str, ConnectionProvider]:
             )
             app.state.composio_provider = cached
         found["composio"] = cached
-    # Hook for Task 5: custom (http / mcp) connections plug in here, built from the
-    # Connection row's config and decrypted secret, e.g. found["http"] = CustomProvider(...).
+    custom = getattr(app.state, "custom_providers", None)
+    if custom is None:
+        custom = {kind: CustomProvider(kind, app.state.sessionmaker) for kind in ("http", "mcp")}
+        app.state.custom_providers = custom
+    found.update(custom)
     return found
 
 
