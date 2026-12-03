@@ -28,6 +28,7 @@ import { Message } from "./message";
 import { StatusChip } from "./status-chip";
 import { TestResults } from "./project-overview";
 import { TaskTest } from "./task-test";
+import { AgentApprovals } from "./approvals/agent-approvals";
 
 const ENDED = "Your test session ended — start again.";
 
@@ -232,6 +233,7 @@ function Session({ projectId, name, template }: { projectId: string; name: strin
                 {error}
               </p>
             ) : null}
+            <AgentApprovals agentId={projectId} />
             {template === "chat" ? (
               <ChatPlayground key={session} projectId={projectId} name={name} onGone={gone} />
             ) : (

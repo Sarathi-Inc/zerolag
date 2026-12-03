@@ -1,0 +1,243 @@
+import { api } from "./api";
+
+/** Typed client for /api/approvals and an agent's standing permissions, plus display helpers. */
+
+export type Risk = "read" | "write" | "send" | "delete" | "pay";
+export type ApprovalStatus = "pending" | "approved" | "partly_approved" | "rejected" | "expired" | "done";
+export type ItemStatus = "pending" | "running" | "ok" | "error" | "skipped";
+
+export interface ApprovalItem {
+  id: string;
+  position: number;
+  app: string;
+  action: string;
+  risk: Risk;
+  /** written by the agent: never trusted as the main description */
+  label: string;
+  selected: boolean;
+  edited: boolean;
+  status: ItemStatus;
+  error: string | null;
+  /** only in the detail view */
+  args?: Record<string, unknown> | null;
+  result?: unknown;
+  /** if the API ever says an item can't be edited */
+  editable?: boolean;
+}
+
+export interface Approval {
+  id: string;
+  agent_id: string | null;
+  agent_name: string;
+  /** written by the agent */
+  summary: string;
+  status: ApprovalStatus;
+  edited: boolean;
+  item_count: number;
+  risk_counts: Record<string, number>;
+  created_at: string | null;
+  expires_at: string | null;
+  decided_at: string | null;
+  items: ApprovalItem[];
+}
+
+export interface Decision {
+  approve: boolean;
+  selected?: string[];
+  edits?: Record<string, Record<string, unknown>>;
+  confirm_pay?: boolean;
+  always_allow?: string[];
+}
+
+export interface Permission {
+  app: string;
+  action: string;
+  created_at: string | null;
+}
+
+const B = "/api/approvals";
+
+export const listApprovals = (status: "pending" | "all") =>
+  api<{ approvals: Approval[] }>(`${B}?status=${status}`).then((r) => r.approvals);
+export const pendingCount = () => api<{ pending: number }>(`${B}/count`).then((r) => r.pending);
+export const getApproval = (id: string) => api<Approval>(`${B}/${id}`);
+export const decide = (id: string, body: Decision) =>
+  api<Approval>(`${B}/${id}/decision`, { method: "POST", body });
+export const listPermissions = (agentId: string) =>
+  api<{ permissions: Permission[] }>(`/api/agents/${agentId}/permissions`).then((r) => r.permissions);
+export const revokePermission = (agentId: string, app: string, action: string) =>
+  api<void>(`/api/agents/${agentId}/permissions/${encodeURIComponent(app)}/${encodeURIComponent(action)}`, {
+    method: "DELETE",
+  });
+
+export const EMPTY_PENDING = "Nothing is waiting for you.";
+export const EMPTY_PERMISSIONS = "Nothing is always allowed.";
+export const EXPIRED_TEXT = "This approval expired.";
+export const POLL_EVERY_MS = 2000;
+export const POLL_MAX_MS = 120_000;
+
+// --- display ---------------------------------------------------------------------------------
+
+export const RISK_LABEL: Record<string, string> = {
+  read: "Read",
+  write: "Write",
+  send: "Send",
+  delete: "Delete",
+  pay: "Payment",
+};
+export const riskLabel = (risk: string) => RISK_LABEL[risk] ?? "Action";
+
+/** "Gmail" from "gmail", "Google Calendar" from "google_calendar". */
+export function appName(slug: string): string {
+  return slug
+    .split(/[_\-\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+/** "send_email" → "Send email". */
+export function actionName(action: string): string {
+  const words = action.replace(/[_\-.]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export interface PreviewRow {
+  key: string;
+  label: string;
+  value: string;
+  /** a string field the person may edit */
+  editable: boolean;
+  long?: boolean;
+}
+
+function show(v: unknown): string {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  if (Array.isArray(v) && v.every((x) => typeof x === "string")) return v.join(", ");
+  return JSON.stringify(v);
+}
+
+const first = (args: Record<string, unknown>, keys: string[]) => keys.find((k) => k in args);
+
+/** The readable preview of an item's args: email as To/Subject/Body, custom HTTP as method + path,
+ * anything else as key and value rows. Only string fields are editable. */
+export function previewRows(args: Record<string, unknown> | null | undefined): PreviewRow[] {
+  if (!args) return [];
+  const row = (key: string, label: string, long = false): PreviewRow => ({
+    key,
+    label,
+    value: show(args[key]),
+    editable: typeof args[key] === "string",
+    long,
+  });
+  const to = first(args, ["to", "recipient_email", "recipient", "recipients"]);
+  if (to && ("subject" in args || "body" in args)) {
+    const rows = [row(to, "To")];
+    if ("subject" in args) rows.push(row("subject", "Subject"));
+    if ("body" in args) rows.push(row("body", "Body", true));
+    return rows;
+  }
+  if (typeof args.method === "string" && typeof args.path === "string") {
+    const rows = [row("method", "Method"), row("path", "Path")];
+    return rows;
+  }
+  return Object.keys(args).map((k) => row(k, actionName(k), show(args[k]).length > 80));
+}
+
+/** Applies edited strings over the original args (the API takes the whole args per item). */
+export function applyEdits(
+  args: Record<string, unknown>,
+  edits: Record<string, string>,
+): Record<string, unknown> {
+  const out = { ...args };
+  for (const [k, v] of Object.entries(edits)) if (typeof args[k] === "string") out[k] = v;
+  return out;
+}
+
+export const isEditable = (item: ApprovalItem) => item.editable !== false && item.risk !== "read";
+
+/** Always-allow is offered for writes and sends of an agent (never a developer token). */
+export const canAlwaysAllow = (approval: Pick<Approval, "agent_id">, item: Pick<ApprovalItem, "risk">) =>
+  approval.agent_id != null && (item.risk === "write" || item.risk === "send");
+
+export const selectionCount = (selected: Record<string, boolean>) =>
+  Object.values(selected).filter(Boolean).length;
+
+export const approveLabel = (n: number) => `Approve (${n})`;
+
+/** The pay two-step: a payment among the chosen items makes the first click ask for confirmation. */
+export function needsPayConfirm(items: ApprovalItem[], selected: Record<string, boolean>): boolean {
+  return items.some((i) => i.risk === "pay" && selected[i.id]);
+}
+
+export type ApproveStep = "approve" | "confirm";
+export function approveButton(
+  items: ApprovalItem[],
+  selected: Record<string, boolean>,
+  confirming: boolean,
+): { label: string; step: ApproveStep } {
+  if (needsPayConfirm(items, selected) && confirming) return { label: "Confirm payment", step: "confirm" };
+  return { label: approveLabel(selectionCount(selected)), step: "approve" };
+}
+
+/** An approval is read-only once it has expired (or is no longer pending). */
+export const isOpen = (a: Pick<Approval, "status">) => a.status === "pending";
+export const isExpired = (a: Pick<Approval, "status">) => a.status === "expired";
+
+/** True while an approved approval still has items to run. */
+export const isRunning = (a: Approval) =>
+  (a.status === "approved" || a.status === "partly_approved") &&
+  a.items.some((i) => i.selected && (i.status === "pending" || i.status === "running"));
+
+/** The agent's own words, always shown after this so nobody mistakes them for fact. */
+export const agentSays = (text: string) => `The agent says: ${text}`;
+export const secondaryText = (a: Pick<Approval, "summary">, item?: Pick<ApprovalItem, "label">): string[] =>
+  [a.summary, item?.label].filter((t): t is string => !!t && t.trim() !== "").map(agentSays);
+
+export function itemResult(item: ApprovalItem): { ok: boolean; text: string } | null {
+  if (item.status === "ok") return { ok: true, text: "Done." };
+  if (item.status === "error") return { ok: false, text: item.error || "This didn't work." };
+  if (item.status === "skipped") return { ok: false, text: "Not approved." };
+  return null;
+}
+
+export const STATUS_WORDS: Record<ApprovalStatus, string> = {
+  pending: "Waiting",
+  approved: "Approved",
+  partly_approved: "Partly approved",
+  rejected: "Rejected",
+  expired: "Expired",
+  done: "Done",
+};
+
+/** "in 3 hours" / "expired" for an expiry time. */
+export function expiresIn(iso: string | null, now = Date.now()): string {
+  if (!iso) return "";
+  const ms = new Date(iso).getTime() - now;
+  if (ms <= 0) return "Expired";
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `Expires in ${Math.max(m, 1)} min`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `Expires in ${h} h`;
+  return `Expires in ${Math.round(h / 24)} days`;
+}
+
+/** The approval a tool result is waiting on, if it is an approval_required result. Accepts the
+ * result object or its JSON text. */
+export function approvalIdFromResult(result: unknown): string | null {
+  let r = result;
+  if (typeof r === "string") {
+    try {
+      r = JSON.parse(r);
+    } catch {
+      return null;
+    }
+  }
+  if (r && typeof r === "object") {
+    const o = r as Record<string, unknown>;
+    if (o.status === "approval_required" && typeof o.approval_id === "string") return o.approval_id;
+    if (o.result) return approvalIdFromResult(o.result);
+  }
+  return null;
+}
