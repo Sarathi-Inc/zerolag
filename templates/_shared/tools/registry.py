@@ -24,6 +24,8 @@ class ToolResult:
     error: str | None = None
     provider: str | None = None
     cost_usd: Decimal = Decimal(0)
+    # The ToolEvent status when it isn't just ok/error (e.g. "refused"); None: derived from ok.
+    status: str | None = None
 
 
 @dataclass
