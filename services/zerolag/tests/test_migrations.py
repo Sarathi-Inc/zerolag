@@ -89,3 +89,31 @@ def test_0010_round_trip_and_defaults() -> None:
     )
     assert "max_tool_calls" not in {r[0] for r in cols}
     assert "long_running" not in {r[0] for r in cols}
+
+
+def test_connections_migration_downgrades_and_upgrades() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def tables() -> set[str]:
+        engine = create_async_engine(migrate_url)
+        async with engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT table_name FROM information_schema.tables WHERE table_schema='public'")
+            )
+        await engine.dispose()
+        return {r[0] for r in rows}
+
+    wanted = {"connections", "agent_app_permissions", "app_calls"}
+    command.upgrade(cfg, "head")
+    assert wanted <= asyncio.run(tables())
+    command.downgrade(cfg, "0015")
+    assert not wanted & asyncio.run(tables())
+    command.upgrade(cfg, "head")
+    assert wanted <= asyncio.run(tables())

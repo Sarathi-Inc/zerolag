@@ -18,6 +18,7 @@ def import_all_models() -> None:
     """Import every ORM module so Base.metadata is complete. Later tasks extend this."""
     import zerolag.accounts.models
     import zerolag.builder.models
+    import zerolag.connections.models
     import zerolag.generate.models
     import zerolag.proxy.metering
     import zerolag.proxy.tokens
