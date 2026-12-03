@@ -44,10 +44,8 @@ def _load_overrides(path: Path) -> dict[str, Risk]:
     return {str(k): v for k, v in raw.items() if v in _LEVELS}
 
 
-def _from_hint(hint: str | None) -> Risk | None:
-    if not hint:
-        return None
-    h = hint.strip().lower()
+def _one_hint(h: str) -> Risk | None:
+    h = h.strip().lower()
     if h in _LEVELS:
         return h  # type: ignore[return-value]
     if h in ("readonlyhint", "readonly", "read_only"):
@@ -55,6 +53,14 @@ def _from_hint(hint: str | None) -> Risk | None:
     if h in ("destructivehint", "destructive"):
         return "delete"
     return None
+
+
+def _from_hint(hint: str | None) -> Risk | None:
+    """Hints arrive as comma-joined tags; the strongest recognised one wins."""
+    if not hint:
+        return None
+    found = [r for r in (_one_hint(h) for h in hint.split(",")) if r]
+    return min(found, key=_RANK.index) if found else None
 
 
 def _from_name(name: str) -> Risk | None:
@@ -69,4 +75,8 @@ def classify(app: str, action: ActionInfo, overrides_path: Path | None = None) -
     overrides = _load_overrides(overrides_path or RISK_CONFIG)
     if action.name in overrides:
         return overrides[action.name]
-    return _from_hint(action.risk_hint) or _from_name(action.name) or "write"
+    hint, named = _from_hint(action.risk_hint), _from_name(action.name)
+    found = [r for r in (hint, named) if r]
+    # The stronger of hint and name wins, so a name that implies delete/send/pay
+    # vetoes a "read" hint.
+    return min(found, key=_RANK.index) if found else "write"

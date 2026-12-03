@@ -83,3 +83,13 @@ def test_unknown_is_write():
 
 def test_missing_config_is_safe(tmp_path):
     assert classify("x", a("GMAIL_SEND_EMAIL"), tmp_path / "nope.yaml") == "send"
+
+
+def test_multi_tag_hint_and_name_veto():
+    from zerolag.connections.provider import ActionInfo
+    from zerolag.connections.risk import classify
+
+    multi = ActionInfo(name="X_THING", description="", risk_hint="readOnlyHint,important")
+    assert classify("x", multi) == "read"
+    veto = ActionInfo(name="X_GET_AND_DELETE", description="", risk_hint="readOnlyHint")
+    assert classify("x", veto) == "delete"

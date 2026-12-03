@@ -52,6 +52,8 @@ def _items(body: Any) -> list[dict[str, Any]]:
 
 
 class ComposioProvider:
+    """Share one instance per process: the catalogue and auth-config caches live on it."""
+
     def __init__(self, api_key: str, base_url: str, http: httpx.AsyncClient) -> None:
         self._key = api_key
         self._base = base_url.rstrip("/")
@@ -143,11 +145,19 @@ class ComposioProvider:
         return hits[:limit]
 
     async def list_actions(self, owner_id: str, app: str) -> list[ActionInfo]:
-        body = await self._call(
-            "GET", "/tools", params={"toolkit_slug": app.lower(), "limit": 1000}
-        )
+        items: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(30):
+            params: dict[str, Any] = {"toolkit_slug": app.lower(), "limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            body = await self._call("GET", "/tools", params=params)
+            items.extend(_items(body))
+            cursor = body.get("next_cursor") if isinstance(body, dict) else None
+            if not cursor:
+                break
         out: list[ActionInfo] = []
-        for t in _items(body):
+        for t in items:
             name = t.get("slug") or t.get("name")
             if not name:
                 continue
@@ -170,7 +180,8 @@ class ComposioProvider:
         body = await self._call("GET", "/auth_configs", params={"toolkit_slug": slug, "limit": 50})
         for cfg in _items(body):
             cfg_slug = ((cfg.get("toolkit") or {}).get("slug") or "").lower()
-            if cfg_slug == slug and cfg.get("id") and cfg.get("status") != "DISABLED":
+            managed = cfg.get("is_composio_managed") or cfg.get("type") == "default"
+            if cfg_slug == slug and cfg.get("id") and managed and cfg.get("status") != "DISABLED":
                 self._auth_configs[slug] = cfg["id"]
                 return cfg["id"]
         created = await self._call(
@@ -219,6 +230,7 @@ class ComposioProvider:
                 "connected_account_id": connection.provider_ref,
                 "arguments": args,
             },
+            account_call=True,
         )
         if body.get("successful") is False:
             log.info("composio action %s reported failure", action)

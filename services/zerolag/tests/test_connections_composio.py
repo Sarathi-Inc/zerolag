@@ -98,7 +98,17 @@ async def test_connect_reuses_auth_config():
         if req.url.path.endswith("/auth_configs"):
             assert req.method == "GET"
             return httpx.Response(
-                200, json={"items": [{"id": "ac_1", "toolkit": {"slug": "gmail"}}]}
+                200,
+                json={
+                    "items": [
+                        {"id": "custom", "toolkit": {"slug": "gmail"}, "type": "custom"},
+                        {
+                            "id": "ac_1",
+                            "toolkit": {"slug": "gmail"},
+                            "is_composio_managed": True,
+                        },
+                    ]
+                },
             )
         posts.append(json.loads(req.content))
         return httpx.Response(
@@ -235,3 +245,30 @@ def test_not_configured():
 
     assert composio_configured(Settings(_env_file=None, composio_api_key="")) is False
     assert composio_configured(Settings(_env_file=None, composio_api_key="k")) is True
+
+
+async def test_actions_paginate_and_join_tags():
+    def h(req):
+        assert req.url.params["limit"] == "100"
+        if req.url.params.get("cursor") == "c2":
+            return httpx.Response(200, json={"items": [{"slug": "B_GET", "tags": []}]})
+        return httpx.Response(
+            200,
+            json={
+                "items": [{"slug": "A_GET", "tags": ["readOnlyHint", "important"]}],
+                "next_cursor": "c2",
+            },
+        )
+
+    acts = await make(h).list_actions("u1", "a")
+    assert [a.name for a in acts] == ["A_GET", "B_GET"]
+    assert acts[0].risk_hint == "readOnlyHint,important"
+
+
+async def test_execute_404_is_reconnect():
+    def h(req):
+        return httpx.Response(404, json={})
+
+    with pytest.raises(ComposioError) as e:
+        await make(h).execute("u1", con(), "A_B", {})
+    assert str(e.value) == MSG_RECONNECT
