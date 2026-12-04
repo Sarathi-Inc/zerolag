@@ -1,0 +1,282 @@
+"""/api/assistant: the Assistant's chat threads, their messages and jobs.
+
+Session only: a model token never reads or drives the chat. Every row is scoped to the
+signed-in owner. Message bodies are stored encrypted and decrypted here for the owner.
+Writes are committed before a job starts and before the response is sent.
+"""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, StringConstraints
+from sqlalchemy import and_, delete, or_, select
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.assistant import handoff
+from zerolag.assistant import runtime as jobs
+from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.http import require_json
+
+MSG_SESSION_ONLY = "Only you can use the Assistant."
+MSG_NOT_FOUND = "That wasn't found."
+MSG_BUSY = "Wait for this job to finish or stop it."
+JOB_KIND = "assistant"
+CONTEXT_CAP = 20_000
+TITLE_MAX = 60
+
+UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+
+
+async def session_only(request: Request) -> None:
+    auth = request.headers.get("authorization", "").strip().lower()
+    if request.headers.get("x-api-key") is not None or auth.startswith("bearer zlm_"):
+        raise HTTPException(status_code=403, detail=MSG_SESSION_ONLY)
+
+
+router = APIRouter(
+    prefix="/api/assistant",
+    tags=["assistant"],
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+Owner = Annotated[User, Depends(current_user)]
+
+
+class MessageBody(BaseModel):
+    message: UserText
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _title_of(text: str) -> str:
+    text = " ".join(text.split())
+    return f"{text[: TITLE_MAX - 3]}..." if len(text) > TITLE_MAX else text
+
+
+def _msg(row: AssistantMessage, settings: Any) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "role": row.role,
+        "kind": row.kind,
+        "body": jobs.unseal(row.body_json, settings) or {},
+        "created_at": _iso(row.created_at),
+    }
+
+
+def _job(job: AssistantJob | None) -> dict[str, Any] | None:
+    if job is None:
+        return None
+    out: dict[str, Any] = {"id": job.id, "status": job.status, "steps": job.steps}
+    if job.error:
+        out["error"] = job.error
+    return out
+
+
+async def _thread(db: Db, owner: User, thread_id: str) -> AssistantThread:
+    row = await db.scalar(
+        select(AssistantThread).where(
+            AssistantThread.id == thread_id, AssistantThread.owner_id == owner.id
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    return row
+
+
+async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
+    return await db.scalar(
+        select(AssistantJob)
+        .where(AssistantJob.thread_id == thread_id)
+        .order_by(AssistantJob.created_at.desc(), AssistantJob.id.desc())
+        .limit(1)
+    )
+
+
+async def _context(db: Db, settings: Any, thread_id: str) -> str:
+    """The thread's earlier text, plan and result messages, newest kept when over the cap."""
+    rows = (
+        await db.scalars(
+            select(AssistantMessage)
+            .where(
+                AssistantMessage.thread_id == thread_id,
+                AssistantMessage.kind.in_(("text", "plan", "result")),
+            )
+            .order_by(AssistantMessage.created_at, AssistantMessage.id)
+        )
+    ).all()
+    lines: list[str] = []
+    for r in rows:
+        body = jobs.unseal(r.body_json, settings) or {}
+        text = str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
+        if text:
+            who = "Person" if r.role == "user" else "Assistant"
+            lines.append(f"{who} ({r.kind}): {text}")
+    out = "\n\n".join(lines)
+    return out[-CONTEXT_CAP:]
+
+
+def _first_message(context: str, text: str) -> list[dict]:
+    if not context:
+        return [{"role": "user", "content": text}]
+    content = (
+        "Earlier in this conversation (for context):\n\n"
+        f"{context}\n\n---\nThe person's new request:\n\n{text}"
+    )
+    return [{"role": "user", "content": content}]
+
+
+async def _start(
+    request: Request, db: Db, owner: User, thread: AssistantThread, text: str, undo: list
+) -> str:
+    """Post the person's message, commit, start the job. If the runtime refuses, the new
+    rows in `undo` are removed again and the refusal's sentence is shown."""
+    settings = request.app.state.settings
+    context = await _context(db, settings, thread.id)
+    message_id = await jobs.post_message(
+        db, settings, thread.id, "text", {"text": text}, role="user"
+    )
+    await db.commit()
+    try:
+        return await jobs.start_job(
+            request.app,
+            owner_id=owner.id,
+            thread_id=thread.id,
+            kind=JOB_KIND,
+            messages=_first_message(context, text),
+        )
+    except jobs.JobRefused as exc:
+        await db.execute(delete(AssistantMessage).where(AssistantMessage.id == message_id))
+        for row in undo:
+            await db.execute(delete(type(row)).where(type(row).id == row.id))
+        await db.commit()
+        status = 429 if str(exc) == jobs.TOO_MANY_JOBS else 503
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@router.get("/threads")
+async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
+    rows = (
+        await db.scalars(
+            select(AssistantThread)
+            .where(AssistantThread.owner_id == owner.id)
+            .order_by(AssistantThread.updated_at.desc())
+            .limit(100)
+        )
+    ).all()
+    active = set(
+        (
+            await db.scalars(
+                select(AssistantJob.thread_id).where(
+                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
+                )
+            )
+        ).all()
+    )
+    return {
+        "threads": [
+            {
+                "id": t.id,
+                "title": t.title,
+                "updated_at": _iso(t.updated_at),
+                "active": t.id in active,
+            }
+            for t in rows
+        ]
+    }
+
+
+@router.post("/threads", status_code=201)
+async def create_thread(request: Request, db: Db, owner: Owner, body: MessageBody) -> dict:
+    thread = AssistantThread(owner_id=owner.id, title=_title_of(body.message))
+    db.add(thread)
+    await db.flush()
+    job_id = await _start(request, db, owner, thread, body.message, undo=[thread])
+    return {"thread_id": thread.id, "job_id": job_id}
+
+
+@router.get("/threads/{thread_id}")
+async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    thread = await _thread(db, owner, thread_id)
+    settings = request.app.state.settings
+    rows = (
+        await db.scalars(
+            select(AssistantMessage)
+            .where(AssistantMessage.thread_id == thread.id)
+            .order_by(AssistantMessage.created_at, AssistantMessage.id)
+        )
+    ).all()
+    return {
+        "id": thread.id,
+        "title": thread.title,
+        "messages": [_msg(r, settings) for r in rows],
+        "job": _job(await _latest_job(db, thread.id)),
+    }
+
+
+@router.post("/threads/{thread_id}/messages")
+async def send_message(
+    thread_id: str, request: Request, db: Db, owner: Owner, body: MessageBody
+) -> dict[str, str]:
+    thread = await _thread(db, owner, thread_id)
+    latest = await _latest_job(db, thread.id)
+    if latest is not None and latest.status in ACTIVE:
+        raise HTTPException(status_code=409, detail=MSG_BUSY)
+    return {"job_id": await _start(request, db, owner, thread, body.message, undo=[])}
+
+
+@router.get("/threads/{thread_id}/events")
+async def events(
+    thread_id: str,
+    request: Request,
+    db: Db,
+    owner: Owner,
+    after: Annotated[str | None, Query(max_length=100)] = None,
+) -> dict[str, Any]:
+    thread = await _thread(db, owner, thread_id)
+    stmt = select(AssistantMessage).where(AssistantMessage.thread_id == thread.id)
+    if after:
+        mark = await db.scalar(
+            select(AssistantMessage).where(
+                AssistantMessage.id == after, AssistantMessage.thread_id == thread.id
+            )
+        )
+        if mark is not None:
+            stmt = stmt.where(
+                or_(
+                    AssistantMessage.created_at > mark.created_at,
+                    and_(
+                        AssistantMessage.created_at == mark.created_at,
+                        AssistantMessage.id > mark.id,
+                    ),
+                )
+            )
+    rows = (await db.scalars(stmt.order_by(AssistantMessage.created_at, AssistantMessage.id))).all()
+    settings = request.app.state.settings
+    return {
+        "messages": [_msg(r, settings) for r in rows],
+        "job": _job(await _latest_job(db, thread.id)),
+    }
+
+
+@router.post("/jobs/{job_id}/stop", status_code=204)
+async def stop_job(job_id: str, db: Db, owner: Owner) -> Response:
+    found = await db.scalar(
+        select(AssistantJob.id).where(AssistantJob.id == job_id, AssistantJob.owner_id == owner.id)
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    await jobs.request_stop(db, owner.id, job_id)
+    return Response(status_code=204)
+
+
+@router.post("/messages/{message_id}/create-employee")
+async def create_employee(
+    message_id: str, request: Request, db: Db, owner: Owner
+) -> dict[str, str]:
+    from zerolag.scoped import OwnerScope
+
+    project_id = await handoff.create_employee(request, OwnerScope(db, owner.id), message_id)
+    return {"project_id": project_id}

@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
+from zerolag.assistant.routes import router as assistant_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
 from zerolag.builder.capabilities import router as capabilities_router
@@ -202,6 +203,7 @@ def create_app(
     app.include_router(connections_router)
     app.include_router(approvals_router)
     app.include_router(browser_router)
+    app.include_router(assistant_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
