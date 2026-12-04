@@ -10,7 +10,8 @@ import json
 import logging
 import re
 import time
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -80,8 +81,7 @@ def tool_http(**kw: Any) -> httpx.AsyncClient:
     return httpx.AsyncClient(trust_env=False, follow_redirects=False, **kw)
 
 
-def _reply(
-    status: int,
+def _body(
     *,
     ok: bool,
     result: dict | None = None,
@@ -89,7 +89,7 @@ def _reply(
     provider: str | None = None,
     cost: Decimal = Decimal(0),
     latency_ms: int = 0,
-) -> JSONResponse:
+) -> dict[str, Any]:
     body: dict[str, Any] = {"ok": ok}
     if result is not None:
         body["result"] = result
@@ -99,11 +99,22 @@ def _reply(
         body["provider"] = provider
     body["cost_usd"] = float(cost)
     body["latency_ms"] = latency_ms
-    return JSONResponse(status_code=status, content=body)
+    return body
 
 
-def _refuse(status: int, sentence: str) -> JSONResponse:
-    return _reply(status, ok=False, error=sentence)
+Outcome = tuple[int, dict[str, Any]]  # the HTTP status and the JSON body of one tool call
+
+
+def _refuse(status: int, sentence: str) -> Outcome:
+    return status, _body(ok=False, error=sentence)
+
+
+@dataclass(frozen=True)
+class AppCaller:
+    """What the tool runners read from a request: only `.app`. In-process callers (the
+    Assistant's jobs) pass this in place of a request."""
+
+    app: Any
 
 
 def _event(token: ModelToken, tool: str, run_id: str | None, **kw: Any) -> ToolEvent:
@@ -145,6 +156,24 @@ async def _input(request: Request) -> dict:
     if not isinstance(data, dict):
         raise ToolInputError(NOT_AN_OBJECT)
     return data
+
+
+def _given_input(data: Any) -> Callable[[], Awaitable[dict]]:
+    """An in-process caller's input, held to the same rules as a request body: a JSON
+    object of at most MAX_BODY bytes."""
+
+    async def read() -> dict:
+        if not isinstance(data, dict):
+            raise ToolInputError(NOT_AN_OBJECT)
+        try:
+            raw = json.dumps(data, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except (ValueError, TypeError, RecursionError):
+            raise ToolInputError(NOT_AN_OBJECT) from None
+        if len(raw) > MAX_BODY:
+            raise _TooLarge
+        return json.loads(raw)
+
+    return read
 
 
 KNOWLEDGE_TOO_FAST = "This agent is searching its knowledge too often — slow down."
@@ -200,13 +229,13 @@ async def _run(tool: ToolDef, data: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(ok=False, error=CRASHED)
 
 
-def _finish_sessionmaker(request: Request):
-    return request.app.state.sessionmaker
+def _finish_sessionmaker(caller: Request | AppCaller):
+    return caller.app.state.sessionmaker
 
 
 async def _run_and_record(
-    request: Request, event_id: str, tool: ToolDef, data: dict, ctx: ToolContext
-) -> JSONResponse:
+    caller: Request | AppCaller, event_id: str, tool: ToolDef, data: dict, ctx: ToolContext
+) -> Outcome:
     started = time.monotonic()
     out = await _run(tool, data, ctx)
     if out.ok:
@@ -219,7 +248,7 @@ async def _run_and_record(
     latency_ms = int((time.monotonic() - started) * 1000)
     cost = Decimal(out.cost_usd or 0)
     try:
-        async with _finish_sessionmaker(request)() as session:
+        async with _finish_sessionmaker(caller)() as session:
             await session.execute(
                 update(ToolEvent)
                 .where(ToolEvent.id == event_id)
@@ -234,8 +263,7 @@ async def _run_and_record(
     except Exception as exc:  # noqa: BLE001 - the caller still gets the tool's answer
         # The placeholder stays: the call still counts toward the run and minute limits.
         log.error("failed to record tool event: %s", type(exc).__name__)
-    return _reply(
-        200,
+    return 200, _body(
         ok=out.ok,
         result=out.result if out.ok else None,
         error=None if out.ok else (out.error or CRASHED),
@@ -247,12 +275,52 @@ async def _run_and_record(
 
 @router.post("/tools/{name}")
 async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
-    settings = request.app.state.settings
     # 1. token
     plaintext = _plaintext_token(request)
     token = await authenticate(db, plaintext) if plaintext else None
     if token is None:
-        return _refuse(401, UNAUTHORISED)
+        status, body = _refuse(401, UNAUTHORISED)
+    else:
+        status, body = await run_checked(
+            request, db, token, name, request.headers.get(RUN_HEADER), lambda: _input(request)
+        )
+    return JSONResponse(status_code=status, content=body)
+
+
+async def call_tool_inprocess(
+    app: Any, plaintext: str, name: str, data: Any, run_id: str | None = None
+) -> Outcome:
+    """The tool gateway for callers inside this process (the Assistant's jobs): the same
+    token check and the same `run_checked` as `POST /tools/{name}`, never a parallel path.
+    The token's writes are committed before this returns, like the route's."""
+    async with app.state.sessionmaker() as db:
+        try:
+            token = await authenticate(db, plaintext) if plaintext else None
+            if token is None:
+                outcome = _refuse(401, UNAUTHORISED)
+            else:
+                outcome = await run_checked(
+                    AppCaller(app), db, token, name, run_id, _given_input(data)
+                )
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+    return outcome
+
+
+async def run_checked(
+    caller: Request | AppCaller,
+    db: AsyncSession,
+    token: ModelToken,
+    name: str,
+    run_id: str | None,
+    read_input: Callable[[], Awaitable[dict]],
+) -> Outcome:
+    """Steps 2-7 for an authenticated token, then the tool itself (recorded as a ToolEvent
+    that is committed before this returns)."""
+    app = caller.app
+    settings = app.state.settings
     # 2. tool exists
     tool = REGISTRY.get(name)
     if tool is None:
@@ -263,11 +331,10 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
             return _refuse(403, knowledge_tool.NOT_BUILT_FOR)
         return _refuse(403, f"This agent isn't set up to use {name}.")
     # 4. input (the run id header included)
-    run_id = request.headers.get(RUN_HEADER)
     if run_id is not None and not _RUN_ID.fullmatch(run_id):
         return _refuse(422, BAD_RUN_ID)
     try:
-        data = validate_input(tool, await _input(request))
+        data = validate_input(tool, await read_input())
     except ToolInputError as exc:
         return _refuse(422, str(exc))
     except _TooLarge:
@@ -289,15 +356,16 @@ async def call_tool(name: str, request: Request, db: Db) -> JSONResponse:
     await db.commit()
 
     ctx = ToolContext(
-        http=request.app.state.tools_http,
+        http=app.state.tools_http,
         settings=settings,
-        resolver=request.app.state.tools_resolver,
+        resolver=app.state.tools_resolver,
     )
+    # The runners read only `.app` from what they are given.
     if name == knowledge_tool.NAME:
-        tool = replace(tool, run=knowledge_tool.runner(request, token))
+        tool = replace(tool, run=knowledge_tool.runner(caller, token))  # type: ignore[arg-type]
     elif name in app_tools.NAMES:
-        tool = replace(tool, run=app_tools.runner(name, request, token))
+        tool = replace(tool, run=app_tools.runner(name, caller, token))  # type: ignore[arg-type]
     elif name in browser_tools.NAMES:
-        tool = replace(tool, run=browser_tools.runner(name, request, token))
+        tool = replace(tool, run=browser_tools.runner(name, caller, token))  # type: ignore[arg-type]
     # Shielded: a cancelled request can't skip recording a call a provider may bill.
-    return await run_to_completion(lambda: _run_and_record(request, event_id, tool, data, ctx))
+    return await run_to_completion(lambda: _run_and_record(caller, event_id, tool, data, ctx))
