@@ -100,7 +100,14 @@ export interface Model {
   output_per_mtok: string;
 }
 /** Where spend came from: model calls by token purpose (builder, preview, agent, dev), and built-in tool calls. */
-export type UsageSource = "builder" | "test" | "deployed" | "api" | "tools" | "knowledge";
+export type UsageSource =
+  | "builder"
+  | "test"
+  | "deployed"
+  | "api"
+  | "tools"
+  | "knowledge"
+  | "assistant";
 
 /** GET /api/usage?days= and GET /api/projects/{id}/usage?days= (amounts in USD). */
 export interface UsageReport {
