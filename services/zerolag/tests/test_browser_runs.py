@@ -857,3 +857,32 @@ async def test_owner_user_exists(app):
     async with app.state.sessionmaker() as s:
         assert (await s.scalar(select(User).where(User.email == EMAIL))).id == tok.owner_id
     await c.aclose()
+
+
+async def test_expire_approval_touches_only_the_given_owners(app):
+    from datetime import UTC, datetime, timedelta
+
+    async with app.state.sessionmaker() as db:
+        a, b = (
+            User(email="a1@example.com", password_hash="x"),
+            User(email="b1@example.com", password_hash="x"),
+        )
+        db.add_all([a, b])
+        await db.flush()
+        appr = Approval(
+            owner_id=a.id,
+            summary="s",
+            status="pending",
+            dedupe_key="k",
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db.add(appr)
+        await db.commit()
+        await runs.expire_approval(db, appr.id, owner_id=b.id)
+        await db.commit()
+        await db.refresh(appr)
+        assert appr.status == "pending"
+        await runs.expire_approval(db, appr.id, owner_id=a.id)
+        await db.commit()
+        await db.refresh(appr)
+        assert appr.status == "expired"

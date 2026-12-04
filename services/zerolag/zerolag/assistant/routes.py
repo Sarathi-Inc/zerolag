@@ -16,12 +16,14 @@ from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.builder.models import Project
 from zerolag.http import require_json
 
 MSG_SESSION_ONLY = "Only you can use the Assistant."
 MSG_NOT_FOUND = "That wasn't found."
-MSG_BUSY = "Wait for this job to finish or stop it."
+MSG_BUSY = jobs.THREAD_BUSY
 JOB_KIND = "assistant"
 CONTEXT_CAP = 20_000
 TITLE_MAX = 60
@@ -75,12 +77,11 @@ def _job(job: AssistantJob | None) -> dict[str, Any] | None:
     return out
 
 
-async def _thread(db: Db, owner: User, thread_id: str) -> AssistantThread:
-    row = await db.scalar(
-        select(AssistantThread).where(
-            AssistantThread.id == thread_id, AssistantThread.owner_id == owner.id
-        )
+async def _thread(db: Db, owner: User, thread_id: str, lock: bool = False) -> AssistantThread:
+    stmt = select(AssistantThread).where(
+        AssistantThread.id == thread_id, AssistantThread.owner_id == owner.id
     )
+    row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
     return row
@@ -95,8 +96,18 @@ async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
     )
 
 
-async def _context(db: Db, settings: Any, thread_id: str) -> str:
-    """The thread's earlier text, plan and result messages, newest kept when over the cap."""
+def _text_of(kind: str, body: dict) -> str:
+    if kind == "plan":
+        steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
+        return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
+    return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
+
+
+async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str]]:
+    """The thread's earlier text, plan and result messages as (role, text) turns: the
+    person's own messages are `user`, everything the Assistant wrote is `assistant`, so text
+    an earlier job wrote never reads as the person's words. The newest are kept within
+    CONTEXT_CAP characters (the oldest kept one cut from its start)."""
     rows = (
         await db.scalars(
             select(AssistantMessage)
@@ -107,29 +118,48 @@ async def _context(db: Db, settings: Any, thread_id: str) -> str:
             .order_by(AssistantMessage.created_at, AssistantMessage.id)
         )
     ).all()
-    lines: list[str] = []
+    turns: list[tuple[str, str]] = []
     for r in rows:
-        body = jobs.unseal(r.body_json, settings) or {}
-        text = str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
+        text = _text_of(r.kind, jobs.unseal(r.body_json, settings) or {})
         if text:
-            who = "Person" if r.role == "user" else "Assistant"
-            lines.append(f"{who} ({r.kind}): {text}")
-    out = "\n\n".join(lines)
-    return out[-CONTEXT_CAP:]
+            turns.append(("user" if r.role == "user" else "assistant", text))
+    kept: list[tuple[str, str]] = []
+    room = CONTEXT_CAP
+    for role, text in reversed(turns):
+        if room <= 0:
+            break
+        kept.append((role, text[-room:]))
+        room -= len(text)
+    kept.reverse()
+    return kept
 
 
-def _first_message(context: str, text: str) -> list[dict]:
-    if not context:
-        return [{"role": "user", "content": text}]
-    content = (
-        "Earlier in this conversation (for context):\n\n"
-        f"{context}\n\n---\nThe person's new request:\n\n{text}"
-    )
-    return [{"role": "user", "content": content}]
+EARLIER_CUT = "(Earlier messages in this conversation are not shown.)"
+
+
+def _first_message(context: list[tuple[str, str]], text: str) -> list[dict]:
+    """The job's first messages: the earlier turns with their real roles (consecutive turns
+    of one role joined, starting with a user turn), then the person's new request."""
+    turns = [*context, ("user", text)]
+    if turns[0][0] != "user":
+        turns.insert(0, ("user", EARLIER_CUT))
+    out: list[dict] = []
+    for role, t in turns:
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += "\n\n" + t
+        else:
+            out.append({"role": role, "content": t})
+    return out
 
 
 async def _start(
-    request: Request, db: Db, owner: User, thread: AssistantThread, text: str, undo: list
+    request: Request,
+    db: Db,
+    owner: User,
+    thread: AssistantThread,
+    text: str,
+    undo: list,
+    one_per_thread: bool = False,
 ) -> str:
     """Post the person's message, commit, start the job. If the runtime refuses, the new
     rows in `undo` are removed again and the refusal's sentence is shown."""
@@ -146,14 +176,25 @@ async def _start(
             thread_id=thread.id,
             kind=JOB_KIND,
             messages=_first_message(context, text),
+            one_per_thread=one_per_thread,
         )
     except jobs.JobRefused as exc:
         await db.execute(delete(AssistantMessage).where(AssistantMessage.id == message_id))
         for row in undo:
             await db.execute(delete(type(row)).where(type(row).id == row.id))
         await db.commit()
-        status = 429 if str(exc) == jobs.TOO_MANY_JOBS else 503
+        status = {jobs.TOO_MANY_JOBS: 429, jobs.THREAD_BUSY: 409}.get(str(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+@router.get("/identity")
+async def identity(db: Db, owner: Owner) -> dict[str, str | None]:
+    """The owner's Assistant agent id, so Studio can list and revoke its standing
+    permissions with the agents' permissions API. None until the Assistant first runs."""
+    agent_id = await db.scalar(
+        select(Project.id).where(Project.owner_id == owner.id, Project.kind == ASSISTANT_KIND)
+    )
+    return {"agent_id": agent_id}
 
 
 @router.get("/threads")
@@ -220,11 +261,14 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
 async def send_message(
     thread_id: str, request: Request, db: Db, owner: Owner, body: MessageBody
 ) -> dict[str, str]:
-    thread = await _thread(db, owner, thread_id)
+    # The thread row is locked for the check and the new message; the runtime then checks
+    # again under its per-owner lock as it creates the job, so two sends can't both start one.
+    thread = await _thread(db, owner, thread_id, lock=True)
     latest = await _latest_job(db, thread.id)
     if latest is not None and latest.status in ACTIVE:
         raise HTTPException(status_code=409, detail=MSG_BUSY)
-    return {"job_id": await _start(request, db, owner, thread, body.message, undo=[])}
+    job_id = await _start(request, db, owner, thread, body.message, undo=[], one_per_thread=True)
+    return {"job_id": job_id}
 
 
 @router.get("/threads/{thread_id}/events")

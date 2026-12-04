@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
+  EMPLOYEE_SUGGESTS,
   EMPLOYEE_TITLE,
   createEmployee,
   currentStep,
@@ -64,6 +65,12 @@ export function EmployeeCardView({
       <p className="text-[13px] font-medium text-muted">{EMPLOYEE_TITLE}</p>
       <p className="mt-1 text-[17px] font-semibold text-text">{body.name}</p>
       {body.why ? <p className="mt-1 text-[15px] text-muted">{body.why}</p> : null}
+      {body.request ? (
+        <div className="mt-3 rounded-input bg-surface-muted px-3 py-2">
+          <p className="text-[13px] text-muted">{EMPLOYEE_SUGGESTS}</p>
+          <p className="mt-0.5 text-[15px] break-words whitespace-pre-wrap text-text">{body.request}</p>
+        </div>
+      ) : null}
       <div className="mt-3 flex gap-2">
         <Button onClick={onCreate} disabled={btn.disabled}>
           {btn.label}

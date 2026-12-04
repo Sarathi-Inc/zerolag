@@ -5,7 +5,8 @@ standing permissions, audit rows, tool events and usage all carry its id, like a
 Its app permissions are all of the owner's connected apps (re-synced at each job start); it
 has no standing permissions until the owner grants one on an approval card.
 
-Its tokens are `agent` tokens issued per job for in-process calls only: the plaintext lives
+Its tokens are `assistant`-purpose tokens (gated like an agent's, counted toward the
+owner's daily cap only) issued per job for in-process calls only: the plaintext lives
 in this process's memory, never in a response, a log or the database.
 """
 

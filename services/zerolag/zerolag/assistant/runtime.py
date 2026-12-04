@@ -56,6 +56,7 @@ STEP_LIMIT = "This job reached its step limit."
 SPEND_LIMIT = "This job reached its spending limit."
 TIME_LIMIT = "This job ran out of time."
 TOO_MANY_JOBS = "You already have 3 jobs running. Wait for one to finish."
+THREAD_BUSY = "Wait for this job to finish or stop it."
 NOT_SET_UP = "The Assistant isn't available on this Zerolag."
 FAILED = "Something went wrong, so this job stopped."
 MODEL_DOWN = "The model couldn't be reached, so this job stopped."
@@ -225,7 +226,7 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
                 tools=tools,  # type: ignore[arg-type]
                 max_tokens=max_tokens,
             )
-            resp = raw.parse()
+            resp = await raw.parse()  # the async client's parse is a coroutine
             cost = raw.headers.get(COST_HEADER)
         except anthropic.APIStatusError as exc:
             if exc.status_code in (402, 429):
@@ -442,9 +443,12 @@ async def start_job(
     messages: list[dict],
     limits: Limits | None = None,
     model: str | None = None,
+    one_per_thread: bool = False,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
-    messages (Anthropic shape, ending with the person's request). Raises JobRefused."""
+    messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
+    thread that already has an active job is refused (THREAD_BUSY), checked under the same
+    per-owner lock as the job count. Raises JobRefused."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -460,6 +464,12 @@ async def start_job(
             .select_from(AssistantJob)
             .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
         )
+        if one_per_thread and await db.scalar(
+            select(AssistantJob.id)
+            .where(AssistantJob.thread_id == thread_id, AssistantJob.status.in_(ACTIVE))
+            .limit(1)
+        ):
+            raise JobRefused(THREAD_BUSY)
         if int(active or 0) >= MAX_ACTIVE_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
         identity = await ensure_identity(db, owner_id)
@@ -904,7 +914,8 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
                 )
             ).all()
             for approval_id, _ in rows:
-                await browser_runs.expire_approval(db, approval_id)
+                await browser_runs.expire_approval(db, approval_id, owner_id=job.owner_id)
+            await _expire_job_approvals(db, job)
             run_ids = [r for _, r in rows if r]
             if run_ids:
                 stop_runs = list(
@@ -919,7 +930,7 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
                     ).all()
                 )
                 for run in stop_runs:
-                    await browser_runs.expire_approval(db, run.approval_id)
+                    await browser_runs.expire_approval(db, run.approval_id, owner_id=job.owner_id)
                     browser_runs.request_stop(app, run)
         if status == "error" and error:
             await post_message(db, settings, job.thread_id, "error", {"text": error}, job_id=job_id)
@@ -927,6 +938,31 @@ async def _end(app: Any, job_id: str, status: str, error: str | None) -> None:
     if _rt is not None:
         _rt.tokens.pop(job_id, None)
         _rt.specs.pop(job_id, None)
+
+
+async def _expire_job_approvals(db: AsyncSession, job: AssistantJob) -> None:
+    """Every pending approval this job's tool calls created, found by the job's tokens (each
+    gateway call commits a tool event with the job id as its run id before the tool runs).
+    So an approval whose step never recorded it (a crash mid-step) is expired too."""
+    from zerolag.browser import runs as browser_runs
+    from zerolag.connections.models import Approval
+    from zerolag.tools.models import ToolEvent
+
+    tokens = select(ToolEvent.token_id).where(
+        ToolEvent.run_id == job.id, ToolEvent.owner_id == job.owner_id
+    )
+    pending = (
+        await db.scalars(
+            select(Approval.id).where(
+                Approval.owner_id == job.owner_id,
+                Approval.agent_id == job.agent_id,
+                Approval.status == "pending",
+                Approval.token_id.in_(tokens),
+            )
+        )
+    ).all()
+    for approval_id in pending:
+        await browser_runs.expire_approval(db, approval_id, owner_id=job.owner_id)
 
 
 # --- launch and shutdown --------------------------------------------------------------------

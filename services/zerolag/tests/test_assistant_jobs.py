@@ -42,7 +42,7 @@ from zerolag.browser.models import BrowserRun
 from zerolag.builder.models import Project
 from zerolag.config import Settings
 from zerolag.connections.models import AgentAppPermission, Approval, Connection
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.scoped import OwnerScope
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult, register
@@ -613,3 +613,133 @@ def test_dbos_url_defaults_to_zerolag_dbos_on_the_same_server():
 
 def test_active_statuses():
     assert ACTIVE == ("running", "waiting")
+
+
+# --- review fixes ----------------------------------------------------------------------------
+
+
+async def test_the_real_model_caller_goes_through_the_gateway(app, upstream_mock):
+    """The live caller (not a script): the in-process gateway with a stubbed upstream. The
+    async client's raw response must be awaited to parse."""
+    import httpx
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        seen.append(_json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5-5",
+                "content": [{"type": "text", "text": "hello there"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+    upstream_mock.handler = handler
+    owner, _thread = await _owner(app)
+    async with app.state.sessionmaker() as db:
+        identity = await ensure_identity(db, owner)
+        plaintext, _row = await issue_token(
+            db,
+            owner,
+            "assistant",
+            "Assistant job",
+            agent_id=identity.agent_id,
+            tools=[],
+            long_running=True,
+            expires_at=jobs._now() + timedelta(hours=1),
+        )
+        await db.commit()
+    call = jobs.gateway_model_caller(app, plaintext)
+    reply = await call(
+        app.state.settings.assistant_model,
+        "You are a test.",
+        [{"role": "user", "content": "hi"}],
+        [],
+        100,
+    )
+    assert reply.content == [{"type": "text", "text": "hello there"}]
+    assert reply.cost_usd > 0
+    assert seen and seen[0]["messages"] == [{"role": "user", "content": "hi"}]
+
+
+async def test_one_job_per_thread_when_asked(running, tools):
+    app = running
+    _script(app, [use("wait_for", {"ref": "never"})], loop_last=True)
+    tools.waiting["never"] = 10**9
+    owner, thread = await _owner(app)
+    got = await asyncio.gather(
+        _start(app, owner, thread, one_per_thread=True),
+        _start(app, owner, thread, one_per_thread=True),
+        return_exceptions=True,
+    )
+    started = [g for g in got if isinstance(g, str)]
+    refused = [g for g in got if isinstance(g, jobs.JobRefused)]
+    assert len(started) == 1 and len(refused) == 1
+    assert str(refused[0]) == "Wait for this job to finish or stop it."
+    async with app.state.sessionmaker() as db:
+        await jobs.request_stop(db, owner, started[0])
+        await db.commit()
+    await _ended(app, started[0])
+    job_id = await _start(app, owner, thread, one_per_thread=True)  # free again
+    async with app.state.sessionmaker() as db:
+        await jobs.request_stop(db, owner, job_id)
+        await db.commit()
+    await _ended(app, job_id)
+
+
+async def test_stop_expires_an_approval_its_step_never_recorded(running, tools):
+    """A crash between the gateway creating an approval and the step recording it leaves
+    the card orphaned; the stop still expires it (found by the job's tokens)."""
+    app = running
+    _script(app, [use("wait_for", {"ref": "never"})], loop_last=True)
+    tools.waiting["never"] = 10**9
+    owner, thread = await _owner(app)
+    job_id = await _start(app, owner, thread)
+    job = await _until(app, job_id, "waiting")
+    assert job.token_id is not None
+    async with app.state.sessionmaker() as db:
+        identity = await ensure_identity(db, owner)
+        _other_token, other_row = await issue_token(
+            db, owner, "assistant", "other", agent_id=identity.agent_id, long_running=True
+        )
+
+        def approval(token_id: str) -> Approval:
+            return Approval(
+                owner_id=owner,
+                agent_id=identity.agent_id,
+                token_id=token_id,
+                summary="Send it",
+                status="pending",
+                dedupe_key=token_id,
+                expires_at=jobs._now() + timedelta(days=1),
+            )
+
+        orphan, unrelated = approval(job.token_id), approval(other_row.id)
+        event = ToolEvent(
+            owner_id=owner,
+            agent_id=identity.agent_id,
+            token_id=job.token_id,
+            tool="app_run",
+            run_id=job_id,
+            status="ok",
+            cost_usd=Decimal(0),
+            latency_ms=0,
+        )
+        db.add_all([orphan, unrelated, event])
+        await db.commit()
+    async with app.state.sessionmaker() as db:
+        assert await jobs.request_stop(db, owner, job_id)
+        await db.commit()
+    assert (await _ended(app, job_id)).status == "stopped"
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Approval, orphan.id)).status == "expired"
+        assert (await db.get(Approval, unrelated.id)).status == "pending"

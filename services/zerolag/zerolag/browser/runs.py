@@ -316,14 +316,19 @@ async def _revoke(app: FastAPI, token_id: str | None) -> None:
         log.exception("could not revoke a browser run token")
 
 
-async def expire_approval(db: Any, approval_id: str | None) -> None:
-    """A run that ends while its step waits: the approval can't be answered any more."""
+async def expire_approval(db: Any, approval_id: str | None, *, owner_id: str) -> None:
+    """A run that ends while its step waits: the approval can't be answered any more. Only
+    an approval of `owner_id` is touched."""
     if not approval_id:
         return
     ids = (
         await db.scalars(
             update(Approval)
-            .where(Approval.id == approval_id, Approval.status == "pending")
+            .where(
+                Approval.id == approval_id,
+                Approval.owner_id == owner_id,
+                Approval.status == "pending",
+            )
             .values(status="expired")
             .returning(Approval.id)
         )
@@ -923,7 +928,7 @@ async def _finish(
         async with app.state.sessionmaker() as db:
             row = await db.get(BrowserRun, run.id)
             if row is not None:
-                await expire_approval(db, row.approval_id)
+                await expire_approval(db, row.approval_id, owner_id=row.owner_id)
                 row.steps = max(row.steps, result.steps if result else handle.steps)
                 row.minutes = round(minutes, 3)
                 if row.status in ACTIVE:  # a stop from Studio already wrote its own end
@@ -988,7 +993,7 @@ async def recover(app: FastAPI) -> None:
             r.status = "error"
             r.error = RESTARTED
             r.ended_at = _now()
-            await expire_approval(db, r.approval_id)
+            await expire_approval(db, r.approval_id, owner_id=r.owner_id)
             sessions.append(r.session_id)
             tokens.append(r.token_id)
         await db.commit()

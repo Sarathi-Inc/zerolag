@@ -52,6 +52,8 @@ export const sendMessage = (id: string, message: string) =>
 export const getEvents = (id: string, after?: string) =>
   api<Events>(`${B}/threads/${id}/events${after ? `?after=${encodeURIComponent(after)}` : ""}`);
 export const stopJob = (jobId: string) => api<void>(`${B}/jobs/${jobId}/stop`, { method: "POST" });
+/** The owner's Assistant agent id (null until it first runs), for its standing permissions. Never shown. */
+export const getIdentity = () => api<{ agent_id: string | null }>(`${B}/identity`).then((r) => r.agent_id);
 export const createEmployee = (messageId: string) =>
   api<{ project_id: string }>(`${B}/messages/${messageId}/create-employee`, { method: "POST" });
 
@@ -63,6 +65,8 @@ export const EXAMPLES = [
   "Draft an email to a colleague saying the report is ready.",
 ];
 export const EMPLOYEE_TITLE = "Create an AI employee for this";
+/** Introduces the request the builder will start from, so it reads as the Assistant's words. */
+export const EMPLOYEE_SUGGESTS = "The Assistant suggests:";
 
 /** A job is active while it runs or waits on the person. */
 export const isActiveJob = (job: Job | null | undefined) => job?.status === "running" || job?.status === "waiting";
