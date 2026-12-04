@@ -131,18 +131,23 @@ export function previewRows(args: Record<string, unknown> | null | undefined): P
     editable: typeof args[key] === "string",
     long,
   });
+  // Every argument is shown: a hidden one (a bcc, a request body) could carry what the person
+  // never saw. The familiar ones come first.
+  const rest = (shown: string[]) =>
+    Object.keys(args)
+      .filter((k) => !shown.includes(k))
+      .map((k) => row(k, actionName(k), show(args[k]).length > 80));
   const to = first(args, ["to", "recipient_email", "recipient", "recipients"]);
   if (to && ("subject" in args || "body" in args)) {
     const rows = [row(to, "To")];
     if ("subject" in args) rows.push(row("subject", "Subject"));
     if ("body" in args) rows.push(row("body", "Body", true));
-    return rows;
+    return [...rows, ...rest([to, "subject", "body"])];
   }
   if (typeof args.method === "string" && typeof args.path === "string") {
-    const rows = [row("method", "Method"), row("path", "Path")];
-    return rows;
+    return [row("method", "Method"), row("path", "Path"), ...rest(["method", "path"])];
   }
-  return Object.keys(args).map((k) => row(k, actionName(k), show(args[k]).length > 80));
+  return rest([]);
 }
 
 /** Applies edited strings over the original args (the API takes the whole args per item). */

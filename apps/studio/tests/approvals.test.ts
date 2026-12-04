@@ -56,6 +56,7 @@ describe("preview formatting", () => {
       ["To", "a@b.co"],
       ["Subject", "Hi"],
       ["Body", "Hello"],
+      ["Cc", "x"],
     ]);
   });
   it("shows custom HTTP as method and path", () => {
@@ -63,6 +64,7 @@ describe("preview formatting", () => {
     expect(rows.map((r) => [r.label, r.value])).toEqual([
       ["Method", "POST"],
       ["Path", "/v1/things"],
+      ["Body", '{"a":1}'],
     ]);
   });
   it("falls back to key and value rows, editable only for strings", () => {
