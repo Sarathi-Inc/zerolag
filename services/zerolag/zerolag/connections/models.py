@@ -160,6 +160,8 @@ class ApprovalItem(Base):
     # Set when the executor claims the item (status becomes running); the sweep fails items
     # that have been running too long.
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # A browser step's preview: the JPEG, base64 then Fernet-encrypted. Served to the owner only.
+    screenshot_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
 
 
 class StandingPermission(Base):

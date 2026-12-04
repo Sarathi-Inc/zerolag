@@ -30,6 +30,7 @@ SOURCES = {
     "agent": "deployed",
     "dev": "api",
     "knowledge": "knowledge",
+    "browser": "tools",  # a browser job's own model calls (dev and test callers)
 }
 TOOLS = "tools"
 BUILDING = "Building agents"

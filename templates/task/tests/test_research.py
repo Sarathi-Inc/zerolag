@@ -808,3 +808,112 @@ async def test_a_task_that_ages_without_waiting_is_still_interrupted_after_a_wai
         a.durable.now = lambda: real_now + timedelta(hours=25)  # aged, with next to no waiting
         task = await a.finished(task_id)
         assert task.status == "interrupted" and task.error == a.messages.EXPIRED
+
+
+# ---- browser jobs: the task waits, durably, for the job to end
+
+BROWSER_TOOLS = [
+    *_c.TOOLS,
+    {
+        "name": "browser_task",
+        "description": "Start a browser job.",
+        "input_schema": {"type": "object", "additionalProperties": True},
+    },
+    {
+        "name": "browser_status",
+        "description": "Check a browser job.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+]
+STARTED = {
+    "ok": True,
+    "run_id": "brw_1",
+    "status": "running",
+    "message": "The browser job started.",
+}
+
+
+def _job(status, **kw):
+    return {"status": status, "needs": None, "note": "", **kw}
+
+
+def _browser_run():
+    return wants(tool_use("browser_task", {"goal": "Read the heading"}))
+
+
+async def test_waits_for_a_browser_job_then_continues_with_its_result(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "browser_task": [STARTED],
+            "browser_status": [
+                _job("queued"),
+                _job("waiting_approval", needs="approval"),
+                _job("done", result="Example Domain"),
+            ],
+        }
+    )
+    async with agent(tmp_path, [_browser_run(), finish()], tools=BROWSER_TOOLS, gateway=gw) as a:
+        slept: list[float] = []
+        _fast_sleep(a.durable, slept)
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded", task.error
+        assert slept == [15, 15]
+        assert gw.names() == ["browser_task"] + ["browser_status"] * 3
+        second = json.dumps(a.model.requests[1]["body"]["messages"])
+        assert "Example Domain" in second and "The browser job started." not in second
+        waiting = [e for e in await a.events(task.id) if e.type == "waiting"]
+        assert [e.data["message"] for e in waiting] == ["Waiting for the browser job"] * 2
+        assert waiting[-1].data["waited_s"] == 30
+        assert task.running_s < 5
+
+
+async def test_a_job_that_needs_the_person_records_the_takeover(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "browser_task": [STARTED],
+            "browser_status": [_job("needs_you", needs="you"), _job("done", result="ok")],
+        }
+    )
+    async with agent(tmp_path, [_browser_run(), finish()], tools=BROWSER_TOOLS, gateway=gw) as a:
+        _fast_sleep(a.durable, [])
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded", task.error
+        messages = [e.data["message"] for e in await a.events(task.id) if e.type == "waiting"]
+        assert "Waiting for you to take over in the live view" in messages
+
+
+@pytest.mark.parametrize("status", ["error", "stopped"])
+async def test_a_failed_or_stopped_job_ends_the_wait_with_its_sentence(tmp_path, status):
+    gw = FakeGateway(
+        replies={
+            "browser_task": [STARTED],
+            "browser_status": [_job(status, error="The browser job could not finish.")],
+        }
+    )
+    async with agent(tmp_path, [_browser_run(), finish()], tools=BROWSER_TOOLS, gateway=gw) as a:
+        _fast_sleep(a.durable, [])
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded"
+        second = json.dumps(a.model.requests[1]["body"]["messages"])
+        assert "The browser job could not finish." in second
+
+
+async def test_time_limit_excludes_the_browser_wait(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "browser_task": [STARTED],
+            "browser_status": [_job("running")] * 5 + [_job("done", result="x")],
+        }
+    )
+    async with agent(tmp_path, [_browser_run(), finish()], tools=BROWSER_TOOLS, gateway=gw) as a:
+        slept: list[float] = []
+        _fast_sleep(a.durable, slept)
+        task = await a.finished(await a.start(limits={"time_minutes": 1}))
+        assert task.status == "succeeded", task.error
+        assert sum(slept) == 75
+        events = await a.events(task.id)
+        assert [e.data.get("waited_s") for e in events if e.type == "waiting"][-1] == 75

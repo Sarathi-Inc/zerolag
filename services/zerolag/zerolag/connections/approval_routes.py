@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ MSG_SESSION_ONLY = "Only you can answer approvals."
 MSG_STOPPED = "Zerolag stopped while this ran — check the app before trying again."
 MSG_NOT_YOURS = "That agent isn't yours or no longer exists."
 MSG_NO_PERMISSION = "That permission wasn't found."
+MSG_NO_SCREENSHOT = "That step has no screenshot."
 DEV_TOKEN = "Developer token"
 DELETED_AGENT = "Deleted agent"
 
@@ -96,6 +97,7 @@ def _item(item: ApprovalItem, settings, detail: bool) -> dict:
         "edited": item.edited,
         "status": item.status,
         "error": item.error,
+        "has_screenshot": item.screenshot_ciphertext is not None,
     }
     if detail:
         try:
@@ -179,6 +181,26 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     return _dto(a, names, request.app.state.settings, detail=True)
 
 
+@router.get("/approvals/{approval_id}/items/{item_id}/screenshot")
+async def item_screenshot(
+    approval_id: str, item_id: str, request: Request, db: Db, user: Owner
+) -> Response:
+    """A browser step's screenshot, decrypted for its owner only (session only, never a token)."""
+    a = await _owned(db, user.id, approval_id)
+    item = next((i for i in a.items if i.id == item_id), None)
+    if item is None or item.screenshot_ciphertext is None:
+        raise HTTPException(status_code=404, detail=MSG_NO_SCREENSHOT)
+    try:
+        jpeg = approvals.item_screenshot(item, request.app.state.settings)
+    except (ConnectionsError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=MSG_NO_SCREENSHOT) from exc
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 def _schema_for(request: Request, db: AsyncSession, owner_id: str):
     async def lookup(app_slug: str, action: str) -> dict | None:
         conn = await connection_for(db, owner_id, app_slug)
@@ -231,6 +253,8 @@ async def decide(
                 if item_id not in chosen:
                     raise ApprovalError(approvals.MSG_UNKNOWN_ITEM)
                 await approvals.grant_standing(db, user.id, item_id)
+        # A saved-login request is answered here: approving it is the permission.
+        await approvals.settle_login_requests(db, user.id, a, settings)
     except ApprovalError as exc:
         raise HTTPException(status_code=_status_for(exc), detail=str(exc)) from exc
     await db.flush()
@@ -261,11 +285,36 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
             .order_by(StandingPermission.app, StandingPermission.action)
         )
     ).all()
-    return {
-        "permissions": [
-            {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)} for r in rows
-        ]
-    }
+    logins = await _login_names(db, user.id, rows)
+    out = []
+    for r in rows:
+        p: dict[str, Any] = {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)}
+        if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":"):
+            # Studio shows this sentence, never the saved login's id.
+            name = logins.get(r.action.split(":", 1)[1])
+            p["label"] = (
+                f"Use your saved login “{name}”" if name else "Use a saved login that was deleted"
+            )
+        out.append(p)
+    return {"permissions": out}
+
+
+async def _login_names(db: AsyncSession, owner_id: str, rows: list) -> dict[str, str]:
+    from zerolag.browser.models import BrowserProfile
+
+    ids = [
+        r.action.split(":", 1)[1]
+        for r in rows
+        if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":")
+    ]
+    if not ids:
+        return {}
+    found = await db.execute(
+        select(BrowserProfile.id, BrowserProfile.name).where(
+            BrowserProfile.owner_id == owner_id, BrowserProfile.id.in_(ids)
+        )
+    )
+    return {pid: name for pid, name in found.all()}
 
 
 @router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)

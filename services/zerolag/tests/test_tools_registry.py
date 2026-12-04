@@ -22,6 +22,8 @@ NAMES = {
     "app_run",
     "app_propose",
     "approval_status",
+    "browser_task",
+    "browser_status",
 }
 
 

@@ -145,6 +145,42 @@ async def _create_approval(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_browser_run(client: httpx.AsyncClient):
+    from zerolag.browser.models import BrowserRun
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = BrowserRun(owner_id=owner, goal="g", status="needs_you")
+        s.add(row)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/browser/runs/{rid}")).json()
+        assert d["status"] == "needs_you"
+
+    return rid, verify
+
+
+async def _create_browser_profile(client: httpx.AsyncClient):
+    from zerolag.browser.models import BrowserProfile
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = BrowserProfile(owner_id=owner, name="Shop", context_ciphertext="x")
+        s.add(row)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/browser/profiles")).json()
+        assert rid in [p["id"] for p in listed]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -161,6 +197,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"action": "reject"}}
     if path.endswith("/search"):
         return {"json": {"query": "x"}}
+    if path.endswith("/login"):
+        return {"json": {"start_url": "https://example.com/login"}}
     if method == "PUT":
         return {"json": {"enabled": True}}
     if method == "PATCH":
@@ -223,7 +261,15 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/connections/{connection_id}"): _create_connection,
     ("GET", "/api/approvals/{approval_id}"): _create_approval,
     ("POST", "/api/approvals/{approval_id}/decision"): _create_approval,
+    # Task 3's route (both ids are A's approval id here; B is refused before the item lookup).
+    ("GET", "/api/approvals/{approval_id}/items/{item_id}/screenshot"): _create_approval,
     ("GET", "/api/agents/{agent_id}/permissions"): _create_project,
+    ("GET", "/api/browser/runs/{run_id}"): _create_browser_run,
+    ("POST", "/api/browser/runs/{run_id}/takeover"): _create_browser_run,
+    ("POST", "/api/browser/runs/{run_id}/resume"): _create_browser_run,
+    ("POST", "/api/browser/runs/{run_id}/stop"): _create_browser_run,
+    ("DELETE", "/api/browser/profiles/{profile_id}"): _create_browser_profile,
+    ("POST", "/api/browser/profiles/{profile_id}/login"): _create_browser_profile,
     ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"): _create_project,
 }
 

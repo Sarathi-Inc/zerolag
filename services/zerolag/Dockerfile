@@ -1,5 +1,7 @@
 # zerolag API. Build from the repo root:  docker compose build api
 FROM ghcr.io/astral-sh/uv:python3.12-trixie-slim
+# Playwright's bundled driver (Node) needs libatomic; the browser itself runs at Browserbase.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

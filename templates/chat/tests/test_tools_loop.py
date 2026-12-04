@@ -33,6 +33,10 @@ UNTRUSTED = (
 APPROVAL_RULE = (
     "When an action needs approval, tell the person and stop; don't retry the same action."
 )
+BROWSER_RULE = (
+    "A browser job (browser_task) runs on its own: tell the person it started, never start "
+    "the same job twice, and report its outcome with browser_status (its run_id) when asked."
+)
 FOUND = {"results": [{"title": "Refunds", "url": "https://shop.example/refunds", "snippet": "…"}]}
 
 
@@ -105,7 +109,7 @@ async def test_one_search_then_an_answer(make_agent):
     # offered in Anthropic format, verbatim from agent.yaml, with the untrusted-data rule
     assert first["body"]["tools"] == TOOLS
     assert "tool_choice" not in first["body"]
-    assert first["body"]["system"].endswith(UNTRUSTED + " " + APPROVAL_RULE)
+    assert first["body"]["system"].endswith(UNTRUSTED + " " + APPROVAL_RULE + " " + BROWSER_RULE)
     # the gateway call
     (call,) = agent.gateway.requests
     assert call["url"] == f"{TOOLS_URL}/tools/web_search"
@@ -311,7 +315,7 @@ async def test_an_injection_in_a_tool_result_arrives_only_as_a_tool_result(make_
     (result,) = tool_results(agent.model.requests[1])
     assert evil in result["content"]
     assert evil not in body["system"]
-    assert body["system"].endswith(UNTRUSTED + " " + APPROVAL_RULE)
+    assert body["system"].endswith(UNTRUSTED + " " + APPROVAL_RULE + " " + BROWSER_RULE)
     everywhere_else = [
         json.dumps(m["content"]) for m in body["messages"] if not isinstance(m["content"], list)
     ] + [
@@ -627,3 +631,28 @@ async def test_an_approval_required_result_reaches_the_model_and_the_run_stops(m
     assert out["status"] == "succeeded"
     assert out["output"].startswith("I asked for your approval")
     assert agent.gateway.names() == ["web_search"]  # the same action isn't retried
+
+
+async def test_a_started_browser_job_is_told_to_the_person_and_asked_about_later(make_agent):
+    started = {
+        "ok": True,
+        "run_id": "brw_1",
+        "status": "running",
+        "message": "The browser job started.",
+    }
+    outcome = {"status": "done", "result": "Example Domain", "needs": None, "note": ""}
+    gateway = FakeGateway(replies={"web_search": [started, outcome]})
+    replies = [
+        wants(tool_use("web_search", {"query": "x"}, id="toolu_a")),
+        "The browser job started. Ask me for the outcome later.",
+        wants(tool_use("web_search", {"query": "brw_1"}, id="toolu_b")),
+        "The page heading is Example Domain.",
+    ]
+    async with make_agent(replies=replies, tools=TOOLS, gateway=gateway) as agent:
+        first = await post_run(agent)
+        second = await post_run(agent)
+    assert BROWSER_RULE in agent.model.requests[0]["body"]["system"]
+    (result,) = tool_results(agent.model.requests[1])
+    assert "The browser job started." in result["content"]
+    assert first["output"].startswith("The browser job started.")
+    assert "Example Domain" in second["output"]

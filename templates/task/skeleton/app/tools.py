@@ -52,7 +52,11 @@ UNTRUSTED = (
 APPROVAL_RULE = (
     "When an action needs approval, tell the person and stop; don't retry the same action."
 )
-SYSTEM_SUFFIX = "\n\n## Tool results\n\n" + UNTRUSTED + " " + APPROVAL_RULE
+BROWSER_RULE = (
+    "A browser job (browser_task) runs on its own: tell the person it started, never start "
+    "the same job twice, and report its outcome with browser_status (its run_id) when asked."
+)
+SYSTEM_SUFFIX = "\n\n## Tool results\n\n" + UNTRUSTED + " " + APPROVAL_RULE + " " + BROWSER_RULE
 UNREACHABLE = "The tool couldn't be reached."
 TOO_SLOW = "The tool took too long."
 FINAL_TOO_SLOW = "The model didn't answer in time."
@@ -401,6 +405,20 @@ def approval_id(result: Any) -> str | None:
         and result["approval_id"]
     ):
         return result["approval_id"][:100]
+    return None
+
+
+def browser_run_id(name: str, result: Any) -> str | None:
+    """The run id of a browser job that just started (`browser_task` came back `running`),
+    else None."""
+    if (
+        name == "browser_task"
+        and isinstance(result, dict)
+        and result.get("status") == "running"
+        and isinstance(result.get("run_id"), str)
+        and result["run_id"]
+    ):
+        return result["run_id"][:100]
     return None
 
 

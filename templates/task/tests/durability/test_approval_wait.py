@@ -107,3 +107,85 @@ def test_a_restart_during_the_wait_resumes_waiting(tmp_path):
     assert task["result"] == "Report A: sent."
     assert services.calls.count("app_run") == 1  # the action was never asked for twice
     assert sorted(services.model_log) == ["0", "1"]
+
+
+# ---- a browser job
+
+BROWSER_TOOLS = [
+    *S.C.TOOLS,
+    {
+        "name": "browser_task",
+        "description": "Start a browser job.",
+        "input_schema": {"type": "object", "additionalProperties": True},
+    },
+    {
+        "name": "browser_status",
+        "description": "Check a browser job.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"run_id": {"type": "string"}},
+            "required": ["run_id"],
+        },
+    },
+]
+STARTED = {
+    "ok": True,
+    "run_id": "brw_1",
+    "status": "running",
+    "message": "The browser job started.",
+}
+BROWSER = S.Scenario(
+    "browser",
+    {"input": "Read the heading."},
+    {
+        "0": S.C.wants(S.C.tool_use("browser_task", {"goal": "heading"}, id="toolu_b")),
+        "1": S.finish_report("Report A: Example Domain."),
+    },
+)
+
+
+class BrowserServices(S.Services):
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.done = False
+        self.calls: list[str] = []
+
+    async def handler(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path in ("/tools/browser_task", "/tools/browser_status"):
+            name = path.removeprefix("/tools/")
+            self.calls.append(name)
+            if name == "browser_task":
+                result = STARTED
+            elif self.done:
+                result = {"status": "done", "result": "Example Domain", "needs": None}
+            else:
+                result = {"status": "running", "needs": None}
+            return httpx2.Response(200, json={"ok": True, "result": result, "cost_usd": 0.0})
+        return await super().handler(request)
+
+
+def test_a_restart_during_a_browser_job_resumes_waiting(tmp_path):
+    services = BrowserServices(BROWSER.script)
+    with (
+        S.served(services) as url,
+        S.agent_for(
+            tmp_path / "pkg", url, BROWSER, tools=BROWSER_TOOLS, env={"ZL_TEST_BACKOFF_S": "0.2"}
+        ) as agent,
+    ):
+        agent.start()
+        task_id = S.create(agent, BROWSER)
+        S.wait_until(lambda: services.calls.count("browser_status") >= 2, what="two checks")
+        agent.kill_9()
+        before = services.calls.count("browser_status")
+        agent.restart()
+        S.wait_until(
+            lambda: services.calls.count("browser_status") >= before + 2,
+            what="checks after the restart",
+        )
+        assert S.get(agent, task_id)["status"] == "running"
+        services.done = True
+        task = S.wait_end(agent, task_id)
+
+    assert task["status"] == "succeeded", task
+    assert services.calls.count("browser_task") == 1  # the job was never started twice

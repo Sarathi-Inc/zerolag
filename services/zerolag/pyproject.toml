@@ -24,10 +24,11 @@ dependencies = [
   "dbos==3.7.0",
   "aiosqlite>=0.20",
   "docker>=7.1",
-  "requests>=2.32",  # imported directly (docker-py's transport errors)
+  "requests>=2.32", # imported directly (docker-py's transport errors)
   "trafilatura>=2.4.0",
   "zerolag-knowledge",
   "zerolag-ontology",
+  "playwright>=1.65.3",
 ]
 
 [tool.uv.sources]

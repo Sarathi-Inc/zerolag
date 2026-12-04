@@ -23,6 +23,8 @@ export interface ApprovalItem {
   result?: unknown;
   /** if the API ever says an item can't be edited */
   editable?: boolean;
+  /** a browser step's screenshot is fetched from the screenshot route */
+  has_screenshot?: boolean;
 }
 
 export interface Approval {
@@ -53,6 +55,8 @@ export interface Permission {
   app: string;
   action: string;
   created_at: string | null;
+  /** set by the API when the action alone isn't readable (a saved login: its name, not its id) */
+  label?: string | null;
 }
 
 const B = "/api/approvals";
@@ -160,11 +164,28 @@ export function applyEdits(
   return out;
 }
 
-export const isEditable = (item: ApprovalItem) => item.editable !== false && item.risk !== "read";
+/** A browser step is the exact click the person sees: never editable, never always-allowed. */
+export const isBrowserItem = (item: Partial<Pick<ApprovalItem, "app">>) => item.app === "browser";
+/** An agent asking to use one of your saved logins (approving it lets the agent use it). */
+export const isLoginRequest = (item: Partial<Pick<ApprovalItem, "app" | "action">>) =>
+  item.app === "browser" && item.action === "use_login";
+/** The item's heading: app and action, or what a browser item asks. */
+export function itemTitle(item: Pick<ApprovalItem, "app" | "action">): string {
+  if (isLoginRequest(item)) return "Browser · Use a saved login";
+  if (isBrowserItem(item)) return "Browser · Commit a step";
+  return `${appName(item.app)} · ${actionName(item.action)}`;
+}
+/** A standing permission as a sentence: the API's label when it gives one. */
+export const permissionText = (p: Permission) => p.label || `${appName(p.app)} · ${actionName(p.action)}`;
+export const screenshotUrl = (approvalId: string, itemId: string) =>
+  `${B}/${approvalId}/items/${itemId}/screenshot`;
+
+export const isEditable = (item: ApprovalItem) =>
+  item.editable !== false && item.risk !== "read" && !isBrowserItem(item);
 
 /** Always-allow is offered for writes and sends of an agent (never a developer token). */
-export const canAlwaysAllow = (approval: Pick<Approval, "agent_id">, item: Pick<ApprovalItem, "risk">) =>
-  approval.agent_id != null && (item.risk === "write" || item.risk === "send");
+export const canAlwaysAllow = (approval: Pick<Approval, "agent_id">, item: Pick<ApprovalItem, "risk"> & Partial<Pick<ApprovalItem, "app">>) =>
+  approval.agent_id != null && !isBrowserItem(item) && (item.risk === "write" || item.risk === "send");
 
 export const selectionCount = (selected: Record<string, boolean>) =>
   Object.values(selected).filter(Boolean).length;

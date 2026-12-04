@@ -18,6 +18,9 @@ import {
   decide,
   expiresIn,
   getApproval,
+  isBrowserItem,
+  isLoginRequest,
+  itemTitle,
   isEditable,
   isExpired,
   isOpen,
@@ -25,6 +28,7 @@ import {
   itemResult,
   previewRows,
   riskLabel,
+  screenshotUrl,
   selectionCount,
   type Approval,
   type ApprovalItem,
@@ -49,6 +53,26 @@ function RiskChip({ risk }: { risk: string }) {
     >
       {riskLabel(risk)}
     </span>
+  );
+}
+
+/** A browser step: the site and the element first, then the page as it looked. */
+function BrowserStep({ approvalId, item }: { approvalId: string; item: ApprovalItem }) {
+  const host = typeof item.args?.host === "string" ? item.args.host : "";
+  const element = typeof item.args?.element === "string" ? item.args.element : "";
+  return (
+    <div className="mb-3 flex flex-col gap-2">
+      {host ? <p className="text-[17px] font-semibold text-text">{host}</p> : null}
+      {element ? <p className="text-[15px] font-medium text-text">{element}</p> : null}
+      {item.has_screenshot ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={screenshotUrl(approvalId, item.id)}
+          alt={`The page${host ? ` on ${host}` : ""} before this step`}
+          className="max-h-80 w-full rounded-input border border-border object-contain object-top"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -245,13 +269,14 @@ export function ApprovalCard({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[15px] font-medium text-text">
-                      {appName(item.app)} · {actionName(item.action)}
+                      {itemTitle(item)}
                     </span>
                     <RiskChip risk={item.risk} />
                   </div>
                 </div>
               </div>
               <div className={open ? "pl-7" : ""}>
+                {isBrowserItem(item) && !isLoginRequest(item) ? <BrowserStep approvalId={approval.id} item={item} /> : null}
                 <Rows
                   item={item}
                   editing={open && editing && !!selected[item.id] && isEditable(item)}
@@ -313,9 +338,11 @@ export function ApprovalCard({
           <Button variant="secondary" onClick={() => void submit(false)} disabled={busy}>
             Reject
           </Button>
-          <Button variant="tertiary" onClick={() => setEditing((v) => !v)} disabled={busy} aria-pressed={editing}>
-            <Pencil aria-hidden="true" /> {editing ? "Done editing" : "Edit"}
-          </Button>
+          {approval.items.some(isEditable) ? (
+            <Button variant="tertiary" onClick={() => setEditing((v) => !v)} disabled={busy} aria-pressed={editing}>
+              <Pencil aria-hidden="true" /> {editing ? "Done editing" : "Edit"}
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </article>

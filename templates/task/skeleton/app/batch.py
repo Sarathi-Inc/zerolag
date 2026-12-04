@@ -43,7 +43,7 @@ from .workflows import (
     run_turn,
     task_error,
     turn_loop,
-    wait_for_approval,
+    wait_for_job,
 )
 
 SUMMARY_INPUT_CHARS = 100_000  # of item results shown to the summary step
@@ -92,7 +92,7 @@ async def batch_item(task_id: str, index: int) -> str:
             f"item{index}:",
             lambda key: item_turn(task_id, index, key),
             lambda turn_id, key, i: item_tool(task_id, index, turn_id, key, i),
-            lambda key, approval: wait_for_approval(task_id, key, approval, index),
+            lambda key, what: wait_for_job(task_id, key, what, index),
         )
     except Exception:  # noqa: BLE001  (a bug or a broken store: the batch carries on)
         return await item_fail(task_id, index, messages.ITEM_ERROR)

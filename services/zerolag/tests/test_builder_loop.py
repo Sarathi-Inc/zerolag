@@ -450,8 +450,16 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
     prompt = system_prompt(caps)
     assert "Level 4" in prompt and "Level 3)" not in prompt
     for name, tool in REGISTRY.items():
-        if name in ("apps_list", "app_actions", "app_run", "app_propose", "approval_status"):
-            assert name not in prompt  # the builder doesn't offer app tools yet
+        if name in (
+            "apps_list",
+            "app_actions",
+            "app_run",
+            "app_propose",
+            "approval_status",
+            "browser_task",
+            "browser_status",
+        ):
+            assert name not in prompt  # the builder doesn't offer app or browser tools yet
             continue
         assert f"- {name} ({TOOL_WORDS[name]}): {tool.description}" in prompt
     assert "tools:" in prompt  # how to put them in the plan
