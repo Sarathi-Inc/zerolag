@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -7,6 +8,7 @@ import {
   Blocks,
   BookOpen,
   Bot,
+  ShieldCheck,
   LayoutTemplate,
   PanelLeftClose,
   PanelLeftOpen,
@@ -19,6 +21,23 @@ import { UserMenu } from "./user-menu";
 import { WorkspaceSwitcher } from "./workspace-switcher";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { pendingCount } from "@/lib/approvals";
+
+/** How many approvals are waiting, refreshed every 30 seconds. */
+function usePendingApprovals(): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const tick = () => pendingCount().then((c) => live && setN(c), () => {});
+    void tick();
+    const t = window.setInterval(tick, 30_000);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, []);
+  return n;
+}
 
 function isActive(pathname: string, href: string) {
   if (href === "/agents") return pathname === "/agents" || (pathname.startsWith("/agents/") && !pathname.startsWith("/agents/new"));
@@ -35,7 +54,8 @@ export function SidebarBody({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
-  const item = (href: string, label: string, icon: typeof Bot, primary?: boolean) => (
+  const pending = usePendingApprovals();
+  const item = (href: string, label: string, icon: typeof Bot, primary?: boolean, badge?: number) => (
     <NavItem
       href={href}
       label={label}
@@ -43,6 +63,7 @@ export function SidebarBody({
       active={isActive(pathname, href)}
       collapsed={collapsed}
       primary={primary}
+      badge={badge}
       onNavigate={onNavigate}
     />
   );
@@ -73,6 +94,7 @@ export function SidebarBody({
       <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
         {item("/agents/new", "New agent", Plus, true)}
         {item("/agents", "Agents", Bot)}
+        {item("/approvals", "Approvals", ShieldCheck, false, pending)}
         {item("/knowledge", "Knowledge", BookOpen)}
         {item("/templates", "Templates", LayoutTemplate)}
         {item("/integrations", "Connections", Blocks)}

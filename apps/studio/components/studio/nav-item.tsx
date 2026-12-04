@@ -12,6 +12,7 @@ export function NavItem({
   active,
   collapsed,
   primary,
+  badge,
   onNavigate,
 }: {
   href: string;
@@ -20,6 +21,8 @@ export function NavItem({
   active: boolean;
   collapsed: boolean;
   primary?: boolean;
+  /** a count shown beside the label (hidden when 0) */
+  badge?: number;
   onNavigate?: () => void;
 }) {
   const link = (
@@ -29,7 +32,7 @@ export function NavItem({
       aria-label={collapsed ? label : undefined}
       onClick={onNavigate}
       className={cn(
-        "flex h-10 items-center gap-3 rounded-button px-3 text-[15px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",
+        "relative flex h-10 items-center gap-3 rounded-button px-3 text-[15px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",
         collapsed && "justify-center px-0",
         active
           ? "bg-primary-soft text-primary-ink"
@@ -39,6 +42,17 @@ export function NavItem({
     >
       <Icon className="size-[18px] shrink-0" aria-hidden="true" />
       {collapsed ? null : <span className="truncate">{label}</span>}
+      {badge ? (
+        <span
+          className={cn(
+            "ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary-solid px-1.5 text-xs font-semibold text-primary-foreground",
+            collapsed && "absolute top-1 right-1 ml-0 h-4 min-w-4 px-1 text-[10px]",
+          )}
+        >
+          <span aria-hidden="true">{badge > 99 ? "99+" : badge}</span>
+          <span className="sr-only">{badge} waiting</span>
+        </span>
+      ) : null}
     </Link>
   );
   if (!collapsed) return link;

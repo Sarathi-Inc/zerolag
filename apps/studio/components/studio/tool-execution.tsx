@@ -3,6 +3,8 @@
 import { useId, useState } from "react";
 import { CheckCircle2, ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { approvalIdFromResult } from "@/lib/approvals";
+import { ApprovalCard } from "./approvals/approval-card";
 
 function Block({ label, text }: { label: string; text: string }) {
   return (
@@ -30,6 +32,8 @@ export function ToolExecution({
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const approvalId = approvalIdFromResult(output);
+  if (approvalId) return <ApprovalCard id={approvalId} compact />;
   return (
     <div className="rounded-card border border-border bg-surface">
       <button

@@ -33,7 +33,7 @@ import dbos._dbos as _dbos_internal  # its live-instance slot: DBOS() would hand
 from dbos import DBOS, SetEnqueueOptions, SetWorkflowID
 
 from . import messages
-from .limits import expired
+from .limits import aged_out
 from .settings import Settings
 from .taskstore import TERMINAL, TaskStore
 from .webhooks import BACKOFF_S
@@ -362,7 +362,7 @@ class Durable:
             status = (
                 await DBOS.get_workflow_status_async(task.workflow_id) if task.workflow_id else None
             )
-            if expired(task.created_at, self.now()):
+            if await aged_out(self.store, task, self.now()):
                 if status is not None and status.status in WAITING:
                     await DBOS.cancel_workflow_async(task.workflow_id, cancel_children=True)
                 if await self.interrupt(task, messages.EXPIRED):

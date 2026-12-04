@@ -20,6 +20,8 @@ NAMES = {
     "apps_list",
     "app_actions",
     "app_run",
+    "app_propose",
+    "approval_status",
 }
 
 

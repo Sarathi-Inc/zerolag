@@ -37,6 +37,8 @@ class Settings(BaseSettings):
         default=SecretStr(""),
         validation_alias=AliasChoices("ZEROLAG_SECRET_KEY"),
     )
+    # Level 5 approvals: how long an owner has to answer one (7 days by default).
+    approval_ttl_hours: int = Field(default=168, ge=1, le=720)
     searxng_url: str = "http://searxng:8080"
     models_config: Path = REPO_ROOT / "config" / "models.yaml"
     default_daily_cap_usd: Decimal = Decimal("20.00")

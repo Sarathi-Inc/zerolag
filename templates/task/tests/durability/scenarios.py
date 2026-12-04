@@ -210,6 +210,7 @@ def agent_for(
     *,
     database_url: str = "",
     env: dict[str, str] | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> Any:
     """A rendered agent (not started) for `scenario`, its model, tools and webhooks all
     pointed at `url`."""
@@ -217,7 +218,7 @@ def agent_for(
         dest,
         model_url=url,
         database_url=database_url,
-        tools=C.TOOLS,
+        tools=tools or C.TOOLS,
         env={"WEBHOOK_SECRET": WEBHOOK_SECRET, "ZL_TEST_WEBHOOK_TO": url, **(env or {})},
     )
     if scenario.spec_task:

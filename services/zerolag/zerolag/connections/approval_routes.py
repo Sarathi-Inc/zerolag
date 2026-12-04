@@ -1,0 +1,334 @@
+"""The Studio's Approvals API: the owner's pending and past approvals, deciding them, and the
+standing "always allow" permissions.
+
+Session only. A model token (`x-api-key` or `Bearer zlm_…`) never answers an approval, even
+when a login cookie rides along: the agent being asked must not be able to approve itself.
+Errors are plain sentences. Arguments are shown decrypted to the owner only.
+"""
+
+import asyncio
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.builder.models import Project
+from zerolag.connections import approvals
+from zerolag.connections.approvals import ApprovalError
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.connections.executor import RUNNABLE, run_approved
+from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
+from zerolag.connections.service import connection_for, provider_for
+from zerolag.http import require_json
+
+log = logging.getLogger(__name__)
+
+SWEEP_EVERY_S = 600
+STUCK_AFTER = timedelta(minutes=15)
+MSG_SESSION_ONLY = "Only you can answer approvals."
+MSG_STOPPED = "Zerolag stopped while this ran — check the app before trying again."
+MSG_NOT_YOURS = "That agent isn't yours or no longer exists."
+MSG_NO_PERMISSION = "That permission wasn't found."
+DEV_TOKEN = "Developer token"
+DELETED_AGENT = "Deleted agent"
+
+
+async def session_only(request: Request) -> None:
+    auth = request.headers.get("authorization", "").strip().lower()
+    if request.headers.get("x-api-key") is not None or auth.startswith("bearer zlm_"):
+        raise HTTPException(status_code=403, detail=MSG_SESSION_ONLY)
+
+
+router = APIRouter(
+    prefix="/api",
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+
+Owner = Annotated[User, Depends(current_user)]
+
+
+class Decision(BaseModel):
+    approve: bool
+    selected: list[str] | None = Field(default=None, max_length=50)
+    edits: dict[str, dict[str, Any]] | None = None
+    confirm_pay: bool = False
+    always_allow: list[str] = Field(default_factory=list, max_length=50)
+
+
+# --- views -----------------------------------------------------------------------------------
+
+
+async def _agent_names(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> dict:
+    ids = {a.agent_id for a in approvals_ if a.agent_id}
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(Project.id, Project.title).where(Project.owner_id == owner_id, Project.id.in_(ids))
+    )
+    return {pid: title for pid, title in rows.all()}
+
+
+def _agent_name(a: Approval, names: dict[str, str]) -> str:
+    if a.agent_id is None:
+        return DEV_TOKEN
+    return names.get(a.agent_id, DELETED_AGENT)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _item(item: ApprovalItem, settings, detail: bool) -> dict:
+    out: dict[str, Any] = {
+        "id": item.id,
+        "position": item.position,
+        "app": item.app,
+        "action": item.action,
+        "risk": item.risk,
+        "label": item.label or item.action,
+        "selected": item.selected,
+        "edited": item.edited,
+        "status": item.status,
+        "error": item.error,
+    }
+    if detail:
+        try:
+            out["args"] = approvals.item_args(item, settings)
+        except (ConnectionsError, ValueError):
+            out["args"] = None
+        try:
+            out["result"] = approvals.item_result(item, settings)
+        except (ConnectionsError, ValueError):
+            out["result"] = None
+    return out
+
+
+def _dto(a: Approval, names: dict[str, str], settings, detail: bool = False) -> dict:
+    counts: dict[str, int] = {}
+    for i in a.items:
+        counts[i.risk] = counts.get(i.risk, 0) + 1
+    return {
+        "id": a.id,
+        "agent_id": a.agent_id,
+        "agent_name": _agent_name(a, names),
+        "summary": a.summary,
+        "status": a.status,
+        "edited": a.edited,
+        "item_count": len(a.items),
+        "risk_counts": counts,
+        "created_at": _iso(a.created_at),
+        "expires_at": _iso(a.expires_at),
+        "decided_at": _iso(a.decided_at),
+        "items": [_item(i, settings, detail) for i in a.items],
+    }
+
+
+async def _expire_now(db: AsyncSession) -> None:
+    """The read-time check: anything past its expiry is expired before we look."""
+    await approvals.expire_due(db)
+    await db.flush()
+
+
+# --- routes ----------------------------------------------------------------------------------
+
+
+@router.get("/approvals")
+async def list_approvals(
+    request: Request, db: Db, user: Owner, status: Literal["pending", "all"] = "pending"
+) -> dict:
+    await _expire_now(db)
+    stmt = select(Approval).where(Approval.owner_id == user.id)
+    if status == "pending":
+        stmt = stmt.where(Approval.status == "pending")
+    rows = list((await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(200))).all())
+    names = await _agent_names(db, user.id, rows)
+    settings = request.app.state.settings
+    return {"approvals": [_dto(a, names, settings) for a in rows]}
+
+
+@router.get("/approvals/count")
+async def count_pending(db: Db, user: Owner) -> dict:
+    await _expire_now(db)
+    n = await db.scalar(
+        select(func.count())
+        .select_from(Approval)
+        .where(Approval.owner_id == user.id, Approval.status == "pending")
+    )
+    return {"pending": n or 0}
+
+
+async def _owned(db: AsyncSession, owner_id: str, approval_id: str) -> Approval:
+    a = await approvals.get_for_owner(db, owner_id, approval_id)
+    if a is None:
+        raise HTTPException(status_code=404, detail=approvals.MSG_NOT_FOUND)
+    return a
+
+
+@router.get("/approvals/{approval_id}")
+async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) -> dict:
+    await _expire_now(db)
+    a = await _owned(db, user.id, approval_id)
+    await db.refresh(a)
+    names = await _agent_names(db, user.id, [a])
+    return _dto(a, names, request.app.state.settings, detail=True)
+
+
+def _schema_for(request: Request, db: AsyncSession, owner_id: str):
+    async def lookup(app_slug: str, action: str) -> dict | None:
+        conn = await connection_for(db, owner_id, app_slug)
+        if conn is None:
+            return None
+        provider = provider_for(request.app, conn)
+        if provider is None:
+            return None
+        return await approvals.schema_lookup(provider, owner_id)(app_slug, action)
+
+    return lookup
+
+
+def _status_for(exc: ApprovalError) -> int:
+    msg = str(exc)
+    if msg == approvals.MSG_NOT_FOUND:
+        return 404
+    if msg == approvals.MSG_EXPIRED:
+        return 409
+    return 400
+
+
+@router.post("/approvals/{approval_id}/decision")
+async def decide(
+    approval_id: str,
+    body: Decision,
+    request: Request,
+    background: BackgroundTasks,
+    db: Db,
+    user: Owner,
+) -> dict:
+    settings = request.app.state.settings
+    await _expire_now(db)
+    await _owned(db, user.id, approval_id)
+    try:
+        a = await approvals.decide(
+            db,
+            user.id,
+            approval_id,
+            approve=body.approve,
+            selected=set(body.selected) if body.selected is not None else None,
+            edits=body.edits,
+            confirm_pay=body.confirm_pay,
+            schema_for=_schema_for(request, db, user.id),
+            settings=settings,
+        )
+        if body.approve and body.always_allow and a.status in RUNNABLE:
+            chosen = {i.id for i in a.items if i.selected}
+            for item_id in body.always_allow:
+                if item_id not in chosen:
+                    raise ApprovalError(approvals.MSG_UNKNOWN_ITEM)
+                await approvals.grant_standing(db, user.id, item_id)
+    except ApprovalError as exc:
+        raise HTTPException(status_code=_status_for(exc), detail=str(exc)) from exc
+    await db.flush()
+    await db.refresh(a)
+    names = await _agent_names(db, user.id, [a])
+    dto = _dto(a, names, settings)
+    if a.status in RUNNABLE:
+        # The session commits (and closes) before the response, so the runner sees the decision.
+        background.add_task(run_approved, request.app, a.id)
+    return dto
+
+
+async def _own_agent(db: AsyncSession, owner_id: str, agent_id: str) -> None:
+    found = await db.scalar(
+        select(Project.id).where(Project.id == agent_id, Project.owner_id == owner_id)
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_YOURS)
+
+
+@router.get("/agents/{agent_id}/permissions")
+async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
+    await _own_agent(db, user.id, agent_id)
+    rows = (
+        await db.scalars(
+            select(StandingPermission)
+            .where(StandingPermission.owner_id == user.id, StandingPermission.agent_id == agent_id)
+            .order_by(StandingPermission.app, StandingPermission.action)
+        )
+    ).all()
+    return {
+        "permissions": [
+            {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)} for r in rows
+        ]
+    }
+
+
+@router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)
+async def revoke_permission(agent_id: str, app_slug: str, action: str, db: Db, user: Owner) -> None:
+    await _own_agent(db, user.id, agent_id)
+    if not await approvals.revoke_standing(db, user.id, agent_id, app_slug, action):
+        raise HTTPException(status_code=404, detail=MSG_NO_PERMISSION)
+
+
+# --- the sweep -------------------------------------------------------------------------------
+
+
+async def sweep(sm: Any, now: datetime | None = None) -> None:
+    """Expire approvals past their time, and fail items stuck `running` for over 15 minutes.
+
+    A stuck item is never re-run: the action may have happened. It is judged by its own
+    `started_at`, so a long batch's item that is running right now is left alone.
+    """
+    now = now or datetime.now(UTC)
+    async with sm() as db:
+        await approvals.expire_due(db, now)
+        stuck = list(
+            (
+                await db.scalars(
+                    select(ApprovalItem.id).where(
+                        ApprovalItem.status == "running",
+                        ApprovalItem.started_at.is_not(None),
+                        ApprovalItem.started_at <= now - STUCK_AFTER,
+                    )
+                )
+            ).all()
+        )
+        if stuck:
+            await db.execute(
+                update(ApprovalItem)
+                .where(ApprovalItem.id.in_(stuck), ApprovalItem.status == "running")
+                .values(status="error", error=MSG_STOPPED)
+            )
+            open_approvals = (
+                select(ApprovalItem.approval_id)
+                .where(
+                    ApprovalItem.selected.is_(True),
+                    ApprovalItem.status.in_(("pending", "running")),
+                )
+                .scalar_subquery()
+            )
+            touched = select(ApprovalItem.approval_id).where(ApprovalItem.id.in_(stuck))
+            await db.execute(
+                update(Approval)
+                .where(
+                    Approval.id.in_(touched),
+                    Approval.id.not_in(open_approvals),
+                    Approval.status.in_(RUNNABLE),
+                )
+                .values(status="done")
+            )
+        await db.commit()
+
+
+async def sweep_forever(app: Any) -> None:
+    while True:
+        await asyncio.sleep(SWEEP_EVERY_S)
+        try:
+            await sweep(app.state.sessionmaker)
+        except Exception as exc:  # noqa: BLE001 - keep sweeping
+            log.error("approval sweep failed: %s", type(exc).__name__)

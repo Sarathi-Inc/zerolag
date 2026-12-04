@@ -1,15 +1,28 @@
-"""Connection, AgentAppPermission and AppCall."""
+"""Connection, AgentAppPermission, AppCall, and the approval tables."""
 
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from zerolag.db import Base
 from zerolag.ids import new_id
 
 ConnectionStatus = Literal["pending", "active", "expired", "error"]
+ApprovalStatus = Literal["pending", "approved", "partly_approved", "rejected", "expired", "done"]
+ItemStatus = Literal["pending", "skipped", "running", "ok", "error"]
 
 
 def _now() -> datetime:
@@ -52,11 +65,17 @@ class AgentAppPermission(Base):
 
 
 class AppCall(Base):
-    """Audit row for one app_run call. Holds a hash of the arguments, never the arguments."""
+    """Audit row for one app call. Holds a hash of the arguments, never the arguments.
+
+    outcome: ok, refused, error; pending (waiting for the owner's approval); auto_approved
+    (ran under a standing permission)."""
 
     __tablename__ = "app_calls"
     __table_args__ = (
-        CheckConstraint("outcome IN ('ok','refused','error')", name="ck_app_calls_outcome"),
+        CheckConstraint(
+            "outcome IN ('ok','refused','error','pending','auto_approved')",
+            name="ck_app_calls_outcome",
+        ),
         Index("ix_app_calls_owner_id_created_at", "owner_id", "created_at"),
     )
 
@@ -70,4 +89,88 @@ class AppCall(Base):
     outcome: Mapped[str] = mapped_column(String)
     duration_ms: Mapped[int] = mapped_column(Integer)
     args_sha256: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Approval(Base):
+    """A request for the owner to approve one or more app actions. Only the owner decides."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','approved','partly_approved','rejected','expired','done')",
+            name="ck_approvals_status",
+        ),
+        Index("ix_approvals_owner_id_status", "owner_id", "status"),
+        Index("ix_approvals_agent_id_status", "agent_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("apr"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # None for a dev token (no agent); such approvals are grouped together per owner.
+    agent_id: Mapped[str | None] = mapped_column(String, default=None)
+    token_id: Mapped[str | None] = mapped_column(String, default=None)
+    summary: Mapped[str] = mapped_column(String, default="")
+    status: Mapped[ApprovalStatus] = mapped_column(String, default="pending")
+    # sha256 over the sorted (app, action, args_sha256) set, for duplicate detection.
+    dedupe_key: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    items: Mapped[list["ApprovalItem"]] = relationship(
+        order_by="ApprovalItem.position",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+    )
+
+
+class ApprovalItem(Base):
+    """One action in an approval. Arguments and result are stored encrypted (Fernet)."""
+
+    __tablename__ = "approval_items"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','skipped','running','ok','error')",
+            name="ck_approval_items_status",
+        ),
+        CheckConstraint(
+            "risk IN ('read','write','send','delete','pay')", name="ck_approval_items_risk"
+        ),
+        UniqueConstraint("approval_id", "position", name="uq_approval_items_approval_position"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("api"))
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approvals.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    app: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    risk: Mapped[str] = mapped_column(String)
+    label: Mapped[str] = mapped_column(String, default="")
+    args_ciphertext: Mapped[str] = mapped_column(Text)
+    args_sha256: Mapped[str] = mapped_column(String)
+    selected: Mapped[bool] = mapped_column(Boolean, default=True)
+    # True when the owner changed this item's arguments before approving.
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[ItemStatus] = mapped_column(String, default="pending")
+    # Encrypted JSON of the (capped) result; never plaintext.
+    result_json: Mapped[str | None] = mapped_column(Text, default=None)
+    error: Mapped[str | None] = mapped_column(String, default=None)
+    # Set when the executor claims the item (status becomes running); the sweep fails items
+    # that have been running too long.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class StandingPermission(Base):
+    """The owner's "always allow" for one agent's write or send action in one app."""
+
+    __tablename__ = "standing_permissions"
+
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    agent_id: Mapped[str] = mapped_column(String, primary_key=True)
+    app: Mapped[str] = mapped_column(String, primary_key=True)
+    action: Mapped[str] = mapped_column(String, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -4,12 +4,14 @@ import { Plug } from "lucide-react";
 import { useProject } from "@/components/studio/agent-context";
 import { ToolList } from "@/components/studio/prd-panel";
 import { toolWords } from "@/lib/data";
+import { Permissions } from "@/components/studio/approvals/permissions";
 
 /** The agent's tools from its plan, in the plan's plain words (the full Tools tab comes later). */
 export default function Page() {
   const project = useProject();
   const tools = project?.draft.prd?.tools;
   return (
+    <div className="flex flex-col gap-8">
     <section aria-labelledby="tools-h" className="flex flex-col gap-4">
       <h2 id="tools-h" className="text-xl font-semibold text-text">
         Tools
@@ -30,5 +32,7 @@ export default function Page() {
         </div>
       </div>
     </section>
+    {project ? <Permissions agentId={project.draft.id} /> : null}
+    </div>
   );
 }

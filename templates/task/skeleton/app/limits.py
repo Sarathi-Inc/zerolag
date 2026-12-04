@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from . import messages
 
 if TYPE_CHECKING:
-    from .taskstore import TaskUsage
+    from .taskstore import Task, TaskStore, TaskUsage
 
 EXPIRY = timedelta(hours=24)
 
@@ -98,3 +98,12 @@ def expired(created_at: datetime, now: datetime) -> bool:
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     return now - created_at >= EXPIRY
+
+
+async def aged_out(store: "TaskStore", task: "Task", now: datetime) -> bool:
+    """`expired`, with the time the task spent waiting for approvals left out (like the
+    task's time limit): it can wait for as long as the approval lasts."""
+    if not expired(task.created_at, now):
+        return False
+    waited = await store.waited_s(task.id, now)
+    return expired(task.created_at + timedelta(seconds=waited), now)

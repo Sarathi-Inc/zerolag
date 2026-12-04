@@ -623,3 +623,188 @@ async def test_a_task_that_turns_a_day_old_mid_run_is_interrupted(tmp_path):
         assert task.status == "interrupted" and task.error == a.messages.EXPIRED
         assert len(a.model.requests) == 1 and a.gateway.requests == []
         assert (await a.events(task_id))[-1].key == "status:end"
+
+
+# ---- approvals: the task waits, durably, for a person's decision
+
+APP_TOOLS = [
+    *_c.TOOLS,
+    {
+        "name": "app_run",
+        "description": "Run an action in an app.",
+        "input_schema": {"type": "object", "additionalProperties": True},
+    },
+    {
+        "name": "approval_status",
+        "description": "Check an approval.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"approval_id": {"type": "string"}},
+            "required": ["approval_id"],
+        },
+    },
+]
+WAITING_RESULT = {
+    "ok": False,
+    "status": "approval_required",
+    "approval_id": "apr_1",
+    "message": "Waiting for your approval in Zerolag.",
+}
+
+
+def _status(status, **kw):
+    return {"approval_id": "apr_1", "status": status, "items": [], **kw}
+
+
+def _fast_sleep(durable, log):
+    async def sleeper(seconds):
+        log.append(seconds)
+        await asyncio.sleep(0.01)
+
+    durable.sleeper = sleeper
+
+
+def _app_run():
+    return wants(tool_use("app_run", {"app": "gmail", "action": "send", "args": {}}))
+
+
+async def test_waits_for_approval_then_continues_with_item_results(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "app_run": [WAITING_RESULT],
+            "approval_status": [
+                _status("pending"),
+                _status("pending"),
+                _status(
+                    "done", items=[{"label": "Send it", "status": "ok", "result": {"id": "m1"}}]
+                ),
+            ],
+        }
+    )
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        slept: list[float] = []
+        _fast_sleep(a.durable, slept)
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded", task.error
+        assert slept == [30, 30]
+        assert gw.names() == ["app_run", "approval_status", "approval_status", "approval_status"]
+        # the second turn sees the final item results, not the waiting message
+        second = json.dumps(a.model.requests[1]["body"]["messages"])
+        assert "m1" in second and "Send it" in second
+        assert "approval_required" not in second
+        events = await a.events(task.id)
+        waiting = [e for e in events if e.type == "waiting"]
+        assert [e.data["message"] for e in waiting] == ["Waiting for approval"] * 2
+        assert waiting[-1].data["waited_s"] == 60
+        # the wait isn't running time
+        assert task.running_s < 5
+
+
+async def test_rejection_ends_the_wait_with_the_sentence(tmp_path):
+    rejected = _status(
+        "rejected", message="You declined this action.", items=[{"label": "x", "status": "skipped"}]
+    )
+    gw = FakeGateway(replies={"app_run": [WAITING_RESULT], "approval_status": [rejected]})
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        _fast_sleep(a.durable, [])
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded"
+        assert "You declined this action." in json.dumps(a.model.requests[1]["body"]["messages"])
+
+
+async def test_expired_approval_ends_the_wait(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "app_run": [WAITING_RESULT],
+            "approval_status": [_status("expired", message="That approval expired.")],
+        }
+    )
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        _fast_sleep(a.durable, [])
+        task = await a.finished(await a.start())
+        assert task.status == "succeeded"
+        assert "That approval expired." in json.dumps(a.model.requests[1]["body"]["messages"])
+
+
+async def test_time_limit_excludes_the_wait(tmp_path):
+    gw = FakeGateway(
+        replies={
+            "app_run": [WAITING_RESULT],
+            "approval_status": [_status("pending")] * 3 + [_status("done")],
+        }
+    )
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        slept: list[float] = []
+        _fast_sleep(a.durable, slept)
+        # a one-minute limit; the wait covers 90 s of (recorded) waiting
+        task = await a.finished(await a.start(limits={"time_minutes": 1}))
+        assert task.status == "succeeded", task.error
+        assert sum(slept) == 90
+        events = await a.events(task.id)
+        assert [e.data.get("waited_s") for e in events if e.type == "waiting"][-1] == 90
+
+
+async def test_stop_during_the_wait_ends_cleanly(tmp_path):
+    gw = FakeGateway(
+        replies={"app_run": [WAITING_RESULT], "approval_status": [_status("pending")] * 50}
+    )
+    async with agent(tmp_path, [_app_run(), "never asked"], tools=APP_TOOLS, gateway=gw) as a:
+        _fast_sleep(a.durable, [])
+        task_id = await a.start()
+        while "approval_status" not in gw.names():
+            await asyncio.sleep(0.02)
+        await a.store.set_status(task_id, "cancelled", error=a.messages.CANCELLED)
+        await asyncio.sleep(0.5)
+        polls = gw.names().count("approval_status")
+        await asyncio.sleep(0.3)
+        assert gw.names().count("approval_status") == polls  # it stopped polling
+        assert len(a.model.requests) == 1
+        assert (await a.store.get(task_id)).status == "cancelled"
+
+
+async def test_a_wait_does_not_age_the_task_out(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    gw = FakeGateway(
+        replies={
+            "app_run": [WAITING_RESULT],
+            "approval_status": [_status("pending")] * 3 + [_status("done")],
+        }
+    )
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        task_id = await a.start()
+        real_now = datetime.now(UTC)
+        clock = {"skew": 0.0}
+        a.durable.now = lambda: real_now + timedelta(seconds=clock["skew"])
+
+        async def sleeper(seconds):  # each wait step moves the clock on by 10 hours
+            clock["skew"] += 10 * 3600
+            # the wait's own start event is as old as the clock says
+            from sqlalchemy import select
+
+            taskstore = importlib.import_module(f"{a.pkg}.taskstore")
+            async with a.store.sessions.begin() as s:
+                q = select(taskstore.TaskEvent).where(taskstore.TaskEvent.key.like("%:waiting"))
+                for event in (await s.execute(q)).scalars():
+                    event.at = event.at - timedelta(hours=10)
+            await asyncio.sleep(0.01)
+
+        a.durable.sleeper = sleeper
+        task = await a.finished(task_id)
+        # 30 hours passed, all of it waiting: the task isn't aged out
+        assert task.status == "succeeded", task.error
+        assert task.result is not None
+
+
+async def test_a_task_that_ages_without_waiting_is_still_interrupted_after_a_wait(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    gw = FakeGateway(replies={"app_run": [WAITING_RESULT], "approval_status": [_status("done")]})
+    async with agent(
+        tmp_path, [_app_run(), search("a"), "never asked"], tools=APP_TOOLS, gateway=gw
+    ) as a:
+        task_id = await a.start()
+        real_now = datetime.now(UTC)
+        a.durable.now = lambda: real_now + timedelta(hours=25)  # aged, with next to no waiting
+        task = await a.finished(task_id)
+        assert task.status == "interrupted" and task.error == a.messages.EXPIRED

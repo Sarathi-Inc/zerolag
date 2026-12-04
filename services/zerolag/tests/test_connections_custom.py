@@ -398,7 +398,13 @@ async def test_mcp_pinned_transport_refuses_private_target():
 # ---- through the gateway ------------------------------------------------------------
 
 
-async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(app):
+async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(secret_key, app):
+    from pydantic import SecretStr
+
+    # Approvals keep their arguments encrypted with the app's key.
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(secret_key)}
+    )
     plain, row = await _token(app)
     http_conn = _http_conn()
     http_conn.owner_id = row.owner_id
@@ -433,7 +439,7 @@ async def test_custom_apps_appear_in_apps_list_and_run_through_app_run(app):
                 headers=_auth(plain),
             )
         ).json()
-        assert "approval" in json.dumps(refused)
+        assert refused["result"]["status"] == "approval_required"
 
 
 # ---- review fixes -------------------------------------------------------------------

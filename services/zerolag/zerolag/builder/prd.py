@@ -31,6 +31,8 @@ TOOL_WORDS: dict[str, str] = {
     "apps_list": "See the apps connected",
     "app_actions": "See what an app can do",
     "app_run": "Use connected apps",
+    "app_propose": "Propose app actions for approval",
+    "approval_status": "Check an approval",
 }
 ToolName = Literal[
     "web_search",
@@ -42,12 +44,20 @@ ToolName = Literal[
     "apps_list",
     "app_actions",
     "app_run",
+    "app_propose",
+    "approval_status",
 ]
 
 
 # The app tools exist for the tool gateway, but nothing grants an agent app access until a later
 # plan, so the builder neither lists nor offers them yet.
-APP_TOOLS: tuple[str, ...] = ("apps_list", "app_actions", "app_run")
+APP_TOOLS: tuple[str, ...] = (
+    "apps_list",
+    "app_actions",
+    "app_run",
+    "app_propose",
+    "approval_status",
+)
 BUILDER_TOOLS: tuple[str, ...] = tuple(t for t in TOOL_WORDS if t not in APP_TOOLS)
 
 

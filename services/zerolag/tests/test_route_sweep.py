@@ -113,6 +113,38 @@ async def _create_connection(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_approval(client: httpx.AsyncClient):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+
+    from zerolag.connections import approvals
+    from zerolag.connections.approvals import ItemIn
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = await approvals.create(
+            s,
+            owner_id=owner,
+            agent_id=None,
+            token_id=None,
+            summary="x",
+            items=[ItemIn("gmail", "SEND", "send", {"to": "a@b.co"})],
+            settings=settings,
+        )
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/approvals/{rid}")).json()
+        assert d["status"] == "pending"
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -123,6 +155,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.endswith("/decision"):
+        return {"json": {"approve": False}}
     if "/ontology/suggestions/" in path:
         return {"json": {"action": "reject"}}
     if path.endswith("/search"):
@@ -187,6 +221,10 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/knowledge/ontology/suggestions/{suggestion_id}"): _create_suggestion,
     ("POST", "/api/connections/{connection_id}/refresh"): _create_connection,
     ("DELETE", "/api/connections/{connection_id}"): _create_connection,
+    ("GET", "/api/approvals/{approval_id}"): _create_approval,
+    ("POST", "/api/approvals/{approval_id}/decision"): _create_approval,
+    ("GET", "/api/agents/{agent_id}/permissions"): _create_project,
+    ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"): _create_project,
 }
 
 
