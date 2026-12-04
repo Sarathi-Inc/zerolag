@@ -1,0 +1,235 @@
+"""The Studio's browser API: browser jobs (list, detail with the live view, take over, resume,
+stop) and saved logins.
+
+Session only: a model token never resumes or stops a run, and never sees the live view. The
+live view URL is in a run's detail only while the run is active, for the embedded frame.
+Errors are plain sentences; writes are committed before the response.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.browser import runs
+from zerolag.browser.models import BrowserProfile, BrowserRun
+from zerolag.browser.provider import BrowserError
+from zerolag.builder.models import Project
+from zerolag.connections import crypto
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.http import require_json
+
+MSG_SESSION_ONLY = "Only you can manage browser jobs."
+MSG_NOT_FOUND = "That browser job wasn't found."
+MSG_NO_PROFILE = "That saved login wasn't found."
+MSG_NAME_TAKEN = "You already have a saved login with that name."
+MSG_NOT_WAITING = "This browser job isn't waiting for you."
+MSG_NOT_RUNNING = "This browser job isn't running."
+DEV_TOKEN = "Developer token"
+DELETED_AGENT = "Deleted agent"
+LIST_LIMIT = 50
+
+
+async def session_only(request: Request) -> None:
+    auth = request.headers.get("authorization", "").strip().lower()
+    if request.headers.get("x-api-key") is not None or auth.startswith("bearer zlm_"):
+        raise HTTPException(status_code=403, detail=MSG_SESSION_ONLY)
+
+
+router = APIRouter(
+    prefix="/api/browser",
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+Owner = Annotated[User, Depends(current_user)]
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+async def _agent_names(db: Any, owner_id: str, rows: list[BrowserRun]) -> dict[str, str]:
+    ids = {r.agent_id for r in rows if r.agent_id}
+    if not ids:
+        return {}
+    found = await db.execute(
+        select(Project.id, Project.title).where(Project.owner_id == owner_id, Project.id.in_(ids))
+    )
+    return {pid: title for pid, title in found.all()}
+
+
+def _summary(r: BrowserRun, names: dict[str, str]) -> dict[str, Any]:
+    if r.agent_id is None:
+        agent = DEV_TOKEN
+    else:
+        agent = names.get(r.agent_id) or DELETED_AGENT
+    return {
+        "id": r.id,
+        "goal": r.goal,
+        "agent": agent,
+        "status": r.status,
+        "needs": runs.needs(r.status),
+        "message": runs.message(r.status)
+        if r.status in ("needs_you", "waiting_approval")
+        else None,
+        "error": r.error if r.status in ("error", "stopped") else None,
+        "steps": r.steps,
+        "minutes": round(r.minutes or 0.0, 1),
+        "created_at": r.created_at,
+        "ended_at": r.ended_at,
+    }
+
+
+async def _detail(request: Request, db: Any, owner: User, r: BrowserRun) -> dict[str, Any]:
+    names = await _agent_names(db, owner.id, [r])
+    out = _summary(r, names)
+    out["approval_id"] = r.approval_id if r.status == "waiting_approval" else None
+    out["live_view_url"] = runs.live_view(request.app, r)
+    out["result"] = (
+        runs.decrypt_result(r, request.app.state.settings) if r.status == "done" else None
+    )
+    return out
+
+
+async def _owned(db: Any, owner: User, run_id: str) -> BrowserRun:
+    r = await db.scalar(
+        select(BrowserRun).where(BrowserRun.id == run_id, BrowserRun.owner_id == owner.id)
+    )
+    if r is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    return r
+
+
+@router.get("")
+async def browser_info(request: Request, owner: Owner) -> dict[str, bool]:
+    """Whether browser use is set up here (Studio hides its pages when it isn't)."""
+    return {"enabled": runs.enabled(request.app)}
+
+
+@router.get("/runs")
+async def list_runs(db: Db, owner: Owner) -> list[dict[str, Any]]:
+    rows = list(
+        (
+            await db.scalars(
+                select(BrowserRun)
+                .where(BrowserRun.owner_id == owner.id)
+                .order_by(BrowserRun.created_at.desc())
+                .limit(LIST_LIMIT)
+            )
+        ).all()
+    )
+    names = await _agent_names(db, owner.id, rows)
+    return [_summary(r, names) for r in rows]
+
+
+@router.get("/runs/{run_id}")
+async def get_run(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    return await _detail(request, db, owner, await _owned(db, owner, run_id))
+
+
+@router.post("/runs/{run_id}/takeover")
+async def take_over(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    r = await _owned(db, owner, run_id)
+    if not await runs.take_over(request.app, r):
+        raise HTTPException(status_code=409, detail=MSG_NOT_RUNNING)
+    await db.commit()
+    return await _detail(request, db, owner, r)
+
+
+@router.post("/runs/{run_id}/resume")
+async def resume(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    r = await _owned(db, owner, run_id)
+    if not await runs.resume(request.app, r):
+        raise HTTPException(status_code=409, detail=MSG_NOT_WAITING)
+    await db.commit()
+    return await _detail(request, db, owner, r)
+
+
+@router.post("/runs/{run_id}/stop")
+async def stop(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    r = await _owned(db, owner, run_id)
+    if r.status not in runs.ACTIVE:
+        raise HTTPException(status_code=409, detail=MSG_NOT_RUNNING)
+    live = runs.handles(request.app).get(r.id)
+    orphan_session = r.session_id if live is None else None
+    runs.request_stop(request.app, r)
+    await runs.expire_approval(db, r.approval_id)
+    await db.commit()
+    await runs.close_session(request.app, orphan_session)
+    return await _detail(request, db, owner, r)
+
+
+# --- saved logins ----------------------------------------------------------------------------
+
+
+def _profile(p: BrowserProfile) -> dict[str, Any]:
+    return {
+        "id": p.id,
+        "name": p.name,
+        "created_at": p.created_at,
+        "last_used_at": p.last_used_at,
+    }
+
+
+@router.get("/profiles")
+async def list_profiles(db: Db, owner: Owner) -> list[dict[str, Any]]:
+    rows = await db.scalars(
+        select(BrowserProfile)
+        .where(BrowserProfile.owner_id == owner.id)
+        .order_by(BrowserProfile.created_at.desc())
+    )
+    return [_profile(p) for p in rows.all()]
+
+
+@router.post("/profiles", status_code=201)
+async def create_profile(body: ProfileIn, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    if not runs.enabled(request.app):
+        raise HTTPException(status_code=409, detail=runs.NOT_SET_UP)
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Give the saved login a name.")
+    taken = await db.scalar(
+        select(BrowserProfile.id).where(
+            BrowserProfile.owner_id == owner.id, BrowserProfile.name == name
+        )
+    )
+    if taken is not None:
+        raise HTTPException(status_code=409, detail=MSG_NAME_TAKEN)
+    try:
+        context_id = await request.app.state.browser_provider.create_context(owner.id)
+    except BrowserError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    try:
+        cipher = crypto.encrypt(context_id, request.app.state.settings)
+    except ConnectionsError as exc:
+        raise HTTPException(status_code=409, detail=runs.NOT_SET_UP) from exc
+    p = BrowserProfile(owner_id=owner.id, name=name, context_ciphertext=cipher)
+    db.add(p)
+    await db.flush()
+    out = _profile(p)
+    await db.commit()
+    return out
+
+
+@router.delete("/profiles/{profile_id}", status_code=204)
+async def delete_profile(profile_id: str, request: Request, db: Db, owner: Owner) -> Response:
+    p = await db.scalar(
+        select(BrowserProfile).where(
+            BrowserProfile.id == profile_id, BrowserProfile.owner_id == owner.id
+        )
+    )
+    if p is None:
+        raise HTTPException(status_code=404, detail=MSG_NO_PROFILE)
+    provider = getattr(request.app.state, "browser_provider", None)
+    if provider is not None:
+        try:
+            await provider.delete_context(
+                crypto.decrypt(p.context_ciphertext, request.app.state.settings)
+            )
+        except (BrowserError, ConnectionsError):
+            pass  # the saved login goes from Zerolag either way
+    await db.delete(p)
+    await db.commit()
+    return Response(status_code=204)

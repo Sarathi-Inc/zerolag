@@ -183,6 +183,8 @@ async def test_dev_token_may_call_every_tool(app):
                         "actions": [{"app": "gmail", "action": "GMAIL_FETCH_EMAILS"}],
                     },
                     "approval_status": {"approval_id": "apr_x"},
+                    "browser_task": {"goal": "g"},
+                    "browser_status": {"run_id": "brw_x"},
                 }[name]
                 seen[name] = (await _call(c, plaintext, name, body)).status_code
     assert set(seen) == {
@@ -197,6 +199,8 @@ async def test_dev_token_may_call_every_tool(app):
         "app_run",
         "app_propose",
         "approval_status",
+        "browser_task",
+        "browser_status",
     }
     assert all(code == 200 for code in seen.values()), seen
 

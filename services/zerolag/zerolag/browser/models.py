@@ -42,6 +42,8 @@ class BrowserRun(Base):
     steps: Mapped[int] = mapped_column(Integer, default=0)
     minutes: Mapped[float] = mapped_column(Float, default=0.0)
     approval_id: Mapped[str | None] = mapped_column(String, default=None)
+    # The provider's session, kept so a restart can close it. Never shown.
+    session_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

@@ -33,6 +33,8 @@ TOOL_WORDS: dict[str, str] = {
     "app_run": "Use connected apps",
     "app_propose": "Propose app actions for approval",
     "approval_status": "Check an approval",
+    "browser_task": "Do a job in a web browser",
+    "browser_status": "Check a browser job",
 }
 ToolName = Literal[
     "web_search",
@@ -46,6 +48,8 @@ ToolName = Literal[
     "app_run",
     "app_propose",
     "approval_status",
+    "browser_task",
+    "browser_status",
 ]
 
 
@@ -58,7 +62,12 @@ APP_TOOLS: tuple[str, ...] = (
     "app_propose",
     "approval_status",
 )
-BUILDER_TOOLS: tuple[str, ...] = tuple(t for t in TOOL_WORDS if t not in APP_TOOLS)
+# Browser tools likewise: the gateway serves them, the builder doesn't offer them yet (its
+# prompt stays unchanged).
+BROWSER_TOOLS: tuple[str, ...] = ("browser_task", "browser_status")
+BUILDER_TOOLS: tuple[str, ...] = tuple(
+    t for t in TOOL_WORDS if t not in APP_TOOLS and t not in BROWSER_TOOLS
+)
 
 
 def tool_words(tools: list[str]) -> list[str]:
