@@ -36,7 +36,7 @@ from zerolag.proxy.limits import (
 )
 from zerolag.proxy.metered import run_to_completion
 from zerolag.proxy.routes import _plaintext_token
-from zerolag.proxy.tokens import ModelToken, authenticate
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken, authenticate
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import (
     REGISTRY,
@@ -188,7 +188,7 @@ async def _limit(
     agent token, under a per-agent advisory lock: concurrent calls are counted one at a
     time, each seeing the placeholder events of the calls admitted before it.
     """
-    if token.purpose == "agent" and token.agent_id is not None:
+    if token.purpose in AGENT_PURPOSES and token.agent_id is not None:
         key = f"tools:{token.owner_id}:{token.agent_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
     if name == knowledge_tool.NAME and token.agent_id is not None:

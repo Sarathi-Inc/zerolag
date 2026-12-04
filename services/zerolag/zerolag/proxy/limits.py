@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
 from zerolag.tools.models import ToolEvent
 
 _QUANTUM = Decimal("0.000001")
@@ -97,7 +97,8 @@ async def requests_last_minute(db: AsyncSession, agent_id: str, now: datetime) -
         .join(ModelToken, ModelToken.id == UsageEvent.token_id)
         .where(
             UsageEvent.agent_id == agent_id,
-            ModelToken.purpose == "agent",  # test sessions share the id but not the limit
+            # test sessions share the id but not the limit
+            ModelToken.purpose.in_(AGENT_PURPOSES),
             UsageEvent.created_at > now - timedelta(seconds=60),
         )
     )
@@ -158,9 +159,9 @@ async def tool_calls_last_minute(db: AsyncSession, token: ModelToken, now: datet
             ToolEvent.created_at > now - timedelta(seconds=60),
         )
     )
-    if token.purpose == "agent" and token.agent_id is not None:
+    if token.purpose in AGENT_PURPOSES and token.agent_id is not None:
         stmt = stmt.join(ModelToken, ModelToken.id == ToolEvent.token_id).where(
-            ToolEvent.agent_id == token.agent_id, ModelToken.purpose == "agent"
+            ToolEvent.agent_id == token.agent_id, ModelToken.purpose.in_(AGENT_PURPOSES)
         )
     else:
         stmt = stmt.where(ToolEvent.token_id == token.id)

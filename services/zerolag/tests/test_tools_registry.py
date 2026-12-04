@@ -38,8 +38,11 @@ def test_registry_has_exactly_the_five_tools():
 
 def test_every_built_in_tool_is_repeatable():
     """A step re-run after a crash may call a tool twice: fine for these read-only tools.
-    A tool with `repeatable=False` gets the unknown-outcome guard instead (task agents)."""
-    assert all(tool.repeatable is True for tool in REGISTRY.values())
+    A tool with `repeatable=False` gets the unknown-outcome guard instead (task agents and
+    the Assistant's jobs): the service-only tools that may send or start a browser job."""
+    acting = {"app_run", "app_propose", "browser_task"}
+    assert {n for n, t in REGISTRY.items() if not t.repeatable} <= acting
+    assert all(t.repeatable is True for n, t in REGISTRY.items() if n not in acting)
     assert ToolDef("x", "x", {}, REGISTRY["calculator"].run).repeatable is True
 
 

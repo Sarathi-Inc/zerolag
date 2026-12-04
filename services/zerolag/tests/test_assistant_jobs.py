@@ -259,8 +259,8 @@ async def test_gateway_tools_run_through_the_tool_gateway_as_the_assistant(
     assert (event.owner_id, event.agent_id, event.run_id) == (owner, job.agent_id, job_id)
     assert event.status == "ok" and event.cost_usd == Decimal("0.01")
     assert job.spent_usd == Decimal("0.01")  # the tool's cost counts toward the job
-    # an agent token of the Assistant identity, for the spec's gateway tools only, revoked
-    assert token.purpose == "agent" and token.agent_id == job.agent_id
+    # an `assistant` token of the Assistant identity, for the spec's gateway tools only, revoked
+    assert token.purpose == "assistant" and token.agent_id == job.agent_id
     assert token.tools == [ECHO] and token.revoked_at is not None
     assert assistant.kind == ASSISTANT
 

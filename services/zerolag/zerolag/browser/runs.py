@@ -56,7 +56,7 @@ from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.proxy.limits import spend_refusal
-from zerolag.proxy.tokens import ModelToken, issue_token
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken, issue_token
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.public_fetch import system_resolver
 
@@ -514,13 +514,14 @@ async def start(
         )
         if int(active or 0) >= MAX_ACTIVE:
             return {"ok": False, "error": TOO_MANY}
-        # The run's own model token: an agent's run spends from the agents' share. It ends
-        # with the run (revoked) and at the latest at its minutes plus 5.
-        if token.purpose == "agent":
+        # The run's own model token: an agent's run spends from the agents' share (the
+        # Assistant's, like the Assistant, from the owner's cap only). It ends with the run
+        # (revoked) and at the latest at its minutes plus 5.
+        if token.purpose in AGENT_PURPOSES:
             plaintext, row_t = await issue_token(
                 db,
                 owner_id,
-                "agent",
+                token.purpose,
                 TOKEN_NAME,
                 agent_id=token.agent_id,
                 long_running=token.long_running,

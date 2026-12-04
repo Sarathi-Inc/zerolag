@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import Project
 from zerolag.knowledge.retrieval import retrieve_passages
-from zerolag.knowledge.scope import scope_for_agent
-from zerolag.proxy.tokens import ModelToken
+from zerolag.knowledge.scope import scope_for_agent, scope_for_owner
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
 from zerolag.runtime.models import AgentRuntime
 from zerolag.tools import knowledge_local
 from zerolag.tools.registry import ToolContext, ToolResult, register
@@ -47,9 +47,23 @@ async def project_id_for(db: AsyncSession, owner_id: str, agent_id: str) -> str 
     )
 
 
-async def search(db: AsyncSession, app, owner_id: str, agent_id: str, query: str, k: int) -> dict:
-    project_id = await project_id_for(db, owner_id, agent_id)
-    scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
+async def search(
+    db: AsyncSession,
+    app,
+    owner_id: str,
+    agent_id: str,
+    query: str,
+    k: int,
+    *,
+    everything: bool = False,
+) -> dict:
+    """`everything`: all of the owner's knowledge bases (the owner's Assistant), else the
+    agent's own scope."""
+    if everything:
+        scope = await scope_for_owner(db, owner_id)
+    else:
+        project_id = await project_id_for(db, owner_id, agent_id)
+        scope = await scope_for_agent(db, project_id) if project_id else Scope.of([])
     passages, refused = await retrieve_passages(db, app, scope, query, owner_id=owner_id, k=k)
     return {"passages": passages, "refused": refused, "note": NOTE}
 
@@ -60,10 +74,18 @@ def runner(
     owner_id, agent_id, purpose = token.owner_id, token.agent_id, token.purpose
 
     async def run(data: dict, ctx: ToolContext) -> ToolResult:
-        if agent_id is None or purpose not in ("agent", "preview"):
+        if agent_id is None or purpose not in ("preview", *AGENT_PURPOSES):
             return ToolResult(ok=False, error=NEEDS_AGENT)
         async with request.app.state.sessionmaker() as db:
-            result = await search(db, request.app, owner_id, agent_id, data["query"], data["k"])
+            result = await search(
+                db,
+                request.app,
+                owner_id,
+                agent_id,
+                data["query"],
+                data["k"],
+                everything=purpose == "assistant",
+            )
         return ToolResult(ok=True, result=result)
 
     return run

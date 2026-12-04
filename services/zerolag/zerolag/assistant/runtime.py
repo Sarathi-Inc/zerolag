@@ -120,13 +120,15 @@ class JobTool:
     """A tool the model is offered. `run` None: the tool gateway's tool of that name, called
     with the job's identity. Otherwise run in-process (`share_plan`, `final_answer`...).
     `repeatable`: safe to run again when a restart cut it off (gateway tools use their
-    ToolDef's flag)."""
+    ToolDef's flag). `counts`: False for bookkeeping tools (`share_plan`, `progress`) that
+    don't count toward the job's step limit (model turns still cost, so a loop still ends)."""
 
     name: str
     description: str
     input_schema: dict
     run: "Callable[[JobContext, dict], Awaitable[ToolOutcome]] | None" = None
     repeatable: bool = False
+    counts: bool = True
 
 
 def wrap_untrusted(name: str, result: dict) -> str:
@@ -139,12 +141,20 @@ def wrap_untrusted(name: str, result: dict) -> str:
     )
 
 
+# (ctx, tool name, input, run it) -> the outcome. A kind's hook around every tool call: it
+# may refuse the call (never running it) or turn its outcome into a wait (an approval).
+AroundTool = Callable[
+    ["JobContext", str, dict, Callable[[], Awaitable[ToolOutcome]]], Awaitable[ToolOutcome]
+]
+
+
 @dataclass(frozen=True)
 class JobSpec:
     system_prompt: str
     tools: list[JobTool]
     wrap_result: Callable[[str, dict], str] = wrap_untrusted
     max_tokens: int = 4096
+    around_tool: AroundTool | None = None
 
     def tool(self, name: str) -> JobTool | None:
         return next((t for t in self.tools if t.name == name), None)
@@ -391,10 +401,12 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
         if held is not None and held[1] > time.monotonic():
             return identity.with_token(held[0])
         spec = await _spec(app, job)
+        # `assistant` purpose: gated like an agent token, but its spend counts toward the
+        # owner's daily cap only, not the deployed agents' share of it.
         plaintext, row = await issue_token(
             db,
             job.owner_id,
-            "agent",
+            "assistant",
             "Assistant job",
             agent_id=job.agent_id,
             tools=spec.gateway_tools(),
@@ -766,7 +778,9 @@ async def tool_call(job_id: str, seq: int) -> str:
                 finished_at=_now(),
             )
         )
-        await _charge(db, job_id, outcome.cost_usd, seconds, steps=1)
+        tool = spec.tool(name)
+        counts = 0 if tool is not None and not tool.counts else 1
+        await _charge(db, job_id, outcome.cost_usd, seconds, steps=counts)
         if outcome.wait is not None:
             await db.execute(
                 update(AssistantJob)
@@ -785,15 +799,22 @@ async def _run_tool(ctx: JobContext, spec: JobSpec, name: str, data: Any) -> Too
     tool = spec.tool(name)
     if tool is None:
         return ToolOutcome({"ok": False, "error": no_tool(name)})
-    try:
+    given = data if isinstance(data, dict) else {}
+
+    async def run() -> ToolOutcome:
         if tool.run is None:
-            body = await ctx.call_tool(name, data if isinstance(data, dict) else {})
+            body = await ctx.call_tool(name, given)
             try:
                 cost = Decimal(str(body.get("cost_usd") or 0))
             except ArithmeticError:
                 cost = Decimal(0)
             return ToolOutcome(body, cost_usd=cost)
-        return await tool.run(ctx, data if isinstance(data, dict) else {})
+        return await tool.run(ctx, given)
+
+    try:
+        if spec.around_tool is not None:
+            return await spec.around_tool(ctx, name, given, run)
+        return await run()
     except Exception as exc:  # noqa: BLE001 - a tool bug is a plain error for the model
         log.error("assistant tool %s failed: %s", name, type(exc).__name__)
         return ToolOutcome({"ok": False, "error": CRASHED})
@@ -965,6 +986,8 @@ async def launch(
 
     if dbos_internal._dbos_global_instance is not None:
         raise RuntimeError("DBOS is already running in this process.")
+    import zerolag.assistant.tools  # noqa: F401 - registers the `assistant` kind and waiters
+
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)
     rt.executor_before = loop._default_executor  # type: ignore[attr-defined]

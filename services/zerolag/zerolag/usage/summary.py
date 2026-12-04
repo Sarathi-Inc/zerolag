@@ -31,6 +31,7 @@ SOURCES = {
     "dev": "api",
     "knowledge": "knowledge",
     "browser": "tools",  # a browser job's own model calls (dev and test callers)
+    "assistant": "assistant",  # the Assistant's jobs (and its browser jobs)
 }
 TOOLS = "tools"
 BUILDING = "Building agents"

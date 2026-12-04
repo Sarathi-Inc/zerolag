@@ -14,7 +14,7 @@ from sqlalchemy import select
 from zerolag.browser import runs
 from zerolag.browser.loop import check_open
 from zerolag.browser.models import BrowserRun
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
 from zerolag.tools.public_fetch import system_resolver
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 
@@ -49,6 +49,7 @@ register(
             "additionalProperties": False,
         },
         _not_wired,
+        repeatable=False,  # it starts a job: never a second one after a crash
     )
 )
 register(
@@ -93,7 +94,7 @@ def runner(
     name: str, request: Request, token: ModelToken
 ) -> Callable[[dict, ToolContext], Awaitable[ToolResult]]:
     async def run(data: dict, ctx: ToolContext) -> ToolResult:
-        if token.purpose not in ("dev", "agent", "preview"):
+        if token.purpose not in ("dev", "preview", *AGENT_PURPOSES):
             return ToolResult(ok=False, error=NEEDS_AGENT)
         if not runs.enabled(request.app):
             return ToolResult(ok=False, error=runs.NOT_SET_UP)
