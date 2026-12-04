@@ -10,6 +10,11 @@ Browser steps (app `browser`, from the browser run's commit gate) are approvals 
 differences: the run performs the step itself (the executor skips them), they carry an encrypted
 screenshot, they expire at the run's deadline, they are never deduplicated across runs, and they
 can't be edited or always allowed.
+
+One browser action is different: `use_login` asks whether an agent may use one of the owner's
+saved logins. Approving it (or always allowing it) gives the agent a standing permission for
+that one saved login (`use_login:<profile id>`), revoked from the agent's permissions list. It
+is deduplicated like app actions. Standing permissions never apply to browser commits.
 """
 
 import base64
@@ -60,6 +65,7 @@ MSG_BROWSER_NO_EDIT = "Browser steps can't be edited — approve or reject them 
 MSG_BROWSER_NO_STANDING = "Browser steps can't be always allowed; each one needs your approval."
 
 BROWSER_APP = "browser"
+USE_LOGIN = "use_login"  # may this agent use a saved login (approving grants it)
 
 DECIDED = ("approved", "partly_approved", "rejected", "done")
 
@@ -133,6 +139,15 @@ def is_browser(item: ApprovalItem | ItemIn) -> bool:
     return item.app == BROWSER_APP
 
 
+def is_login_request(item: ApprovalItem | ItemIn) -> bool:
+    return item.app == BROWSER_APP and item.action == USE_LOGIN
+
+
+def _browser_step(item: ApprovalItem | ItemIn) -> bool:
+    """A browser page step (a commit or an open): never deduped, edited or always allowed."""
+    return is_browser(item) and not is_login_request(item)
+
+
 def item_result(item: ApprovalItem, settings: Settings | None = None) -> dict | None:
     if item.result_json is None:
         return None
@@ -188,7 +203,7 @@ async def create(
         Approval.status == "pending",
         Approval.expires_at > now,
     )
-    if not any(is_browser(i) for i in items):
+    if not any(_browser_step(i) for i in items):
         existing = await db.scalar(
             select(Approval).where(live, Approval.dedupe_key == key).order_by(Approval.created_at)
         )
@@ -439,6 +454,11 @@ async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
     if row is None:
         raise ApprovalError(MSG_UNKNOWN_ITEM)
     item, agent_id = row
+    if is_login_request(item):
+        if agent_id is None:
+            raise ApprovalError(MSG_NO_AGENT)
+        await grant_login(db, owner_id, agent_id, item)
+        return
     if is_browser(item):
         raise ApprovalError(MSG_BROWSER_NO_STANDING)
     if item.risk not in STANDING_RISKS:
@@ -456,6 +476,81 @@ async def grant_standing(db: AsyncSession, owner_id: str, item_id: str) -> None:
         )
         .on_conflict_do_nothing()
     )
+
+
+async def has_login_permission(
+    db: AsyncSession, owner_id: str, agent_id: str, permission: str
+) -> bool:
+    """True if the owner allowed this agent this saved login (`use_login:<profile id>`)."""
+    row = await db.get(StandingPermission, (owner_id, agent_id, BROWSER_APP, permission))
+    return row is not None
+
+
+async def grant_login(
+    db: AsyncSession,
+    owner_id: str,
+    agent_id: str,
+    item: ApprovalItem,
+    settings: Settings | None = None,
+) -> bool:
+    """The agent may use the saved login the item names (by name, among the owner's). False
+    when that saved login is gone."""
+    from zerolag.browser.models import BrowserProfile
+
+    try:
+        name = item_args(item, settings).get("profile")
+    except (ConnectionsError, ValueError):
+        return False
+    if not isinstance(name, str):
+        return False
+    profile_id = await db.scalar(
+        select(BrowserProfile.id).where(
+            BrowserProfile.owner_id == owner_id, BrowserProfile.name == name
+        )
+    )
+    if profile_id is None:
+        return False
+    await db.execute(
+        pg_insert(StandingPermission)
+        .values(
+            owner_id=owner_id,
+            agent_id=agent_id,
+            app=BROWSER_APP,
+            action=f"{USE_LOGIN}:{profile_id}",
+            created_at=_now(),
+        )
+        .on_conflict_do_nothing()
+    )
+    return True
+
+
+async def settle_login_requests(
+    db: AsyncSession, owner_id: str, approval: Approval, settings: Settings | None = None
+) -> None:
+    """After an approval: each approved `use_login` item becomes the agent's permission for
+    that saved login, and the item is done (the executor never runs browser items)."""
+    if approval.status not in ("approved", "partly_approved") or approval.agent_id is None:
+        return
+    items = (
+        await db.scalars(
+            select(ApprovalItem).where(
+                ApprovalItem.approval_id == approval.id,
+                ApprovalItem.app == BROWSER_APP,
+                ApprovalItem.action == USE_LOGIN,
+                ApprovalItem.selected.is_(True),
+                ApprovalItem.status == "pending",
+            )
+        )
+    ).all()
+    for item in items:
+        if await grant_login(db, owner_id, approval.agent_id, item, settings):
+            item.status = "ok"
+        else:
+            item.status = "error"
+            item.error = "That saved login wasn't found."
+        item.started_at = _now()
+    if items:
+        await db.flush()
 
 
 async def revoke_standing(

@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 MAX_TEXT = 15_000  # chars of the numbered element list
 MAX_VISIBLE = 4_000  # chars of visible page text, for `extract`
 MAX_ELEMENTS = 400
-MAX_NAME = 120
+MAX_NAME = 120  # shown to the model and the person
+MAX_FULL_NAME = 4_000  # kept for the commit gate's word match and the re-check
 MAX_VALUE = 80
 MAX_TITLE = 200
 TRUNCATED = "…(more elements not shown)"
@@ -22,19 +23,11 @@ TRUNCATED = "…(more elements not shown)"
 # `Snapshot.login_wall` to hand the run to the person.
 _WALL_WORDS = ("captcha", "verify you are human", "verification code")
 
-SNAPSHOT_JS = r"""
-() => {
-  const MAX = __MAX__;
-  const SELECTOR = [
-    'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
-    '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]',
-    '[role=menuitem]', '[role=option]', '[role=switch]', '[role=textbox]',
-    '[role=combobox]', '[role=searchbox]', '[contenteditable=""]',
-    '[contenteditable=true]', '[onclick]'
-  ].join(',');
-  for (const old of document.querySelectorAll('[data-zl-ref]')) {
-    old.removeAttribute('data-zl-ref');
-  }
+# Shared by the snapshot and the re-check: how an element is seen (role, name, type, form).
+# Names are capped at MAX_FULL_NAME in the page, so a long name's commit words still count.
+_HELPERS_JS = r"""
+  const FULL = __FULL__;
+  const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
   const visible = (el) => {
     if (el.closest('[aria-hidden=true]')) return false;
     const rects = el.getClientRects();
@@ -42,7 +35,6 @@ SNAPSHOT_JS = r"""
     const s = window.getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
   };
-  const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
   const implicitRole = (el) => {
     const tag = el.tagName.toLowerCase();
     if (tag === 'a') return 'link';
@@ -97,6 +89,39 @@ SNAPSHOT_JS = r"""
     if (tag === 'input' || tag === 'textarea') return el.value || '';
     return '';
   };
+  const describe = (el, n) => {
+    const tag = el.tagName.toLowerCase();
+    return {
+      ref: n,
+      tag: tag,
+      role: clean(el.getAttribute('role')) || implicitRole(el),
+      name: nameOf(el).slice(0, FULL),
+      value: valueOf(el),
+      type: (tag === 'input' || tag === 'button') ? (el.type || '').toLowerCase() : '',
+      in_form: !!(el.form || el.closest('form')),
+      disabled: !!el.disabled,
+    };
+  };
+""".replace("__FULL__", str(MAX_FULL_NAME))
+
+SNAPSHOT_JS = (
+    (
+        r"""
+() => {
+  const MAX = __MAX__;
+  const SELECTOR = [
+    'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
+    '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]',
+    '[role=menuitem]', '[role=option]', '[role=switch]', '[role=textbox]',
+    '[role=combobox]', '[role=searchbox]', '[contenteditable=""]',
+    '[contenteditable=true]', '[onclick]'
+  ].join(',');
+  for (const old of document.querySelectorAll('[data-zl-ref]')) {
+    old.removeAttribute('data-zl-ref');
+  }
+"""
+        + _HELPERS_JS
+        + r"""
   const out = [];
   let n = 0;
   for (const el of document.querySelectorAll(SELECTOR)) {
@@ -104,17 +129,7 @@ SNAPSHOT_JS = r"""
     if (!visible(el)) continue;
     n += 1;
     el.setAttribute('data-zl-ref', String(n));
-    const tag = el.tagName.toLowerCase();
-    out.push({
-      ref: n,
-      tag: tag,
-      role: clean(el.getAttribute('role')) || implicitRole(el),
-      name: nameOf(el),
-      value: valueOf(el),
-      type: (tag === 'input' || tag === 'button') ? (el.type || '').toLowerCase() : '',
-      in_form: !!(el.form || el.closest('form')),
-      disabled: !!el.disabled,
-    });
+    out.push(describe(el, n));
   }
   return {
     url: location.href,
@@ -123,7 +138,29 @@ SNAPSHOT_JS = r"""
     text: document.body ? (document.body.innerText || '').slice(0, __VISIBLE__ * 2) : '',
   };
 }
-""".replace("__MAX__", str(MAX_ELEMENTS)).replace("__VISIBLE__", str(MAX_VISIBLE))
+"""
+    )
+    .replace("__MAX__", str(MAX_ELEMENTS))
+    .replace("__VISIBLE__", str(MAX_VISIBLE))
+)
+
+
+def recheck_js(ref: int) -> str:
+    """The element at `ref` as the page shows it now, in the snapshot's shape (no renumbering)."""
+    return (
+        "() => {\n"
+        + _HELPERS_JS
+        + f"""
+  const el = document.querySelector('[data-zl-ref="{int(ref)}"]');
+  return {{
+    url: location.href,
+    title: '',
+    text: '',
+    elements: el ? [describe(el, {int(ref)})] : [],
+  }};
+}}
+"""
+    )
 
 
 class Evaluates(Protocol):
@@ -140,6 +177,13 @@ class Element:
     type: str = ""
     in_form: bool = False
     disabled: bool = False
+    # The whole accessible name (up to MAX_FULL_NAME): the gate matches commit words on it,
+    # and the re-check compares it. `name` is the short one that is shown.
+    full_name: str = ""
+
+    @property
+    def match_name(self) -> str:
+        return self.full_name or self.name
 
 
 @dataclass
@@ -205,6 +249,7 @@ def build(data: Any) -> Snapshot:
             ref=ref,
             role=_clip(raw.get("role"), 30) or "generic",
             name=_clip(raw.get("name"), MAX_NAME),
+            full_name=_clip(raw.get("name"), MAX_FULL_NAME),
             tag=_clip(raw.get("tag"), 20).lower(),
             value="" if el_type == "password" else _clip(raw.get("value"), MAX_VALUE),
             type=el_type,
@@ -231,6 +276,13 @@ def build(data: Any) -> Snapshot:
         visible_text=visible,
         login_wall=wall,
     )
+
+
+async def recheck(page: Evaluates, ref: int) -> tuple[str, Element | None]:
+    """The page's host and path now, and the element at `ref` now (None when it's gone)."""
+    data = await page.evaluate(recheck_js(ref))
+    snap = build(data)
+    return snap.url, snap.refs.get(ref)
 
 
 async def snapshot(page: Evaluates) -> Snapshot:

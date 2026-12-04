@@ -1,10 +1,14 @@
 """The commit gate: browser actions that commit wait for the owner's approval.
 
 In code, before the Playwright action runs (never left to the prompt). An action commits when:
-(a) it submits a form: Enter in a field inside a form, or a click on a submit-type element or
-    on a button inside a form;
+(a) it submits a form: Enter in a field inside a form, or a click (or Enter or Space) on a
+    submit-type element or on a button inside a form;
 (b) it clicks (or presses Enter or Space on) an element whose accessible name holds a commit
-    word, whole word and case-insensitive.
+    word, whole word and case-insensitive, matched on the full name, not the shown one;
+(c) it picks an option in a `select` inside a form (some forms send on change).
+
+With a saved login, opening an address whose path or query holds a commit word (unsubscribe,
+delete, logout…) is gated too: a GET can commit on a site you're logged in to.
 
 A gated step becomes a plan 2 approval with one item (app `browser`, action `browser_commit`)
 and the page screenshot, taken before the approval is created so the person sees it. It expires
@@ -17,6 +21,7 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import unquote_plus, urlsplit
 
 from sqlalchemy import update
 
@@ -57,6 +62,28 @@ _WORDS: list[tuple[str, Risk]] = [
     ("apply", "write"),
 ]
 _COMMIT = [(re.compile(rf"\b{p}\b", re.IGNORECASE), r) for p, r in _WORDS]
+# Words in an address (path or query) that make a GET commit when a login is in use.
+_URL_WORDS: list[tuple[str, Risk]] = [
+    ("pay", "pay"),
+    ("buy", "pay"),
+    ("order", "pay"),
+    (r"check ?out", "pay"),
+    ("transfer", "pay"),
+    ("delete", "delete"),
+    ("remove", "delete"),
+    ("cancel", "delete"),
+    ("unsubscribe", "delete"),
+    ("send", "send"),
+    ("publish", "send"),
+    ("confirm", "write"),
+    ("approve", "write"),
+    ("accept", "write"),
+    (r"log ?out", "write"),
+    (r"sign ?out", "write"),
+]
+_URL_COMMIT = [(re.compile(rf"\b{p}\b"), r) for p, r in _URL_WORDS]
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NON_WORD = re.compile(r"[^a-z0-9]+")
 _RANK: dict[str, int] = {"write": 1, "send": 2, "delete": 3, "pay": 4}
 _ENTER = {"enter", "numpadenter", "return"}
 _ACTIVATE = _ENTER | {"space", " "}
@@ -79,12 +106,47 @@ def commit_word_risk(name: str) -> Risk | None:
     return found
 
 
+def _url_words(raw: str) -> str:
+    """The address's path and query as lower-case words: "/api/deleteItem?x=sign-out" ->
+    " api delete item x sign out "."""
+    try:
+        parts = urlsplit(raw.strip())
+    except ValueError:
+        return ""
+    text = f"{parts.path} {parts.query}"
+    for _ in range(3):  # percent-encoding, even twice
+        decoded = unquote_plus(text)
+        if decoded == text:
+            break
+        text = decoded
+    return " " + _NON_WORD.sub(" ", _CAMEL.sub(" ", text).lower()) + " "
+
+
+def url_commit(raw: str) -> tuple[Risk, str] | None:
+    """The highest risk among the commit words in an address's path or query, and the word."""
+    words = _url_words(raw)
+    found: tuple[Risk, str] | None = None
+    for pattern, risk in _URL_COMMIT:
+        m = pattern.search(words)
+        if m and (found is None or _RANK[risk] > _RANK[found[0]]):
+            found = (risk, m.group(0))
+    return found
+
+
+def _submit_like(element: Element) -> bool:
+    """Activating it submits a form: a submit or image input, or a button inside a form."""
+    is_submit = (element.type or "").lower() in ("submit", "image")
+    return is_submit or (element.in_form and element.role == "button")
+
+
 def _submits(action: Action, element: Element) -> bool:
     if action.kind == "press":
-        return element.in_form and bool(_keys(action) & _ENTER)
+        keys = _keys(action)
+        if element.in_form and keys & _ENTER:
+            return True
+        return bool(keys & _ACTIVATE) and _submit_like(element)
     if action.kind == "click":
-        is_submit = (element.type or "").lower() in ("submit", "image")
-        return is_submit or (element.in_form and element.role == "button")
+        return _submit_like(element)
     return False
 
 
@@ -94,15 +156,19 @@ def _activates(action: Action) -> bool:
 
 def classify(action: Action, element: Element) -> Risk | None:
     """None when the action doesn't commit, else its risk (write, send, delete or pay)."""
-    named = commit_word_risk(element.name) if _activates(action) else None
+    named = commit_word_risk(element.match_name) if _activates(action) else None
     if _submits(action, element):
         return named or "write"
+    if action.kind == "select" and element.in_form:
+        return "write"
     return named
 
 
 def _verb(action: Action, element: Element) -> str:
     if action.kind == "press" and element.in_form and _keys(action) & _ENTER:
         return "submit"
+    if action.kind == "select":
+        return "select"
     return "click" if action.kind == "click" else "press"
 
 
@@ -132,6 +198,17 @@ def step_item(ctx: LoopContext, action: Action, element: Element, risk: Risk, sh
     return ItemIn(APP, ACTION, risk, args, label, screenshot=shot)
 
 
+def open_item(url: str, risk: Risk, word: str, shot) -> ItemIn:
+    """An `open` of a committing address with a login in use: host and path only."""
+    try:
+        parts = urlsplit(url.strip())
+        host, path = (parts.hostname or "").lower(), parts.path or "/"
+    except ValueError:
+        host, path = "", "/"
+    args: dict[str, Any] = {"host": host, "path": path, "kind": "open", "word": word}
+    return ItemIn(APP, ACTION, risk, args, f"Open {host}{path}", screenshot=shot)
+
+
 def make_gate(
     sessionmaker: Any,
     *,
@@ -143,13 +220,66 @@ def make_gate(
 ) -> Callable[[LoopContext, Action, Element], Awaitable[GateResult]]:
     """The loop's gate for one run. `deadline` is the run's end (its minutes): a gated step's
     approval expires then, never later."""
+    ask = _asker(
+        sessionmaker,
+        owner_id=owner_id,
+        agent_id=agent_id,
+        token_id=token_id,
+        deadline=deadline,
+        settings=settings,
+    )
 
     async def gate(ctx: LoopContext, action: Action, element: Element) -> GateResult:
         risk = classify(action, element)
         if risk is None:
             return Allow()
         shot = await ctx.screenshot()  # before the approval, so the person sees it
-        item = step_item(ctx, action, element, risk, shot)
+        return await ask(step_item(ctx, action, element, risk, shot))
+
+    return gate
+
+
+def make_open_gate(
+    sessionmaker: Any,
+    *,
+    owner_id: str,
+    agent_id: str | None,
+    token_id: str | None,
+    deadline: datetime,
+    settings: Settings | None = None,
+) -> Callable[[LoopContext, str], Awaitable[GateResult]]:
+    """For a run with a saved login: an `open` (or the start page) whose address holds a
+    commit word waits for the owner, with a screenshot of the current page."""
+    ask = _asker(
+        sessionmaker,
+        owner_id=owner_id,
+        agent_id=agent_id,
+        token_id=token_id,
+        deadline=deadline,
+        settings=settings,
+    )
+
+    async def gate(ctx: LoopContext, url: str) -> GateResult:
+        found = url_commit(url)
+        if found is None:
+            return Allow()
+        risk, word = found
+        shot = await ctx.screenshot()
+        return await ask(open_item(url, risk, word, shot))
+
+    return gate
+
+
+def _asker(
+    sessionmaker: Any,
+    *,
+    owner_id: str,
+    agent_id: str | None,
+    token_id: str | None,
+    deadline: datetime,
+    settings: Settings | None,
+) -> Callable[[ItemIn], Awaitable[GateResult]]:
+    async def ask(item: ItemIn) -> GateResult:
         try:
             async with sessionmaker() as db:
                 approval = await approvals.create(
@@ -168,7 +298,7 @@ def make_gate(
             return Deny(str(exc))
         return Wait(approval_id)
 
-    return gate
+    return ask
 
 
 def _now() -> datetime:

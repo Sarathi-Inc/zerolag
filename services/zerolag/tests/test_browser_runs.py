@@ -568,6 +568,268 @@ async def test_profiles_need_browser_use_set_up(app, world):
     await owner.aclose()
 
 
+# --- saved logins per agent -------------------------------------------------------------------
+
+
+async def _agent_owner(app):
+    owner = await _owner(app)
+    agent = (await owner.post("/api/projects", json={})).json()["id"]
+    plain, tok = await _token(app, "agent", email=EMAIL, tools=TOOLS, agent_id=agent)
+    r = await owner.post("/api/browser/profiles", json={"name": "Shop login"})
+    assert r.status_code == 201
+    return owner, agent, plain, tok, r.json()
+
+
+async def test_an_agent_asks_before_using_a_saved_login(app, world):
+    owner, agent, plain, tok, profile = await _agent_owner(app)
+    async with _client(app) as c:
+        r = await c.post(
+            "/tools/browser_task",
+            json={"goal": "g", "profile": "Shop login"},
+            headers=_auth(plain),
+        )
+    out = r.json()["result"]
+    assert out["status"] == "approval_required" and out["ok"] is False
+    assert out["message"] == "Waiting for your approval in Zerolag."
+    assert world.provider.sessions == {}  # no browser until the owner allows it
+    async with app.state.sessionmaker() as s:
+        a = await s.get(Approval, out["approval_id"])
+        [item] = a.items
+        assert (item.app, item.action, item.risk) == ("browser", "use_login", "write")
+        assert item.label == "Let this agent use your saved login “Shop login”"
+        assert a.agent_id == agent and a.token_id == tok.id
+    # asking again while it waits is the same approval
+    again = await _start(app, plain, profile="Shop login")
+    assert again["approval_id"] == out["approval_id"]
+    # approve: the agent's retry runs with the saved login
+    r = await owner.post(f"/api/approvals/{out['approval_id']}/decision", json={"approve": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["items"][0]["status"] == "ok"
+    started = await _start(app, plain, profile="Shop login")
+    assert started["ok"] is True
+    run = await _ended(app, started["run_id"])
+    assert run.profile_id == profile["id"] and len(world.provider.created_with) == 1
+    # the permission is listed by name (never the id) and revoking it asks again
+    listed = (await owner.get(f"/api/agents/{agent}/permissions")).json()["permissions"]
+    assert [(p["app"], p["label"]) for p in listed] == [
+        ("browser", "Use your saved login “Shop login”")
+    ]
+    action = listed[0]["action"]
+    gone = await owner.delete(f"/api/agents/{agent}/permissions/browser/{action}")
+    assert gone.status_code == 204
+    assert (await _start(app, plain, profile="Shop login"))["status"] == "approval_required"
+    await owner.aclose()
+
+
+async def test_a_login_allowed_for_one_agent_is_not_allowed_for_another(app, world):
+    owner, _agent, plain, _, _ = await _agent_owner(app)
+    out = await _start(app, plain, profile="Shop login")
+    await owner.post(f"/api/approvals/{out['approval_id']}/decision", json={"approve": True})
+    other = (await owner.post("/api/projects", json={})).json()["id"]
+    sibling, _ = await _token(app, "agent", email=EMAIL, tools=TOOLS, agent_id=other)
+    assert (await _start(app, sibling, profile="Shop login"))["status"] == "approval_required"
+    # rejecting gives nothing
+    r2 = await _start(app, sibling, profile="Shop login")
+    await owner.post(f"/api/approvals/{r2['approval_id']}/decision", json={"approve": False})
+    assert (await _start(app, sibling, profile="Shop login"))["status"] == "approval_required"
+    await owner.aclose()
+
+
+async def test_always_allow_works_for_a_login_but_never_for_a_commit(app, world):
+    from zerolag.connections import approvals as svc
+    from zerolag.connections.models import StandingPermission
+
+    owner, agent, plain, _, profile = await _agent_owner(app)
+    out = await _start(app, plain, profile="Shop login")
+    async with app.state.sessionmaker() as s:
+        item_id = (await s.get(Approval, out["approval_id"])).items[0].id
+    r = await owner.post(
+        f"/api/approvals/{out['approval_id']}/decision",
+        json={"approve": True, "always_allow": [item_id]},
+    )
+    assert r.status_code == 200, r.text
+    async with app.state.sessionmaker() as s:
+        rows = (await s.scalars(select(StandingPermission))).all()
+        assert [(p.app, p.action) for p in rows] == [("browser", f"use_login:{profile['id']}")]
+        # a standing row never lets a browser commit through
+        assert not await svc.allowed_by_standing(
+            s, rows[0].owner_id, agent, "browser", "browser_commit", "write"
+        )
+    # deleting the saved login drops the permission too
+    assert (await owner.delete(f"/api/browser/profiles/{profile['id']}")).status_code == 204
+    async with app.state.sessionmaker() as s:
+        assert (await s.scalars(select(StandingPermission))).all() == []
+    await owner.aclose()
+
+
+async def test_a_dev_token_uses_saved_logins_without_asking(app, world):
+    owner = await _owner(app)
+    await owner.post("/api/browser/profiles", json={"name": "Shop login"})
+    plain, _ = await _token(app, email=EMAIL)
+    assert (await _start(app, plain, profile="Shop login"))["ok"] is True
+    await owner.aclose()
+
+
+# --- opening a committing address with a saved login --------------------------------------------
+
+
+async def test_with_a_login_opening_a_committing_address_waits_for_the_owner(app, world):
+    owner = await _owner(app)
+    await owner.post("/api/browser/profiles", json={"name": "Mail"})
+    plain, _ = await _token(app, email=EMAIL)
+    world.model = Model(("open", {"url": "https://mail.example.com/unsubscribe?list=7"}))
+    run_id = (await _start(app, plain, profile="Mail"))["run_id"]
+    run = await _until(app, run_id, "waiting_approval")
+    async with app.state.sessionmaker() as s:
+        a = await s.get(Approval, run.approval_id)
+        [item] = a.items
+        assert item.label == "Open mail.example.com/unsubscribe"
+        assert (item.action, item.risk) == ("browser_commit", "delete")
+        assert item.screenshot_ciphertext is not None
+    assert not [e for e in world.page.log if e[0] == "goto"]
+    r = await owner.post(f"/api/approvals/{run.approval_id}/decision", json={"approve": False})
+    assert r.status_code == 200
+    run = await _ended(app, run_id)
+    assert not [e for e in world.page.log if e[0] == "goto"]
+    await owner.aclose()
+
+
+async def test_without_a_login_opening_is_not_gated(app, world):
+    plain, _ = await _token(app)
+    world.model = Model(("open", {"url": "https://mail.example.com/unsubscribe"}))
+    run = await _ended(app, (await _start(app, plain))["run_id"])
+    assert run.approval_id is None
+    assert ("goto", "https://mail.example.com/unsubscribe") in world.page.log
+
+
+# --- run tokens and stopping early ---------------------------------------------------------------
+
+
+async def test_run_tokens_end_at_the_runs_minutes_plus_five(app, world):
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.proxy.tokens import authenticate, issue_token
+
+    for purpose in ("dev", "agent"):
+        plain, _ = await _token(app, purpose, tools=TOOLS, agent_id="agt_1")
+        run = await _ended(app, (await _start(app, plain))["run_id"])
+        async with app.state.sessionmaker() as s:
+            t = await s.get(ModelToken, run.token_id)
+        expected = t.created_at + timedelta(minutes=app.state.settings.browser_minutes + 5)
+        assert abs((t.expires_at - expected).total_seconds()) < 5
+    async with app.state.sessionmaker() as s:
+        _, tok = await _token(app)
+        past, _row = await issue_token(
+            s, tok.owner_id, "browser", "x", expires_at=datetime.now(UTC) - timedelta(seconds=1)
+        )
+        assert await authenticate(s, past) is None
+        live, _ = await issue_token(
+            s, tok.owner_id, "browser", "x", expires_at=datetime.now(UTC) + timedelta(minutes=1)
+        )
+        assert await authenticate(s, live) is not None
+
+
+async def test_a_stop_while_the_session_is_made_still_closes_it(app, world):
+    gate = asyncio.Event()
+    made: list[str] = []
+    real = world.provider.create_session
+
+    async def slow(owner_id, *, context_id, keep_alive_s):
+        await gate.wait()
+        s = await real(owner_id, context_id=context_id, keep_alive_s=keep_alive_s)
+        made.append(s.id)
+        return s
+
+    world.provider.create_session = slow
+    owner = await _owner(app)
+    plain, _ = await _token(app, email=EMAIL)
+    run_id = (await _start(app, plain))["run_id"]
+    await asyncio.sleep(0.05)
+    assert (await owner.post(f"/api/browser/runs/{run_id}/stop", json={})).status_code == 200
+    await asyncio.sleep(0.05)
+    gate.set()
+    run = await _ended(app, run_id)
+    assert run.status == "stopped" and made and made[0] in world.provider.closed
+    assert world.pages == []  # no page was ever driven
+    await owner.aclose()
+
+
+# --- a login session in live view ----------------------------------------------------------------
+
+
+async def _login(owner, profile_id, url="https://shop.example.com/login"):
+    return await owner.post(f"/api/browser/profiles/{profile_id}/login", json={"start_url": url})
+
+
+async def test_login_session_opens_live_view_without_a_model_and_stop_saves(app, world):
+    owner = await _owner(app)
+    profile = (await owner.post("/api/browser/profiles", json={"name": "Shop"})).json()
+    [ctx_id] = world.provider.contexts
+    r = await _login(owner, profile["id"])
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["status"] == "needs_you" and d["needs"] == "you"
+    assert d["message"] == "I need you to take over in the live view."
+    assert d["live_view_url"].startswith("https://fake.test/live/")
+    assert set(d) == set((await owner.get(f"/api/browser/runs/{d['id']}")).json())
+    assert world.provider.created_with == [ctx_id]
+    for _ in range(100):
+        if world.pages and world.page.log:
+            break
+        await asyncio.sleep(0.01)
+    assert world.page.log == [("goto", "https://shop.example.com/login")]
+    assert world.model.seen == []  # no model in a login session
+    r = await owner.post(f"/api/browser/runs/{d['id']}/stop", json={})
+    assert r.status_code == 200 and r.json()["status"] == "stopped"
+    run = await _ended(app, d["id"])
+    assert run.session_id in world.provider.closed and run.profile_id == profile["id"]
+    assert ctx_id in world.provider.contexts  # the saved login is kept
+    [ev] = await _events(app)  # metered: 30 min x 0.12/h
+    assert ev.cost_usd == Decimal("0.060000")
+    async with app.state.sessionmaker() as s:
+        t = await s.get(ModelToken, run.token_id)
+    assert t.purpose == "browser" and t.revoked_at is not None and t.expires_at is not None
+    await owner.aclose()
+
+
+async def test_im_done_on_a_login_session_saves_it(app, world):
+    owner = await _owner(app)
+    profile = (await owner.post("/api/browser/profiles", json={"name": "Shop"})).json()
+    d = (await _login(owner, profile["id"])).json()
+    r = await owner.post(f"/api/browser/runs/{d['id']}/resume", json={})
+    assert r.status_code == 200 and r.json()["status"] == "stopped"
+    assert (await _ended(app, d["id"])).session_id in world.provider.closed
+    await owner.aclose()
+
+
+async def test_login_sessions_count_toward_the_limit_and_check_the_address(app, world):
+    owner = await _owner(app)
+    profile = (await owner.post("/api/browser/profiles", json={"name": "Shop"})).json()
+    r = await _login(owner, profile["id"], "http://10.0.0.1/login")
+    assert r.status_code == 422 and world.provider.sessions == {}
+    assert (await _login(owner, profile["id"])).status_code == 200
+    assert (await _login(owner, profile["id"])).status_code == 200
+    r = await _login(owner, profile["id"])
+    assert r.status_code == 409 and r.json()["detail"] == "You already have 2 browser jobs running."
+    plain, _ = await _token(app, email=EMAIL)
+    assert (await _start(app, plain))["error"] == "You already have 2 browser jobs running."
+    r = await owner.post("/api/browser/profiles/brp_nope/login", json={"start_url": "https://a.b/"})
+    assert r.status_code == 404
+    await owner.aclose()
+
+
+async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
+    from zerolag.browser.provider import BrowserError
+
+    owner = await _owner(app)
+    profile = (await owner.post("/api/browser/profiles", json={"name": "Shop"})).json()
+    world.provider.fail = BrowserError("The browser service is busy. Try again in a moment.")
+    r = await _login(owner, profile["id"])
+    assert r.status_code == 502
+    assert r.json()["detail"] == "The browser service is busy. Try again in a moment."
+    await owner.aclose()
+
+
 # --- the builder is unchanged ----------------------------------------------------------------
 
 # sha256 of main's builder prompt (system_prompt("CAPS")) and builder tool schemas.

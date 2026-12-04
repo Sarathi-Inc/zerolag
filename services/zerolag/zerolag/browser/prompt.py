@@ -47,8 +47,9 @@ TOOLS: list[dict] = [
         "name": "act",
         "description": (
             "Act on one numbered element of the current page. kind is click, type (text is "
-            "the text to type), select (text is the option to choose) or press (text is a key "
-            "such as Enter)."
+            "the text to type), select (text is the option to choose) or press (text is one key: "
+            "Enter, Tab, Escape, Backspace, Delete, Space, an arrow key, PageUp, PageDown, Home "
+            "or End; no combinations)."
         ),
         "input_schema": {
             "type": "object",

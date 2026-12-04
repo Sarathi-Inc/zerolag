@@ -36,7 +36,8 @@ register(
         "Start a browser job: Zerolag opens a real browser and works toward the goal (find "
         "something, fill a form). It runs in the background: check it with browser_status. "
         "Anything that commits (submit, buy, send, delete) waits for the owner's approval, and "
-        "logins are done by the owner. `profile` names a saved login to use.",
+        "logins are done by the owner. `profile` names a saved login to use; the first time, the "
+        "owner is asked to allow it (approval_required): start the job again once approved.",
         {
             "type": "object",
             "properties": {
@@ -110,6 +111,8 @@ def runner(
             start_url,
             (data.get("profile") or "").strip() or None,
         )
+        if out.get("status") == "approval_required":  # the owner allows a saved login first
+            return ToolResult(ok=True, result=out, status="pending")
         if not out.get("ok"):
             return ToolResult(ok=True, result=out, status="refused")
         return ToolResult(ok=True, result=out)

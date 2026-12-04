@@ -4,8 +4,10 @@ Each step:
 1. the caller's `checkpoint` (Task 4: the daily cap, a live-view takeover pause);
 2. a snapshot of the page (numbered refs);
 3. one model call through `call_model` (Zerolag's metered gateway path in production);
-4. for `act`: the ref must be on the current page, then the commit gate decides (Allow,
-   Wait for the person's approval, or Deny) before the action runs.
+4. for `act`: the ref must be on the current page and a press must name an allowed key; the
+   element is re-read in the page (role, full name, type, form, address) and must still be
+   what was snapshotted; then the commit gate decides (Allow, Wait for the person's approval,
+   or Deny); right before the action runs, the element is re-read again.
 
 The gate is code, not prompt: an injected "click Buy now" that the model obeys still goes
 through it. Page content only ever reaches the model inside the untrusted data wrapper.
@@ -21,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from zerolag.browser import prompt
-from zerolag.browser.snapshot import Element, Snapshot, snapshot
+from zerolag.browser.snapshot import Element, Snapshot, recheck, snapshot
 from zerolag.tools.public_fetch import (
     NOT_PUBLIC,
     FetchFailed,
@@ -50,6 +52,40 @@ PAGE_FAILED = "That didn't work on the page."
 OPEN_FAILED = "That page didn't open."
 NO_PASSWORD = "Passwords are typed by the person in the live view. Use need_person."
 NO_TOOL = "Call exactly one of the tools."
+PAGE_CHANGED = "The page changed; I'll look again."
+PRESS_KEYS = (
+    "Enter",
+    "Tab",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "Space",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+)
+BAD_KEY = (
+    "That key can't be pressed. Press one key: Enter, Tab, Escape, Backspace, Delete, Space, "
+    "ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home or End."
+)
+_KEY_NAMES = {k.lower(): k for k in PRESS_KEYS}
+_KEY_ALIASES = {"\n": "Enter", "\r": "Enter", "\r\n": "Enter", "return": "Enter", " ": "Space"}
+
+
+def press_key(text: str) -> str | None:
+    """The allowed key `text` names (aliases normalised), else None. Combos never pass."""
+    if not isinstance(text, str):
+        return None
+    if text in _KEY_ALIASES:
+        return _KEY_ALIASES[text]
+    name = text.strip().lower()
+    return _KEY_ALIASES.get(name) or _KEY_NAMES.get(name)
+
 
 Status = Literal["done", "needs_you", "out_of_time", "step_limit", "stopped", "error"]
 Decision = Literal["approved", "declined", "expired"]
@@ -106,6 +142,7 @@ class ModelError(Exception):
 # [{"type": "text", ...}, {"type": "tool_use", "id", "name", "input"}].
 ModelCaller = Callable[[str, str, list[dict], list[dict]], Awaitable[list[dict]]]
 Gate = Callable[["LoopContext", Action, Element], "GateResult | Awaitable[GateResult]"]
+OpenGate = Callable[["LoopContext", str], Awaitable[GateResult]]
 
 
 @dataclass
@@ -129,6 +166,9 @@ class LoopContext:
     # need_person: with this, the loop waits for the person ("resumed" continues; anything
     # else stops). Without it, the loop ends with status needs_you.
     wait_for_person: Callable[[str], Awaitable[str]] | None = None
+    # With a saved login: decides on each `open` and the start page (an address with a commit
+    # word waits for the person). None: opening never asks.
+    open_gate: OpenGate | None = None
     # Filled by the loop.
     snapshot: Snapshot | None = None
     screenshots: list[bytes] = field(default_factory=list)
@@ -242,10 +282,15 @@ async def _guard_landing(ctx: LoopContext) -> str | None:
     return NOT_PUBLIC
 
 
-async def _open(ctx: LoopContext, url: str) -> str:
+async def _open(ctx: LoopContext, url: str, result: LoopResult) -> str:
     refused = await check_open(url, ctx.resolver)
     if refused:
         return refused
+    if ctx.open_gate is not None:
+        shots = len(ctx.screenshots)
+        stopped = await _decided(ctx, await ctx.open_gate(ctx, url.strip()), result, shots)
+        if stopped is not None:
+            return stopped
     try:
         await ctx.page.goto(url.strip())
     except Exception:  # noqa: BLE001
@@ -261,7 +306,48 @@ async def _run_action(page: Page, action: Action) -> None:
     elif action.kind == "select":
         await page.select(action.ref, action.text)
     else:
-        await page.press(action.ref, action.text or "Enter")
+        await page.press(action.ref, action.text)
+
+
+async def _changed(ctx: LoopContext, element: Element) -> bool:
+    """True unless the element at its ref, and the page's address, are still what the gate
+    judged: role, full accessible name, type and form membership, host and path."""
+    judged_url = ctx.snapshot.url if ctx.snapshot is not None else ""
+    try:
+        url, now = await recheck(ctx.page, element.ref)
+    except Exception:  # noqa: BLE001 - an element we can't re-read is never acted on
+        return True
+    if now is None or url != judged_url:
+        return True
+    return (now.role, now.match_name, now.type, now.in_form) != (
+        element.role,
+        element.match_name,
+        element.type,
+        element.in_form,
+    )
+
+
+async def _decided(
+    ctx: LoopContext, verdict: GateResult, result: LoopResult, shots: int
+) -> str | None:
+    """None to go ahead (allowed, or approved); else the sentence for the model. Raises _Stop
+    when the approval ran out with the run's time."""
+    if isinstance(verdict, Allow):
+        return None
+    if isinstance(verdict, Deny):
+        return verdict.reason
+    if not isinstance(verdict, Wait):
+        return PAGE_FAILED  # an unknown verdict never acts
+    result.approval_ids.append(verdict.approval_id)
+    if len(ctx.screenshots) > shots:  # the one taken for this step
+        result.screenshot = ctx.screenshots[-1]
+    decision = await _await_decision(ctx, verdict.approval_id)
+    if decision == "declined":
+        return DECLINED
+    if decision != "approved":
+        raise _Stop("out_of_time", OUT_OF_TIME)
+    await _checkpoint(ctx)
+    return None
 
 
 async def _checkpoint(ctx: LoopContext) -> None:
@@ -287,31 +373,29 @@ async def _act(ctx: LoopContext, data: dict, result: LoopResult) -> str:
     element = snap.refs[ref]
     text = data.get("text")
     text = text if isinstance(text, str) else ""
+    label = f"{kind} {_describe(element)}"
     if kind in ("type", "select") and not text:
         return f"{kind} needs text."
     if kind == "type" and element.type == "password":
         return NO_PASSWORD
+    if kind == "press":
+        key = press_key(text)
+        if key is None:
+            return f"{label}: {BAD_KEY}"
+        text = key
     action = Action(kind=kind, ref=ref, text=text[:MAX_TYPED])
-    label = f"{kind} {_describe(element)}"
 
+    if await _changed(ctx, element):  # what the gate judges is what the page has now
+        return f"{label}: {PAGE_CHANGED}"
     shots = len(ctx.screenshots)
     verdict = await _maybe(ctx.gate(ctx, action, element))
-    if isinstance(verdict, Deny):
-        return f"{label}: {verdict.reason}"
-    if isinstance(verdict, Wait):
-        result.approval_ids.append(verdict.approval_id)
-        if len(ctx.screenshots) == shots:  # the gate didn't take one: the person sees one
-            await ctx.screenshot()
-        if len(ctx.screenshots) > shots:
-            result.screenshot = ctx.screenshots[-1]
-        decision = await _await_decision(ctx, verdict.approval_id)
-        if decision == "declined":
-            return f"{label}: {DECLINED}"
-        if decision != "approved":
-            raise _Stop("out_of_time", OUT_OF_TIME)
-        await _checkpoint(ctx)
-    elif not isinstance(verdict, Allow):
-        return f"{label}: {PAGE_FAILED}"  # an unknown verdict never acts
+    if isinstance(verdict, Wait) and len(ctx.screenshots) == shots:
+        await ctx.screenshot()  # the gate didn't take one: the person sees one
+    stopped = await _decided(ctx, verdict, result, shots)
+    if stopped is not None:
+        return f"{label}: {stopped}"
+    if await _changed(ctx, element):  # again: the page may have moved while we waited
+        return f"{label}: {PAGE_CHANGED}"
 
     try:
         await _run_action(ctx.page, action)
@@ -349,7 +433,7 @@ async def run_loop(ctx: LoopContext) -> LoopResult:
     try:
         if ctx.start_url:
             await _checkpoint(ctx)
-            outcome = await _open(ctx, ctx.start_url)
+            outcome = await _open(ctx, ctx.start_url, result)
             if outcome != "Opened.":
                 return _end(result, "error", outcome)
             history.append("open the start page: Opened.")
@@ -386,7 +470,7 @@ async def run_loop(ctx: LoopContext) -> LoopResult:
                 why = str(data.get("why") or "")[:500]
                 history.append(f"need_person: {await _need_person(ctx, why, result)}")
             elif name == "open":
-                history.append(f"open: {await _open(ctx, data.get('url'))}")
+                history.append(f"open: {await _open(ctx, data.get('url'), result)}")
             elif name == "extract":
                 what = str(data.get("what") or "")[:200]
                 result.extracted.append({"what": what, "text": snap.visible_text})

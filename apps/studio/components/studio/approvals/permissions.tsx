@@ -4,9 +4,8 @@ import { useEffect, useState } from "react";
 import { errorMessage } from "@/lib/api";
 import {
   EMPTY_PERMISSIONS,
-  actionName,
-  appName,
   listPermissions,
+  permissionText,
   revokePermission,
   type Permission,
 } from "@/lib/approvals";
@@ -69,15 +68,13 @@ export function Permissions({ agentId }: { agentId: string }) {
           <ul className="flex flex-col divide-y divide-border">
             {items.map((p) => (
               <li key={`${p.app}/${p.action}`} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
-                <span className="min-w-0 text-[15px] text-text">
-                  {appName(p.app)} · {actionName(p.action)}
-                </span>
+                <span className="min-w-0 text-[15px] text-text">{permissionText(p)}</span>
                 <Button
                   variant="secondary"
                   size="sm"
                   disabled={busy === `${p.app}/${p.action}`}
                   onClick={() => void revoke(p)}
-                  aria-label={`Revoke ${appName(p.app)} ${actionName(p.action)}`}
+                  aria-label={`Revoke ${permissionText(p)}`}
                 >
                   Revoke
                 </Button>

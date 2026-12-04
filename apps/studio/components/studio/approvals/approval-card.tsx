@@ -19,6 +19,8 @@ import {
   expiresIn,
   getApproval,
   isBrowserItem,
+  isLoginRequest,
+  itemTitle,
   isEditable,
   isExpired,
   isOpen,
@@ -267,14 +269,14 @@ export function ApprovalCard({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[15px] font-medium text-text">
-                      {isBrowserItem(item) ? "Browser · Commit a step" : `${appName(item.app)} · ${actionName(item.action)}`}
+                      {itemTitle(item)}
                     </span>
                     <RiskChip risk={item.risk} />
                   </div>
                 </div>
               </div>
               <div className={open ? "pl-7" : ""}>
-                {isBrowserItem(item) ? <BrowserStep approvalId={approval.id} item={item} /> : null}
+                {isBrowserItem(item) && !isLoginRequest(item) ? <BrowserStep approvalId={approval.id} item={item} /> : null}
                 <Rows
                   item={item}
                   editing={open && editing && !!selected[item.id] && isEditable(item)}

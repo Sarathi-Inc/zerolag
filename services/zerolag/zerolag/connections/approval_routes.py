@@ -253,6 +253,8 @@ async def decide(
                 if item_id not in chosen:
                     raise ApprovalError(approvals.MSG_UNKNOWN_ITEM)
                 await approvals.grant_standing(db, user.id, item_id)
+        # A saved-login request is answered here: approving it is the permission.
+        await approvals.settle_login_requests(db, user.id, a, settings)
     except ApprovalError as exc:
         raise HTTPException(status_code=_status_for(exc), detail=str(exc)) from exc
     await db.flush()
@@ -283,11 +285,36 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
             .order_by(StandingPermission.app, StandingPermission.action)
         )
     ).all()
-    return {
-        "permissions": [
-            {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)} for r in rows
-        ]
-    }
+    logins = await _login_names(db, user.id, rows)
+    out = []
+    for r in rows:
+        p: dict[str, Any] = {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)}
+        if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":"):
+            # Studio shows this sentence, never the saved login's id.
+            name = logins.get(r.action.split(":", 1)[1])
+            p["label"] = (
+                f"Use your saved login “{name}”" if name else "Use a saved login that was deleted"
+            )
+        out.append(p)
+    return {"permissions": out}
+
+
+async def _login_names(db: AsyncSession, owner_id: str, rows: list) -> dict[str, str]:
+    from zerolag.browser.models import BrowserProfile
+
+    ids = [
+        r.action.split(":", 1)[1]
+        for r in rows
+        if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":")
+    ]
+    if not ids:
+        return {}
+    found = await db.execute(
+        select(BrowserProfile.id, BrowserProfile.name).where(
+            BrowserProfile.owner_id == owner_id, BrowserProfile.id.in_(ids)
+        )
+    )
+    return {pid: name for pid, name in found.all()}
 
 
 @router.delete("/agents/{agent_id}/permissions/{app_slug}/{action}", status_code=204)

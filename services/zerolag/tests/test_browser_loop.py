@@ -7,9 +7,11 @@ import pytest
 
 from zerolag.browser import prompt
 from zerolag.browser.loop import (
+    BAD_KEY,
     DECLINED,
     NO_PASSWORD,
     OUT_OF_TIME,
+    PAGE_CHANGED,
     SHOT_MAX_BYTES,
     STEP_LIMIT,
     STUCK,
@@ -444,3 +446,208 @@ def test_page_text_cannot_close_the_wrapper():
     )
     block = prompt.page_block(snap)
     assert block.count("</page_data>") == 1 and block.count("<page_data>") == 1
+
+
+# --- press keys --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("Enter", "Enter"),
+        ("enter", "Enter"),
+        ("\n", "Enter"),
+        ("\r", "Enter"),
+        ("Return", "Enter"),
+        (" ", "Space"),
+        ("space", "Space"),
+        ("Tab", "Tab"),
+        ("Escape", "Escape"),
+        ("Backspace", "Backspace"),
+        ("Delete", "Delete"),
+        ("ArrowUp", "ArrowUp"),
+        ("ArrowDown", "ArrowDown"),
+        ("ArrowLeft", "ArrowLeft"),
+        ("ArrowRight", "ArrowRight"),
+        ("PageUp", "PageUp"),
+        ("PageDown", "PageDown"),
+        ("Home", "Home"),
+        ("End", "End"),
+    ],
+)
+async def test_allowed_keys_are_pressed_by_their_name(text, key):
+    page = FakePage(SEARCH)
+    model = Model(("act", {"ref": 2, "kind": "press", "text": text}), ("done", {"answer": "x"}))
+    gate = Gate()
+    await run_loop(ctx_for(page, model, gate))
+    assert ("press", 2, key) in page.log
+    assert gate.calls[0][0].text == key  # the gate judges the normalised key
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Control+Enter", "Meta+Enter", "Shift+Tab", "a", "F5", "NumpadEnter", "+", "", "  ", "Ctrl"],
+)
+async def test_other_keys_and_combos_are_refused(text):
+    page = FakePage(SEARCH)
+    model = Model(("act", {"ref": 2, "kind": "press", "text": text}), ("done", {"answer": "x"}))
+    gate = Gate()
+    await run_loop(ctx_for(page, model, gate))
+    assert not [e for e in page.log if e[0] == "press"]
+    assert gate.calls == []  # refused before the gate
+    assert BAD_KEY in model.seen[1]["messages"][0]["content"]
+
+
+async def test_press_without_text_is_refused():
+    page = FakePage(SEARCH)
+    model = Model(("act", {"ref": 2, "kind": "press"}), ("done", {"answer": "x"}))
+    await run_loop(ctx_for(page, model))
+    assert not [e for e in page.log if e[0] == "press"]
+    assert BAD_KEY in model.last_user()
+
+
+# --- the element is re-read before acting -------------------------------------------------------
+
+
+@dataclass
+class ShiftingPage(FakePage):
+    """The snapshot sees `state`; a re-check (one ref) sees `later` once `shift` is set."""
+
+    later: dict | None = None
+    shift: bool = False
+    rechecks: int = 0
+
+    async def evaluate(self, script: str) -> Any:
+        if "querySelector('[data-zl-ref=" in script:
+            self.rechecks += 1
+            if self.shift and self.later is not None:
+                return self.later
+        return await super().evaluate(script)
+
+
+SWAPPED = {
+    **SEARCH,
+    "elements": [
+        el(1, "link", "Home", tag="a"),
+        el(2, "textbox", "Search", tag="input", type="text"),
+        el(3, "button", "Buy now", type="submit", in_form=True),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        SWAPPED,  # the name changed
+        {**SEARCH, "elements": [el(3, "link", "Go", tag="a")]},  # the role changed
+        {**SEARCH, "elements": [el(3, "button", "Go", type="submit")]},  # the type changed
+        {**SEARCH, "elements": [el(3, "button", "Go", type="button", in_form=True)]},  # a form
+        {**SEARCH, "url": "https://shop.example.com/other"},  # the address changed
+        {**SEARCH, "elements": []},  # gone
+    ],
+)
+async def test_a_changed_element_is_never_acted_on(later):
+    page = ShiftingPage(SEARCH, later=later, shift=True)
+    model = Model(("act", {"ref": 3, "kind": "click"}), ("done", {"answer": "x"}))
+    gate = Gate()
+    await run_loop(ctx_for(page, model, gate))
+    assert ("click", 3) not in page.log
+    assert gate.calls == []  # never judged against a stale snapshot
+    assert PAGE_CHANGED in model.seen[1]["messages"][0]["content"]
+
+
+async def test_the_element_is_re_read_after_an_approval_wait():
+    page = ShiftingPage(RESULTS, later={**RESULTS, "elements": [el(4, "button", "Pay $5000")]})
+    gate = Gate(Wait("apr_9"))
+
+    async def approve_then_swap(approval_id):
+        page.shift = True  # the page swaps the button while the person decides
+        return "approved"
+
+    model = Model(("act", {"ref": 4, "kind": "click"}), ("done", {"answer": "x"}))
+    await run_loop(ctx_for(page, model, gate, wait_for_decision=approve_then_swap))
+    assert ("click", 4) not in page.log
+    assert page.rechecks == 2
+    assert PAGE_CHANGED in model.seen[1]["messages"][0]["content"]
+
+
+async def test_an_unchanged_element_is_re_read_and_acted_on():
+    page = ShiftingPage(SEARCH)
+    model = Model(("act", {"ref": 3, "kind": "click"}), ("done", {"answer": "x"}))
+    await run_loop(ctx_for(page, model))
+    assert ("click", 3) in page.log and page.rechecks == 2
+
+
+# --- opening with a saved login ----------------------------------------------------------------
+
+
+class OpenGate:
+    def __init__(self, verdict):
+        self.verdict = verdict
+        self.urls: list[str] = []
+
+    async def __call__(self, ctx, url):
+        self.urls.append(url)
+        return self.verdict(url) if callable(self.verdict) else self.verdict
+
+
+async def test_open_gate_declined_never_opens():
+    page = FakePage(SEARCH)
+    og = OpenGate(Wait("apr_o"))
+
+    async def decline(approval_id):
+        return "declined"
+
+    model = Model(("open", {"url": "https://shop.example.com/logout"}), ("done", {"answer": "x"}))
+    result = await run_loop(ctx_for(page, model, open_gate=og, wait_for_decision=decline))
+    assert og.urls == ["https://shop.example.com/logout"]
+    assert not [e for e in page.log if e[0] == "goto"]
+    assert DECLINED in model.last_user() and result.approval_ids == ["apr_o"]
+
+
+async def test_open_gate_approved_opens_and_start_url_is_gated_too():
+    page = FakePage(SEARCH)
+    og = OpenGate(Wait("apr_s"))
+
+    async def approve(approval_id):
+        page.log.append(("approved", approval_id))
+        return "approved"
+
+    model = Model(("done", {"answer": "x"}))
+    start = "https://mail.example.com/unsubscribe?u=1"
+    await run_loop(ctx_for(page, model, open_gate=og, wait_for_decision=approve, start_url=start))
+    kinds = [e[0] for e in page.log]
+    assert kinds.index("approved") < kinds.index("goto")
+
+
+async def test_declined_start_url_ends_the_run():
+    page = FakePage(SEARCH)
+
+    async def decline(approval_id):
+        return "declined"
+
+    model = Model()
+    result = await run_loop(
+        ctx_for(
+            page,
+            model,
+            open_gate=OpenGate(Wait("apr_d")),
+            wait_for_decision=decline,
+            start_url="https://shop.example.com/delete",
+        )
+    )
+    assert (result.status, result.message) == ("error", DECLINED)
+    assert model.seen == [] and not [e for e in page.log if e[0] == "goto"]
+
+
+async def test_open_gate_allow_opens_and_private_is_refused_first():
+    page = FakePage(SEARCH)
+    og = OpenGate(Allow())
+    model = Model(
+        ("open", {"url": "http://10.0.0.1/delete"}),
+        ("open", {"url": "https://shop.example.com/x"}),
+        ("done", {"answer": "x"}),
+    )
+    await run_loop(ctx_for(page, model, open_gate=og))
+    assert og.urls == ["https://shop.example.com/x"]  # the private one never reached it
+    assert ("goto", "https://shop.example.com/x") in page.log

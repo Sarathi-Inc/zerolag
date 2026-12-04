@@ -2,7 +2,7 @@
 
 import pytest
 
-from zerolag.browser.gate import MASK, classify, step_item
+from zerolag.browser.gate import MASK, classify, open_item, step_item, url_commit
 from zerolag.browser.loop import Action, LoopContext
 from zerolag.browser.snapshot import Element, Snapshot
 
@@ -89,8 +89,33 @@ def test_other_keys_and_typing_are_allowed_even_in_a_form():
     field = Element(ref=2, role="textbox", name="Name", type="text", in_form=True)
     assert classify(Action(kind="press", ref=2, text="Tab"), field) is None
     assert classify(Action(kind="type", ref=2, text="Submit order now"), field) is None
-    sel = Element(ref=3, role="combobox", name="Order size", in_form=True)
-    assert classify(Action(kind="select", ref=3, text="Large"), sel) is None
+
+
+def test_select_inside_a_form_is_gated_and_outside_is_not():
+    sel = Element(ref=3, role="combobox", name="Size", in_form=True)
+    assert classify(Action(kind="select", ref=3, text="Large"), sel) == "write"
+    loose = Element(ref=3, role="combobox", name="Order size", in_form=False)
+    assert classify(Action(kind="select", ref=3, text="Large"), loose) is None
+    item = step_item(_ctx(), Action(kind="select", ref=3, text="Large"), sel, "write", None)
+    assert item.label == "select “Size” on shop.example.com" and item.args["text"] == "Large"
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+def test_enter_or_space_on_a_submit_or_form_button_is_gated(key):
+    press = Action(kind="press", ref=1, text=key)
+    assert classify(press, btn("Go", tag="input", type="submit")) == "write"
+    assert classify(press, btn("Go", tag="input", type="image")) == "write"
+    assert classify(press, btn("Next", in_form=True)) == "write"
+    assert classify(press, btn("Pay", in_form=True)) == "pay"
+    assert classify(press, btn("Next")) is None  # a plain button outside a form
+    assert classify(Action(kind="press", ref=1, text="Tab"), btn("Next", in_form=True)) is None
+
+
+def test_commit_words_match_the_full_name_not_the_shown_one():
+    long = "Details " * 40 + "Buy now"
+    el = Element(ref=1, role="link", name=long[:119] + "…", full_name=long)
+    assert "Buy" not in el.name
+    assert classify(click(), el) == "pay"
 
 
 def test_enter_or_space_on_a_commit_named_element_is_gated():
@@ -139,3 +164,61 @@ def test_password_field_text_is_masked():
     pw = Element(ref=2, role="textbox", name="Password", type="password", in_form=True)
     item = step_item(_ctx(), Action(kind="press", ref=2, text="Enter"), pw, "write", None)
     assert item.args["text"] == MASK
+
+
+# --- opening an address while a login is in use ---------------------------------------------
+
+URLS = [
+    ("https://mail.example.com/unsubscribe?u=1", "delete"),
+    ("https://shop.example.com/cart/checkout", "pay"),
+    ("https://shop.example.com/check-out", "pay"),
+    ("https://shop.example.com/pay", "pay"),
+    ("https://shop.example.com/buy/123", "pay"),
+    ("https://shop.example.com/x?action=order", "pay"),
+    ("https://bank.example.com/transfer", "pay"),
+    ("https://app.example.com/api/deleteItem", "delete"),
+    ("https://app.example.com/items/9/remove", "delete"),
+    ("https://app.example.com/plan/cancel", "delete"),
+    ("https://app.example.com/messages/send", "send"),
+    ("https://app.example.com/post/1/publish", "send"),
+    ("https://app.example.com/confirm?token=x", "write"),
+    ("https://app.example.com/invite/accept", "write"),
+    ("https://app.example.com/requests/1/approve", "write"),
+    ("https://app.example.com/logout", "write"),
+    ("https://app.example.com/sign-out", "write"),
+    ("https://app.example.com/a?next=%2Fdelete", "delete"),  # encoded query
+    ("https://app.example.com/a?next=%252Fsend", "send"),  # encoded twice
+]
+
+
+@pytest.mark.parametrize(("url", "risk"), URLS)
+def test_committing_addresses(url, risk):
+    found = url_commit(url)
+    assert found is not None and found[0] == risk
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://shop.example.com/",
+        "https://shop.example.com/account/orders",
+        "https://shop.example.com/search?q=laptop",
+        "https://shop.example.com/sender-info",
+        "https://paypal.example.com/",  # the host is not checked, only path and query
+        "https://shop.example.com/display",
+    ],
+)
+def test_reading_addresses_are_not_committing(url):
+    assert url_commit(url) is None
+
+
+def test_open_item_label_and_args_have_host_and_path_only():
+    item = open_item("https://mail.example.com/unsubscribe?u=SECRET", "delete", "unsubscribe", b"j")
+    assert item.label == "Open mail.example.com/unsubscribe"
+    assert item.args == {
+        "host": "mail.example.com",
+        "path": "/unsubscribe",
+        "kind": "open",
+        "word": "unsubscribe",
+    }
+    assert item.action == "browser_commit" and item.risk == "delete" and item.screenshot == b"j"

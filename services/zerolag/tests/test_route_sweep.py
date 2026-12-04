@@ -197,6 +197,8 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {"action": "reject"}}
     if path.endswith("/search"):
         return {"json": {"query": "x"}}
+    if path.endswith("/login"):
+        return {"json": {"start_url": "https://example.com/login"}}
     if method == "PUT":
         return {"json": {"enabled": True}}
     if method == "PATCH":
@@ -267,6 +269,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/browser/runs/{run_id}/resume"): _create_browser_run,
     ("POST", "/api/browser/runs/{run_id}/stop"): _create_browser_run,
     ("DELETE", "/api/browser/profiles/{profile_id}"): _create_browser_profile,
+    ("POST", "/api/browser/profiles/{profile_id}/login"): _create_browser_profile,
     ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"): _create_project,
 }
 

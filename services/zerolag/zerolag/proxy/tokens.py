@@ -80,6 +80,9 @@ class ModelToken(Base):
     # higher per-minute model and tool limits.
     max_tool_calls: Mapped[int | None] = mapped_column(Integer, default=None)
     long_running: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A hard end for this one token (a browser run's token: its minutes plus 5), on top of
+    # the purpose's TTL. Null: none.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     def may_use_tool(self, name: str) -> bool:
         if self.purpose == "dev":
@@ -98,6 +101,7 @@ async def issue_token(
     tools: list[str] | None = None,
     max_tool_calls: int | None = None,
     long_running: bool = False,
+    expires_at: datetime | None = None,
 ) -> tuple[str, ModelToken]:
     """Issue a token. All of one agent's tokens must carry the same long_running flag: the
     limit is read per token but the per-minute counts are per agent."""
@@ -115,6 +119,7 @@ async def issue_token(
         tools=list(tools) if tools is not None else None,
         max_tool_calls=max_tool_calls,
         long_running=long_running,
+        expires_at=expires_at,
         name=name,
         token_hash=hash_token(plaintext),
         prefix=plaintext[:12],
@@ -133,6 +138,8 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
         return None
     ttl = token_ttl(row.purpose, row.long_running)
     if ttl is not None and row.created_at < _now() - ttl:
+        return None
+    if row.expires_at is not None and row.expires_at <= _now():
         return None
     row.last_used_at = _now()
     await db.flush()

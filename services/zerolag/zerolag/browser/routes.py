@@ -10,17 +10,20 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.browser import runs
+from zerolag.browser.loop import check_open
 from zerolag.browser.models import BrowserProfile, BrowserRun
 from zerolag.browser.provider import BrowserError
 from zerolag.builder.models import Project
-from zerolag.connections import crypto
+from zerolag.connections import approvals, crypto
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.connections.models import StandingPermission
 from zerolag.http import require_json
+from zerolag.tools.public_fetch import system_resolver
 
 MSG_SESSION_ONLY = "Only you can manage browser jobs."
 MSG_NOT_FOUND = "That browser job wasn't found."
@@ -48,6 +51,10 @@ Owner = Annotated[User, Depends(current_user)]
 
 class ProfileIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+
+
+class LoginIn(BaseModel):
+    start_url: str = Field(min_length=1, max_length=2000)
 
 
 async def _agent_names(db: Any, owner_id: str, rows: list[BrowserRun]) -> dict[str, str]:
@@ -141,6 +148,8 @@ async def take_over(run_id: str, request: Request, db: Db, owner: Owner) -> dict
 @router.post("/runs/{run_id}/resume")
 async def resume(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
     r = await _owned(db, owner, run_id)
+    if runs.is_login(request.app, r):  # "I'm done" on a login session saves it
+        return await stop(run_id, request, db, owner)
     if not await runs.resume(request.app, r):
         raise HTTPException(status_code=409, detail=MSG_NOT_WAITING)
     await db.commit()
@@ -213,6 +222,33 @@ async def create_profile(body: ProfileIn, request: Request, db: Db, owner: Owner
     return out
 
 
+@router.post("/profiles/{profile_id}/login")
+async def login(
+    profile_id: str, body: LoginIn, request: Request, db: Db, owner: Owner
+) -> dict[str, Any]:
+    """The saved login's browser in live view, on `start_url`, for the person to log in. No
+    model acts. Stopping the job (Save login) ends it and keeps the login."""
+    found = await db.scalar(
+        select(BrowserProfile.id).where(
+            BrowserProfile.id == profile_id, BrowserProfile.owner_id == owner.id
+        )
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NO_PROFILE)
+    if not runs.enabled(request.app):
+        raise HTTPException(status_code=409, detail=runs.NOT_SET_UP)
+    start_url = body.start_url.strip()
+    resolver = request.app.state.tools_resolver or system_resolver
+    if refused := await check_open(start_url, resolver):
+        raise HTTPException(status_code=422, detail=refused)
+    run_id, error = await runs.start_login(request.app, owner.id, profile_id, start_url)
+    if error is not None:
+        status = 409 if error == runs.TOO_MANY else 404 if error == runs.NO_PROFILE else 502
+        raise HTTPException(status_code=status, detail=error)
+    assert run_id is not None
+    return await _detail(request, db, owner, await _owned(db, owner, run_id))
+
+
 @router.delete("/profiles/{profile_id}", status_code=204)
 async def delete_profile(profile_id: str, request: Request, db: Db, owner: Owner) -> Response:
     p = await db.scalar(
@@ -230,6 +266,14 @@ async def delete_profile(profile_id: str, request: Request, db: Db, owner: Owner
             )
         except (BrowserError, ConnectionsError):
             pass  # the saved login goes from Zerolag either way
+    # Agents allowed this saved login lose the permission with it.
+    await db.execute(
+        delete(StandingPermission).where(
+            StandingPermission.owner_id == owner.id,
+            StandingPermission.app == approvals.BROWSER_APP,
+            StandingPermission.action == runs.login_permission(p.id),
+        )
+    )
     await db.delete(p)
     await db.commit()
     return Response(status_code=204)

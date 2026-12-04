@@ -14,6 +14,9 @@ import {
   approveButton,
   canAlwaysAllow,
   isEditable,
+  isLoginRequest,
+  itemTitle,
+  permissionText,
   screenshotUrl,
   type ApprovalItem,
 } from "@/lib/approvals";
@@ -89,5 +92,20 @@ describe("approval card browser variant", () => {
     expect(screenshotUrl("ap1", "i1")).toBe("/api/approvals/ap1/items/i1/screenshot");
     const pay = step({ risk: "pay" });
     expect(approveButton([pay], { i1: true }, true)).toEqual({ label: "Confirm payment", step: "confirm" });
+  });
+});
+
+describe("saved-login requests and permissions", () => {
+  it("names a saved-login request apart from a commit", () => {
+    expect(isLoginRequest({ app: "browser", action: "use_login" })).toBe(true);
+    expect(isLoginRequest({ app: "browser", action: "browser_commit" })).toBe(false);
+    expect(itemTitle({ app: "browser", action: "use_login" })).toBe("Browser · Use a saved login");
+    expect(itemTitle({ app: "browser", action: "browser_commit" })).toBe("Browser · Commit a step");
+    expect(itemTitle({ app: "gmail", action: "send_email" })).toBe("Gmail · Send email");
+  });
+  it("shows the API's label for a permission, never the saved login's id", () => {
+    const login = { app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your saved login “Shop”" };
+    expect(permissionText(login)).toBe("Use your saved login “Shop”");
+    expect(permissionText({ app: "gmail", action: "send_email", created_at: null })).toBe("Gmail · Send email");
   });
 });
