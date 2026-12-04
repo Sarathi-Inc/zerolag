@@ -222,3 +222,16 @@ def test_open_item_label_and_args_have_host_and_path_only():
         "word": "unsubscribe",
     }
     assert item.action == "browser_commit" and item.risk == "delete" and item.screenshot == b"j"
+
+
+def test_unsubscribe_and_logout_clicks_are_gated():
+    from zerolag.browser.gate import _COMMIT
+
+    def risk(name):
+        return next((r for pat, r in _COMMIT if pat.search(name)), None)
+
+    assert risk("Unsubscribe") == "delete"
+    assert risk("Log out") == "write"
+    assert risk("Sign out") == "write"
+    assert risk("Approve request") == "write"
+    assert risk("Next") is None

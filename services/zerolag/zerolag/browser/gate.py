@@ -60,6 +60,11 @@ _WORDS: list[tuple[str, Risk]] = [
     ("reserve", "write"),
     (r"sign[\s-]?up", "write"),
     ("apply", "write"),
+    ("unsubscribe", "delete"),
+    (r"log[\s-]?out", "write"),
+    (r"sign[\s-]?out", "write"),
+    ("approve", "write"),
+    ("accept", "write"),
 ]
 _COMMIT = [(re.compile(rf"\b{p}\b", re.IGNORECASE), r) for p, r in _WORDS]
 # Words in an address (path or query) that make a GET commit when a login is in use.
