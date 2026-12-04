@@ -11,7 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ MSG_SESSION_ONLY = "Only you can answer approvals."
 MSG_STOPPED = "Zerolag stopped while this ran — check the app before trying again."
 MSG_NOT_YOURS = "That agent isn't yours or no longer exists."
 MSG_NO_PERMISSION = "That permission wasn't found."
+MSG_NO_SCREENSHOT = "That step has no screenshot."
 DEV_TOKEN = "Developer token"
 DELETED_AGENT = "Deleted agent"
 
@@ -96,6 +97,7 @@ def _item(item: ApprovalItem, settings, detail: bool) -> dict:
         "edited": item.edited,
         "status": item.status,
         "error": item.error,
+        "has_screenshot": item.screenshot_ciphertext is not None,
     }
     if detail:
         try:
@@ -177,6 +179,26 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
     return _dto(a, names, request.app.state.settings, detail=True)
+
+
+@router.get("/approvals/{approval_id}/items/{item_id}/screenshot")
+async def item_screenshot(
+    approval_id: str, item_id: str, request: Request, db: Db, user: Owner
+) -> Response:
+    """A browser step's screenshot, decrypted for its owner only (session only, never a token)."""
+    a = await _owned(db, user.id, approval_id)
+    item = next((i for i in a.items if i.id == item_id), None)
+    if item is None or item.screenshot_ciphertext is None:
+        raise HTTPException(status_code=404, detail=MSG_NO_SCREENSHOT)
+    try:
+        jpeg = approvals.item_screenshot(item, request.app.state.settings)
+    except (ConnectionsError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=MSG_NO_SCREENSHOT) from exc
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 def _schema_for(request: Request, db: AsyncSession, owner_id: str):

@@ -11,6 +11,9 @@ ends `done`.
 
 An item claimed by a runner that then dies stays `running`: it is never retried, because the
 action may have happened. Exactly once, or not at all.
+
+Browser steps (app `browser`) are never run here: the waiting browser run performs them itself
+in its own page, and `browser.gate.wait_for_decision` closes their approval.
 """
 
 import logging
@@ -59,7 +62,11 @@ async def run_approved(app: Any, approval_id: str) -> None:
             if approval is None or approval.status not in RUNNABLE:
                 return
             who = _Who(approval)
-            item_ids = [i.id for i in approval.items if i.selected and i.status == "pending"]
+            item_ids = [
+                i.id
+                for i in approval.items
+                if i.selected and i.status == "pending" and not approvals.is_browser(i)
+            ]
     except Exception as exc:  # noqa: BLE001 - a background task: log, never raise
         log.error("approval run couldn't start: %s", type(exc).__name__)
         return
@@ -82,6 +89,7 @@ async def _claim(sm: Any, item_id: str) -> bool:
                 ApprovalItem.id == item_id,
                 ApprovalItem.status == "pending",
                 ApprovalItem.selected.is_(True),
+                ApprovalItem.app != approvals.BROWSER_APP,  # the browser run performs these
             )
             .values(status="running", started_at=func.now())
             .returning(ApprovalItem.id)
