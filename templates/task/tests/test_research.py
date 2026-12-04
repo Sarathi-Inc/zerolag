@@ -760,3 +760,51 @@ async def test_stop_during_the_wait_ends_cleanly(tmp_path):
         assert gw.names().count("approval_status") == polls  # it stopped polling
         assert len(a.model.requests) == 1
         assert (await a.store.get(task_id)).status == "cancelled"
+
+
+async def test_a_wait_does_not_age_the_task_out(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    gw = FakeGateway(
+        replies={
+            "app_run": [WAITING_RESULT],
+            "approval_status": [_status("pending")] * 3 + [_status("done")],
+        }
+    )
+    async with agent(tmp_path, [_app_run(), finish()], tools=APP_TOOLS, gateway=gw) as a:
+        task_id = await a.start()
+        real_now = datetime.now(UTC)
+        clock = {"skew": 0.0}
+        a.durable.now = lambda: real_now + timedelta(seconds=clock["skew"])
+
+        async def sleeper(seconds):  # each wait step moves the clock on by 10 hours
+            clock["skew"] += 10 * 3600
+            # the wait's own start event is as old as the clock says
+            from sqlalchemy import select
+
+            taskstore = importlib.import_module(f"{a.pkg}.taskstore")
+            async with a.store.sessions.begin() as s:
+                q = select(taskstore.TaskEvent).where(taskstore.TaskEvent.key.like("%:waiting"))
+                for event in (await s.execute(q)).scalars():
+                    event.at = event.at - timedelta(hours=10)
+            await asyncio.sleep(0.01)
+
+        a.durable.sleeper = sleeper
+        task = await a.finished(task_id)
+        # 30 hours passed, all of it waiting: the task isn't aged out
+        assert task.status == "succeeded", task.error
+        assert task.result is not None
+
+
+async def test_a_task_that_ages_without_waiting_is_still_interrupted_after_a_wait(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    gw = FakeGateway(replies={"app_run": [WAITING_RESULT], "approval_status": [_status("done")]})
+    async with agent(
+        tmp_path, [_app_run(), search("a"), "never asked"], tools=APP_TOOLS, gateway=gw
+    ) as a:
+        task_id = await a.start()
+        real_now = datetime.now(UTC)
+        a.durable.now = lambda: real_now + timedelta(hours=25)  # aged, with next to no waiting
+        task = await a.finished(task_id)
+        assert task.status == "interrupted" and task.error == a.messages.EXPIRED

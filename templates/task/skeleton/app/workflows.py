@@ -33,7 +33,7 @@ from typing import Any
 from . import internal_tools, messages, webhooks
 from .context import FULL_EXCHANGES, build_context
 from .durable import current, sleep, step, workflow
-from .limits import Limits, expired, stop_reason
+from .limits import Limits, aged_out, stop_reason
 from .model import ModelError, Usage, text_of
 from .retry import cost_of, with_model_retries
 from .taskstore import TERMINAL, Task, TaskNote, TaskUsage
@@ -159,7 +159,7 @@ class Scope:
         task = self.task
         if task.status in TERMINAL:
             return {"halt": task.status}
-        if expired(task.created_at, current().now()):
+        if await aged_out(current().store, task, current().now()):
             await _end(task.id, "interrupted", error=messages.EXPIRED)
             return {"halt": "interrupted"}
         if name in PAST_LIMITS:
@@ -213,7 +213,7 @@ async def begin(task_id: str) -> dict[str, Any]:
     d = current()
     store = d.store
     task = await _task(task_id)
-    if task.status not in TERMINAL and expired(task.created_at, d.now()):
+    if task.status not in TERMINAL and await aged_out(store, task, d.now()):
         if task.shape == "batch":
             await store.end_batch_items(task_id)
         await _end(task_id, "interrupted", error=messages.EXPIRED)
@@ -323,8 +323,7 @@ async def wait_for_approval(
         if "halt" in out:
             return out
         if out["final"]:
-            if n:
-                await approval_waited(task_id, key, index, n * APPROVAL_POLL_S)
+            await approval_waited(task_id, key, index, n * APPROVAL_POLL_S)
             return {}
         await sleep(APPROVAL_POLL_S)
         n += 1
@@ -341,9 +340,6 @@ async def approval_poll(
     task = await _task(task_id)
     if task.status in TERMINAL:
         return {"halt": task.status}
-    if expired(task.created_at, d.now()):
-        await _end(task_id, "interrupted", error=messages.EXPIRED)
-        return {"halt": "interrupted"}
     saved = await d.store.find_turn(task_id, key)
     if saved is None or not saved.messages.get("approval"):
         return {"final": True}  # already resolved by an earlier run of this step

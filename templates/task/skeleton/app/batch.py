@@ -22,7 +22,7 @@ from typing import Any
 from . import internal_tools, messages
 from .context import FULL_EXCHANGES, build_item_context
 from .durable import current, run_children, step, workflow
-from .limits import expired
+from .limits import aged_out
 from .model import ModelError, text_of
 from .retry import with_model_retries
 from .taskstore import ITEM_DONE, TERMINAL, Task, TaskItem
@@ -132,7 +132,7 @@ class Item(Scope):
         if task.status in TERMINAL:
             await _item_end(task.id, self.index, "skipped")
             return {"halt": "skipped"}
-        if expired(task.created_at, d.now()):
+        if await aged_out(d.store, task, d.now()):
             await _end(task.id, "interrupted", error=messages.EXPIRED)
             await _item_end(task.id, self.index, "skipped")
             return {"halt": "skipped"}

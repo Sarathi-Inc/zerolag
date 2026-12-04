@@ -116,6 +116,10 @@ class Task(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
+def _utc(t: datetime) -> datetime:
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
 class TaskEvent(Base):
     __tablename__ = "task_events"
     __table_args__ = (UniqueConstraint("task_id", "seq"), UniqueConstraint("task_id", "key"))
@@ -454,6 +458,24 @@ class TaskStore:
         async with self.sessions() as s:
             q = select(TaskEvent.seq).where(TaskEvent.task_id == task_id, TaskEvent.key == key)
             return (await s.execute(q)).scalar_one_or_none()
+
+    async def waited_s(self, task_id: str, now: datetime) -> float:
+        """Seconds the task spent waiting for approvals: each wait runs from its `waiting`
+        event to its `waited` one (or to `now` while it is still going)."""
+        async with self.sessions() as s:
+            q = (
+                select(TaskEvent.key, TaskEvent.at)
+                .where(TaskEvent.task_id == task_id, TaskEvent.type == "waiting")
+                .order_by(TaskEvent.seq)
+            )
+            rows = list((await s.execute(q)).all())
+        ends = {k.removesuffix(":waited"): at for k, at in rows if k and k.endswith(":waited")}
+        total = 0.0
+        for key, at in rows:
+            if key and key.endswith(":waiting"):
+                end = ends.get(key.removesuffix(":waiting"), now)
+                total += max((_utc(end) - _utc(at)).total_seconds(), 0.0)
+        return total
 
     async def events_after(self, task_id: str, seq: int, limit: int = 500) -> list[TaskEvent]:
         async with self.sessions() as s:
