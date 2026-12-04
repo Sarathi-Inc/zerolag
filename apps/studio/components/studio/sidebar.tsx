@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   BarChart3,
   Blocks,
+  Globe,
   BookOpen,
   Bot,
   ShieldCheck,
@@ -22,6 +23,7 @@ import { WorkspaceSwitcher } from "./workspace-switcher";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
+import { browserEnabled, showBrowserNav } from "@/lib/browser";
 
 /** How many approvals are waiting, refreshed every 30 seconds. */
 function usePendingApprovals(): number {
@@ -37,6 +39,19 @@ function usePendingApprovals(): number {
     };
   }, []);
   return n;
+}
+
+/** Whether browser use is set up (the Browser item is hidden until it is). */
+function useBrowserEnabled(): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    browserEnabled().then((e) => live && setOn(e), () => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return showBrowserNav(on);
 }
 
 function isActive(pathname: string, href: string) {
@@ -55,6 +70,7 @@ export function SidebarBody({
 }) {
   const pathname = usePathname();
   const pending = usePendingApprovals();
+  const browser = useBrowserEnabled();
   const item = (href: string, label: string, icon: typeof Bot, primary?: boolean, badge?: number) => (
     <NavItem
       href={href}
@@ -95,6 +111,7 @@ export function SidebarBody({
         {item("/agents/new", "New agent", Plus, true)}
         {item("/agents", "Agents", Bot)}
         {item("/approvals", "Approvals", ShieldCheck, false, pending)}
+        {browser ? item("/browser", "Browser", Globe) : null}
         {item("/knowledge", "Knowledge", BookOpen)}
         {item("/templates", "Templates", LayoutTemplate)}
         {item("/integrations", "Connections", Blocks)}

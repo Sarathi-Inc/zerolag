@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import {
+  TAKE_OVER_TEXT,
+  isActive,
+  normalizeStartUrl,
+  resultText,
+  safeFrameUrl,
+  showBrowserNav,
+  showLiveView,
+  showTakeover,
+  statusChip,
+} from "@/lib/browser";
+import {
+  approveButton,
+  canAlwaysAllow,
+  isEditable,
+  screenshotUrl,
+  type ApprovalItem,
+} from "@/lib/approvals";
+
+describe("status chips", () => {
+  it("words and tones", () => {
+    expect(statusChip("running")).toEqual({ label: "Running", tone: "warning" });
+    expect(statusChip("needs_you").label).toBe("Needs you");
+    expect(statusChip("waiting_approval").label).toBe("Waiting for approval");
+    expect(statusChip("done").tone).toBe("success");
+    expect(statusChip("error").tone).toBe("danger");
+    expect(statusChip("stopped").tone).toBe("muted");
+  });
+  it("knows what is active", () => {
+    expect(isActive("needs_you")).toBe(true);
+    expect(isActive("done")).toBe(false);
+  });
+});
+
+describe("take over and live view", () => {
+  it("shows the banner only when the run needs the person", () => {
+    expect(showTakeover({ status: "needs_you" })).toBe(true);
+    expect(showTakeover({ status: "running" })).toBe(false);
+    expect(showTakeover({ status: "done" })).toBe(false);
+    expect(TAKE_OVER_TEXT).toBe("I need you to take over in the live view.");
+  });
+  it("frames the live view only while active, and only over https", () => {
+    expect(showLiveView({ status: "running", live_view_url: "https://x" })).toBe(true);
+    expect(showLiveView({ status: "done", live_view_url: "https://x" })).toBe(false);
+    expect(showLiveView({ status: "running", live_view_url: null })).toBe(false);
+    expect(safeFrameUrl("javascript:alert(1)")).toBeNull();
+    expect(safeFrameUrl("https://live.example/v")).toBe("https://live.example/v");
+  });
+  it("renders results as text and normalizes start pages", () => {
+    expect(resultText({ answer: "<b>42</b>" })).toBe("<b>42</b>");
+    expect(resultText(null)).toBeNull();
+    expect(normalizeStartUrl("example.com/login")).toBe("https://example.com/login");
+    expect(normalizeStartUrl("javascript:alert(1)")).toBeNull();
+    expect(normalizeStartUrl("  ")).toBeNull();
+  });
+});
+
+describe("sidebar item", () => {
+  it("is hidden unless browser use is configured", () => {
+    expect(showBrowserNav(false)).toBe(false);
+    expect(showBrowserNav(null)).toBe(false);
+    expect(showBrowserNav(true)).toBe(true);
+  });
+});
+
+describe("approval card browser variant", () => {
+  const step = (over: Partial<ApprovalItem> = {}): ApprovalItem => ({
+    id: "i1",
+    position: 0,
+    app: "browser",
+    action: "browser_commit",
+    risk: "send",
+    label: "click “Send” on example.com",
+    selected: true,
+    edited: false,
+    status: "pending",
+    error: null,
+    has_screenshot: true,
+    args: { host: "example.com", element: "button “Send”" },
+    ...over,
+  });
+  it("has no Edit and no Always allow", () => {
+    expect(isEditable(step())).toBe(false);
+    expect(canAlwaysAllow({ agent_id: "a1" }, step())).toBe(false);
+    expect(canAlwaysAllow({ agent_id: "a1" }, step({ app: "gmail" }))).toBe(true);
+  });
+  it("points at the screenshot route and confirms payment", () => {
+    expect(screenshotUrl("ap1", "i1")).toBe("/api/approvals/ap1/items/i1/screenshot");
+    const pay = step({ risk: "pay" });
+    expect(approveButton([pay], { i1: true }, true)).toEqual({ label: "Confirm payment", step: "confirm" });
+  });
+});
