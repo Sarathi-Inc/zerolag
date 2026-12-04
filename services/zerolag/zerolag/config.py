@@ -32,6 +32,20 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("COMPOSIO_API_KEY", "ZEROLAG_COMPOSIO_API_KEY"),
     )
     composio_base_url: str = "https://backend.composio.dev/api/v3"
+    # Level 5 browser use (Browserbase). Empty key or project id hides the feature.
+    browserbase_api_key: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("BROWSERBASE_API_KEY", "ZEROLAG_BROWSERBASE_API_KEY"),
+    )
+    browserbase_project_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("BROWSERBASE_PROJECT_ID", "ZEROLAG_BROWSERBASE_PROJECT_ID"),
+    )
+    browserbase_base_url: str = "https://api.browserbase.com/v1"
+    browser_minutes: int = Field(default=15, ge=1, le=60)  # per-run time cap
+    browser_max_steps: int = Field(default=60, ge=1, le=60)
+    browser_usd_per_hour: Decimal = Decimal("0.12")  # Browserbase hourly rate, for metering
+    browser_model: str = "anthropic/claude-haiku-5-5"
     # Fernet key for custom-connection secrets.
     zerolag_secret_key: SecretStr = Field(
         default=SecretStr(""),

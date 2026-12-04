@@ -203,3 +203,28 @@ def test_app_call_outcomes_migration_downgrades_and_upgrades() -> None:
     rows = asyncio.run(run("SELECT id, outcome FROM app_calls ORDER BY id"))
     assert [tuple(r) for r in rows] == [("c0", "refused"), ("c1", "ok")]
     command.upgrade(cfg, "head")
+
+
+def test_browser_migration_downgrades_and_upgrades() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    tables = "SELECT tablename FROM pg_tables WHERE tablename LIKE 'browser_%'"
+    command.upgrade(cfg, "head")
+    assert {r[0] for r in asyncio.run(run(tables))} == {"browser_runs", "browser_profiles"}
+    command.downgrade(cfg, "0019")
+    assert asyncio.run(run(tables)) == []
+    command.upgrade(cfg, "head")
