@@ -697,6 +697,16 @@ class TaskStore:
                 )
                 return (await s.execute(q)).scalar_one()
 
+    async def update_turn(self, task_id: str, step_key: str, messages: Any) -> None:
+        """Replace the record saved under `step_key` (a tool exchange that waited for an
+        approval gets its final result)."""
+        async with self.sessions.begin() as s:
+            await s.execute(
+                update(TaskTurn)
+                .where(TaskTurn.task_id == task_id, TaskTurn.step_key == step_key)
+                .values(messages=messages)
+            )
+
     async def turn(self, turn_id: int) -> TaskTurn | None:
         async with self.sessions() as s:
             return (

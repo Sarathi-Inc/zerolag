@@ -37,7 +37,7 @@ from .limits import Limits, expired, stop_reason
 from .model import ModelError, Usage, text_of
 from .retry import cost_of, with_model_retries
 from .taskstore import TERMINAL, Task, TaskNote, TaskUsage
-from .tools import MAX_RESULT_CHARS, SYSTEM_SUFFIX, TRUNCATED, Outcome, source_urls
+from .tools import MAX_RESULT_CHARS, SYSTEM_SUFFIX, TRUNCATED, Outcome, approval_id, source_urls
 from .zltools import registry
 
 PAST_LIMITS = frozenset({"finish", "write_note"})  # still run once a limit is reached
@@ -47,6 +47,9 @@ FINALISE = (
     "This task has reached its limit, so you can't use tools any more. Write the best "
     "answer you can now from your plan and notes, and say what you couldn't check."
 )
+APPROVAL_POLL_S = 30  # between checks on an approval the task is waiting for
+APPROVAL_FINAL = frozenset({"rejected", "expired", "done"})
+WAITING = "Waiting for approval"
 FINALISE_JSON = " Reply with only the JSON result."
 
 
@@ -72,6 +75,7 @@ async def _research(task_id: str) -> str:
         "",
         lambda key: research_turn(task_id, key),
         lambda turn_id, key, i: research_tool(task_id, turn_id, key, i),
+        lambda key, approval: wait_for_approval(task_id, key, approval),
     )
     if "halt" in end:
         return await _stop(task_id, end)
@@ -86,12 +90,15 @@ async def turn_loop(
     base: str,
     turn: Callable[[str], Awaitable[dict[str, Any]]],
     tool: Callable[[int, str, int], Awaitable[dict[str, Any]]],
+    wait: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """The loop of a research task or a batch item (called from its workflow body): one
     `turn` step, then one `tool` step per tool call it asked for, until one of them ends
     it. Step keys are `{base}turn{n}`, `{base}turn{n}:retry` and `{base}turn{n}:tool{i}`.
     Returns `{halt}` (a limit, a cancel...), `{ended}` (ended inside a step),
-    `{finished: true}` or `{failed: sentence}` (no usable reply, twice)."""
+    `{finished: true}` or `{failed: sentence}` (no usable reply, twice). A tool call that
+    came back `approval_required` is waited on with `wait(key, approval_id)` (durably, in
+    this body) before the next one."""
     n, retry = 0, False
     while True:
         key = f"{base}turn{n}:retry" if retry else f"{base}turn{n}"
@@ -109,6 +116,10 @@ async def turn_loop(
         limit: dict[str, Any] | None = None
         for i in range(len(out["tool_calls"])):
             done = await tool(out["turn_id"], f"{base}turn{n}:tool{i}", i)
+            if wait is not None and done.get("approval"):
+                waited = await wait(f"{base}turn{n}:tool{i}", done["approval"])
+                if "halt" in waited:
+                    return waited
             if done.get("finished"):
                 return {"finished": True}
             if "halt" in done:
@@ -279,19 +290,92 @@ async def run_tool(scope: Scope, turn_id: int, key: str, index: int) -> dict[str
         ok = bool(saved.messages.get("ok"))
         data = scope.event({"name": name, "ok": ok})
         await d.store.append_event(task.id, "tool_call", data, key=key)
+        if saved.messages.get("approval"):  # still waiting on it
+            return {"ok": ok, "approval": saved.messages["approval"]}
         return {"ok": ok}
     out = await _call_tool(task, key, use, {t["name"] for t in _plan_tools(task)})
     content = json.dumps(out.result if out.ok else {"error": out.error}, ensure_ascii=False)
     if len(content) > MAX_RESULT_CHARS:
         content = content[:MAX_RESULT_CHARS] + TRUNCATED
-    await _exchange(task.id, key, use, out.ok, content)
+    waiting = approval_id(out.result) if out.ok else None
+    await _exchange(task.id, key, use, out.ok, content, approval=waiting)
     await add(scope, started, tool_calls=int(out.called), cost=out.cost_usd)
     data: dict[str, Any] = {"name": name, "ok": out.ok}
     if out.error is not None:
         data["error"] = out.error
     data["urls"] = source_urls(use["name"], use["input"], out) if out.ok else []
     await d.store.append_event(task.id, "tool_call", scope.event(data), key=key)
-    return {"ok": out.ok}
+    return {"ok": out.ok, "approval": waiting} if waiting else {"ok": out.ok}
+
+
+async def wait_for_approval(
+    task_id: str, key: str, approval: str, index: int | None = None
+) -> dict[str, Any]:
+    """Inside a workflow: wait, durably, for the approval the tool call at step `key` is
+    waiting on. Checks every APPROVAL_POLL_S (a `durable.sleep` between checks, so a restart
+    carries on waiting) until it is done, rejected or expired; then the stored exchange holds
+    its result. Returns `{}`, or `halt` when the task ended meanwhile (a stop ends the wait).
+    The wait is outside every step, so it never counts toward the task's time limit; a
+    `waiting` event records how long it took."""
+    n = 0
+    while True:
+        out = await approval_poll(task_id, key, approval, index, n)
+        if "halt" in out:
+            return out
+        if out["final"]:
+            if n:
+                await approval_waited(task_id, key, index, n * APPROVAL_POLL_S)
+            return {}
+        await sleep(APPROVAL_POLL_S)
+        n += 1
+
+
+@step
+async def approval_poll(
+    task_id: str, key: str, approval: str, index: int | None, n: int
+) -> dict[str, Any]:
+    """One check on an approval. Returns `{final: bool}` (when final, the exchange saved at
+    `key` now holds the result: item results stay in the store, not in this output), or
+    `halt` when the task ended or is a day old."""
+    d = current()
+    task = await _task(task_id)
+    if task.status in TERMINAL:
+        return {"halt": task.status}
+    if expired(task.created_at, d.now()):
+        await _end(task_id, "interrupted", error=messages.EXPIRED)
+        return {"halt": "interrupted"}
+    saved = await d.store.find_turn(task_id, key)
+    if saved is None or not saved.messages.get("approval"):
+        return {"final": True}  # already resolved by an earlier run of this step
+    if n == 0:
+        data = {"message": WAITING, "approval_id": approval}
+        if index is not None:
+            data["item"] = index
+        await d.store.append_event(task_id, "waiting", data, key=f"{key}:waiting")
+    out = await d.tools.invoke("approval_status", {"approval_id": approval}, task_id)
+    result = out.result if out.ok and isinstance(out.result, dict) else {}
+    if not out.ok and not out.called:  # the agent can't check: don't wait for ever
+        result = {"status": "expired", "message": "That approval expired."}
+    status = result.get("status")
+    if status not in APPROVAL_FINAL:
+        return {"final": False}  # still waiting (or the check failed: try again)
+    content = json.dumps(result, ensure_ascii=False)
+    if len(content) > MAX_RESULT_CHARS:
+        content = content[:MAX_RESULT_CHARS] + TRUNCATED
+    record = {k: v for k, v in saved.messages.items() if k != "approval"}
+    record["content"] = content
+    record["ok"] = status == "done"
+    await d.store.update_turn(task_id, key, record)
+    return {"final": True}
+
+
+@step
+async def approval_waited(task_id: str, key: str, index: int | None, seconds: int) -> None:
+    """Record how long the task waited (excluded from its time limit)."""
+    data: dict[str, Any] = {"message": WAITING, "waited_s": seconds}
+    if index is not None:
+        data["item"] = index
+    await current().store.append_event(task_id, "waiting", data, key=f"{key}:waited")
 
 
 @step
@@ -483,9 +567,20 @@ async def _call_tool(task: Task, key: str, use: dict[str, Any], allowed: set[str
     return await current().tools.invoke(name, use["input"], task.id)
 
 
-async def _exchange(task_id: str, key: str, use: dict[str, Any], ok: bool, content: str) -> None:
-    """Store one tool exchange (what the context shows back to the model)."""
-    record = {"kind": "tool", "tool_use": use, "ok": ok, "content": content}
+async def _exchange(
+    task_id: str,
+    key: str,
+    use: dict[str, Any],
+    ok: bool,
+    content: str,
+    *,
+    approval: str | None = None,
+) -> None:
+    """Store one tool exchange (what the context shows back to the model). `approval` marks
+    one still waiting for a person's decision (see `wait_for_approval`)."""
+    record: dict[str, Any] = {"kind": "tool", "tool_use": use, "ok": ok, "content": content}
+    if approval:
+        record["approval"] = approval
     await current().store.save_turn(task_id, key, record)
 
 
