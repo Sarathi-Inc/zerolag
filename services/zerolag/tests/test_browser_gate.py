@@ -235,3 +235,12 @@ def test_unsubscribe_and_logout_clicks_are_gated():
     assert risk("Sign out") == "write"
     assert risk("Approve request") == "write"
     assert risk("Next") is None
+
+
+def test_browser_approval_summary_leads_with_the_goal():
+    from zerolag.browser.gate import _summary
+
+    s = _summary("Order a  small pizza\nfor Zerolag Test", "click “Submit order” on httpbin.org")
+    assert s == "Order a small pizza for Zerolag Test — click “Submit order” on httpbin.org"
+    assert _summary("", "click “Buy”").startswith("Browser job: ")
+    assert len(_summary("x" * 500, "y")) < 220

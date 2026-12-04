@@ -239,7 +239,7 @@ def make_gate(
         if risk is None:
             return Allow()
         shot = await ctx.screenshot()  # before the approval, so the person sees it
-        return await ask(step_item(ctx, action, element, risk, shot))
+        return await ask(step_item(ctx, action, element, risk, shot), ctx.goal)
 
     return gate
 
@@ -270,9 +270,18 @@ def make_open_gate(
             return Allow()
         risk, word = found
         shot = await ctx.screenshot()
-        return await ask(open_item(url, risk, word, shot))
+        return await ask(open_item(url, risk, word, shot), ctx.goal)
 
     return gate
+
+
+def _summary(goal: str, label: str) -> str:
+    """The card's summary: the job's goal first, so similar steps from different jobs are told
+    apart, then the step. Agent-written, so Studio shows it as the agent's words."""
+    goal = " ".join(goal.split())
+    if len(goal) > 200:
+        goal = goal[:199] + "…"
+    return f"{goal} — {label}" if goal else f"Browser job: {label}"
 
 
 def _asker(
@@ -283,8 +292,8 @@ def _asker(
     token_id: str | None,
     deadline: datetime,
     settings: Settings | None,
-) -> Callable[[ItemIn], Awaitable[GateResult]]:
-    async def ask(item: ItemIn) -> GateResult:
+) -> Callable[[ItemIn, str], Awaitable[GateResult]]:
+    async def ask(item: ItemIn, goal: str = "") -> GateResult:
         try:
             async with sessionmaker() as db:
                 approval = await approvals.create(
@@ -292,7 +301,7 @@ def _asker(
                     owner_id=owner_id,
                     agent_id=agent_id,
                     token_id=token_id,
-                    summary=f"Browser job: {item.label}",
+                    summary=_summary(goal, item.label),
                     items=[item],
                     settings=settings,
                     expires_at=deadline,
