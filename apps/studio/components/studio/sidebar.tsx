@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BarChart3,
+  MessageSquare,
   Blocks,
   Globe,
   BookOpen,
@@ -108,6 +109,7 @@ export function SidebarBody({
       </div>
       <WorkspaceSwitcher collapsed={collapsed} />
       <nav aria-label="Main" className="flex flex-1 flex-col gap-1">
+        {item("/assistant", "Assistant", MessageSquare)}
         {item("/agents/new", "New agent", Plus, true)}
         {item("/agents", "Agents", Bot)}
         {item("/approvals", "Approvals", ShieldCheck, false, pending)}

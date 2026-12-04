@@ -10,6 +10,7 @@ import { listProjects, listTemplates, startDraft, type ProjectSummary, type Temp
 import { Composer } from "@/components/studio/composer";
 import { TemplateCard } from "@/components/studio/template-card";
 import { ProjectRow } from "@/components/studio/agent-row";
+import { startThread, threadHref } from "@/lib/assistant";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /** Thin line motif, Home only. Colour from currentColor, never above 6% opacity. */
@@ -72,6 +73,16 @@ function HomeContent() {
     }
   }
 
+  async function ask(text: string) {
+    try {
+      const r = await startThread(text);
+      router.push(threadHref(r.thread_id));
+    } catch (e) {
+      toast(errorMessage(e, "Couldn't start that — try again."));
+      return false;
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 pb-8 md:pt-12">
       <section className="relative">
@@ -96,6 +107,16 @@ function HomeContent() {
             onSubmit={start}
           />
         </div>
+      </section>
+
+      <section className="mt-12 max-w-[760px]" aria-labelledby="ask-h">
+        <h2 id="ask-h" className="text-xl font-semibold text-text">
+          Or ask for something to be done now
+        </h2>
+        <p className="mt-1 text-[15px] text-muted">
+          Your assistant can use your apps, the web and a browser, and suggest an AI employee when a task should repeat.
+        </p>
+        <Composer className="mt-4" placeholder="What should I do for you?" onSubmit={ask} />
       </section>
 
       <section className="mt-12" aria-labelledby="tpl-h">
