@@ -25,6 +25,7 @@ from zerolag.employees.routes import router as employees_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
+from zerolag.knowledge.jobs import models as knowledge_models
 from zerolag.knowledge.jobs import recover_jobs, stop_jobs
 from zerolag.knowledge.ontology_routes import router as knowledge_ontology_router
 from zerolag.knowledge.routes import router as knowledge_router
@@ -68,10 +69,17 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
+    warm = (
+        asyncio.create_task(_warm_knowledge_models(app))
+        if app.state.settings.knowledge_warm_models
+        else None
+    )
     try:
         yield
     finally:
         sweeper.cancel()
+        if warm is not None:
+            warm.cancel()
         try:
             await jobs.shutdown()  # unfinished jobs stay pending and resume on the next start
         except Exception:
@@ -94,6 +102,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     await extract_pool.shutdown()  # read_page's extraction workers
                 finally:
                     await _close_owned(app)
+
+
+async def _warm_knowledge_models(app: FastAPI) -> None:
+    """Loads the knowledge search models in the background at start (downloading them on a
+    fresh cache), so the first search after a restart isn't slowed past the tool timeout."""
+    try:
+        embedder, reranker = await knowledge_models(app)
+        await asyncio.to_thread(embedder.embed_query, "warm up")
+        load = getattr(reranker, "_load", None)
+        if load is not None:
+            await asyncio.to_thread(load)
+        log.info("knowledge models ready")
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("could not load the knowledge models in advance")
 
 
 async def _start_jobs(app: FastAPI) -> None:

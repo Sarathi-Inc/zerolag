@@ -550,7 +550,14 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                     .order_by(KnowledgeBase.id)
                 )
             ).all()
-            kb = next((b for b in bases if " ".join(b.name.split()).casefold() == " ".join(base.split()).casefold()), None)
+            kb = next(
+                (
+                    b
+                    for b in bases
+                    if " ".join(b.name.split()).casefold() == " ".join(base.split()).casefold()
+                ),
+                None,
+            )
             if kb is None:
                 kb = KnowledgeBase(
                     id=new_id("kb"), account_id=ctx.owner_id, name=base, level="company"
