@@ -373,11 +373,22 @@ async def _meter(app: FastAPI, run: "_RunInfo", handle: RunHandle, minutes: floa
     if delta <= 0:
         return
     rate = Decimal(str(app.state.settings.browser_usd_per_hour))
-    cost = (Decimal(str(delta)) / 60 * rate).quantize(_QUANTUM)
-    if cost <= 0:
-        return
+    # The whole time's cost, rounded once, less what the run's records already hold (read
+    # back, not remembered: a heartbeat cancelled mid-commit may have written one). Rounding
+    # each increment on its own let the records drift from the total.
+    total = (Decimal(str(minutes)) / 60 * rate).quantize(_QUANTUM)
     try:
         async with app.state.sessionmaker() as db:
+            recorded = await db.scalar(
+                select(func.coalesce(func.sum(ToolEvent.cost_usd), 0)).where(
+                    ToolEvent.token_id == run.token_id,
+                    ToolEvent.run_id == run.id,
+                    ToolEvent.tool == METER_TOOL,
+                )
+            )
+            cost = total - Decimal(recorded or 0)
+            if cost <= 0:
+                return
             db.add(
                 ToolEvent(
                     owner_id=run.owner_id,
@@ -903,6 +914,8 @@ async def _finish(
 ) -> None:
     if beat is not None:
         beat.cancel()
+        # Wait it out: a meter record it is writing must be counted before the last one.
+        await asyncio.gather(beat, return_exceptions=True)
     try:
         await close_session(app, handle.session_id)
         minutes = handle.minutes()

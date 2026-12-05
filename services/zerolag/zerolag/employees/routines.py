@@ -34,6 +34,7 @@ Each run is an `employee` job on the routine's own thread, opened by "Routine: <
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -50,6 +51,7 @@ from zerolag.employees.identity import routine_title
 from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeScanPage
 from zerolag.employees.spec import KIND, routine_limits, routine_messages
 from zerolag.employees.tools import FETCH_EMAILS, GMAIL, _when
+from zerolag.proxy.limits import agent_cap_sentence, cap_sentence
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 log = logging.getLogger(__name__)
@@ -91,6 +93,8 @@ _CONNECTION = {
     "Finish connecting that app.",
 }
 _NOT_ALLOWED = "This agent isn't allowed to use that app."
+# The gateway's spend refusals, up to the amount: passed through as they are.
+_SPEND_LIMITS = tuple(f(Decimal(0)).partition("$")[0] for f in (cap_sentence, agent_cap_sentence))
 
 
 def started(count: int | None = None) -> str:
@@ -447,7 +451,8 @@ def _trigger_ids(app: Any, job: AssistantJob) -> list[str]:
     """The email ids a routine run was handed (from its sealed first message)."""
     try:
         content = jobs.unseal(job.input_json, app.state.settings)[0]["content"]
-        data = content.split("<untrusted_data>\n", 1)[1].split("\n</untrusted_data>", 1)[0]
+        # The trigger is the last block: the owner's instructions before it may hold the tag.
+        data = content.rsplit("<untrusted_data>\n", 1)[1].split("\n</untrusted_data>", 1)[0]
         ids = json.loads(data).get("new_email_ids") or []
     except (IndexError, KeyError, TypeError, ValueError, AttributeError):
         return []
@@ -520,6 +525,8 @@ def _plain(error: Any) -> str:
         return GMAIL_NOT_CONNECTED
     if error == _NOT_ALLOWED:
         return GMAIL_NOT_ALLOWED
+    if isinstance(error, str) and error.startswith(_SPEND_LIMITS):
+        return error  # the daily cap or the agents' share: the real cause, not Gmail
     return GMAIL_FAILED
 
 

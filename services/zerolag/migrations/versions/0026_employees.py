@@ -122,7 +122,11 @@ def downgrade() -> None:
     op.drop_column("assistant_threads", "routine_id")
     op.drop_column("assistant_threads", "agent_id")
     op.drop_column("users", "timezone")
-    # Their usage rows are metering: keep them, under the generic API purpose.
-    op.execute("UPDATE model_tokens SET purpose = 'dev' WHERE purpose = 'employee'")
+    # Their usage rows are metering: keep them, under the generic API purpose. Revoked, so
+    # none becomes a live API token.
+    op.execute(
+        "UPDATE model_tokens SET purpose = 'dev', revoked_at = coalesce(revoked_at, now()) "
+        "WHERE purpose = 'employee'"
+    )
     op.drop_constraint("ck_model_tokens_purpose", "model_tokens", type_="check")
     op.create_check_constraint("ck_model_tokens_purpose", "model_tokens", OLD)

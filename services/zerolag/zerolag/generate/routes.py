@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json, draft
 from zerolag.builder.tools import latest_version
+from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
     BUILDING_MESSAGE,
     NOT_REBUILDABLE_MESSAGE,
@@ -24,6 +25,8 @@ from zerolag.generate.build import (
 from zerolag.scoped import OwnerScope, owner_scope
 
 router = APIRouter(prefix="/api/projects", tags=["builds"])
+
+EMPLOYEE_NOT_REBUILDABLE = "An AI employee isn't built, so there's nothing to rebuild."
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
@@ -45,6 +48,8 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
     latest = await latest_version(db, project.id)
+    if latest is not None and latest.data.get("template") == EMPLOYEE:
+        raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)
     if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
@@ -66,6 +71,8 @@ async def rebuild_template(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
     latest = await latest_version(db, project.id)
+    if latest is not None and latest.data.get("template") == EMPLOYEE:
+        raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)
     if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:

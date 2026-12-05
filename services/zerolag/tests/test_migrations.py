@@ -269,5 +269,6 @@ def test_employees_migration_downgrades_and_upgrades() -> None:
     )
     command.downgrade(cfg, "0025")
     assert asyncio.run(run(tables)) == []
-    assert asyncio.run(run("SELECT purpose FROM model_tokens"))[0][0] == "dev"
+    (row,) = asyncio.run(run("SELECT purpose, revoked_at FROM model_tokens"))
+    assert row[0] == "dev" and row[1] is not None  # never a live API token
     command.upgrade(cfg, "head")

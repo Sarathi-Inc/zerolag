@@ -392,6 +392,50 @@ async def test_a_scan_cut_off_resumes_from_its_checkpointed_pages(app, apps):
     assert len(apps.actions_called(et.FETCH_EMAILS)) == 3
 
 
+async def test_a_long_scan_fits_in_a_chat_jobs_forty_steps(running, apps):
+    """Final review I1: the tool's own page fetches don't spend the job's steps. A chat with
+    an employee (40 steps) scans all 40 pages plus the profile, 41 gateway calls."""
+    app = running
+    owner = await _owner(app)
+    await _connect(app, owner, "gmail", "googledrive")
+    employee = await _employee(app, owner, _plan(apps=APPS_PLAN))
+    apps.pages = {
+        ("" if i == 0 else f"p{i}"): {
+            "messages": [_msg(f"m{i}", f"Friend {i} <f{i}@friends.test>", ME, 1 + i / 100)],
+            **({"nextPageToken": f"p{i + 1}"} if i < et.MAX_PAGES - 1 else {}),
+        }
+        for i in range(et.MAX_PAGES)
+    }
+
+    def outcome(messages):
+        (result,) = _last_results(messages)
+        assert '"messages_scanned": 40' in result, result
+        return [use("final_answer", {"text": "Ranked."}, 3)]
+
+    Script(app, [PLAN], [use(et.PEOPLE_RANK, {"months": 12}, 1)], outcome)
+    job_id = await jobs.start_job(
+        app,
+        owner_id=owner,
+        thread_id=employee.chat_thread_id,
+        kind=employee_spec.KIND,
+        messages=[{"role": "user", "content": "Who do I talk to most?"}],
+        agent_id=employee.project_id,
+    )
+    job = await _until(app, job_id, "done", "error", "stopped")
+    assert job.status == "done", job.error
+    assert job.max_steps == jobs.MAX_STEPS == 40
+    assert len(apps.actions_called(et.FETCH_EMAILS)) == et.MAX_PAGES
+    async with app.state.sessionmaker() as db:
+        counted = await db.scalar(
+            text(
+                "SELECT count(*) FROM tool_events WHERE run_id = :r AND tool = 'app_run'"
+                " AND status != 'refused'"
+            ),
+            {"r": job_id},
+        )
+    assert counted == et.MAX_PAGES + 1  # still metered and audited under the job's run id
+
+
 async def test_people_rank_needs_gmail_in_the_plan(app, apps):
     owner = await _owner(app)
     await _connect(app, owner, "gmail")

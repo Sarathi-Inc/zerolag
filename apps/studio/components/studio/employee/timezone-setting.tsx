@@ -10,7 +10,7 @@ const selectClass =
   "h-10 w-full max-w-sm rounded-input border border-input bg-surface px-3 text-[15px] text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60";
 
 export const TIMEZONE_HINT =
-  "Schedules run in this time zone unless a routine names its own. It applies to your whole account.";
+  "New schedules use this time zone. To move an existing routine, ask for the change in its plan.";
 
 /** The account-wide time zone picker (Settings, and an agent's Settings tab). */
 export function TimezoneSetting() {

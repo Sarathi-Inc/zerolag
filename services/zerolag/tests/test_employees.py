@@ -888,3 +888,30 @@ async def test_assistant_thread_lists_exclude_employee_threads(running):
         assert r.status_code == 200, r.text
         job = await _ended(app, r.json()["job_id"])
         assert (job.kind, job.agent_id, job.status) == ("employee", employee.project_id, "done")
+
+
+async def test_an_employee_cant_be_rebuilt(app):
+    """Final review M1: a plain 409 sentence, not a 500, on a direct API call."""
+    from zerolag.generate.routes import EMPLOYEE_NOT_REBUILDABLE
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/auth/signup", json={"email": "rb@example.com", "password": "correct-horse-1"}
+        )
+        assert r.status_code == 201, r.text
+        async with app.state.sessionmaker() as db:
+            owner = await db.scalar(select(User.id).where(User.email == "rb@example.com"))
+        employee = await _employee(app, owner)
+        async with app.state.sessionmaker() as db:
+            await db.execute(
+                update(PrdVersion)
+                .where(PrdVersion.project_id == employee.project_id)
+                .values(approved_at=func.now())
+            )
+            await db.commit()
+        for path in ("rebuild", "rebuild-template"):
+            r = await c.post(f"/api/projects/{employee.project_id}/{path}", json={})
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"] == EMPLOYEE_NOT_REBUILDABLE

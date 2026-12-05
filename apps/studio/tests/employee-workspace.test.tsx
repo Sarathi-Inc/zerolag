@@ -64,6 +64,7 @@ import {
 } from "@/components/studio/employee/employee-chat";
 import { PermissionsView, RoleView, appActions } from "@/components/studio/employee/role";
 import { ProjectRow } from "@/components/studio/agent-row";
+import { TIMEZONE_HINT } from "@/components/studio/employee/timezone-setting";
 import type { Agent, EmployeePlan, ProjectAgent } from "@/lib/data";
 
 const html = (el: ReactElement) => renderToStaticMarkup(el);
@@ -357,6 +358,11 @@ describe("notices and time zone", () => {
     expect(zoneToSet({ timezone: null }, "Asia/Kolkata")).toBe("Asia/Kolkata");
     expect(zoneToSet({ timezone: "Europe/Paris" }, "Asia/Kolkata")).toBeNull();
     expect(zoneToSet({ timezone: null }, null)).toBeNull();
+  });
+  it("says the account zone only applies to new schedules", () => {
+    expect(TIMEZONE_HINT).toBe(
+      "New schedules use this time zone. To move an existing routine, ask for the change in its plan.",
+    );
   });
   it("keeps an approved employee's plan open to a change in the builder", () => {
     expect(isActiveEmployeePlan({ status: "ready", prd: { template: "employee" } })).toBe(true);

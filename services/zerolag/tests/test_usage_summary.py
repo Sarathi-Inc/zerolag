@@ -218,3 +218,36 @@ async def test_tools_source_and_by_tool(app):
 
     empty, _ = await _signup(app, "e@example.com")
     assert (await empty.get("/api/usage")).json()["byTool"] == []
+
+
+async def test_employee_spend_is_its_own_agent_row(app):
+    """Final review I2: an AI employee has no runtime; its events carry its project id."""
+    c, uid = await _signup(app, "a@example.com")
+    async with app.state.sessionmaker() as s:
+        employee = Project(owner_id=uid, title="Inbox helper", prompt="x", status="ready")
+        assistant = Project(owner_id=uid, title="Assistant", prompt="x", kind="assistant")
+        s.add_all([employee, assistant])
+        await s.commit()
+        eid, aid = employee.id, assistant.id
+    await _event(app, uid, "employee", "0.04", agent_id=eid)
+    await _tool_event(app, uid, "employee", "0.01", agent_id=eid)
+    await _event(app, uid, "assistant", "0.02", agent_id=aid)
+    await _event(app, uid, "dev", "0.05")
+
+    j = (await c.get("/api/usage?days=7")).json()
+    agents = {a["name"]: a for a in j["byAgent"]}
+    assert agents["Inbox helper"] == {
+        "projectId": eid,
+        "name": "Inbox helper",
+        "costUsd": 0.05,
+        "calls": 2,
+    }
+    # the Assistant's own spend stays where it was, beside the API token's
+    assert agents["Other API use"] == {
+        "projectId": None,
+        "name": "Other API use",
+        "costUsd": 0.07,
+        "calls": 2,
+    }
+    proj = (await c.get(f"/api/projects/{eid}/usage?days=7")).json()
+    assert proj["totals"] == {"costUsd": 0.05, "calls": 2}

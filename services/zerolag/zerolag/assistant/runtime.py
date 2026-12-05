@@ -197,6 +197,31 @@ def register_tick(name: str, cron: str, run: Tick) -> None:
     _TICKS[name] = (cron, run)
 
 
+TICK_KEEP = timedelta(days=1)  # a finished tick's DBOS record, then deleted
+TICK_PRUNE_BATCH = 1000
+
+
+async def prune_ticks(now: datetime) -> int:
+    """Delete the registered ticks' finished DBOS workflow records older than `TICK_KEEP`
+    (one a minute otherwise piles up for good), at most a batch at a time. Returns how many."""
+    from dbos import DBOS
+
+    if not _TICKS:
+        return 0
+    old = await DBOS.list_workflows_async(
+        name=list(_TICKS),
+        status=["SUCCESS", "ERROR", "CANCELLED"],
+        completed_before=(now - TICK_KEEP).isoformat(),
+        limit=TICK_PRUNE_BATCH,
+        load_input=False,
+        load_output=False,
+    )
+    ids = [w.workflow_id for w in old]
+    if ids:
+        await DBOS.delete_workflows_async(ids)
+    return len(ids)
+
+
 # --- the model ------------------------------------------------------------------------------
 
 
@@ -436,7 +461,11 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             name,
             agent_id=job.agent_id,
             tools=spec.gateway_tools(),
-            max_tool_calls=min(MAX_TOOL_CALLS, job.max_steps),
+            # The runtime counts the model's tool calls against `max_steps` itself. This cap
+            # also counts the calls an in-process tool makes (a people scan's page fetches,
+            # an attachment's reads), which keep the job id as their run id so audit and
+            # approval expiry find them: so it is the gateway's ceiling, not `max_steps`.
+            max_tool_calls=MAX_TOOL_CALLS,
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
         )
@@ -1060,10 +1089,17 @@ def _tick_body(rt: _Runtime, name: str, run: Tick) -> Any:
             task = asyncio.current_task()
             if task is not None:
                 rt.tasks.add(task)
+            now = _now()
             try:
-                await run(rt.app, _now())
-            except Exception:
-                log.exception("a scheduled tick failed")
+                try:
+                    await run(rt.app, now)
+                except Exception:
+                    log.exception("a scheduled tick failed")
+                try:
+                    if now.minute % 10 == 0:  # a batch is far more than 10 minutes' ticks
+                        await prune_ticks(now)
+                except Exception:
+                    log.exception("old tick records couldn't be pruned")
             finally:
                 if task is not None:
                     rt.tasks.discard(task)
