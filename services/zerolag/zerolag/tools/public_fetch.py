@@ -243,6 +243,8 @@ async def _resolve(resolver: Resolver, host: str) -> list[str]:
 
 def _type_matches(content_type: str, accept: tuple[str, ...]) -> bool:
     for pattern in accept:
+        if pattern == "*/*":
+            return True
         if pattern.startswith("+") and content_type.endswith(pattern):
             return True
         if content_type == pattern:
@@ -362,10 +364,13 @@ async def public_get(
     max_redirects: int = 3,
     accept: tuple[str, ...],
     read_error_body: bool = True,
+    schemes: tuple[str, ...] | None = None,
 ) -> FetchResult:
     """GET a public URL. Raises NotPublic on refusal and FetchFailed on failure.
 
-    With read_error_body=False, a 4xx/5xx reply comes back with an empty body unread."""
+    With read_error_body=False, a 4xx/5xx reply comes back with an empty body unread.
+    `schemes` narrows the allowed schemes (e.g. https only) for the URL and every redirect.
+    `accept` may hold "*/*" for any type."""
     try:
         async with asyncio.timeout(timeout_s):
             current: str | httpx.URL = url
@@ -375,6 +380,8 @@ async def public_get(
                     parsed, host, literal = _check_url(current)
                 except FetchFailed:
                     raise FetchFailed(invalid) from None
+                if schemes is not None and parsed.scheme not in schemes:
+                    raise NotPublic()
                 ips = [literal] if literal else await _resolve(resolver, host)
                 result, location = await _try_addresses(
                     parsed,

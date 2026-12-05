@@ -187,8 +187,9 @@ def args_hash(args: dict) -> str:
 
 
 # In-process callers that read a result in code (an AI employee's people ranking pages mail
-# headers) lift the 50,000-character cap for their own calls. A context variable: nothing that
-# arrives over HTTP can set it, and the model never sees those results whole.
+# headers; attachment downloads) get it whole: not cut at 50,000 characters, file links kept.
+# A context variable: nothing that arrives over HTTP can set it, and the model never sees
+# those results whole.
 _UNCAPPED: ContextVar[bool] = ContextVar("zerolag_app_results_uncapped", default=False)
 
 
@@ -200,6 +201,23 @@ def uncapped() -> Iterator[None]:
         yield
     finally:
         _UNCAPPED.reset(token)
+
+
+FILE_LINK_KEYS = ("s3url",)  # a provider's presigned download links
+FILE_LINK = "[A file Zerolag can read for you. The link isn't shown.]"
+
+
+def _without_file_links(value: Any) -> Any:
+    """A result with the provider's presigned file links replaced: an agent never gets a
+    link that opens the owner's file without a login. Zerolag's own tools read the file."""
+    if isinstance(value, dict):
+        return {
+            k: FILE_LINK if k in FILE_LINK_KEYS and isinstance(v, str) else _without_file_links(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_file_links(v) for v in value]
+    return value
 
 
 def cap_result(result: dict) -> dict:
@@ -571,7 +589,9 @@ async def execute(
         log.error("app action failed: %s", type(exc).__name__)
         return False, FAILED
     whole = out if isinstance(out, dict) else {"result": out}
-    return True, whole if _UNCAPPED.get() else cap_result(whole)
+    if _UNCAPPED.get():
+        return True, whole
+    return True, cap_result(_without_file_links(whole))
 
 
 class _Refusal:

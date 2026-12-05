@@ -27,6 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import PLAN, Script, _last_results, use
 from test_employees import _employee, _messages, _owner, _plan, _until
+from test_tools_web import as_network
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.identity import AgentIdentity
@@ -50,6 +51,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 PDF = (FIXTURES / "attachment.pdf").read_bytes()
 FILES = "https://files.fake.test"
 ME = "me@home.test"
+PUBLIC_IP = "93.184.216.34"
 NOW = datetime.now(UTC)
 
 
@@ -180,9 +182,14 @@ def files(app) -> dict[str, bytes]:
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = stored.get(request.url.path.lstrip("/"))
-        return httpx.Response(404) if body is None else httpx.Response(200, content=body)
+        return as_network(
+            httpx.Response(404) if body is None else httpx.Response(200, content=body)
+        )
 
-    app.state.file_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app.state.file_http_factory = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), trust_env=False
+    )
+    app.state.tools_resolver = lambda host: [PUBLIC_IP]  # files.fake.test is public
     return stored
 
 
@@ -634,12 +641,14 @@ async def test_drive_filing_always_waits_for_an_approval(running, apps, files):
     assert approval.summary == "File 1 email attachment in Google Drive"
     assert (item.app, item.action, item.risk) == ("googledrive", composite.DRIVE_FILING, "write")
     assert item.label == (
-        'Save "policy.pdf" to Documents/Insurance/Car (from "Your car insurance renewal")'
+        'Save "policy.pdf" to Documents/Insurance/Car (PDF, from "Your car insurance renewal")'
     )
     assert svc.item_args(item, app.state.settings) == {
         "folder_path": "Documents/Insurance/Car",
         "name": "policy.pdf",
         "subject": "Your car insurance renewal",
+        "original_name": "policy.pdf",
+        "file_type": "PDF",
         "message_id": "m1",
         "attachment_id": "att1",
     }
@@ -722,3 +731,246 @@ async def test_the_composite_runs_at_once_only_under_a_standing_permission(app, 
     assert body["result"]["ok"] and body["result"]["result"]["filed"] is True
     assert body["result"]["result"]["folder_path"] == "My Drive"
     assert len(apps.uploads) == 1
+
+
+# --- fix round 1: downloads stay public, the real file decides, own bases only ----------------
+
+
+async def test_downloads_only_reach_public_https_addresses(app, files):
+    """I-1: a download link, or a redirect it leads to, that reaches a private, loopback or
+    link-local address (or leaves https) is refused with a plain sentence."""
+    files["ok"] = PDF
+    assert await composite.download(app, f"{FILES}/ok") == PDF
+    hops: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        where = hops.get(request.url.path)
+        if where:
+            return httpx.Response(302, headers={"location": where})
+        return as_network(httpx.Response(200, content=b"secret"))
+
+    app.state.file_http_factory = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), trust_env=False
+    )
+    hops["/meta"] = "http://169.254.169.254/latest/meta-data/"
+    hops["/inner"] = "https://10.0.0.5/db"
+    hops["/down"] = "http://files.fake.test/x"
+    for url in (
+        "https://127.0.0.1/file",
+        "https://[::1]/file",
+        "http://files.fake.test/file",  # not https
+        f"{FILES}/meta",
+        f"{FILES}/inner",
+        f"{FILES}/down",
+    ):
+        with pytest.raises(composite.FileError) as refused:
+            await composite.download(app, url)
+        assert str(refused.value) == composite.NOT_PUBLIC_FILE, url
+    # a name that resolves to a private address
+    app.state.tools_resolver = lambda host: ["10.1.2.3"]
+    with pytest.raises(composite.FileError) as refused:
+        await composite.download(app, f"{FILES}/ok")
+    assert str(refused.value) == composite.NOT_PUBLIC_FILE
+
+
+async def test_attachment_text_refuses_a_link_to_a_private_address(app, apps, files):
+    apps.messages["m1"] = _with_attachment("m1", "renewal.pdf", "att1")
+    app.state.tools_resolver = lambda host: ["127.0.0.1"]
+    ctx = await _ctx(app)
+    out = await et.attachment_text(ctx, {"message_id": "m1", "attachment_id": "att1"})
+    assert out.result == {"ok": False, "error": composite.NOT_PUBLIC_FILE}
+
+
+async def test_an_agent_never_gets_the_attachments_download_link(app, apps):
+    """M-5: a direct read of the attachment action hides the presigned link."""
+    ctx = await _ctx(app)
+    body = await ctx.call_tool(
+        "app_run",
+        {
+            "app": "gmail",
+            "action": composite.GET_ATTACHMENT,
+            "args": {"message_id": "m1", "attachment_id": "att1", "file_name": "a.pdf"},
+        },
+    )
+    assert body["result"]["ok"] and FILES not in json.dumps(body)
+    assert body["result"]["result"]["file"]["s3url"] == app_tools_link()
+
+
+def app_tools_link() -> str:
+    from zerolag.connections import tools as app_tools
+
+    return app_tools.FILE_LINK
+
+
+async def test_the_real_attachment_decides_what_is_filed(app, apps, files):
+    """I-2: an .exe proposed as "Invoice.pdf" is left out; a real PDF with another name keeps
+    its type, and the card shows its own name and type."""
+    ctx = await _ctx(app)
+    message = _with_attachment("m1", "payload.exe", "att1")
+    message["attachmentList"][0]["mimeType"] = "application/x-msdownload"
+    message["attachmentList"].append(
+        {
+            "attachmentId": "att2",
+            "filename": "scan_0042.pdf",
+            "mimeType": "application/pdf",
+            "size": len(PDF),
+        }
+    )
+    message["attachmentList"].append(
+        {"attachmentId": "att3", "filename": "photo.png", "mimeType": "image/png", "size": 9}
+    )
+    apps.messages["m1"] = message
+
+    def one(att: str, name: str) -> dict:
+        return {"message_id": "m1", "attachment_id": att, "folder_path": "Docs", "name": name}
+
+    out = await et.drive_file_attachment(ctx, {"files": [one("att1", "Invoice.pdf")]})
+    assert out.result == {
+        "ok": False,
+        "error": et.NOTHING_TO_FILE,
+        "skipped": [{"name": "Invoice.pdf", "note": composite.WRONG_TYPE}],
+    }
+    out = await et.drive_file_attachment(
+        ctx,
+        {
+            "files": [
+                one("att1", "Invoice.pdf"),
+                one("att2", "Car policy"),  # no extension: the real one is added
+                one("att3", "photo.pdf"),  # a PNG called .pdf
+            ]
+        },
+    )
+    inner = out.result["result"]
+    assert inner["status"] == "approval_required"
+    assert inner["skipped"] == [
+        {"name": "Invoice.pdf", "note": composite.WRONG_TYPE},
+        {"name": "photo.pdf", "note": composite.MISMATCH},
+    ]
+    async with app.state.sessionmaker() as db:
+        (item,) = (
+            await db.scalars(
+                select(ApprovalItem).where(ApprovalItem.approval_id == inner["approval_id"])
+            )
+        ).all()
+    assert item.label == (
+        'Save "Car policy.pdf" to Docs (attachment "scan_0042.pdf", PDF, from '
+        '"Your car insurance renewal")'
+    )
+    args = svc.item_args(item, app.state.settings)
+    assert (args["name"], args["original_name"], args["file_type"]) == (
+        "Car policy.pdf",
+        "scan_0042.pdf",
+        "PDF",
+    )
+
+
+async def test_at_filing_time_the_bytes_decide(app, apps, files):
+    """I-2, in the composite itself: whatever the card or the names say, the downloaded bytes
+    must be a fileable type and match the destination name."""
+    from zerolag.connections.models import StandingPermission
+
+    ctx = await _ctx(app)
+    async with app.state.sessionmaker() as db:
+        db.add(
+            StandingPermission(
+                owner_id=ctx.owner_id,
+                agent_id=ctx.agent_id,
+                app="googledrive",
+                action=composite.DRIVE_FILING,
+            )
+        )
+        await db.commit()
+    files["exe"] = b"MZ\x90\x00" + b"\x00" * 64
+    files["png"] = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+    async def file(att: str, name: str) -> dict:
+        args = {"message_id": "m1", "attachment_id": att, "folder_path": "", "name": name}
+        body = await ctx.call_tool(
+            "app_run",
+            {"app": "googledrive", "action": composite.DRIVE_FILING, "args": args},
+        )
+        return body["result"]
+
+    assert (await file("exe", "Invoice.pdf"))["error"] == composite.WRONG_TYPE
+    assert (await file("png", "photo.pdf"))["error"] == composite.MISMATCH
+    assert apps.uploads == []
+    assert (await file("png", "photo.png"))["ok"]
+    assert apps.uploads[0][3] == "image/png"
+
+
+def test_sniffing_and_names():
+    import io
+    import zipfile
+
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as z:
+        z.writestr("word/document.xml", "<w/>")
+    plain_zip = io.BytesIO()
+    with zipfile.ZipFile(plain_zip, "w") as z:
+        z.writestr("a.txt", "a")
+    assert composite.sniff(PDF) == "application/pdf"
+    assert composite.sniff(docx.getvalue()) == composite.DOCX
+    assert composite.sniff(plain_zip.getvalue()) is None
+    assert composite.sniff(b"\xff\xd8\xff\xe0rest") == "image/jpeg"
+    assert composite.sniff(b"MZ\x90") is None
+    assert composite.real_type("a.pdf", "application/octet-stream") == "application/pdf"
+    assert composite.real_type("a.exe", "application/pdf") is None  # they disagree
+    assert composite.real_type("a.pdf", "application/x-msdownload") is None
+    assert composite.destination_name("Car policy", "application/pdf") == "Car policy.pdf"
+    assert composite.destination_name("x.jpeg", "image/jpeg") == "x.jpeg"
+    assert composite.destination_name("x.pdf", "image/png") is None
+    assert composite.destination_name("x.exe", "application/pdf") is None
+
+
+async def test_knowledge_writes_only_reach_the_employees_own_bases(kapp, apps):
+    """I-3: an owner base the plan doesn't name is refused and left alone; a plan base the
+    owner turned off for this employee stays off and gets nothing."""
+    from zerolag.knowledge.models import AgentConnection, IngestJob
+    from zerolag_knowledge.models import KnowledgeBase
+
+    app = kapp
+    owner = await _owner(app)
+    async with app.state.sessionmaker() as db:
+        db.add(
+            KnowledgeBase(id="kb_pol", account_id=owner, name="Company policies", level="company")
+        )
+        await db.commit()
+    employee = await _employee(app, owner, _plan(apps=APPS_PLAN, knowledgeBases=["Clients"]))
+    async with app.state.sessionmaker() as db:
+        plaintext, _ = await issue_token(
+            db, owner, "employee", "t", agent_id=employee.project_id, tools=["app_run"]
+        )
+        await db.commit()
+    ctx = Ctx(app, "asj_kb", owner, employee.chat_thread_id, employee.project_id, plaintext)
+    out = await et.knowledge_write(
+        ctx, {"base": "Company policies", "title": "Refund policy", "text": "No refunds."}
+    )
+    assert out.result == {"ok": False, "error": et.NOT_ITS_BASE}
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(func.count()).select_from(IngestJob)) == 0
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(AgentConnection)
+                .where(AgentConnection.kb_id == "kb_pol")
+            )
+            == 0
+        )
+        clients = await db.scalar(select(KnowledgeBase).where(KnowledgeBase.name == "Clients"))
+        conn = await db.get(AgentConnection, (employee.project_id, clients.id))
+        conn.enabled = False  # the owner turns it off for this employee
+        await db.commit()
+    out = await et.knowledge_write(ctx, {"base": "clients", "title": "Acme", "text": "A client."})
+    assert out.result == {"ok": False, "error": et.BASE_OFF}
+    async with app.state.sessionmaker() as db:
+        conn = await db.get(AgentConnection, (employee.project_id, clients.id))
+        assert conn.enabled is False
+        assert await db.scalar(select(func.count()).select_from(IngestJob)) == 0
+    # its plan's base, once on again, takes the write
+    async with app.state.sessionmaker() as db:
+        conn = await db.get(AgentConnection, (employee.project_id, clients.id))
+        conn.enabled = True
+        await db.commit()
+    out = await et.knowledge_write(ctx, {"base": "Clients", "title": "Acme", "text": "A client."})
+    assert out.result["ok"] and out.result["base"] == "Clients"
+    await _ingested(app)

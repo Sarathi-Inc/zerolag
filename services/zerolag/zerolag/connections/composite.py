@@ -11,21 +11,33 @@ approved-item executor.
 create each folder along `folder_path` in Drive, upload the file there. The card shows the
 folder path, the file name and the email's subject.
 
-Downloads come from the provider as a file reference (a URL), fetched here with a size cap and
-a timeout. The URL never appears in a result or an error.
+Downloads come from the provider as a file reference (a URL), fetched here through the public
+fetch checks (`tools/public_fetch.public_get`, https only): every hop's address must be public,
+redirects are re-checked, with a size cap and a timeout. The URL never appears in a result or
+an error.
+
+What gets filed is decided by the file itself, not by the name the agent chose: the bytes must
+be a PDF, a Word document or a common image (`sniff`), and the destination name's extension
+must say the same type.
 """
 
-import asyncio
+import io
 import logging
+import zipfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-import httpx
-
 from zerolag.connections.models import Connection
 from zerolag.connections.provider import ActionInfo, ConnectionProvider
+from zerolag.tools.public_fetch import (
+    FetchFailed,
+    NotPublic,
+    default_client_factory,
+    public_get,
+    system_resolver,
+)
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +51,9 @@ DOWNLOAD_FAILED = "The attachment couldn't be downloaded. Try again."
 TOO_BIG = "This file is over 20 MB, so it wasn't filed."
 TOO_BIG_FOR_DRIVE = "This file is over 5 MB, the most Drive filing can upload, so it wasn't filed."
 WRONG_TYPE = "Only PDF, Word (DOCX) and image files are filed, so this one was skipped."
+MISMATCH = "The file name doesn't match what the attachment really is, so it wasn't filed."
+UNCHECKED = "This attachment couldn't be checked, so it wasn't filed."
+NOT_PUBLIC_FILE = "The attachment's download address isn't public, so Zerolag won't open it."
 BAD_FOLDER = "That folder path isn't valid."
 BAD_NAME = "That file name isn't valid."
 NO_UPLOADS = "This app can't take uploads here."
@@ -66,9 +81,29 @@ FILEABLE = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".heic": "image/heic",
-    ".heif": "image/heif",
+    ".heif": "image/heic",
 }
 FILEABLE_MIMES = set(FILEABLE.values())
+EXTENSION = {  # each type's usual extension
+    "application/pdf": ".pdf",
+    DOCX: ".docx",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/heic": ".heic",
+}
+TYPE_NAMES = {
+    "application/pdf": "PDF",
+    DOCX: "Word document",
+    "image/jpeg": "JPEG image",
+    "image/png": "PNG image",
+    "image/gif": "GIF image",
+    "image/webp": "WebP image",
+    "image/heic": "HEIC image",
+}
+_MIME_ALIASES = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/heif": "image/heic"}
+GENERIC_MIMES = ("", "application/octet-stream", "binary/octet-stream")
 
 
 class FileError(Exception):
@@ -107,18 +142,73 @@ def get(app: str, action: str) -> Composite | None:
 # --- files ---------------------------------------------------------------------------------
 
 
-def fileable(name: str, mimetype: str | None = None) -> bool:
-    """PDF, DOCX or a common image, by the name's extension or the given type."""
-    if PurePosixPath(name.lower()).suffix in FILEABLE:
-        return True
-    return (mimetype or "").split(";")[0].strip().lower() in FILEABLE_MIMES
+def _mime(value: str | None) -> str:
+    plain = (value or "").split(";")[0].strip().lower()
+    return _MIME_ALIASES.get(plain, plain)
 
 
-def mimetype_for(name: str, given: str | None = None) -> str:
-    given = (given or "").split(";")[0].strip().lower()
-    if given and given != "application/octet-stream":
-        return given
-    return FILEABLE.get(PurePosixPath(name.lower()).suffix, "application/octet-stream")
+def type_of_name(name: str) -> str | None:
+    """The fileable type a name's extension says, or None."""
+    return FILEABLE.get(PurePosixPath(name.lower()).suffix)
+
+
+def _has_extension(name: str) -> bool:
+    suffix = PurePosixPath(name.lower()).suffix
+    return 1 < len(suffix) <= 6 and suffix[1:].isalnum()
+
+
+def real_type(name: str, mimetype: str | None) -> str | None:
+    """The fileable type of an attachment from its own (original) name and type: the two must
+    agree when both say something; a generic type defers to the name. None: not fileable."""
+    by_name, given = type_of_name(name), _mime(mimetype)
+    if by_name is None and _has_extension(name):
+        return None  # a name that says another type (an .exe)
+    if given in GENERIC_MIMES:
+        return by_name
+    if given not in FILEABLE_MIMES:
+        return None
+    return given if by_name in (None, given) else None
+
+
+def sniff(content: bytes) -> str | None:
+    """The fileable type the bytes really are, from their signature, or None."""
+    head = content[:16]
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heif"):
+        return "image/heic"
+    if head.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                if "word/document.xml" in z.namelist():
+                    return DOCX
+        except (zipfile.BadZipFile, ValueError):
+            return None
+    return None
+
+
+def type_name(mime: str) -> str:
+    return TYPE_NAMES.get(mime, "file")
+
+
+def destination_name(name: str, mime: str) -> str | None:
+    """The name to save a file of type `mime` as: `name`, with the type's extension added
+    when it has none. None: the name's extension says another type."""
+    suffix = PurePosixPath(name.lower()).suffix
+    said = FILEABLE.get(suffix)
+    if said == mime:
+        return name
+    if said is None and not _has_extension(name):
+        return f"{name}{EXTENSION[mime]}"[:MAX_NAME]
+    return None
 
 
 def clean_name(name: Any) -> str:
@@ -143,40 +233,35 @@ def folder_segments(path: Any) -> list[str]:
     return parts
 
 
-def _http(app: Any) -> httpx.AsyncClient:
-    client = getattr(app.state, "file_http", None)
-    if client is None:
-        client = app.state.file_http = httpx.AsyncClient(
-            trust_env=False, follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_S
-        )
-    return client
-
-
 async def download(
     app: Any, url: Any, max_bytes: int = MAX_FILE_BYTES, too_big: str = TOO_BIG
 ) -> bytes:
-    """The bytes behind a provider's file reference, at most `max_bytes` (else `too_big`)."""
-    if not isinstance(url, str) or not url.startswith("https://"):
+    """The bytes behind a provider's file reference, at most `max_bytes` (else `too_big`).
+    https only, public addresses only, each redirect re-checked (`public_get`). Tests set
+    `app.state.file_http_factory` (a MockTransport client) and `app.state.tools_resolver`."""
+    if not isinstance(url, str):
         raise FileError(DOWNLOAD_FAILED)
-    buf = bytearray()
     try:
-        async with asyncio.timeout(DOWNLOAD_TIMEOUT_S):
-            async with _http(app).stream("GET", url) as r:
-                if r.status_code != 200:
-                    raise FileError(DOWNLOAD_FAILED)
-                try:
-                    declared = int(r.headers.get("content-length") or 0)
-                except ValueError:
-                    declared = 0
-                if declared > max_bytes:
-                    raise FileError(too_big)
-                async for chunk in r.aiter_bytes():
-                    buf += chunk
-                    if len(buf) > max_bytes:
-                        raise FileError(too_big)
-    except (httpx.HTTPError, TimeoutError):
+        got = await public_get(
+            url,
+            resolver=getattr(app.state, "tools_resolver", None) or system_resolver,
+            client_factory=getattr(app.state, "file_http_factory", None) or default_client_factory,
+            max_bytes=max_bytes,
+            timeout_s=DOWNLOAD_TIMEOUT_S,
+            max_redirects=3,
+            accept=("*/*",),
+            read_error_body=False,
+            schemes=("https",),
+        )
+    except NotPublic:
+        raise FileError(NOT_PUBLIC_FILE) from None
+    except FetchFailed:
         raise FileError(DOWNLOAD_FAILED) from None
-    return bytes(buf)
+    if got.status != 200:
+        raise FileError(DOWNLOAD_FAILED)
+    if got.truncated:
+        raise FileError(too_big)
+    return got.body
 
 
 def attachment_ref(out: Any) -> tuple[str | None, str | None, str | None]:
@@ -197,9 +282,10 @@ def attachment_ref(out: Any) -> tuple[str | None, str | None, str | None]:
 async def _do(
     sm: Any, owner_id: str, conn: Connection, provider: ConnectionProvider, action: str, args: dict
 ) -> dict:
-    from zerolag.connections.tools import execute
+    from zerolag.connections.tools import execute, uncapped
 
-    ok, out = await execute(sm, owner_id, conn, provider, action, args)
+    with uncapped():  # read here in code: whole, with its file links
+        ok, out = await execute(sm, owner_id, conn, provider, action, args)
     if not ok:
         raise FileError(out)
     return out if isinstance(out, dict) else {}
@@ -247,6 +333,7 @@ async def drive_file_attachment(
     name = clean_name(args.get("name"))
     if not name:
         raise FileError(BAD_NAME)
+    original = clean_name(args.get("original_name")) or name
     segments = folder_segments(args.get("folder_path"))
     message_id, attachment_id = args.get("message_id"), args.get("attachment_id")
     if not isinstance(message_id, str) or not isinstance(attachment_id, str):
@@ -266,15 +353,20 @@ async def drive_file_attachment(
         mail,
         mail_provider,
         GET_ATTACHMENT,
-        {"message_id": message_id, "attachment_id": attachment_id, "file_name": name},
+        {"message_id": message_id, "attachment_id": attachment_id, "file_name": original},
     )
     _, given_mime, url = attachment_ref(got)
-    if not fileable(name, given_mime):
+    if _mime(given_mime) not in GENERIC_MIMES and _mime(given_mime) not in FILEABLE_MIMES:
         raise FileError(WRONG_TYPE)
     content = await download(app, url, MAX_FILE_BYTES)
     if len(content) > DRIVE_UPLOAD_MAX:
         raise FileError(TOO_BIG_FOR_DRIVE)
-    mime = mimetype_for(name, given_mime)
+    # What the bytes are decides, whatever the names say; the name must say the same.
+    mime = sniff(content)
+    if mime is None:
+        raise FileError(WRONG_TYPE)
+    if type_of_name(name) != mime:
+        raise FileError(MISMATCH)
     # 2. the folders, then 3. the upload
     folder = await _folder_id(sm, owner_id, conn, provider, segments)
     upload = getattr(provider, "upload_file", None)
@@ -305,6 +397,8 @@ register(
                     "folder_path": {"type": "string", "maxLength": 1000},
                     "name": {"type": "string", "minLength": 1, "maxLength": MAX_NAME},
                     "subject": {"type": "string", "maxLength": 500},
+                    "original_name": {"type": "string", "maxLength": MAX_NAME},
+                    "file_type": {"type": "string", "maxLength": 50},
                     "message_id": {"type": "string", "minLength": 1, "maxLength": 200},
                     "attachment_id": {"type": "string", "minLength": 1, "maxLength": 2000},
                 },

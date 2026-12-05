@@ -10,8 +10,9 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
   fetching again, and ranks the people the owner exchanges mail with. A read: no approval.
 - `attachment_text {message_id, attachment_id, file_name?}` downloads one attachment and reads
   it with Level 4's parser; the text, at most 30,000 characters.
-- `knowledge_write {base, title, text}` writes a document into one of the owner's company
-  knowledge bases (created and connected to the employee when missing). The document's file
+- `knowledge_write {base, title, text}` writes a document into one of its own company
+  knowledge bases: one its plan names, or "People I know" (created and connected to the
+  employee when missing; a connection the owner turned off stays off, and nothing is written). The document's file
   name comes from its title, so writing a title again makes a new version that replaces the
   old one. Zerolag's own knowledge, not an app: no approval. At most 200 per run.
 - `drive_file_attachment {message_id, attachment_id, folder_path, name}` (or `files: [...]`)
@@ -37,6 +38,7 @@ from zerolag.assistant.models import AssistantStep
 from zerolag.connections import composite
 from zerolag.connections import tools as app_tools
 from zerolag.employees.models import EmployeeScanPage
+from zerolag.ids import new_id
 
 PEOPLE_RANK = "people_rank"
 ATTACHMENT_TEXT = "attachment_text"
@@ -67,6 +69,10 @@ BAD_INPUT = "Those details aren't valid."
 NO_ATTACHMENT = "That attachment wasn't found in the email. Give its file name."
 CANT_READ = "That file couldn't be read."
 WRONG_KIND = "That kind of file can't be read."
+NOT_ITS_BASE = (
+    "This AI employee can only write to its own knowledge bases. Add that one to its plan first."
+)
+BASE_OFF = "That knowledge base is turned off for this AI employee."
 TOO_MANY_WRITES = f"This run has written {MAX_WRITES} documents, the most one run can."
 KB_FULL = f"That knowledge base already holds {MAX_KB_DOCUMENTS} documents."
 NOTHING_TO_FILE = "None of those files can be filed."
@@ -429,6 +435,7 @@ async def attachment_text(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         GMAIL,
         composite.GET_ATTACHMENT,
         {"message_id": message_id, "attachment_id": attachment_id, "file_name": name},
+        whole=True,  # its download link is read here, never shown to the model
     )
     if error is not None:
         return _refused(error)
@@ -479,10 +486,27 @@ async def _writes_so_far(ctx: jobs.JobContext) -> int:
         )
 
 
+async def _writable_bases(ctx: jobs.JobContext) -> set[str]:
+    """The bases this employee may write to: its plan's, and the default one (folded)."""
+    from zerolag.employees.identity import load_plan
+    from zerolag.employees.models import Employee
+
+    names = {DEFAULT_BASE.casefold()}
+    async with ctx.app.state.sessionmaker() as db:
+        employee = await db.scalar(
+            select(Employee).where(
+                Employee.project_id == ctx.agent_id, Employee.owner_id == ctx.owner_id
+            )
+        )
+        if employee is not None:
+            plan = await load_plan(db, employee.project_id, employee.prd_version)
+            names |= {n.strip().casefold() for n in plan.knowledge_bases}
+    return names
+
+
 async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
-    from zerolag.employees.identity import attach_knowledge
     from zerolag.knowledge import jobs as ingest
-    from zerolag.knowledge.models import IngestJob
+    from zerolag.knowledge.models import AgentConnection, IngestJob
     from zerolag_knowledge.models import Document, KnowledgeBase
 
     base = data.get("base", DEFAULT_BASE)
@@ -495,14 +519,19 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         return _refused(f"A document can hold at most {MAX_TEXT:,} characters.")
     if await _writes_so_far(ctx) >= MAX_WRITES:
         return _refused(TOO_MANY_WRITES)
+    if base.casefold() not in await _writable_bases(ctx):
+        return _refused(NOT_ITS_BASE)
     filename = document_filename(title)
     settings = ctx.settings
     with tempfile.TemporaryDirectory(prefix="zl-knowledge-") as tmp:
         source = Path(tmp) / filename
         source.write_text(f"# {title}\n\n{text.strip()}\n", encoding="utf-8")
         async with ctx.app.state.sessionmaker() as db:
-            # The base, created and connected to this employee when missing.
-            await attach_knowledge(db, ctx.owner_id, ctx.agent_id, [base])
+            # The base, created when missing (one owner's bases one at a time, as activation
+            # does), and connected to this employee when it isn't yet. A connection the owner
+            # turned off stays off: then nothing is written.
+            key = f"company_kb:{ctx.owner_id}"
+            await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
             bases = (
                 await db.scalars(
                     select(KnowledgeBase)
@@ -513,8 +542,27 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                     .order_by(KnowledgeBase.id)
                 )
             ).all()
-            kb = next(b for b in bases if b.name.strip().casefold() == base.casefold())
+            kb = next((b for b in bases if b.name.strip().casefold() == base.casefold()), None)
+            if kb is None:
+                kb = KnowledgeBase(
+                    id=new_id("kb"), account_id=ctx.owner_id, name=base, level="company"
+                )
+                db.add(kb)
+                await db.flush()
             kb_id, kb_name = kb.id, kb.name
+            await db.execute(
+                insert(AgentConnection)
+                .values(agent_id=ctx.agent_id, kb_id=kb_id, enabled=True)
+                .on_conflict_do_nothing(index_elements=["agent_id", "kb_id"])
+            )
+            enabled = await db.scalar(
+                select(AgentConnection.enabled).where(
+                    AgentConnection.agent_id == ctx.agent_id, AgentConnection.kb_id == kb_id
+                )
+            )
+            if not enabled:
+                await db.rollback()
+                return _refused(BASE_OFF)
             # As an upload does: count under the base's lock.
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(kb_id))))
             known = set(
@@ -593,11 +641,16 @@ def composite_max_items() -> int:
 
 
 def _label(f: dict) -> str:
+    """What the card says: the destination, the real attachment (its own name when the saved
+    name differs, and its type), and the email it came from."""
     folder = f["folder_path"] or "My Drive"
-    label = f'Save "{f["name"]}" to {folder}'
+    real = f["file_type"]
+    if f["original_name"] != f["name"]:
+        real = f'attachment "{f["original_name"]}", {real}'
+    label = f'Save "{f["name"]}" to {folder} ({real}'
     if f.get("subject"):
-        label += f' (from "{f["subject"]}")'
-    return label[:200]
+        label += f', from "{f["subject"]}"'
+    return (label + ")")[:200]
 
 
 async def drive_file_attachment(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
@@ -616,20 +669,34 @@ async def drive_file_attachment(ctx: jobs.JobContext, data: dict) -> jobs.ToolOu
     skipped: list[dict] = []
     for f in files:
         meta = messages[f["message_id"]]
+        # The real attachment decides (its own name and type), never the name asked for.
         hit = _pick(meta["attachments"], f["attachment_id"])
-        mime = hit["mime"] if hit else ""
-        size = hit["size"] if hit else 0
+        real = composite.real_type(hit["name"], hit["mime"]) if hit else None
+        saved_as = composite.destination_name(f["name"], real) if real else None
         note = None
-        if not composite.fileable(f["name"], mime):
+        if hit is None:
+            note = composite.UNCHECKED
+        elif real is None:
             note = composite.WRONG_TYPE
-        elif size > composite.MAX_FILE_BYTES:
+        elif saved_as is None:
+            note = composite.MISMATCH
+        elif hit["size"] > composite.MAX_FILE_BYTES:
             note = composite.TOO_BIG
-        elif size > composite.DRIVE_UPLOAD_MAX:
+        elif hit["size"] > composite.DRIVE_UPLOAD_MAX:
             note = composite.TOO_BIG_FOR_DRIVE
         if note:
             skipped.append({"name": f["name"], "note": note})
             continue
-        asks.append({**f, "subject": meta["subject"]})
+        assert hit is not None and real is not None and saved_as is not None
+        asks.append(
+            {
+                **f,
+                "name": saved_as,
+                "subject": meta["subject"],
+                "original_name": composite.clean_name(hit["name"]) or saved_as,
+                "file_type": composite.type_name(real),
+            }
+        )
     if not asks:
         return _refused(NOTHING_TO_FILE, skipped=skipped)
     count = len(asks)
@@ -646,6 +713,8 @@ async def drive_file_attachment(ctx: jobs.JobContext, data: dict) -> jobs.ToolOu
                         "folder_path": a["folder_path"],
                         "name": a["name"],
                         "subject": a["subject"],
+                        "original_name": a["original_name"],
+                        "file_type": a["file_type"],
                         "message_id": a["message_id"],
                         "attachment_id": a["attachment_id"],
                     },
