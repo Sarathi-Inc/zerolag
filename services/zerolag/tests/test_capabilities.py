@@ -1,7 +1,6 @@
 from zerolag.builder.capabilities import Capabilities, capabilities, capability_text
 
 NOT_YET = [
-    ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
     ("Memory across conversations", "Level 6"),
     ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
@@ -66,7 +65,7 @@ def test_can_build_mentions_long_running_tasks(app):
     text = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     assert "long research and batch tasks, up to 4 hours, with progress, stop and webhooks" in text
     assert "Long-running tasks" not in text
-    for left in ("schedules", "approvals", "Memory", "Teams", "Browser"):
+    for left in ("schedule", "approval", "Memory", "Teams", "Browser"):
         assert left in text
 
 

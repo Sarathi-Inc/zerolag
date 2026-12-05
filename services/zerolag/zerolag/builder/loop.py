@@ -27,7 +27,7 @@ from zerolag.builder.capabilities import capabilities, capability_text
 from zerolag.builder.client import builder_client
 from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
-from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, ui_message
+from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.proxy.limits import effective_cap, spent_today
 
@@ -96,7 +96,9 @@ async def run_turn(
     try:
         async with lock:
             await db.refresh(project)
-            if project.status not in TURN_STATES:
+            if project.status not in TURN_STATES and not (
+                project.status == "ready" and await is_employee(db, project.id)
+            ):  # an AI employee's plan can be changed after approval
                 raise WrongStateError()
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
             user_message = ui_message("user", user_text)
@@ -199,7 +201,8 @@ async def _run(
     await db.commit()  # the person's message is kept whatever happens next
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
-    system = system_prompt(caps)
+    owner = await db.get(User, project.owner_id)
+    system = system_prompt(caps, timezone=(owner.timezone if owner else None) or "UTC")
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
     replied = False

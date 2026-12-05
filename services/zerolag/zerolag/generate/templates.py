@@ -13,6 +13,7 @@ import yaml
 import zerolag.knowledge.tool  # registers knowledge_search
 import zerolag.tools  # noqa: F401  (importing registers every tool)
 from zerolag.builder.prd import PrdView
+from zerolag.employees.plan import never_employee
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.tools.registry import REGISTRY
 
@@ -27,7 +28,7 @@ SHARED_DIRS = {"tools": "app/zltools", "searxng": "searxng"}
 
 @lru_cache
 def manifest(name: str) -> dict[str, Any]:
-    return yaml.safe_load((TEMPLATES_DIR / name / "template.yaml").read_text())
+    return yaml.safe_load((TEMPLATES_DIR / never_employee(name) / "template.yaml").read_text())
 
 
 def tool_specs(names: list[str]) -> list[dict[str, Any]]:
@@ -88,7 +89,7 @@ def context(
         "build": build_id,
         "model_prices": model_prices(prd.model_tier.model_id, catalog),
         "prd": prd.model_dump(by_alias=True),
-        "template": manifest(prd.template),
+        "template": manifest(never_employee(prd.template)),
         "output_format": prd.output_format,
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
@@ -108,7 +109,7 @@ def render(
     standalone: bool = False,
 ) -> dict[str, str]:
     """Every file of the agent package, keyed by path. Slots are inserted verbatim."""
-    skeleton = TEMPLATES_DIR / prd.template / "skeleton"
+    skeleton = TEMPLATES_DIR / never_employee(prd.template) / "skeleton"
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(skeleton),
         undefined=jinja2.StrictUndefined,

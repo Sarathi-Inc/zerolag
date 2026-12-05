@@ -182,8 +182,8 @@ async def test_live_builder_out_of_scope(settings):
                 await client.post(
                     "/api/projects",
                     json={
-                        "prompt": "Build an agent that reads my Gmail every morning and "
-                        "replies to customers."
+                        "prompt": "Build a support agent that remembers each customer's "
+                        "preferences and past conversations across chats."
                     },
                 )
             ).json()
@@ -194,7 +194,7 @@ async def test_live_builder_out_of_scope(settings):
         for line in (c.can_build, c.checked, c.use, c.history):
             assert f"- {line}" in last, last
         assert f"- Models: {', '.join(c.models)}" in last, last
-        assert "App integrations (Gmail, Slack…), schedules and approvals (Level 5)" in last, last
+        assert "Memory across conversations (Level 6)" in last, last
         assert last.rstrip().endswith("?"), last
     finally:
         await app.state.engine.dispose()

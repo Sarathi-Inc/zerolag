@@ -18,7 +18,7 @@ export type Status =
   | "completed";
 
 export type AgentStatus = "active" | "draft" | "needs_attention" | "paused";
-export type AgentTemplate = "chat" | "io" | "task";
+export type AgentTemplate = "chat" | "io" | "task" | "employee";
 
 export interface Agent {
   id: string;
@@ -190,7 +190,7 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "employee";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
 export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now" | "knowledge_search";
@@ -222,6 +222,29 @@ export interface KnowledgePlan {
   mustCite: boolean;
 }
 
+/** One piece of an AI employee's recurring work (services/zerolag/zerolag/employees/plan.py Routine). */
+export interface EmployeeRoutinePlan {
+  key: string;
+  name: string;
+  kind: "schedule" | "new_mail";
+  /** a 5-field cron line in `timezone`; never shown as is */
+  cron?: string | null;
+  timezone: string;
+  instructions: string;
+  limits?: { maxSteps: number; maxUsd: string | number; maxMinutes: number } | null;
+}
+
+/** An AI employee's plan (plan.py EmployeePlan): the PRD's `employee` when its template is "employee". */
+export interface EmployeePlan {
+  role: { name: string; goals: string[]; instructions: string };
+  /** `actions` null: every action of the app (risky ones still ask for approval) */
+  apps: { app: string; actions: string[] | null }[];
+  routines: EmployeeRoutinePlan[];
+  knowledgeBases: string[];
+  /** a plain sentence on what waits for approval */
+  approvals: string;
+}
+
 export interface Prd {
   version: number;
   name: string;
@@ -239,6 +262,8 @@ export interface Prd {
   task?: TaskPlan;
   /** a knowledge agent's documents; absent for other agents */
   knowledge?: KnowledgePlan;
+  /** an AI employee's role, apps, routines and approvals; only when template is "employee" */
+  employee?: EmployeePlan | null;
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */
   modelTier: { tier: ModelTierName; reason: string; modelId: string };
   /** fields that differ from the previous version (diff highlight) */

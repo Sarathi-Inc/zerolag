@@ -164,3 +164,19 @@ class EmployeePlan(_Strict):
         if len({n.casefold() for n in names}) != len(names):
             raise ValueError("each knowledge base can be listed only once")
         return names
+
+
+EMPLOYEE = "employee"
+
+
+class EmployeeNotBuilt(RuntimeError):
+    """Code that builds, tests or runs an agent package was handed an AI employee's plan. An
+    employee is activated on approval and never built, so this is a programming error."""
+
+
+def never_employee(template: str) -> str:
+    """`template`, unless it is an AI employee's: then raise. Guards every switch on the
+    template in the build, checks, cases, runner and runtime target."""
+    if template == EMPLOYEE:
+        raise EmployeeNotBuilt("An AI employee has no agent package to build, test or run.")
+    return template

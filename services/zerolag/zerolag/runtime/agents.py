@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import PrdVersion, Project
+from zerolag.employees.plan import never_employee
 from zerolag.generate.models import Build
 from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
@@ -71,7 +72,7 @@ async def task_of(db: AsyncSession, build: Build) -> dict[str, Any] | None:
     """The plan's `task` settings when the build is a long-running agent, else None."""
     plan = await _plan_of(db, build)
     task = plan.get("task")
-    if plan.get("template") != "task" or not isinstance(task, dict):
+    if never_employee(str(plan.get("template", ""))) != "task" or not isinstance(task, dict):
         return None
     return task
 

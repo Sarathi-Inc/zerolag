@@ -13,13 +13,17 @@ CAN_BUILD = (
 KNOWLEDGE = (
     "Agents that answer from your documents and your company's knowledge, with page citations."
 )
+EMPLOYEES = (
+    "AI employees that work on their own in your connected apps (Gmail, Slack, Drive…), on a "
+    "schedule or when new email arrives, and ask for your approval before they send, change "
+    "or pay for anything."
+)
 TOOLS = "Agents that search the web, read pages, fetch public data, calculate and know the date"
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
 USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key."
 HISTORY = "Every run is recorded with its cost."
 
 NOT_YET = [
-    ("App integrations (Gmail, Slack…), schedules and approvals", "Level 5"),
     ("Memory across conversations", "Level 6"),
     ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
@@ -38,6 +42,7 @@ class Capabilities(BaseModel):
     can_build: str
     tools: str
     knowledge: str
+    employees: str
     checked: str
     use: str
     history: str
@@ -50,6 +55,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         can_build=CAN_BUILD,
         tools=TOOLS,
         knowledge=KNOWLEDGE,
+        employees=EMPLOYEES,
         checked=CHECKED,
         use=USE,
         history=HISTORY,
@@ -64,6 +70,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.can_build}",
         f"- {c.tools}",
         f"- {c.knowledge}",
+        f"- {c.employees}",
         f"- {c.checked}",
         f"- {c.use}",
         f"- {c.history}",

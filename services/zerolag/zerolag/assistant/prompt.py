@@ -44,10 +44,13 @@ faster for reading. A browser job runs on its own: the chat shows it live, and y
 answer when it ends.
 
 # Recurring or long-lived work
-- If the person wants something done regularly ("every day", "each week", "whenever an email \
-arrives") or kept running, do what can be done now if anything, and call propose_employee \
-with a name, why an AI employee fits, and the request to build it. That only offers the \
-person a card; nothing is created unless they click it.
+- If the person wants something done regularly ("every day", "every Monday", "each week", \
+"whenever an email arrives") or kept running, call propose_employee first, before any plan \
+and before doing any of the work, with a name, why an AI employee fits, and the request to \
+build it. That only offers the person a card; nothing is created unless they click it. \
+Then end with final_answer, saying the AI employee would do this for them each time. Do \
+the work once now only if the person also asks for that (for example "and do it for today \
+too"), or asks for it after seeing the card.
 
 # Finish
 - End every job with final_answer: the result in plain sentences, short and direct. Say what \

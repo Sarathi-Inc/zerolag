@@ -92,3 +92,26 @@ History (earlier runs while the prompt changed, not comparable):
   documents and puts facts given in the message in the rules.
 - Re-run of those 7 plus 3 controls after both fixes: 9/10, $0.30 (`hr-leave-faq` added
   `calculator`).
+
+## Level 5 check (2026-12-05)
+
+After the builder learned AI employees (plan 5 Task 4: template `employee`, the
+`employee` plan section, `list_connections`, the "AI employees" prompt section, Level 5
+removed from "Not yet"), Sonnet 5.5, plans only, 37 cases: **37/37 (100%), all 6 declines
+pass, $1.30.** Level 4 was 31/32 (97%).
+
+- The five Level 5 declines (`gmail-replies`, `daily-schedule`, `daily-schedule-task`,
+  `approval-before-send`, `email-each-result`) are now plan cases expecting an AI employee;
+  all five plan one (2 to 3 turns, about $0.04–0.05 each). Cases may now pre-connect apps
+  (`connections: [gmail]`) and check `apps_include` and `routine_kinds`.
+- Two new cases: `weekly-gmail-summary` (Gmail connected: a Monday schedule with Gmail) and
+  `employee-no-connected-app` (nothing connected: still planned with Gmail and a `new_mail`
+  routine). Both pass in 2 turns.
+- Declines: three new ones replace the moved cases (`learn-from-feedback` Level 7,
+  `voice-receptionist`, and `inbox-with-memory`, a recurring Gmail job that also needs
+  Level 6 memory). All decline in one turn.
+- The 24 Level 1–4 cases all pass, including `onboarding-guide` and `meeting-notes-json`,
+  which failed before on the `datetime_now` habit (one run: may be noise).
+- Not checked mechanically: whether the builder tells the person to connect a missing
+  app, and the schedule wording in the summary. The eval users have no time zone, so
+  every routine is planned in UTC.

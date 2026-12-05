@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, Brain, CalendarClock, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
+import { BookOpen, Brain, Globe, Layers, Plug, type LucideIcon } from "lucide-react";
 import { getAgent, listActivity, listVersions, toolWords, type Agent, type Prd, type Run, type Version } from "@/lib/data";
 import { useAgent, useProject } from "@/components/studio/agent-context";
 import { ProjectOverview } from "@/components/studio/project-overview";
@@ -20,7 +20,6 @@ const CARDS: { key: CardKey; name: string; icon: LucideIcon }[] = [
   { key: "browser", name: "Browser use", icon: Globe },
   { key: "skills", name: "Skills", icon: Layers },
   { key: "memory", name: "Memory", icon: Brain },
-  { key: "schedule", name: "Scheduler", icon: CalendarClock },
 ];
 
 function Section({ id, title, action, children }: { id: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {

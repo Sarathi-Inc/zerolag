@@ -18,6 +18,8 @@ const MAX_LINES = 8;
 
 /** Documents aren't attached in chat: they go in an agent's Knowledge tab or the Knowledge page. */
 export const ATTACH_TIP = "Add files in your agent's Knowledge tab once it's planned.";
+/** Schedules are AI employees' routines: described in words, not picked from a menu. */
+export const SCHEDULE_TIP = "Say when in your message, like “every Monday at 8”, to plan an AI employee.";
 export const KNOWLEDGE_TIP = "Company documents live on the Knowledge page. Name them when you describe your agent.";
 
 const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
@@ -25,7 +27,7 @@ const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
   { label: "Knowledge", tip: KNOWLEDGE_TIP, icon: BookOpen },
   { label: "Browser", tip: `Browsing arrives in ${LATER_LEVELS.browser.level}`, icon: Globe },
   { label: "Skills", tip: `Skills arrive in ${LATER_LEVELS.skills.level}`, icon: Layers },
-  { label: "Schedule", tip: `Schedules arrive in ${LATER_LEVELS.schedule.level}`, icon: CalendarClock },
+  { label: "Schedule", tip: SCHEDULE_TIP, icon: CalendarClock },
 ];
 
 export interface ComposerProps {

@@ -31,6 +31,7 @@ from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, _request_extras, _t
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.builder.prompt import generation_prompt
+from zerolag.employees.plan import never_employee
 from zerolag.generate import checks, templates
 from zerolag.generate.cases import (
     Case,
@@ -130,7 +131,7 @@ _running: set[str] = set()
 
 def build_timeout(template: str) -> float:
     """Seconds a build of an agent with `template` may take."""
-    return TASK_BUILD_TIMEOUT if template == "task" else BUILD_TIMEOUT
+    return TASK_BUILD_TIMEOUT if never_employee(template) == "task" else BUILD_TIMEOUT
 
 
 class BuildConflict(Exception):
@@ -216,7 +217,7 @@ async def plan_template_rebuild(
     stamp = _stamp_of(files.get("agent.yaml"))
     if stamp is None or len(slots) != len(templates.SLOT_PATHS):
         raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
-    name = PrdView.model_validate(prd_data).template
+    name = never_employee(PrdView.model_validate(prd_data).template)
     latest = templates.template_version(name)
     if stamp == f"{name}@{latest}":
         raise BuildConflict(LATEST_TEMPLATE_MESSAGE)
@@ -245,6 +246,12 @@ async def start_build(
     background. The caller holds the project row lock and has checked the state. With
     `slots`, the build re-renders them on the current template and makes no builder
     model call."""
+    plan = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == project.id, PrdVersion.version == prd_version
+        )
+    )
+    never_employee((plan or {}).get("template", ""))  # an employee is activated, never built
     if build_running(project.id):
         raise BuildConflict(BUILDING_MESSAGE)
     _running.add(project.id)
@@ -488,7 +495,7 @@ async def _generate(app: FastAPI, state: _State) -> None:
     """The generation turn and its fix rounds. Returns when every check passes; raises
     `_Stop` with the plain reason otherwise."""
     prd_data = state.prd.model_dump(by_alias=True, mode="json", exclude={"changed"})
-    fits = templates.manifest(state.prd.template)["fits"]
+    fits = templates.manifest(never_employee(state.prd.template))["fits"]
     system = generation_prompt(prd_data, fits)
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
@@ -597,7 +604,7 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
             parse_cases,
             slot.content,
             tools=state.prd.tools,
-            template=state.prd.template,
+            template=never_employee(state.prd.template),
             task=state.prd.task,
         )
     except ValueError as e:
@@ -654,7 +661,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         parse_cases,
         state.slots["tests/cases.yaml"],
         list(state.prd.tools),
-        state.prd.template,
+        never_employee(state.prd.template),
         state.prd.task,
     )
 
@@ -688,7 +695,7 @@ async def _report_done(app: FastAPI, state: _State) -> tuple[bool, str]:
         state.cases = sorted([*state.cases, result.to_dict()], key=lambda c: c["index"])
         await _save(app, state)
 
-    run = run_task_cases if state.prd.template == "task" else run_cases
+    run = run_task_cases if never_employee(state.prd.template) == "task" else run_cases
     try:
         results = await run(
             app,

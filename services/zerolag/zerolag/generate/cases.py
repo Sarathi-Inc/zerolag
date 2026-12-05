@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from zerolag.builder.prd import ToolName
+from zerolag.employees.plan import never_employee
 
 if TYPE_CHECKING:
     from zerolag.builder.prd import TaskLimits, TaskPlan
@@ -326,6 +327,8 @@ def parse_cases(
     message. Tool-trace checks need tools, and `used_tool` one the agent has. A `task`
     template's file holds TaskCase objects (its plan settings `task` check shape and
     limits); every other template's holds Case objects."""
+    if template is not None:
+        never_employee(template)
     if len(text.encode()) > MAX_CASES_BYTES:
         raise ValueError("tests/cases.yaml is too large (over 64 KB)")
     try:

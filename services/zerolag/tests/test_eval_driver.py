@@ -140,3 +140,32 @@ async def test_unknown_only_id_stops_with_exit_2(capsys: pytest.CaptureFixture[s
     args = argparse.Namespace(cases=CASE_FILE, only="nope", model=None, build=False, concurrency=1)
     assert await run(args) == 2  # stops before the database or any model call
     assert "unknown case id: nope" in capsys.readouterr().err
+
+
+async def test_a_case_connects_its_apps_before_the_conversation(app) -> None:
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from zerolag.accounts.models import User
+    from zerolag.connections.models import Connection
+    from zerolag.evals.driver import _connect
+
+    async with app.state.sessionmaker() as s:
+        user = User(email=f"{uuid4().hex}@example.com", password_hash="x")
+        s.add(user)
+        await s.commit()
+    await _connect(app, user.id, ["gmail", "slack"])
+    await _connect(app, user.id, [])
+    async with app.state.sessionmaker() as s:
+        rows = (
+            await s.execute(
+                select(Connection.app, Connection.status).where(Connection.owner_id == user.id)
+            )
+        ).all()
+    assert sorted(rows) == [("gmail", "active"), ("slack", "active")]
+    cases = load_cases(CASE_FILE)
+    assert {c.id for c in cases if c.expect.template == "employee"} >= {
+        "weekly-gmail-summary",
+        "employee-no-connected-app",
+    }

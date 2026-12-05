@@ -832,9 +832,11 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 
 # --- the builder is unchanged ----------------------------------------------------------------
 
-# sha256 of main's builder prompt (system_prompt("CAPS")) and builder tool schemas.
-MAIN_PROMPT_SHA = "722ebf66e5cafc7812909d4804e1a296f34271078ab845edb15a3c7ffc0d8807"
-MAIN_TOOLS_SHA = "2ae66688f84dc5f426f4e0f5c89dd3142e9622d6e70ddd4586cf5ec4384d2152"
+# sha256 of the builder prompt (system_prompt("CAPS")) and builder tool schemas. Changed on
+# purpose by plan 5 Task 4 (the builder plans AI employees, `list_connections`); a change
+# anywhere else means the browser work leaked into the builder.
+MAIN_PROMPT_SHA = "2fa82a84c55a360b2701ff94f5d23d4b897be2617eeab41c83545d6205e62ede"
+MAIN_TOOLS_SHA = "ca40f336dd69fb5379f492299017658c4b487ae62e83b161a235f46c5e248cd7"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):
