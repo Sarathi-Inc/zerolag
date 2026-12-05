@@ -32,6 +32,8 @@ class Expect(_Strict):
     # An AI employee's plan: apps it must have, and the kinds its routines must include.
     apps_include: list[str] = []
     routine_kinds: list[Literal["schedule", "new_mail"]] = []
+    # Whether the employee's plan names at least one knowledge base.
+    knowledge_bases: bool | None = None
     max_turns: int = 5
     max_cost_usd: Decimal = Decimal("0.15")
 

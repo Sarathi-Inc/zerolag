@@ -64,7 +64,7 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
 
 
 def _employee_fails(prd: PrdView, expect: Expect) -> list[str]:
-    if not expect.apps_include and not expect.routine_kinds:
+    if not expect.apps_include and not expect.routine_kinds and expect.knowledge_bases is None:
         return []
     if prd.employee is None:
         return ["expected an AI employee's plan"]
@@ -72,6 +72,10 @@ def _employee_fails(prd: PrdView, expect: Expect) -> list[str]:
     kinds = {r.kind for r in prd.employee.routines}
     fails = [f"missing app {a}" for a in expect.apps_include if a not in apps]
     fails += [f"missing a {k} routine" for k in expect.routine_kinds if k not in kinds]
+    has_bases = bool(prd.employee.knowledge_bases)
+    if expect.knowledge_bases is not None and has_bases != expect.knowledge_bases:
+        want = "a knowledge base" if expect.knowledge_bases else "no knowledge base"
+        fails.append(f"expected {want} in the employee's plan")
     return fails
 
 

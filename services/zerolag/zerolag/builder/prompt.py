@@ -269,6 +269,12 @@ minutes, so gmail must be in its apps.
 small. Never above the maximums: {run_limits}.
   - knowledgeBases: names of company knowledge bases (from list_knowledge) it reads or adds \
 to; [] for none.
+  - When the employee should save what it finds so the person can ask about it later \
+(profiles, notes, summaries to look up), plan a knowledge base for it in knowledgeBases: an \
+existing one from list_knowledge when it fits, otherwise the name the person gives, or a \
+short sensible name. Zerolag creates it when the employee is turned on if it doesn't exist \
+yet. Don't ask the person where it lives, and don't use an email draft or a file instead. The \
+employee saves there and answers later questions from it.
   - approvals: one plain sentence on what waits for the person's approval. Anything that \
 sends, writes, deletes or pays always does.
 - In show_summary, say each routine's timing in plain words, like "Every Monday at 8:00 \

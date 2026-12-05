@@ -703,7 +703,11 @@ async def test_who_i_know_profiles_the_eight_correspondents(kapp):
             writes.append(
                 use(
                     et.KNOWLEDGE_WRITE,
-                    {"title": person["name"], "text": _profile_text(person, ranked[email], mail)},
+                    {
+                        "base": "People I know",  # the base its plan names
+                        "title": person["name"],
+                        "text": _profile_text(person, ranked[email], mail),
+                    },
                     i,
                 )
             )

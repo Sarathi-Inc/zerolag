@@ -122,3 +122,15 @@ case (an AI employee), and `find-new-skills` (Level 9) joins the declines. Re-ru
 affected cases (every employee and decline case, plus three Level 1–4 controls):
 **17/17, all 6 declines pass, $0.59.** The other Level 1–4 cases were not re-run; the prompt
 change only touches the employee section, the decline examples and the capability list.
+
+Knowledge-base fix (same day): the employee section now says to plan a knowledge base in
+`knowledgeBases` when an employee should save what it finds for the person to ask about later
+(the person's name for it or a short one; Zerolag creates it on activation), and an employee
+can write only to the bases its plan names. New case `supplier-notes` (Gmail connected:
+"whenever a supplier emails me, keep a note...") expects an employee with a `new_mail`
+routine and a non-empty `knowledgeBases` (new expectation `knowledge_bases: true`). Re-run of
+every employee and decline case plus two Level 1–4 controls (`refund-policy`,
+`my-documents`): **16/17, all 6 declines pass, $0.59.** `supplier-notes` passed in 1 turn
+(base "Suppliers"). The one failure, `daily-schedule-task`, asked for the competitors' names
+instead of planning (stuck, no scripted answer); a re-run passed (2/2 with `supplier-notes`,
+$0.05), so it reads as noise rather than the change.

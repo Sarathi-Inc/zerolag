@@ -10,9 +10,10 @@ untrusted data (the employee spec wraps every tool but Zerolag's bookkeeping one
   fetching again, and ranks the people the owner exchanges mail with. A read: no approval.
 - `attachment_text {message_id, attachment_id, file_name?}` downloads one attachment and reads
   it with Level 4's parser; the text, at most 30,000 characters.
-- `knowledge_write {base, title, text}` writes a document into one of its own company
-  knowledge bases: one its plan names, or "People I know" (created and connected to the
-  employee when missing; a connection the owner turned off stays off, and nothing is written). The document's file
+- `knowledge_write {base, title, text}` writes a document into one of the company knowledge
+  bases its plan names (activation creates and connects them; a base still missing is created
+  and connected here; a connection the owner turned off stays off, and nothing is written). A
+  plan with no knowledge bases can't write knowledge. The document's file
   name comes from its title, so writing a title again makes a new version that replaces the
   old one. Zerolag's own knowledge, not an app: no approval. At most 200 per run.
 - `drive_file_attachment {message_id, attachment_id, folder_path, name}` (or `files: [...]`)
@@ -62,7 +63,6 @@ MAX_WRITES = 200  # knowledge writes per run
 MAX_KB_DOCUMENTS = 200  # as an upload: knowledge/routes.MAX_DOCUMENTS
 MAX_TITLE = 120
 MAX_TEXT = 200_000
-DEFAULT_BASE = "People I know"
 
 FAILED = "That didn't work. Try again."
 BAD_INPUT = "Those details aren't valid."
@@ -72,6 +72,7 @@ WRONG_KIND = "That kind of file can't be read."
 NOT_ITS_BASE = (
     "This AI employee can only write to its own knowledge bases. Add that one to its plan first."
 )
+NO_BASES = "This AI employee has no knowledge base in its plan to save to."
 BASE_OFF = "That knowledge base is turned off for this AI employee."
 TOO_MANY_WRITES = f"This run has written {MAX_WRITES} documents, the most one run can."
 KB_FULL = f"That knowledge base already holds {MAX_KB_DOCUMENTS} documents."
@@ -486,12 +487,16 @@ async def _writes_so_far(ctx: jobs.JobContext) -> int:
         )
 
 
+def _fold(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
 async def _writable_bases(ctx: jobs.JobContext) -> set[str]:
-    """The bases this employee may write to: its plan's, and the default one (folded)."""
+    """The bases this employee may write to: only the ones its plan names (folded)."""
     from zerolag.employees.identity import load_plan
     from zerolag.employees.models import Employee
 
-    names = {DEFAULT_BASE.casefold()}
+    names: set[str] = set()
     async with ctx.app.state.sessionmaker() as db:
         employee = await db.scalar(
             select(Employee).where(
@@ -500,7 +505,7 @@ async def _writable_bases(ctx: jobs.JobContext) -> set[str]:
         )
         if employee is not None:
             plan = await load_plan(db, employee.project_id, employee.prd_version)
-            names |= {n.strip().casefold() for n in plan.knowledge_bases}
+            names |= {_fold(n) for n in plan.knowledge_bases}
     return names
 
 
@@ -509,7 +514,7 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     from zerolag.knowledge.models import AgentConnection, IngestJob
     from zerolag_knowledge.models import Document, KnowledgeBase
 
-    base = data.get("base", DEFAULT_BASE)
+    base = data.get("base")
     title, text = data.get("title"), data.get("text")
     if not all(isinstance(v, str) and v.strip() for v in (base, title, text)):
         return _refused(BAD_INPUT)
@@ -519,7 +524,10 @@ async def knowledge_write(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         return _refused(f"A document can hold at most {MAX_TEXT:,} characters.")
     if await _writes_so_far(ctx) >= MAX_WRITES:
         return _refused(TOO_MANY_WRITES)
-    if base.casefold() not in await _writable_bases(ctx):
+    writable = await _writable_bases(ctx)
+    if not writable:
+        return _refused(NO_BASES)
+    if _fold(base) not in writable:
         return _refused(NOT_ITS_BASE)
     filename = document_filename(title)
     settings = ctx.settings
@@ -788,9 +796,10 @@ TOOLS = (
     jobs.JobTool(
         KNOWLEDGE_WRITE,
         (
-            "Write a document into one of the owner's knowledge bases (created when missing; "
-            f'"{DEFAULT_BASE}" by default). Writing the same title again replaces that '
-            f"document. Zerolag's own knowledge: no approval. At most {MAX_WRITES} per run."
+            "Save a document into one of the knowledge bases your plan names, so it can be "
+            "found later with knowledge_search. Give the base's name as your plan has it. "
+            "Writing the same title again replaces that document. Zerolag's own knowledge: no "
+            f"approval. At most {MAX_WRITES} per run."
         ),
         {
             "type": "object",
@@ -799,12 +808,11 @@ TOOLS = (
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 100,
-                    "default": DEFAULT_BASE,
                 },
                 "title": {"type": "string", "minLength": 1, "maxLength": MAX_TITLE},
                 "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
             },
-            "required": ["title", "text"],
+            "required": ["base", "title", "text"],
             "additionalProperties": False,
         },
         knowledge_write,
@@ -814,7 +822,7 @@ TOOLS = (
         DRIVE_FILE_ATTACHMENT,
         (
             "Ask the owner to approve saving email attachments to Google Drive, each in a "
-            'folder path such as "Documents/Insurance/Car" (folders are created when missing). '
+            'folder path such as "Documents/Projects/2026" (folders are created when missing). '
             "Give one file, or several as files. Only PDF, Word (DOCX) and image files up to "
             "5 MB are filed; others are left out with a note. Waits for the owner's answer."
         ),

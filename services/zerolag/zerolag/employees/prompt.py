@@ -1,5 +1,5 @@
-"""An AI employee's system prompt: its role from the plan, then the same rules as the
-Assistant's (untrusted data, plan first, approvals), and for a routine run, that nobody is
+"""An AI employee's system prompt: its role from the plan, where it saves knowledge (the
+plan's knowledge bases), then the same rules as the Assistant's (untrusted data, plan first, approvals), and for a routine run, that nobody is
 watching."""
 
 from zerolag.assistant.prompt import MAX_PLAN_STEPS
@@ -51,6 +51,23 @@ internal details.
 """
 
 
+def knowledge_section(names: list[str]) -> str:
+    """Where the employee saves what it finds, and that it answers later from there."""
+    if not names:
+        return (
+            "# Knowledge\nYour plan names no knowledge base, so you can't save knowledge "
+            "with knowledge_write. If you're asked to, say so plainly.\n\n"
+        )
+    bases = "\n".join(f'- "{n}"' for n in names)
+    return (
+        f"# Knowledge\nThe knowledge bases in your plan:\n{bases}\n"
+        "- Save what you find that the person may ask about later with knowledge_write, "
+        "into one of these. Give each document a clear title; writing the same title again "
+        "replaces it, so keep one document per subject up to date.\n"
+        "- Answer later questions with knowledge_search, and cite what you found.\n\n"
+    )
+
+
 def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None) -> str:
     """`routine_name`: a routine's run (unattended); None: a chat with the person."""
     role = plan.role
@@ -61,6 +78,7 @@ def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None) -> str
         f"# Your goals\n{goals}\n\n"
         f"# Your instructions\n{role.instructions.strip()}\n\n"
         f"# What needs approval\n{plan.approvals.strip()}\n\n"
+        + knowledge_section(plan.knowledge_bases)
     )
     if routine_name is not None:
         head += f'# This run\nThis is a run of your routine "{routine_name}". {UNATTENDED}\n\n'

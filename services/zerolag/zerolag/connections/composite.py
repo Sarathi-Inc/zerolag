@@ -219,7 +219,7 @@ def clean_name(name: Any) -> str:
 
 
 def folder_segments(path: Any) -> list[str]:
-    """ "Documents/Insurance/Car" -> its folders. Empty: the Drive's root."""
+    """ "Documents/Projects/2026" -> its folders. Empty: the Drive's root."""
     if path is None:
         return []
     if not isinstance(path, str):

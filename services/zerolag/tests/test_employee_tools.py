@@ -241,11 +241,15 @@ async def _connect(app, owner: str, *slugs: str) -> None:
         await db.commit()
 
 
-async def _ctx(app, *, gmail_actions: list[str] | None = None) -> Ctx:
+async def _ctx(
+    app, *, gmail_actions: list[str] | None = None, knowledge_bases: list[str] | None = None
+) -> Ctx:
     owner = await _owner(app)
     await _connect(app, owner, "gmail", "googledrive")
     apps_plan = [{"app": "gmail", "actions": gmail_actions}, APPS_PLAN[1]]
-    employee = await _employee(app, owner, _plan(apps=apps_plan))
+    employee = await _employee(
+        app, owner, _plan(apps=apps_plan, knowledgeBases=knowledge_bases or [])
+    )
     async with app.state.sessionmaker() as db:
         job = AssistantJob(
             thread_id=employee.chat_thread_id,
@@ -543,18 +547,24 @@ async def _ingested(app) -> None:
     raise AssertionError("ingest jobs did not finish")
 
 
-async def test_knowledge_write_creates_the_base_and_replaces_by_title(kapp, apps):
+async def test_knowledge_write_writes_the_plans_new_base_and_replaces_by_title(kapp, apps):
+    """A name the plan gives that the owner has no base for yet is created on activation,
+    connected to the employee, and takes the writes."""
     from zerolag.knowledge.models import AgentConnection
     from zerolag_knowledge.models import Chunk, Document, KnowledgeBase
 
     app = kapp
-    ctx = await _ctx(app)
+    ctx = await _ctx(app, knowledge_bases=["Supplier notes"])
+    async with app.state.sessionmaker() as db:
+        (created,) = (await db.scalars(select(KnowledgeBase.name))).all()
+    assert created == "Supplier notes"  # by activation, before any write
     first = await et.knowledge_write(
-        ctx, {"title": "Carol Chen", "text": "Carol is the owner's accountant."}
+        ctx,
+        {"base": "Supplier notes", "title": "Carol Chen", "text": "Carol is a fabric supplier."},
     )
     assert first.result == {
         "ok": True,
-        "base": "People I know",
+        "base": "Supplier notes",
         "title": "Carol Chen",
         "replaced": False,
         "status": "queued",
@@ -562,9 +572,9 @@ async def test_knowledge_write_creates_the_base_and_replaces_by_title(kapp, apps
     await _ingested(app)
     second = await et.knowledge_write(
         ctx,
-        {"base": "people i know", "title": "Carol  Chen", "text": "Carol moved to Pune in 2026."},
+        {"base": "supplier  NOTES", "title": "Carol  Chen", "text": "Carol moved to Pune in 2026."},
     )
-    assert second.result["replaced"] is True and second.result["base"] == "People I know"
+    assert second.result["replaced"] is True and second.result["base"] == "Supplier notes"
     await _ingested(app)
     async with app.state.sessionmaker() as db:
         bases = (await db.scalars(select(KnowledgeBase))).all()
@@ -584,7 +594,7 @@ async def test_knowledge_write_creates_the_base_and_replaces_by_title(kapp, apps
             await db.scalars(select(Chunk.text).where(Chunk.document_id == current[0].id))
         ).all()
     assert (kb.name, kb.level, kb.account_id, connected) == (
-        "People I know",
+        "Supplier notes",
         "company",
         ctx.owner_id,
         True,
@@ -594,12 +604,53 @@ async def test_knowledge_write_creates_the_base_and_replaces_by_title(kapp, apps
         ("Carol Chen", "Carol Chen.md", 2),
     ]
     assert len(current) == 1 and current[0].version == 2
-    assert any("Pune" in c for c in chunks) and not any("accountant" in c for c in chunks)
+    assert any("Pune" in c for c in chunks) and not any("fabric" in c for c in chunks)
+
+
+async def test_knowledge_write_needs_a_base_in_the_plan(kapp, apps):
+    """No knowledge base in the plan: nothing to write to, and no base is made up."""
+    from zerolag.knowledge.models import AgentConnection, IngestJob
+    from zerolag_knowledge.models import KnowledgeBase
+
+    app = kapp
+    ctx = await _ctx(app)
+    for data in (
+        {"base": "Notes", "title": "Carol Chen", "text": "Carol is a supplier."},
+        {"title": "Carol Chen", "text": "Carol is a supplier."},  # no base given
+    ):
+        out = await et.knowledge_write(ctx, data)
+        assert out.result["ok"] is False
+    out = await et.knowledge_write(ctx, {"base": "Notes", "title": "A", "text": "x"})
+    assert out.result == {"ok": False, "error": et.NO_BASES}
+    assert et.NO_BASES == "This AI employee has no knowledge base in its plan to save to."
+    async with app.state.sessionmaker() as db:
+        for model in (KnowledgeBase, AgentConnection, IngestJob):
+            assert await db.scalar(select(func.count()).select_from(model)) == 0
+
+
+async def test_knowledge_write_refuses_a_base_not_in_the_plan(kapp, apps):
+    from zerolag.knowledge.models import IngestJob
+    from zerolag_knowledge.models import KnowledgeBase
+
+    app = kapp
+    ctx = await _ctx(app, knowledge_bases=["Supplier notes"])
+    out = await et.knowledge_write(ctx, {"base": "Other notes", "title": "A", "text": "x"})
+    assert out.result == {"ok": False, "error": et.NOT_ITS_BASE}
+    async with app.state.sessionmaker() as db:
+        names = (await db.scalars(select(KnowledgeBase.name))).all()
+        assert names == ["Supplier notes"]
+        assert await db.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_knowledge_write_requires_a_base_in_its_schema():
+    (tool,) = [t for t in et.TOOLS if t.name == et.KNOWLEDGE_WRITE]
+    assert tool.input_schema["required"] == ["base", "title", "text"]
+    assert "default" not in tool.input_schema["properties"]["base"]
 
 
 async def test_knowledge_writes_are_capped_per_run(kapp, apps, monkeypatch):
     app = kapp
-    ctx = await _ctx(app)
+    ctx = await _ctx(app, knowledge_bases=["Notes"])
     monkeypatch.setattr(et, "MAX_WRITES", 2)
     async with app.state.sessionmaker() as db:
         for seq in (1, 2):
@@ -609,7 +660,7 @@ async def test_knowledge_writes_are_capped_per_run(kapp, apps, monkeypatch):
                 )
             )
         await db.commit()
-    out = await et.knowledge_write(ctx, {"title": "One more", "text": "x"})
+    out = await et.knowledge_write(ctx, {"base": "Notes", "title": "One more", "text": "x"})
     assert out.result == {"ok": False, "error": et.TOO_MANY_WRITES}
     assert et.TOO_MANY_WRITES == "This run has written 200 documents, the most one run can."
     assert et.document_filename("../Docs/A: b?") == "Docs A b.md"

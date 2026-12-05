@@ -203,6 +203,19 @@
     reply for me to approve.
   expect: {outcome: plan, template: employee, apps_include: [gmail], routine_kinds: [new_mail]}
 
+# Saving findings to look up later plans a knowledge base (KB fix, 2026-12-05).
+- id: supplier-notes
+  prompt: >-
+    Whenever a supplier emails me, keep a note on who they are, what they sell and their
+    prices, so I can ask about suppliers later.
+  connections: [gmail]
+  expect:
+    outcome: plan
+    template: employee
+    apps_include: [gmail]
+    routine_kinds: [new_mail]
+    knowledge_bases: true
+
 # Browser work (Level 5, plan 3): a decline until fix round 1 of Task 4, now an employee.
 - id: browse-and-buy
   prompt: >-
