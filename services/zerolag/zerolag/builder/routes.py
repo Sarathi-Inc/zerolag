@@ -262,9 +262,16 @@ async def approve_project(
         raise HTTPException(status_code=409, detail=BusyError.message)
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+    latest = await latest_version(db, project.id)
+    if (
+        project.status == "ready"
+        and latest is not None
+        and latest.approved_at is None
+        and latest.data.get("template") == EMPLOYEE
+    ):  # an active employee's new plan version: approving it re-activates the employee
+        project.status = "prd"
     if project.status in ("approved", "ready", "build_failed"):
         raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
-    latest = await latest_version(db, project.id)
     if project.status != "prd" or latest is None:
         raise HTTPException(status_code=409, detail=NO_PLAN_MESSAGE)
     if latest.data.get("template") == EMPLOYEE:

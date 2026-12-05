@@ -115,3 +115,10 @@ pass, $1.30.** Level 4 was 31/32 (97%).
 - Not checked mechanically: whether the builder tells the person to connect a missing
   app, and the schedule wording in the summary. The eval users have no time zone, so
   every routine is planned in UTC.
+
+Fix round 1 (same day): "Browser tasks" left "Not yet" too (browser use is Level 5, plan 3),
+and the AI employees prompt section now covers website work. `browse-and-buy` is now a plan
+case (an AI employee), and `find-new-skills` (Level 9) joins the declines. Re-run of the
+affected cases (every employee and decline case, plus three Level 1–4 controls):
+**17/17, all 6 declines pass, $0.59.** The other Level 1–4 cases were not re-run; the prompt
+change only touches the employee section, the decline examples and the capability list.

@@ -341,26 +341,26 @@ async def list_knowledge(data: Any, *, db: AsyncSession, project: Project) -> Ou
 
 
 async def list_connections(data: Any, *, db: AsyncSession, project: Project) -> Outcome:
-    """The owner's connected apps: name, label and status, never ids, secrets or config."""
+    """The owner's connected apps: app name and status in words; never ids, labels, secrets
+    or config."""
     if data not in (None, {}):
         return Outcome("list_connections takes no input.", is_error=True)
     rows = await db.execute(
-        select(Connection.app, Connection.label, Connection.status)
+        select(Connection.app, Connection.status)
         .where(Connection.owner_id == project.owner_id)
         .order_by(Connection.created_at)
     )
-    listed = [
-        {"app": app, "label": label or app, "status": STATUS_WORDS.get(status, status)}
-        for app, label, status in rows
-    ]
+    # App and status only: a label is what the person typed, which the builder doesn't need.
+    listed = [{"app": app, "status": STATUS_WORDS.get(status, RECONNECT)} for app, status in rows]
     return Outcome(json.dumps({"connections": listed}, ensure_ascii=False))
 
 
+RECONNECT = "needs reconnecting"
 STATUS_WORDS = {
     "active": "connected",
     "pending": "not finished connecting",
-    "expired": "needs reconnecting",
-    "error": "needs reconnecting",
+    "expired": RECONNECT,
+    "error": RECONNECT,
 }
 
 

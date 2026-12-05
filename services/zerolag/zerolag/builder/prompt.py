@@ -239,10 +239,13 @@ _EMPLOYEES = """\
 
 - Plan an AI employee (template "employee") when the person wants work done regularly \
 ("every Monday", "each morning", "whenever an email arrives"), work that runs on its own, \
-or work in their apps (their email, Slack, Drive, calendar…). An AI employee works on its \
-own in the person's connected apps, on a schedule or when new email arrives, reports in \
-its own chat, and asks the person to approve anything it sends, writes, deletes or pays. \
-Everything else stays a "chat", "io" or "task" agent.
+or work in their apps (their email, Slack, Drive, calendar…) or on websites (logging in, \
+clicking, filling forms). An AI employee works on its own in the person's connected apps \
+and, when a page needs clicking or typing, in a web browser; on a schedule or when new \
+email arrives; reports in its own chat; and asks the person to approve anything it sends, \
+writes, deletes or pays. Everything else stays a "chat", "io" or "task" agent. Website \
+work needs no app: say in its instructions which site to use, and never put passwords \
+in the plan (the person signs in themselves, in the browser's live view).
 - Before planning one, call list_connections once. It returns the apps the person has \
 connected and whether each works. Offer only connected apps. When it's unclear which app \
 the work needs, ask with ask_question and give the connected apps as options. If the work \

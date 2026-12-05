@@ -14,9 +14,9 @@ KNOWLEDGE = (
     "Agents that answer from your documents and your company's knowledge, with page citations."
 )
 EMPLOYEES = (
-    "AI employees that work on their own in your connected apps (Gmail, Slack, Drive…), on a "
-    "schedule or when new email arrives, and ask for your approval before they send, change "
-    "or pay for anything."
+    "AI employees that work on their own in your connected apps (Gmail, Slack, Drive…) and "
+    "in a web browser, on a schedule or when new email arrives, and ask for your approval "
+    "before they send, change or pay for anything."
 )
 TOOLS = "Agents that search the web, read pages, fetch public data, calculate and know the date"
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
@@ -28,7 +28,6 @@ NOT_YET = [
     ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
     ("Finding new skills on its own", "Level 9"),
-    ("Browser tasks", "a later release"),
     ("Voice agents", "a later release"),
 ]
 

@@ -177,6 +177,7 @@ async def _owner_project(app, timezone: str | None = "Asia/Kolkata") -> tuple[st
             )
         )
         s.add(Connection(owner_id=user.id, provider="composio", app="slack", status="expired"))
+        s.add(Connection(owner_id=user.id, provider="composio", app="notion", status="pending"))
         p = Project(owner_id=user.id, title="New agent", prompt="", status="conversing")
         s.add(p)
         await s.commit()
@@ -211,11 +212,13 @@ async def test_the_builder_plans_an_employee_for_a_weekly_email_summary(app, ups
     (listed,) = _results(second)
     assert json.loads(listed) == {
         "connections": [
-            {"app": "gmail", "label": "Work Gmail", "status": "connected"},
-            {"app": "slack", "label": "slack", "status": "needs reconnecting"},
+            {"app": "gmail", "status": "connected"},
+            {"app": "slack", "status": "needs reconnecting"},
+            {"app": "notion", "status": "not finished connecting"},
         ]
     }
-    assert "con_" not in listed and "ref-secret" not in listed and "sealed" not in listed
+    for hidden in ("con_", "ref-secret", "sealed", "Work Gmail"):
+        assert hidden not in listed
     (v1,) = await _versions(app, pid)
     view = PrdView.model_validate(v1.data)
     assert view.template == "employee" and view.tools == []
@@ -312,6 +315,47 @@ async def test_an_approved_employee_can_change_and_stays_an_employee(c, app, ups
             select(EmployeeRoutine).where(EmployeeRoutine.employee_id == employee.id)
         )
         assert routine.cron == "0 9 * * 1"
+
+
+async def test_a_new_plan_on_a_ready_employee_is_approved_once(c, app, upstream_mock):
+    """v1 approved; a builder turn makes v2 with a changed routine. Approving v2 syncs the
+    routine even when the project still reads `ready`; approving v2 again changes nothing."""
+    Script(upstream_mock, _msg([tool("submit_prd", employee_prd())]))
+    d = (await c.post("/api/projects", json={"prompt": "Every Monday summarise my email"})).json()
+    url = f"/api/projects/{d['id']}/approve"
+    assert (await c.post(url, json={})).status_code == 200
+    later = {**EMPLOYEE["routines"][0], "cron": "0 10 * * 2", "name": "Tuesday summary"}
+    Script(
+        upstream_mock,
+        _msg([tool("submit_prd", employee_prd(employee={**EMPLOYEE, "routines": [later]}))]),
+    )
+    r = await c.post(f"/api/projects/{d['id']}/messages", json={"text": "Tuesdays at 10"})
+    assert r.json()["prd"]["version"] == 2
+    async with app.state.sessionmaker() as s:  # as if the status never left `ready`
+        p = await s.get(Project, d["id"])
+        p.status = "ready"
+        await s.commit()
+
+    first = await c.post(url, json={})
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "ready"
+
+    async def state():
+        async with app.state.sessionmaker() as s:
+            e = await s.scalar(select(Employee).where(Employee.project_id == d["id"]))
+            rows = (
+                await s.scalars(select(EmployeeRoutine).where(EmployeeRoutine.employee_id == e.id))
+            ).all()
+            return e.prd_version, [(r.key, r.name, r.cron, r.updated_at) for r in rows]
+
+    version, routines = await state()
+    assert version == 2
+    assert [(k, n, cron) for k, n, cron, _ in routines] == [
+        ("weekly_summary", "Tuesday summary", "0 10 * * 2")
+    ]
+    again = await c.post(url, json={})
+    assert again.status_code == 409
+    assert await state() == (version, routines)
 
 
 async def test_a_built_agent_still_cannot_change_after_approval(c, app, upstream_mock):

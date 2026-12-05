@@ -5,7 +5,6 @@ NOT_YET = [
     ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
     ("Finding new skills on its own", "Level 9"),
-    ("Browser tasks", "a later release"),
     ("Voice agents", "a later release"),
 ]
 LABELS = [
@@ -65,7 +64,7 @@ def test_can_build_mentions_long_running_tasks(app):
     text = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     assert "long research and batch tasks, up to 4 hours, with progress, stop and webhooks" in text
     assert "Long-running tasks" not in text
-    for left in ("schedule", "approval", "Memory", "Teams", "Browser"):
+    for left in ("schedule", "approval", "browser", "Memory", "Teams"):
         assert left in text
 
 

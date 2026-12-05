@@ -4,7 +4,6 @@ import { LATER_LEVELS } from "../lib/later-levels";
 const SUPPORT = "/agents/customer-support-agent";
 
 const PANELS = [
-  { path: `${SUPPORT}/browser`, feature: "Browser tasks", level: "a later release" },
   { path: `${SUPPORT}/skills`, feature: "Skills", level: "Level 9" },
   { path: `${SUPPORT}/memory`, feature: "Saved memories", level: "Level 6" },
 ];
@@ -48,7 +47,7 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
     // documents are built (Level 4): these two point to where documents go
     Attach: "Add files in your agent's Knowledge tab once it's planned.",
     Knowledge: "Company documents live on the Knowledge page.",
-    Browser: "Browsing arrives in a later release",
+    Browser: "to plan an AI employee",
     Skills: "Skills arrive in Level 9",
     Schedule: "to plan an AI employee",
   };
@@ -68,7 +67,7 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
 test("overview cards say later level, except Tools and Knowledge", async ({ page }) => {
   await page.goto(SUPPORT);
   const caps = page.getByRole("region", { name: "Agent capabilities" });
-  await expect(caps.getByRole("link")).toHaveCount(5); // schedules are AI employees' routines now
+  await expect(caps.getByRole("link")).toHaveCount(4); // schedules and the browser are AI employees' now
   for (const link of await caps.getByRole("link").all()) {
     const text = (await link.textContent()) ?? "";
     if (text.startsWith("Tools") || text.startsWith("Knowledge")) await expect(link).not.toContainText("Later level");
@@ -101,7 +100,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   await page.goto(SUPPORT);
   const cards = page.getByRole("region", { name: "Agent capabilities" });
   for (const [name, area] of [
-    ["Browser use", "browser"],
     ["Skills", "skills"],
     ["Memory", "memory"],
   ] as const) {
@@ -111,7 +109,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   }
   // and what the pages render agrees with the API
   const PAGES: Record<string, string> = {
-    browser: `${SUPPORT}/browser`,
     skills: `${SUPPORT}/skills`,
     memory: `${SUPPORT}/memory`,
   };
@@ -124,7 +121,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   }
   await page.goto("/home");
   for (const [chip, area] of [
-    ["Browser", "browser"],
     ["Skills", "skills"],
   ] as const) {
     await page.getByRole("button", { name: chip, exact: true }).focus();
@@ -132,12 +128,17 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   }
 });
 
-test("the Schedule tab points to AI employees, not a later level", async ({ page }) => {
-  await page.goto(`${SUPPORT}/schedule`);
-  await expect(page.getByRole("heading", { level: 2, name: "Schedule" })).toBeVisible();
-  await expect(page.getByRole("main")).toContainText("Zerolag plans an AI employee for it");
-  await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
-});
+for (const [tab, heading] of [
+  ["schedule", "Schedule"],
+  ["browser", "Browser"],
+] as const) {
+  test(`the ${heading} tab points to AI employees, not a later level`, async ({ page }) => {
+    await page.goto(`${SUPPORT}/${tab}`);
+    await expect(page.getByRole("heading", { level: 2, name: heading })).toBeVisible();
+    await expect(page.getByRole("main")).toContainText("Zerolag plans an AI employee for it");
+    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
+  });
+}
 
 test("the later-level panel says so when the list can't load", async ({ page }) => {
   await page.route("**/api/capabilities", (route) =>
