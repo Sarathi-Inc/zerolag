@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, StrictBool
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -125,7 +125,30 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
         )
     ).all()
     busy = await _busy_agents(db, owner)
-    return {"employees": [_summary(e, await _name(db, e), e.project_id in busy) for e in rows]}
+    # When each last finished a job, so Studio can mark employees with results the person
+    # hasn't opened yet (Studio keeps "last opened" itself).
+    finished = dict(
+        (
+            await db.execute(
+                select(AssistantJob.agent_id, func.max(AssistantJob.ended_at))
+                .where(
+                    AssistantJob.owner_id == owner.id,
+                    AssistantJob.agent_id.in_([e.project_id for e in rows]),
+                    AssistantJob.status.in_(("done", "error")),
+                )
+                .group_by(AssistantJob.agent_id)
+            )
+        ).all()
+    )
+    return {
+        "employees": [
+            {
+                **_summary(e, await _name(db, e), e.project_id in busy),
+                "last_result_at": _iso(finished.get(e.project_id)),
+            }
+            for e in rows
+        ]
+    }
 
 
 @router.get("/{employee_id}")

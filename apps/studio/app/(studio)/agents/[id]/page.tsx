@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { BookOpen, Brain, Layers, Plug, type LucideIcon } from "lucide-react";
 import { getAgent, listActivity, listVersions, toolWords, type Agent, type Prd, type Run, type Version } from "@/lib/data";
-import { useAgent, useProject } from "@/components/studio/agent-context";
+import { useAgent, useEmployee, useProject } from "@/components/studio/agent-context";
+import { EmployeeChat } from "@/components/studio/employee/employee-chat";
+import { overviewView } from "@/components/studio/agent-tabs";
 import { ProjectOverview } from "@/components/studio/project-overview";
 import { ProjectGlance } from "@/components/studio/project-glance";
 import { CapabilityCard } from "@/components/studio/capability-card";
@@ -167,9 +170,25 @@ function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"
   );
 }
 
+/** An AI employee's default view is its chat (a run's link names the thread and time). */
+function EmployeeOverview() {
+  const project = useProject()!;
+  const employee = useEmployee()!;
+  const params = useSearchParams();
+  return <EmployeeChat projectId={project.draft.id} employee={employee} thread={params.get("thread")} at={params.get("at")} />;
+}
+
 export default function Page() {
   const project = useProject();
-  if (!project) return <SampleOverview />;
+  const employee = useEmployee();
+  const view = overviewView(!!project, !!employee);
+  if (view === "chat")
+    return (
+      <Suspense>
+        <EmployeeOverview />
+      </Suspense>
+    );
+  if (view === "sample" || !project) return <SampleOverview />;
   return (
     <div className="flex flex-col gap-10">
       <ProjectOverview project={project} />

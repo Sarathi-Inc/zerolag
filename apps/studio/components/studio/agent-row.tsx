@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Bot } from "lucide-react";
 import type { Agent, DraftStatus, ProjectSummary } from "@/lib/data";
+import { EMPLOYEE_BADGE, type EmployeeSummary } from "@/lib/employees";
+import { cn } from "@/lib/utils";
 import { StatusChip, type Status } from "./status-chip";
 
 export function relativeTime(iso: string, now = Date.now()): string {
@@ -12,6 +14,20 @@ export function relativeTime(iso: string, now = Date.now()): string {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   const days = Math.round(hours / 24);
   return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+/** The "AI employee" badge (the Agents list, an employee's header). */
+export function EmployeeBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center rounded-full bg-primary-soft px-2.5 text-xs font-medium text-primary-ink",
+        className,
+      )}
+    >
+      {EMPLOYEE_BADGE}
+    </span>
+  );
 }
 
 function Row({ href, name, chip, updatedAt }: { href: string; name: string; chip: ReactNode; updatedAt: string }) {
@@ -66,8 +82,23 @@ export function ProjectStatusChip({ status, className }: { status: DraftStatus; 
   return <StatusChip status={PROJECT_CHIP[status]} label={PROJECT_STATUS_LABEL[status]} className={className} />;
 }
 
-/** One of the person's projects: a ready agent opens its overview, anything else its conversation. */
-export function ProjectRow({ project }: { project: ProjectSummary }) {
+/** One of the person's projects: a ready agent opens its overview, anything else its conversation.
+ *  An AI employee always opens its workspace, with its badge and active or paused. */
+export function ProjectRow({ project, employee }: { project: ProjectSummary; employee?: EmployeeSummary | null }) {
+  if (employee)
+    return (
+      <Row
+        href={`/agents/${project.id}`}
+        name={employee.name || project.title}
+        chip={
+          <span className="flex shrink-0 items-center gap-2">
+            <EmployeeBadge />
+            <StatusChip status={employee.status === "paused" ? "paused" : "active"} />
+          </span>
+        }
+        updatedAt={project.updatedAt}
+      />
+    );
   return (
     <Row
       href={project.status === "ready" ? `/agents/${project.id}` : `/agents/new/${project.id}`}

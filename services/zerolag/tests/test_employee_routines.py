@@ -212,6 +212,7 @@ async def _job_row(app, owner: str, thread_id: str, agent_id: str, status: str =
             max_usd=Decimal(1),
             max_seconds=60,
             input_json=jobs.seal([], app.state.settings),
+            ended_at=datetime.now(UTC) if status in ("done", "error") else None,
         )
         db.add(row)
         await db.commit()
@@ -748,6 +749,7 @@ async def test_routes_list_show_pause_resume_enable_and_thread(running, mailbox)
         assert [(e["id"], e["name"], e["status"]) for e in listed] == [
             (employee.id, "Inbox helper", "active")
         ]
+        assert listed[0]["last_result_at"] is not None  # the weekly run that is done
         detail = (await c.get(f"/api/employees/{employee.id}")).json()
         assert {r["key"]: r["kind"] for r in detail["routines"]} == {
             "weekly": "schedule",
@@ -831,6 +833,30 @@ async def test_run_now_starts_a_run_with_the_overlap_rule(running, mailbox):
                 select(func.count())
                 .select_from(AssistantMessage)
                 .where(AssistantMessage.thread_id == await _thread_of(app, rows["new_mail"].id))
+            )
+        assert count == 0
+    finally:
+        await c.aclose()
+
+
+async def test_a_routine_thread_refuses_messages(running, mailbox):
+    """A routine's thread is read-only: a message there would start a run that re-handles
+    the routine's mail. Only the chat thread takes messages."""
+    app = running
+    c, owner = await _client(app)
+    try:
+        employee = await _employee(app, owner, _plan(routines=[WEEKLY]))
+        rows = await _routines(app, employee)
+        thread = await _thread_of(app, rows["weekly"].id)
+        r = await c.post(f"/api/assistant/threads/{thread}/messages", json={"message": "Go"})
+        assert r.status_code == 409
+        assert r.json()["detail"] == "This thread shows a routine's runs. Ask in the chat instead."
+        assert await _jobs_on(app, thread) == []
+        async with app.state.sessionmaker() as db:
+            count = await db.scalar(
+                select(func.count())
+                .select_from(AssistantMessage)
+                .where(AssistantMessage.thread_id == thread)
             )
         assert count == 0
     finally:

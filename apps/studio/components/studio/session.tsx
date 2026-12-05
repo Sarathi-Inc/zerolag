@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { ApiError, redirectToSignIn } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { me, type Me } from "@/lib/data/auth";
+import { browserZone, me, setTimezone, zoneToSet, type Me } from "@/lib/data/auth";
 
 const SessionContext = createContext<Me | null>(null);
 
@@ -25,7 +25,17 @@ export function SessionGuard({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let live = true;
     me()
-      .then((u) => live && setUser(u))
+      .then((u) => {
+        if (!live) return;
+        setUser(u);
+        // The first Studio load sets the account's time zone from the browser (Settings changes it).
+        const zone = zoneToSet(u, browserZone());
+        if (zone)
+          setTimezone(zone).then(
+            (next) => live && setUser(next),
+            () => {},
+          );
+      })
       .catch((err) => {
         if (!live) return;
         if (err instanceof ApiError && err.status === 401) redirectToSignIn();

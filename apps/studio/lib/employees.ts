@@ -1,4 +1,6 @@
 import type { EmployeeRoutinePlan } from "@/lib/data";
+import { api } from "./api";
+import type { JobStatus, Msg } from "./assistant";
 
 // AI employees: a routine's timing in plain words. A cron line is never shown to people.
 
@@ -56,3 +58,188 @@ export function routineWhen(routine: Pick<EmployeeRoutinePlan, "kind" | "cron" |
   const words = cronWords(routine.cron ?? "");
   return routine.timezone && routine.timezone !== "UTC" ? `${words} (${routine.timezone} time)` : `${words} (UTC)`;
 }
+
+// --- The employee workspace (Studio's /api/employees client) -----------------------------------
+
+export type EmployeeStatus = "active" | "paused";
+
+/** A row of GET /api/employees. `agent_id` is the employee's project id. Ids are never shown. */
+export interface EmployeeSummary {
+  id: string;
+  agent_id: string;
+  name: string;
+  status: EmployeeStatus;
+  chat_thread_id: string | null;
+  busy: boolean;
+  /** when it last finished a job (done or failed); null before its first */
+  last_result_at?: string | null;
+}
+
+export interface Routine {
+  id: string;
+  key: string;
+  name: string;
+  kind: "schedule" | "new_mail";
+  enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  /** a plain sentence from the API ("Started a run.", "No new mail.") */
+  last_outcome: string | null;
+  last_job_id: string | null;
+  thread_id: string | null;
+  /** a schedule's cron line: only ever put into words */
+  cron?: string | null;
+  timezone?: string | null;
+  /** a new-mail routine's check interval */
+  check_every_minutes?: number;
+}
+
+export interface RoutineRun {
+  job_id: string;
+  routine_id: string;
+  routine_name: string;
+  thread_id: string;
+  status: JobStatus;
+  steps: number;
+  spent_usd: string;
+  started_at: string | null;
+  ended_at: string | null;
+  error?: string;
+}
+
+export interface EmployeeDetail extends EmployeeSummary {
+  routines: Routine[];
+  /** the last 20 runs, newest first */
+  runs: RoutineRun[];
+}
+
+const E = "/api/employees";
+
+export const listEmployees = () => api<{ employees: EmployeeSummary[] }>(E).then((r) => r.employees);
+export const getEmployee = (id: string) => api<EmployeeDetail>(`${E}/${id}`);
+export const pauseEmployee = (id: string) => api<EmployeeSummary>(`${E}/${id}/pause`, { method: "POST" });
+export const resumeEmployee = (id: string) => api<EmployeeSummary>(`${E}/${id}/resume`, { method: "POST" });
+export const runRoutine = (routineId: string) =>
+  api<{ job_id: string | null; outcome: string }>(`${E}/routines/${routineId}/run`, { method: "POST" });
+export const setRoutineEnabled = (routineId: string, enabled: boolean) =>
+  api<Routine>(`${E}/routines/${routineId}/enabled`, { method: "POST", body: { enabled } });
+
+/** The employee behind a project, if the project is one. */
+export const employeeFor = (all: EmployeeSummary[], projectId: string) =>
+  all.find((e) => e.agent_id === projectId) ?? null;
+
+export const EMPLOYEE_BADGE = "AI employee";
+export const PAUSED_BANNER =
+  "This agent is paused, so its routines don't run. Running work finishes, and you can still chat with it.";
+export const ROUTINE_THREAD_NOTE = "This thread shows a routine's runs. Ask in the chat instead.";
+export const NO_ROUTINES = "No routines: it works when you message it in the chat.";
+export const NO_RUNS = "No runs yet. Use Run now to try a routine.";
+export const CHAT_EMPTY = "Ask this agent to do something. Its routine runs show in their own threads.";
+
+/** When a routine runs, as the Routines tab says it: "Every Monday at 8:00 (UTC)" or
+ *  "When new email arrives — checked every 5 minutes". Never a cron line. */
+export function routineSchedule(r: Pick<Routine, "kind" | "cron" | "timezone" | "check_every_minutes">): string {
+  if (r.kind === "new_mail") {
+    const n = r.check_every_minutes ?? 5;
+    return `When new email arrives — checked every ${n === 1 ? "minute" : `${n} minutes`}`;
+  }
+  return routineWhen({ kind: "schedule", cron: r.cron ?? "", timezone: r.timezone ?? "UTC" });
+}
+
+const RUN_WORDS: Record<JobStatus, string> = {
+  running: "Running",
+  waiting: "Waiting for you",
+  done: "Done",
+  error: "Failed",
+  stopped: "Stopped",
+};
+export const runWords = (s: JobStatus) => RUN_WORDS[s] ?? "Finished";
+
+/** A timestamp in plain words, in the viewer's own clock ("Mon 8 Dec, 08:00"). */
+export function whenWords(iso: string | null | undefined, timeZone?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone,
+  });
+}
+
+/** The routine's last run, in words: its outcome and when, or that it hasn't run. */
+export function lastRunText(r: Pick<Routine, "last_outcome" | "last_run_at">, timeZone?: string): string {
+  if (!r.last_run_at && !r.last_outcome) return "Hasn't run yet.";
+  const when = whenWords(r.last_run_at, timeZone);
+  const outcome = r.last_outcome ?? "Ran.";
+  return when ? `${outcome} ${when}` : outcome;
+}
+
+const DIVIDER = /^Routine: ([^\n]+)$/;
+
+/** A routine run opens with "Routine: <name>" from Zerolag: shown as a divider, not a reply. */
+export function dividerName(m: Msg): string | null {
+  if (m.role !== "assistant" || m.kind !== "text") return null;
+  const text = typeof m.body.text === "string" ? m.body.text.trim() : "";
+  const found = DIVIDER.exec(text);
+  return found ? found[1].trim() : null;
+}
+
+/** The divider that opened the run started at `startedAt`: the last one posted at or before it. */
+export function runAnchor(messages: Msg[], startedAt: string | null): string | null {
+  const at = startedAt ? new Date(startedAt).getTime() : NaN;
+  let found: string | null = null;
+  for (const m of messages) {
+    if (dividerName(m) === null) continue;
+    if (Number.isNaN(at) || new Date(m.created_at).getTime() <= at + 1000) found = m.id;
+  }
+  return found;
+}
+
+/** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run. */
+export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at">): string {
+  const q = new URLSearchParams({ thread: run.thread_id });
+  if (run.started_at) q.set("at", run.started_at);
+  return `/agents/${projectId}?${q.toString()}`;
+}
+
+/** The composer is shown only on the chat thread: a routine's thread is read-only. */
+export const canMessage = (threadId: string | null | undefined, chatThreadId: string | null | undefined) =>
+  !!threadId && threadId === chatThreadId;
+
+// "Last opened" is kept in this browser only (a per-viewer convenience).
+const SEEN_KEY = "zl-employee-opened:";
+
+export function lastOpened(employeeId: string): string | null {
+  try {
+    return window.localStorage.getItem(SEEN_KEY + employeeId);
+  } catch {
+    return null;
+  }
+}
+
+export function markOpened(employeeId: string, now = new Date()): void {
+  try {
+    window.localStorage.setItem(SEEN_KEY + employeeId, now.toISOString());
+  } catch {
+    /* storage blocked: the dot just stays */
+  }
+}
+
+/** Whether the employee finished work since the person last opened it. */
+export function hasNewResults(e: Pick<EmployeeSummary, "last_result_at">, opened: string | null): boolean {
+  if (!e.last_result_at) return false;
+  if (!opened) return true;
+  return new Date(e.last_result_at).getTime() > new Date(opened).getTime();
+}
+
+/** An approved AI employee's plan in the builder: still open to a change (a new plan version;
+ *  approving it re-activates the employee). Nothing is built for an employee. */
+export const isActiveEmployeePlan = (d: { status: string; prd: { template: string } | null }) =>
+  d.status === "ready" && d.prd?.template === "employee";
+
+export const EMPLOYEE_CHANGE_PLACEHOLDER = "Describe what should change…";
+export const EMPLOYEE_ACTIVE_NOTE = "This AI employee is working on its approved plan. Describe a change to plan a new version.";

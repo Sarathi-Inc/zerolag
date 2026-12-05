@@ -2,11 +2,14 @@
 
 import { createContext, useContext } from "react";
 import type { Agent, ProjectAgent } from "@/lib/data";
+import type { EmployeeSummary } from "@/lib/employees";
 
 interface AgentContextValue {
   agent: Agent;
   /** set for a real project (built by Zerolag); null for a sample agent */
   project: ProjectAgent | null;
+  /** set when the project is an AI employee (its workspace differs: chat first, no Deploy) */
+  employee?: EmployeeSummary | null;
   /** Re-reads the agent, e.g. after a change that affects the header status. */
   refresh: () => Promise<void>;
 }
@@ -29,3 +32,6 @@ export const useRefreshAgent = (): (() => Promise<void>) => useValue().refresh;
 
 /** The real project behind this agent page, or null for a sample agent. */
 export const useProject = (): ProjectAgent | null => useValue().project;
+
+/** The AI employee behind this agent page, or null for any other agent. */
+export const useEmployee = (): EmployeeSummary | null => useValue().employee ?? null;

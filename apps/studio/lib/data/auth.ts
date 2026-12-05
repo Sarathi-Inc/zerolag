@@ -4,6 +4,8 @@ export interface Me {
   id: string;
   email: string;
   daily_cap_usd: string | number;
+  /** the account's IANA time zone (AI employees' schedules); null until set */
+  timezone?: string | null;
 }
 
 export const AUTH_ERRORS = {
@@ -29,3 +31,32 @@ export const signIn = (email: string, password: string) =>
 export const signOut = () => api<void>("/api/auth/logout", { method: "POST" });
 
 export const me = () => api<Me>("/api/auth/me");
+
+/** Sets the account-wide time zone (an IANA name such as "Asia/Kolkata"). */
+export const setTimezone = (timezone: string) => api<Me>("/api/auth/me", { method: "PATCH", body: { timezone } });
+
+/** This browser's IANA time zone, or null when it can't tell. */
+export function browserZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The zone to set on the first Studio load: the browser's, only while the account has none. */
+export function zoneToSet(user: Pick<Me, "timezone">, browser: string | null): string | null {
+  return !user.timezone && browser ? browser : null;
+}
+
+/** The zones to pick from in Settings, with the current one first if the list lacks it. */
+export function zoneChoices(current: string | null | undefined): string[] {
+  let all: string[] = [];
+  try {
+    all = Intl.supportedValuesOf("timeZone");
+  } catch {
+    all = [];
+  }
+  if (!all.includes("UTC")) all = ["UTC", ...all];
+  return current && !all.includes(current) ? [current, ...all] : all;
+}

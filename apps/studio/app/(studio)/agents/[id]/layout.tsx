@@ -9,7 +9,9 @@ import { AgentProvider } from "@/components/studio/agent-context";
 import { AgentHeader, ProjectAgentHeader } from "@/components/studio/agent-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
-import { AGENT_TABS, AgentTabs, isTabSlug, tabFromPath } from "@/components/studio/agent-tabs";
+import { AgentTabs, landingTab, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
+import { EmployeeHeader } from "@/components/studio/employee/employee-header";
+import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -20,9 +22,10 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const setLastTab = useStudio((s) => s.setLastTab);
   const [agent, setAgent] = useState<Agent | null | undefined>(undefined);
   const [project, setProject] = useState<ProjectAgent | null>(null);
+  const [employee, setEmployee] = useState<EmployeeSummary | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [redirecting, setRedirecting] = useState(false);
+  const [redirecting, setRedirecting] = useState<string | null>(null);
   const base = `/agents/${id}`;
   const active = tabFromPath(pathname, id);
 
@@ -33,25 +36,38 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     if (!hydrated) return;
     let live = true;
     // A real project (prj_…) comes from the API; other ids are the sample agents.
-    const load: Promise<{ agent: Agent; project: ProjectAgent | null } | null> = isProjectId(id)
-      ? getProjectAgent(id).then((p) => (p ? { agent: agentFromProject(p), project: p } : null))
-      : getAgent(id).then((a) => (a ? { agent: a, project: null } : null));
+    type Found = { agent: Agent; project: ProjectAgent | null; employee: EmployeeSummary | null };
+    const load: Promise<Found | null> = isProjectId(id)
+      ? Promise.all([getProjectAgent(id), loadEmployee(id)]).then(([p, e]) =>
+          p ? { agent: agentFromProject(p), project: p, employee: e } : null,
+        )
+      : getAgent(id).then((a) => (a ? { agent: a, project: null, employee: null } : null));
     load.then(
       (found) => {
         if (!live) return;
         const p = found?.project;
-        if (p && (p.draft.status === "conversing" || p.draft.status === "prd")) {
-          // the plan isn't approved yet: its page is the conversation
+        const e = found?.employee ?? null;
+        if (p && !e && (p.draft.status === "conversing" || p.draft.status === "prd")) {
+          // the plan isn't approved yet: its page is the conversation (an AI employee whose
+          // change is being planned keeps its workspace: it runs on its approved plan)
           router.replace(`/agents/new/${id}`);
           return;
         }
         const a = found?.agent ?? null;
-        const last = useStudio.getState().lastTabByAgent[id];
-        if (a && window.location.pathname === base && isTabSlug(last) && last !== "overview") {
-          setRedirecting(true);
-          router.replace(`${base}${AGENT_TABS.find((t) => t.slug === last)!.path}`);
+        const here = window.location.pathname;
+        const tab = landingTab(!!e, useStudio.getState().lastTabByAgent[id]);
+        const own = tabPath(tabFromPath(here, id), !!e);
+        if (a && here !== base && own === null) {
+          // a tab this kind of agent doesn't have (an employee's Deploy): its first view
+          setRedirecting(base);
+          router.replace(base);
+        } else if (a && here === base && tab !== "overview") {
+          const to = `${base}${tabPath(tab, !!e)}`;
+          setRedirecting(to);
+          router.replace(to);
         }
         setProject(p ?? null);
+        setEmployee(e);
         setAgent(a);
       },
       () => live && setFailed(true),
@@ -61,15 +77,24 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     };
   }, [id, hydrated, base, router, attempt]);
 
-  // Adjusting state while rendering: the redirect has landed once the path moves off the Overview.
-  if (redirecting && pathname !== base) setRedirecting(false);
-  const ready = !!agent && !redirecting;
+  // Adjusting state while rendering: the redirect has landed once the path is its target.
+  if (redirecting !== null && pathname === redirecting) setRedirecting(null);
+  const ready = !!agent && redirecting === null;
   const refresh = useCallback(async () => {
     if (!isProjectId(id)) return setAgent(await getAgent(id));
-    const p = await getProjectAgent(id);
+    const [p, e] = await Promise.all([getProjectAgent(id), loadEmployee(id)]);
     setProject(p);
+    setEmployee(e);
     setAgent(p ? agentFromProject(p) : null);
   }, [id]);
+
+  // Opening an employee clears its "new results" dot in the sidebar; so does leaving it.
+  const employeeId = employee?.id;
+  useEffect(() => {
+    if (!employeeId) return;
+    markOpened(employeeId);
+    return () => markOpened(employeeId);
+  }, [employeeId]);
 
   useEffect(() => {
     if (ready) setLastTab(id, active);
@@ -96,10 +121,16 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
           }
         />
       ) : agent && ready ? (
-        <AgentProvider value={{ agent, project, refresh }}>
-          {project ? <ProjectAgentHeader agent={agent} project={project} /> : <AgentHeader agent={agent} />}
+        <AgentProvider value={{ agent, project, employee, refresh }}>
+          {employee && project ? (
+            <EmployeeHeader agent={agent} project={project} employee={employee} onChange={setEmployee} />
+          ) : project ? (
+            <ProjectAgentHeader agent={agent} project={project} />
+          ) : (
+            <AgentHeader agent={agent} />
+          )}
           <div className="mt-6">
-            <AgentTabs agentId={id} active={active} />
+            <AgentTabs agentId={id} active={active} tabs={tabsFor(!!employee)} />
           </div>
           <div className="pt-6">{children}</div>
         </AgentProvider>
@@ -112,5 +143,14 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The AI employee behind a project, or null (also when the list can't be read: the page
+ *  then shows it as an ordinary agent rather than failing). */
+function loadEmployee(projectId: string): Promise<EmployeeSummary | null> {
+  return listEmployees().then(
+    (all) => employeeFor(all, projectId),
+    () => null,
   );
 }

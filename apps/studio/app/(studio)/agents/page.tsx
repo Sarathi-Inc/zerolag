@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Bot, CloudOff, Plus, Search } from "lucide-react";
 import { listProjects, type ProjectSummary } from "@/lib/data";
+import { employeeFor, listEmployees, type EmployeeSummary } from "@/lib/employees";
 import { PageHeader } from "@/components/studio/page-header";
 import { PROJECT_STATUS_LABEL, ProjectRow } from "@/components/studio/agent-row";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -16,6 +17,7 @@ const FILTERS = ["All", "Draft", "Building", "Ready", "Needs attention"] as cons
 
 export default function Page() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
@@ -26,6 +28,11 @@ export default function Page() {
     listProjects().then(
       (p) => live && setProjects(p),
       () => live && setFailed(true),
+    );
+    // AI employees get a badge; without the list they still show as agents.
+    listEmployees().then(
+      (e) => live && setEmployees(e),
+      () => {},
     );
     return () => {
       live = false;
@@ -122,7 +129,7 @@ export default function Page() {
         ) : (
           <ul aria-label="Agents" className="flex flex-col gap-2">
             {shown.map((p) => (
-              <ProjectRow key={p.id} project={p} />
+              <ProjectRow key={p.id} project={p} employee={employeeFor(employees, p.id)} />
             ))}
           </ul>
         )}

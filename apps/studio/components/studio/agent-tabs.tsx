@@ -18,10 +18,44 @@ export const AGENT_TABS = [
   { slug: "deploy", label: "Deploy", path: "/deploy" },
 ] as const;
 
-export type AgentTabSlug = (typeof AGENT_TABS)[number]["slug"];
+/**
+ * An AI employee's workspace: its chat is the default view (the Overview path), and it has no
+ * Deploy tab, since an employee has no endpoints in Level 5.
+ */
+export const EMPLOYEE_TABS = [
+  { slug: "overview", label: "Chat", path: "" },
+  { slug: "role", label: "Role", path: "/role" },
+  { slug: "schedule", label: "Routines", path: "/schedule" },
+  { slug: "permissions", label: "Permissions", path: "/permissions" },
+  { slug: "settings", label: "Settings", path: "/settings" },
+] as const;
+
+export type AgentTabSlug = (typeof AGENT_TABS)[number]["slug"] | (typeof EMPLOYEE_TABS)[number]["slug"];
+export type AgentTab = { slug: AgentTabSlug; label: string; path: string };
+
+const ALL_TABS: readonly AgentTab[] = [...AGENT_TABS, ...EMPLOYEE_TABS];
 
 export function isTabSlug(s: string | undefined): s is AgentTabSlug {
-  return AGENT_TABS.some((t) => t.slug === s);
+  return ALL_TABS.some((t) => t.slug === s);
+}
+
+/** The tabs an agent shows: an AI employee's own set, or the agent tabs. */
+export function tabsFor(employee: boolean): readonly AgentTab[] {
+  return employee ? EMPLOYEE_TABS : AGENT_TABS;
+}
+
+/** The path of a tab for this kind of agent, or null when it has no such tab. */
+export function tabPath(slug: AgentTabSlug, employee: boolean): string | null {
+  return tabsFor(employee).find((t) => t.slug === slug)?.path ?? null;
+}
+
+/**
+ * Where opening an agent lands: an AI employee always opens on its chat; another agent on
+ * the tab used last (when it has that tab).
+ */
+export function landingTab(employee: boolean, last: string | undefined): AgentTabSlug {
+  if (employee || !isTabSlug(last) || tabPath(last, false) === null) return "overview";
+  return last;
 }
 
 /** The tab for a pathname under /agents/[id]. */
@@ -30,7 +64,15 @@ export function tabFromPath(pathname: string, agentId: string): AgentTabSlug {
   return isTabSlug(rest) ? rest : "overview";
 }
 
-export function AgentTabs({ agentId, active }: { agentId: string; active: AgentTabSlug }) {
+export function AgentTabs({
+  agentId,
+  active,
+  tabs = AGENT_TABS,
+}: {
+  agentId: string;
+  active: AgentTabSlug;
+  tabs?: readonly AgentTab[];
+}) {
   const listRef = useRef<HTMLDivElement>(null);
 
   // On narrow screens keep the active tab in view, without scrolling the page.
@@ -49,7 +91,7 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
         aria-label="Agent sections"
         className="-mb-px flex overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {AGENT_TABS.map((t) => {
+        {tabs.map((t) => {
           const selected = t.slug === active;
           return (
             <Link
@@ -70,4 +112,11 @@ export function AgentTabs({ agentId, active }: { agentId: string; active: AgentT
       </nav>
     </div>
   );
+}
+
+/** What an agent's first view (its Overview path) shows: an AI employee's chat, a project's
+ *  overview, or a sample agent's. */
+export function overviewView(hasProject: boolean, isEmployee: boolean): "chat" | "project" | "sample" {
+  if (hasProject && isEmployee) return "chat";
+  return hasProject ? "project" : "sample";
 }

@@ -1,5 +1,7 @@
 import re
+from functools import cache
 from typing import Annotated
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -78,9 +80,46 @@ async def logout(
     return response
 
 
-@router.get("/me")
-async def me(request: Request, user: Annotated[User, Depends(current_user)]) -> dict:
+def _me(request: Request, user: User) -> dict:
     cap = user.daily_cap_usd
     if cap is None:
         cap = request.app.state.settings.default_daily_cap_usd
-    return {"id": user.id, "email": user.email, "daily_cap_usd": f"{cap:.2f}"}
+    return {
+        "id": user.id,
+        "email": user.email,
+        "daily_cap_usd": f"{cap:.2f}",
+        "timezone": user.timezone,
+    }
+
+
+@router.get("/me")
+async def me(request: Request, user: Annotated[User, Depends(current_user)]) -> dict:
+    return _me(request, user)
+
+
+@cache
+def _zones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+class MeChange(BaseModel):
+    timezone: str = Field(max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, v: str) -> str:
+        if v not in _zones():
+            raise ValueError("an unknown time zone")
+        return v
+
+
+@router.patch("/me", dependencies=[Depends(require_json)])
+async def change_me(
+    request: Request, db: Db, user: Annotated[User, Depends(current_user)], body: MeChange
+) -> dict:
+    """The account-wide time zone (IANA), used for AI employees' schedules. A session cookie
+    is the only way in: model and API tokens never reach the account routes."""
+    user.timezone = body.timezone
+    out = _me(request, user)
+    await db.commit()
+    return out

@@ -13,6 +13,7 @@ export function NavItem({
   collapsed,
   primary,
   badge,
+  dot,
   onNavigate,
 }: {
   href: string;
@@ -23,6 +24,8 @@ export function NavItem({
   primary?: boolean;
   /** a count shown beside the label (hidden when 0) */
   badge?: number;
+  /** something new to look at (an AI employee's results), when there's no count */
+  dot?: boolean;
   onNavigate?: () => void;
 }) {
   const link = (
@@ -51,6 +54,15 @@ export function NavItem({
         >
           <span aria-hidden="true">{badge > 99 ? "99+" : badge}</span>
           <span className="sr-only">{badge} waiting</span>
+        </span>
+      ) : dot ? (
+        <span
+          className={cn(
+            "ml-auto size-2 shrink-0 rounded-full bg-primary-solid",
+            collapsed && "absolute top-1.5 right-1.5 ml-0",
+          )}
+        >
+          <span className="sr-only">New results</span>
         </span>
       ) : null}
     </Link>
