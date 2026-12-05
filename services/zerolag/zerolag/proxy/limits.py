@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
-from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, SHARE_PURPOSES, ModelToken
 from zerolag.tools.models import ToolEvent
 
 _QUANTUM = Decimal("0.000001")
@@ -54,7 +54,7 @@ async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal
 
 
 async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC from deployed-agent tokens only."""
+    """Model plus tool spend since 00:00 UTC from deployed agents' and AI employees' tokens."""
     now = now.astimezone(UTC)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
@@ -66,7 +66,7 @@ async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> D
             .join(ModelToken, ModelToken.id == table.token_id)
             .where(
                 table.owner_id == owner_id,
-                ModelToken.purpose == "agent",
+                ModelToken.purpose.in_(SHARE_PURPOSES),
                 table.created_at >= start,
                 table.created_at < end,
             )
@@ -83,7 +83,7 @@ async def spend_refusal(
     cap = effective_cap(user, settings)
     if await spent_today(db, token.owner_id, now) >= cap:
         return cap_sentence(cap)
-    if token.purpose == "agent":
+    if token.purpose in SHARE_PURPOSES:
         share = agent_cap(cap, settings)
         if await agent_spent_today(db, token.owner_id, now) >= share:
             return agent_cap_sentence(share)

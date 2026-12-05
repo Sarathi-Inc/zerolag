@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     assistant_model: str = "anthropic/claude-sonnet-5-5"
     # Model plus tool spend one Assistant job may use.
     assistant_job_usd: Decimal = Field(default=Decimal("1.00"), ge=Decimal("0.10"), le=10)
+    # The most one AI employee routine run may spend (a plan may set up to this).
+    employee_run_usd_max: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0.10"), le=10)
 
     @property
     def dbos_url(self) -> str:

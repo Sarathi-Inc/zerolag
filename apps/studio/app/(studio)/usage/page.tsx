@@ -21,6 +21,7 @@ const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
   { source: "tools", label: "Tools", hint: "Web search, page reads and other built-in tools" },
   { source: "knowledge", label: "Knowledge (adding documents)", hint: "Reading and indexing the documents you upload" },
   { source: "assistant", label: "Assistant", hint: "One-off jobs you asked the Assistant to do" },
+  { source: "employees", label: "AI employees", hint: "Routine runs and chats with your AI employees" },
 ];
 
 const calls = (n: number) => `${n.toLocaleString("en-US")} call${n === 1 ? "" : "s"}`;

@@ -25,6 +25,7 @@ MSG_SESSION_ONLY = "Only you can use the Assistant."
 MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 JOB_KIND = "assistant"
+EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
 TITLE_MAX = 60
 
@@ -174,16 +175,23 @@ async def _start(
             request.app,
             owner_id=owner.id,
             thread_id=thread.id,
-            kind=JOB_KIND,
+            kind=EMPLOYEE_JOB_KIND if thread.agent_id else JOB_KIND,
             messages=_first_message(context, text),
             one_per_thread=one_per_thread,
+            agent_id=thread.agent_id,
         )
     except jobs.JobRefused as exc:
         await db.execute(delete(AssistantMessage).where(AssistantMessage.id == message_id))
         for row in undo:
             await db.execute(delete(type(row)).where(type(row).id == row.id))
         await db.commit()
-        status = {jobs.TOO_MANY_JOBS: 429, jobs.THREAD_BUSY: 409}.get(str(exc), 503)
+        status = {
+            jobs.TOO_MANY_JOBS: 429,
+            jobs.TOO_MANY_WAITING: 429,
+            jobs.THREAD_BUSY: 409,
+            jobs.EMPLOYEE_PAUSED: 409,
+            jobs.NO_EMPLOYEE: 404,
+        }.get(str(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
@@ -202,7 +210,8 @@ async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
     rows = (
         await db.scalars(
             select(AssistantThread)
-            .where(AssistantThread.owner_id == owner.id)
+            # The Assistant's own threads: AI employees' threads show in their workspace.
+            .where(AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None))
             .order_by(AssistantThread.updated_at.desc())
             .limit(100)
         )

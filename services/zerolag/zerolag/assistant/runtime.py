@@ -18,7 +18,8 @@ Tools run through the tool gateway's own code (`tools.routes.call_tool_inprocess
 token check, permissions, rate limits, approvals, audit and metering as `POST /tools/{name}`.
 Model turns go through the model gateway (in-process ASGI), metered to the owner.
 
-`assistant` registers its spec with `register_kind`; plan 5's AI employees add their own.
+`assistant` registers its spec with `register_kind`; AI employees register `employee`
+(`employees/spec.py`) and run as their own agent identity (`start_job(agent_id=...)`).
 """
 
 import asyncio
@@ -34,6 +35,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.identity import AgentIdentity, ensure_identity
 from zerolag.assistant.models import (
     ACTIVE,
@@ -44,6 +46,7 @@ from zerolag.assistant.models import (
 )
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
+from zerolag.builder.models import Project
 from zerolag.connections import crypto
 from zerolag.proxy.tokens import MAX_TOOL_CALLS, ModelToken, issue_token
 from zerolag.tools.registry import REGISTRY
@@ -56,6 +59,9 @@ STEP_LIMIT = "This job reached its step limit."
 SPEND_LIMIT = "This job reached its spending limit."
 TIME_LIMIT = "This job ran out of time."
 TOO_MANY_JOBS = "You already have 3 jobs running. Wait for one to finish."
+TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop some first."
+NO_EMPLOYEE = "That AI employee isn't available."
+EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
 NOT_SET_UP = "The Assistant isn't available on this Zerolag."
 FAILED = "Something went wrong, so this job stopped."
@@ -75,7 +81,8 @@ def no_tool(name: str) -> str:
 
 # --- limits ---------------------------------------------------------------------------------
 
-MAX_ACTIVE_JOBS = 3  # running or waiting, per owner
+MAX_RUNNING_JOBS = 3  # running, per owner: jobs waiting on an answer don't count
+MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner
 MAX_STEPS = 40  # tool calls per job
 MAX_SECONDS = 30 * 60  # active time per job, waits excluded
 POLL_FAST_S = 3.0
@@ -402,13 +409,19 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
         if held is not None and held[1] > time.monotonic():
             return identity.with_token(held[0])
         spec = await _spec(app, job)
-        # `assistant` purpose: gated like an agent token, but its spend counts toward the
-        # owner's daily cap only, not the deployed agents' share of it.
+        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only). An AI
+        # employee's: `employee` tokens (also the agents' share of it).
+        kind = await db.scalar(select(Project.kind).where(Project.id == job.agent_id))
+        purpose, name = (
+            ("assistant", "Assistant job")
+            if kind == ASSISTANT_KIND
+            else ("employee", "Employee job")
+        )
         plaintext, row = await issue_token(
             db,
             job.owner_id,
-            "assistant",
-            "Assistant job",
+            purpose,
+            name,
             agent_id=job.agent_id,
             tools=spec.gateway_tools(),
             max_tool_calls=min(MAX_TOOL_CALLS, job.max_steps),
@@ -444,11 +457,20 @@ async def start_job(
     limits: Limits | None = None,
     model: str | None = None,
     one_per_thread: bool = False,
+    agent_id: str | None = None,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
     messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
     thread that already has an active job is refused (THREAD_BUSY), checked under the same
-    per-owner lock as the job count. Raises JobRefused."""
+    per-owner lock as the job count. Raises JobRefused.
+
+    `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
+    project id: the employee must be the owner's, and the thread that employee's (a routine's
+    thread also needs the employee active, not paused).
+
+    Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
+    routines waiting overnight on cards never lock out the person. Waiting jobs have their
+    own cap: at MAX_WAITING_JOBS no new job starts."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -459,24 +481,51 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         key = f"assistant_jobs:{owner_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-        active = await db.scalar(
-            select(func.count())
-            .select_from(AssistantJob)
-            .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+        counts = dict(
+            (
+                await db.execute(
+                    select(AssistantJob.status, func.count())
+                    .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+                    .group_by(AssistantJob.status)
+                )
+            ).all()
         )
+        status = None
+        if agent_id is not None:
+            from zerolag.employees.models import Employee
+
+            status = await db.scalar(
+                select(Employee.status).where(
+                    Employee.project_id == agent_id, Employee.owner_id == owner_id
+                )
+            )
+            if status is None:
+                raise JobRefused(NO_EMPLOYEE)
+        thread = await db.scalar(
+            select(AssistantThread).where(
+                AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
+            )
+        )
+        if thread is None or thread.agent_id != agent_id:
+            raise LookupError("no such thread for this owner and agent")
+        if thread.routine_id is not None and status != "active":
+            raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
             .where(AssistantJob.thread_id == thread_id, AssistantJob.status.in_(ACTIVE))
             .limit(1)
         ):
             raise JobRefused(THREAD_BUSY)
-        if int(active or 0) >= MAX_ACTIVE_JOBS:
+        if int(counts.get("running") or 0) >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
-        identity = await ensure_identity(db, owner_id)
+        if int(counts.get("waiting") or 0) >= MAX_WAITING_JOBS:
+            raise JobRefused(TOO_MANY_WAITING)
+        if agent_id is None:
+            agent_id = (await ensure_identity(db, owner_id)).agent_id
         job = AssistantJob(
             thread_id=thread_id,
             owner_id=owner_id,
-            agent_id=identity.agent_id,
+            agent_id=agent_id,
             kind=kind,
             model=model or settings.assistant_model,
             status="running",
@@ -1022,7 +1071,9 @@ async def launch(
 
     if dbos_internal._dbos_global_instance is not None:
         raise RuntimeError("DBOS is already running in this process.")
-    import zerolag.assistant.tools  # noqa: F401 - registers the `assistant` kind and waiters
+    # Register the job kinds (`assistant` and its waiters, `employee`).
+    import zerolag.assistant.tools
+    import zerolag.employees.spec  # noqa: F401
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)

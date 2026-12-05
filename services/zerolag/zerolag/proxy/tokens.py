@@ -21,11 +21,16 @@ from zerolag.db import Base
 from zerolag.ids import new_id
 
 PREFIX = "zlm_"
-Purpose = Literal["builder", "preview", "agent", "dev", "knowledge", "browser", "assistant"]
+Purpose = Literal[
+    "builder", "preview", "agent", "dev", "knowledge", "browser", "assistant", "employee"
+]
 # Tokens that act as one agent: gated, rate limited and counted per agent. `assistant` is the
 # owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
-# the deployed agents' share of it (`limits.agent_spent_today` counts `agent` only).
-AGENT_PURPOSES = ("agent", "assistant")
+# the deployed agents' share of it. `employee` is an AI employee's job (in-process only): it
+# counts toward the agents' share, so a runaway routine can't use up the person's whole day.
+AGENT_PURPOSES = ("agent", "assistant", "employee")
+# Purposes whose spend counts toward the agents' share of the daily cap.
+SHARE_PURPOSES = ("agent", "employee")
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
@@ -62,7 +67,8 @@ class ModelToken(Base):
     __tablename__ = "model_tokens"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant')",
+            "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant',"
+            "'employee')",
             name="ck_model_tokens_purpose",
         ),
     )
