@@ -18,6 +18,8 @@ from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
 from zerolag.builder.tools import latest_version
+from zerolag.employees.identity import activate
+from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
     BUILDING_MESSAGE,
     BuildConflict,
@@ -260,11 +262,26 @@ async def approve_project(
         raise HTTPException(status_code=409, detail=BusyError.message)
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+    latest = await latest_version(db, project.id)
+    if (
+        project.status == "ready"
+        and latest is not None
+        and latest.approved_at is None
+        and latest.data.get("template") == EMPLOYEE
+    ):  # an active employee's new plan version: approving it re-activates the employee
+        project.status = "prd"
     if project.status in ("approved", "ready", "build_failed"):
         raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
-    latest = await latest_version(db, project.id)
     if project.status != "prd" or latest is None:
         raise HTTPException(status_code=409, detail=NO_PLAN_MESSAGE)
+    if latest.data.get("template") == EMPLOYEE:
+        # An AI employee is activated, never built: no code, no container, no deploy.
+        latest.approved_at = datetime.now(UTC)
+        await _retitle(db, project)
+        await activate(db, project, latest.version)
+        project.status = "ready"
+        await db.commit()
+        return await _draft(db, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:

@@ -19,6 +19,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(String, unique=True)
     password_hash: Mapped[str] = mapped_column(String)
     daily_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)
+    # IANA zone (e.g. Asia/Kolkata): set from the browser on first load, editable in Settings.
+    # The builder's default for schedules. None: not known yet.
+    timezone: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

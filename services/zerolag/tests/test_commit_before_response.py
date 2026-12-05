@@ -182,3 +182,23 @@ async def test_approval_is_visible_immediately(app, upstream_mock):
         assert probed.result == "building"  # approving starts the build (Plan 3)
     finally:
         await c.aclose()
+
+
+async def test_employee_pause_is_visible_immediately(app):
+    from test_route_sweep import _make_employee
+
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def status(_: bytes) -> str:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/employees/{employee_id}")).json()["status"]
+
+    try:
+        employee_id, _routine_id = await _make_employee(_as(app, c))
+        url = f"/api/employees/{employee_id}/pause"
+        probed.arm("POST", url, status)
+        assert (await c.post(url, json={})).status_code == 200
+        assert probed.result == "paused"
+    finally:
+        await c.aclose()

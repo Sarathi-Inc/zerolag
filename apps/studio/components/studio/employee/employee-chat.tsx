@@ -1,0 +1,322 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { Square } from "lucide-react";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import {
+  POLL_EVERY_MS,
+  composerLocked,
+  getEvents,
+  getThread,
+  isActiveJob,
+  mergeMessages,
+  sendMessage,
+  stopJob,
+  type Job,
+  type Msg,
+} from "@/lib/assistant";
+import {
+  CHAT_EMPTY,
+  ROUTINE_THREAD_NOTE,
+  canMessage,
+  dividerName,
+  getEmployee,
+  runAnchor,
+  whenWords,
+  type EmployeeSummary,
+  type Routine,
+} from "@/lib/employees";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
+import { MessageView } from "@/components/studio/assistant/message-view";
+
+/** How often a quiet thread is checked for a new routine run or reply. */
+const IDLE_POLL_MS = 15_000;
+
+export interface ThreadEntry {
+  /** the thread id; never shown */
+  id: string;
+  label: string;
+  routine: boolean;
+}
+
+/** The employee's threads: its chat first, then one per routine (those not yet opened are left out). */
+export function threadEntries(chatThreadId: string | null, routines: Pick<Routine, "name" | "thread_id">[]): ThreadEntry[] {
+  const out: ThreadEntry[] = [];
+  if (chatThreadId) out.push({ id: chatThreadId, label: "Chat", routine: false });
+  for (const r of routines) if (r.thread_id) out.push({ id: r.thread_id, label: r.name, routine: true });
+  return out;
+}
+
+export function EmployeeThreadList({
+  projectId,
+  entries,
+  current,
+}: {
+  projectId: string;
+  entries: ThreadEntry[];
+  current: string | null;
+}) {
+  const routines = entries.filter((e) => e.routine);
+  const link = (e: ThreadEntry) => (
+    <Link
+      key={e.id}
+      href={`/agents/${projectId}?thread=${encodeURIComponent(e.id)}`}
+      aria-current={e.id === current ? "page" : undefined}
+      className={cn(
+        "block truncate rounded-button px-3 py-2 text-[14px] text-text hover:bg-surface-muted",
+        e.id === current && "bg-surface-muted font-medium",
+      )}
+    >
+      {e.label}
+    </Link>
+  );
+  return (
+    <nav aria-label="Threads" className="flex flex-col gap-1">
+      {entries.filter((e) => !e.routine).map(link)}
+      {routines.length ? (
+        <>
+          <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Routines</p>
+          {routines.map(link)}
+        </>
+      ) : null}
+    </nav>
+  );
+}
+
+/** A routine run's opening line, drawn as a divider with its name and time. */
+export function RoutineDivider({ name, at }: { name: string; at: string }) {
+  return (
+    <div role="separator" aria-label={`Routine: ${name}`} className="my-2 flex items-center gap-3 text-[13px] text-muted">
+      <span className="h-px flex-1 bg-border" />
+      <span className="shrink-0">
+        <span className="font-medium text-text">Routine: {name}</span>
+        {whenWords(at) ? ` · ${whenWords(at)}` : ""}
+      </span>
+      <span className="h-px flex-1 bg-border" />
+    </div>
+  );
+}
+
+/** A thread's messages: each routine run under its divider, then its plan, progress, approvals and result. */
+export function EmployeeMessages({ messages, highlight }: { messages: Msg[]; highlight?: string | null }) {
+  return (
+    <>
+      {messages.map((m) => {
+        const name = dividerName(m);
+        return (
+          <div
+            key={m.id}
+            data-msg={m.id}
+            className={cn(highlight === m.id && "rounded-card ring-2 ring-primary/40 ring-offset-4 ring-offset-background")}
+          >
+            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} />}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+/** Below a routine's thread: no composer (only the chat takes messages), but Stop for a running run. */
+export function RoutineThreadFooter({ job, onStop }: { job: Job | null; onStop: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
+      <p className="text-[14px] text-muted">{ROUTINE_THREAD_NOTE}</p>
+      {isActiveJob(job) ? (
+        <Button type="button" variant="secondary" onClick={onStop}>
+          <Square aria-hidden="true" /> Stop
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The employee's chat (its default view): the chat thread plus one thread per routine in a
+ * side list, like the Assistant's. `thread` and `at` come from the address (a run's link).
+ */
+export function EmployeeChat({
+  projectId,
+  employee,
+  thread,
+  at,
+}: {
+  projectId: string;
+  employee: EmployeeSummary;
+  thread: string | null;
+  at: string | null;
+}) {
+  const [routines, setRoutines] = useState<Routine[] | null>(null);
+  const entries = threadEntries(employee.chat_thread_id, routines ?? []);
+  // A run's link names its thread; once the routines are known, an unknown one opens the chat.
+  const known = !thread || routines === null || entries.some((e) => e.id === thread);
+  const current = thread && known ? thread : employee.chat_thread_id;
+  const isChat = canMessage(current, employee.chat_thread_id);
+
+  useEffect(() => {
+    let live = true;
+    getEmployee(employee.id).then(
+      (d) => live && setRoutines(d.routines),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [employee.id]);
+
+  return (
+    <div className="flex w-full gap-6">
+      <aside className="hidden w-52 shrink-0 md:block">
+        <EmployeeThreadList projectId={projectId} entries={entries} current={current} />
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="md:hidden">
+          <EmployeeThreadList projectId={projectId} entries={entries} current={current} />
+        </div>
+        {current ? (
+          <ThreadView key={current} threadId={current} isChat={isChat} at={at} />
+        ) : (
+          <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ThreadView({ threadId, isChat, at }: { threadId: string; isChat: boolean; at: string | null }) {
+  const [messages, setMessages] = useState<Msg[]>([]);
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const last = useRef<string | undefined>(undefined);
+  const list = useRef<HTMLDivElement>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+  const anchored = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    getThread(threadId).then(
+      (t) => {
+        if (!live) return;
+        setMessages(t.messages);
+        setJob(t.job);
+        last.current = t.messages[t.messages.length - 1]?.id;
+        setLoaded(true);
+      },
+      (e) => {
+        if (!live) return;
+        setError(errorMessage(e, "That thread couldn't load."));
+        setLoaded(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [threadId]);
+
+  const poll = useCallback(() => {
+    getEvents(threadId, last.current).then(
+      (ev) => {
+        setMessages((m) => {
+          const next = mergeMessages(m, ev.messages);
+          last.current = next[next.length - 1]?.id;
+          return next;
+        });
+        setJob(ev.job);
+      },
+      () => {},
+    );
+  }, [threadId]);
+
+  const active = isActiveJob(job);
+  useEffect(() => {
+    if (!loaded) return;
+    const t = window.setInterval(poll, active ? POLL_EVERY_MS : IDLE_POLL_MS);
+    return () => window.clearInterval(t);
+  }, [loaded, active, poll]);
+
+  // A run's link opens its thread at that run; otherwise the newest message is in view.
+  useEffect(() => {
+    if (!loaded) return;
+    if (at && !anchored.current) {
+      anchored.current = true;
+      const id = runAnchor(messages, at);
+      const el = id ? list.current?.querySelector<HTMLElement>(`[data-msg="${CSS.escape(id)}"]`) : null;
+      if (el) {
+        setHighlight(id);
+        el.scrollIntoView?.({ block: "start" });
+        return;
+      }
+    }
+    if (!at || anchored.current) bottom.current?.scrollIntoView?.({ block: "end" });
+    // only on load and when messages arrive
+  }, [loaded, messages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function send(text: string) {
+    try {
+      const r = await sendMessage(threadId, text);
+      const mine: Msg = {
+        id: `local-${Date.now()}`,
+        role: "user",
+        kind: "text",
+        body: { text },
+        created_at: new Date().toISOString(),
+      };
+      setMessages((m) => [...m, mine]);
+      setJob({ id: r.job_id, status: "running" });
+    } catch (e) {
+      toast(errorMessage(e, "Couldn't send that — try again."));
+    }
+  }
+  async function stop() {
+    if (!job) return;
+    try {
+      await stopJob(job.id);
+      setJob({ ...job, status: "stopped" });
+    } catch (e) {
+      toast(errorMessage(e, "Couldn't stop that — try again."));
+    }
+  }
+
+  return (
+    <section aria-label={isChat ? "Chat" : "Routine runs"} className="flex min-w-0 flex-1 flex-col gap-4">
+      <div ref={list} className="flex flex-col gap-3">
+        {error ? (
+          <p role="alert" className="text-[15px] text-danger">
+            {error}
+          </p>
+        ) : null}
+        {loaded && messages.length === 0 && !error ? (
+          <p className="py-10 text-center text-[15px] text-muted">
+            {isChat ? CHAT_EMPTY : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
+          </p>
+        ) : null}
+        <EmployeeMessages messages={messages} highlight={highlight} />
+        {job?.status === "error" ? (
+          <p role="alert" className="text-[15px] text-danger">
+            {job.error || "That didn't work."}
+          </p>
+        ) : null}
+        {job?.status === "stopped" ? <p className="text-[13px] text-muted">Stopped.</p> : null}
+        <div ref={bottom} />
+      </div>
+      <div className="sticky bottom-0 bg-background pb-2">
+        {isChat ? (
+          <AssistantComposerView
+            locked={composerLocked(job)}
+            placeholder="Ask this agent to do something…"
+            onSend={(t) => void send(t)}
+            onStop={() => void stop()}
+          />
+        ) : (
+          <RoutineThreadFooter job={job} onStop={() => void stop()} />
+        )}
+      </div>
+    </section>
+  );
+}

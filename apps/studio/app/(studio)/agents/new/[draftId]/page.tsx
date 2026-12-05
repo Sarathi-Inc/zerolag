@@ -29,6 +29,7 @@ import { BuildProgress } from "@/components/studio/build-progress";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
+import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
 const BUILD_LOST = "Can't reach Zerolag right now. The build keeps going on our side.";
@@ -123,6 +124,9 @@ function DraftView({
   const prd = draft.prd;
   const reviewing = draft.status === "prd";
   const approved = !conversing(draft);
+  /** an approved AI employee: no build; a message plans a change (a new version to approve) */
+  const employeeActive = isActiveEmployeePlan(draft);
+  const employeePlan = prd?.template === "employee";
   const building = build ? build.status === "building" : draft.status === "building";
   const thinking = !!sending || polling;
   const panelOpen =
@@ -328,7 +332,13 @@ function DraftView({
     }
   }
 
-  const placeholder = approved ? APPROVED_PLACEHOLDER : reviewing ? CHANGES_PLACEHOLDER : CHAT_PLACEHOLDER;
+  const placeholder = employeeActive
+    ? EMPLOYEE_CHANGE_PLACEHOLDER
+    : approved
+      ? APPROVED_PLACEHOLDER
+      : reviewing
+        ? CHANGES_PLACEHOLDER
+        : CHAT_PLACEHOLDER;
 
   return (
     <div className="-mb-8 flex h-[calc(100dvh-3.5rem)] flex-col">
@@ -355,7 +365,14 @@ function DraftView({
                       setViewing(true);
                     }}
                   />
-                  {approved ? (
+                  {approved && employeePlan ? (
+                    <div role="status" className="flex flex-wrap items-center gap-3 text-[15px] text-muted">
+                      <span>{EMPLOYEE_ACTIVE_NOTE}</span>
+                      <Button variant="secondary" size="sm" asChild>
+                        <Link href={`/agents/${draft.id}`}>Open its workspace</Link>
+                      </Button>
+                    </div>
+                  ) : approved ? (
                     <BuildProgress
                       projectId={draft.id}
                       build={build}
@@ -389,7 +406,7 @@ function DraftView({
               placeholder={placeholder}
               autoFocus
               busy={thinking || streaming}
-              disabled={approved}
+              disabled={approved && !employeeActive}
               onSubmit={send}
             />
           </div>

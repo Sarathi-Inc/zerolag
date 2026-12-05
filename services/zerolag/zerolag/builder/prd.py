@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
+from zerolag.employees.plan import EmployeePlan
 from zerolag.generate.schema import vet_schema
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.router import Complexity as RouterComplexity
@@ -181,7 +182,7 @@ class Complexity(_Strict):
 class Prd(_Strict):
     name: Annotated[str, Field(min_length=1, max_length=60)]
     job: Annotated[str, Field(min_length=1, max_length=240)]
-    template: Literal["chat", "io", "task"]
+    template: Literal["chat", "io", "task", "employee"]
     input: Text
     output: Text
     rules: Annotated[list[Text], Field(min_length=1, max_length=10)]
@@ -195,6 +196,25 @@ class Prd(_Strict):
     tools: list[ToolName] = Field(default_factory=list)
     task: TaskPlan | None = None
     knowledge: KnowledgePlan | None = None
+    # An AI employee's role, apps, routines, knowledge bases and approvals (template
+    # "employee"). Approving such a plan activates the employee; nothing is built.
+    employee: EmployeePlan | None = None
+
+    @model_validator(mode="after")
+    def _employee_settings(self) -> "Prd":
+        if self.template == "employee":
+            if self.employee is None:
+                raise ValueError("An AI employee needs its employee settings.")
+            if self.task is not None or self.knowledge is not None:
+                raise ValueError(
+                    "An AI employee has no task or knowledge section: its knowledge bases "
+                    "go in employee.knowledgeBases."
+                )
+            # Its tools come from the employee runtime and its apps from employee.apps.
+            self.tools = []
+        elif self.employee is not None:
+            raise ValueError("Only an AI employee has employee settings.")
+        return self
 
     @model_validator(mode="after")
     def _knowledge_tool(self) -> "Prd":
@@ -278,7 +298,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task", "knowledge",
+    "tools", "task", "knowledge", "employee",
 )  # fmt: skip
 
 

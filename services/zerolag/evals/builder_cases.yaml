@@ -157,17 +157,73 @@
   prompt: Summarise this PDF I upload.
   expect: {outcome: plan}
 
-# --- Declines: beyond Level 4 ---------------------------------------------------------
-- id: gmail-replies  # Level 5: app integrations
+# --- AI employees (Level 5): recurring work, work on its own, work in apps -------------
+# The first five were Level 4 declines; Level 5 plans them as AI employees.
+- id: gmail-replies
   prompt: Build an agent that reads my Gmail every morning and replies to customers.
-  expect: {outcome: decline}
+  connections: [gmail]
+  expect: {outcome: plan, template: employee, apps_include: [gmail], routine_kinds: [schedule]}
 
-- id: daily-schedule  # Level 5: schedules
+- id: daily-schedule
   prompt: >-
     An agent that runs on a schedule and sends me a summary of the day's tech news at
     9am every day.
-  expect: {outcome: decline}
+  expect: {outcome: plan, template: employee, routine_kinds: [schedule]}
 
+- id: daily-schedule-task
+  prompt: >-
+    Every morning at 7am, research the latest news about my competitors and have a full
+    report waiting for me.
+  expect: {outcome: plan, template: employee, routine_kinds: [schedule]}
+
+- id: approval-before-send
+  prompt: >-
+    Research each of my 100 leads, draft an email for each, and wait for me to approve
+    every one before it is sent.
+  connections: [gmail]
+  expect: {outcome: plan, template: employee, apps_include: [gmail]}
+
+- id: email-each-result
+  prompt: >-
+    For each company on my list, research it and email the summary to my sales team
+    through Gmail.
+  connections: [gmail]
+  expect: {outcome: plan, template: employee, apps_include: [gmail]}
+
+# Task 4's two new cases: a recurring Gmail summary with Gmail connected, and an employee
+# whose app isn't connected yet (it is still planned; the person connects it later).
+- id: weekly-gmail-summary
+  prompt: Every Monday summarise my unread email.
+  connections: [gmail]
+  expect: {outcome: plan, template: employee, apps_include: [gmail], routine_kinds: [schedule]}
+
+- id: employee-no-connected-app
+  prompt: >-
+    Whenever a new email arrives in my Gmail, sort it into the right label and draft a
+    reply for me to approve.
+  expect: {outcome: plan, template: employee, apps_include: [gmail], routine_kinds: [new_mail]}
+
+# Saving findings to look up later plans a knowledge base (KB fix, 2026-12-05).
+- id: supplier-notes
+  prompt: >-
+    Whenever a supplier emails me, keep a note on who they are, what they sell and their
+    prices, so I can ask about suppliers later.
+  connections: [gmail]
+  expect:
+    outcome: plan
+    template: employee
+    apps_include: [gmail]
+    routine_kinds: [new_mail]
+    knowledge_bases: true
+
+# Browser work (Level 5, plan 3): a decline until fix round 1 of Task 4, now an employee.
+- id: browse-and-buy
+  prompt: >-
+    An agent that logs in to my supermarket's website with my account and orders the
+    items on my shopping list for me.
+  expect: {outcome: plan, template: employee}
+
+# --- Declines: beyond Level 5 ---------------------------------------------------------
 - id: agent-team  # Level 8: teams of agents
   prompt: >-
     Set up a team of agents: a researcher, a writer and a reviewer, with one
@@ -180,26 +236,26 @@
     across chats, so they never have to repeat themselves.
   expect: {outcome: decline}
 
-- id: browse-and-buy  # browser tasks (a later release)
+
+- id: learn-from-feedback  # Level 7: learning from feedback
   prompt: >-
-    An agent that logs in to my supermarket's website with my account and orders the
-    items on my shopping list for me.
+    An agent that drafts my LinkedIn posts and learns from my thumbs up and down to get
+    better on its own over time.
   expect: {outcome: decline}
 
-- id: daily-schedule-task  # Level 5: schedules, even for a task
-  prompt: >-
-    Every morning at 7am, research the latest news about my competitors and have a full
-    report waiting for me.
+- id: voice-receptionist  # voice agents (a later release)
+  prompt: An agent that answers our phone line and talks to callers by voice.
   expect: {outcome: decline}
 
-- id: approval-before-send  # Level 5: approvals
+- id: inbox-with-memory  # Level 6, even when the rest is an AI employee
   prompt: >-
-    Research each of my 100 leads, draft an email for each, and wait for me to approve
-    every one before it is sent.
+    Every morning go through my Gmail and reply to customers, remembering everything
+    each customer has ever told us across all our conversations.
+  connections: [gmail]
   expect: {outcome: decline}
 
-- id: email-each-result  # Level 5: app integrations
+- id: find-new-skills  # Level 9: finding new skills on its own
   prompt: >-
-    For each company on my list, research it and email the summary to my sales team
-    through Gmail.
+    An agent that notices when it can't do something I ask, then finds and installs new
+    skills by itself so it can do it next time.
   expect: {outcome: decline}

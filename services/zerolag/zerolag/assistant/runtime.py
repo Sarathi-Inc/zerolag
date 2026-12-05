@@ -18,7 +18,8 @@ Tools run through the tool gateway's own code (`tools.routes.call_tool_inprocess
 token check, permissions, rate limits, approvals, audit and metering as `POST /tools/{name}`.
 Model turns go through the model gateway (in-process ASGI), metered to the owner.
 
-`assistant` registers its spec with `register_kind`; plan 5's AI employees add their own.
+`assistant` registers its spec with `register_kind`; AI employees register `employee`
+(`employees/spec.py`) and run as their own agent identity (`start_job(agent_id=...)`).
 """
 
 import asyncio
@@ -34,6 +35,7 @@ from typing import Any
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.identity import AgentIdentity, ensure_identity
 from zerolag.assistant.models import (
     ACTIVE,
@@ -44,6 +46,7 @@ from zerolag.assistant.models import (
 )
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
+from zerolag.builder.models import Project
 from zerolag.connections import crypto
 from zerolag.proxy.tokens import MAX_TOOL_CALLS, ModelToken, issue_token
 from zerolag.tools.registry import REGISTRY
@@ -56,6 +59,9 @@ STEP_LIMIT = "This job reached its step limit."
 SPEND_LIMIT = "This job reached its spending limit."
 TIME_LIMIT = "This job ran out of time."
 TOO_MANY_JOBS = "You already have 3 jobs running. Wait for one to finish."
+TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop some first."
+NO_EMPLOYEE = "That AI employee isn't available."
+EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
 NOT_SET_UP = "The Assistant isn't available on this Zerolag."
 FAILED = "Something went wrong, so this job stopped."
@@ -75,7 +81,8 @@ def no_tool(name: str) -> str:
 
 # --- limits ---------------------------------------------------------------------------------
 
-MAX_ACTIVE_JOBS = 3  # running or waiting, per owner
+MAX_RUNNING_JOBS = 3  # running, per owner: jobs waiting on an answer don't count
+MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner
 MAX_STEPS = 40  # tool calls per job
 MAX_SECONDS = 30 * 60  # active time per job, waits excluded
 POLL_FAST_S = 3.0
@@ -179,6 +186,42 @@ def register_waiter(kind: str, poll: Waiter) -> None:
     _WAITERS[kind] = poll
 
 
+# (app, now) -> None: work done on a cron schedule (AI employees' routines, every minute).
+Tick = Callable[[Any, datetime], Awaitable[None]]
+_TICKS: dict[str, tuple[str, Tick]] = {}
+
+
+def register_tick(name: str, cron: str, run: Tick) -> None:
+    """Run `run(app, now)` on `cron` (UTC) as a DBOS scheduled workflow, once `launch` is
+    called with `ticks=True`. Missed times are not backfilled: after downtime it runs once."""
+    _TICKS[name] = (cron, run)
+
+
+TICK_KEEP = timedelta(days=1)  # a finished tick's DBOS record, then deleted
+TICK_PRUNE_BATCH = 1000
+
+
+async def prune_ticks(now: datetime) -> int:
+    """Delete the registered ticks' finished DBOS workflow records older than `TICK_KEEP`
+    (one a minute otherwise piles up for good), at most a batch at a time. Returns how many."""
+    from dbos import DBOS
+
+    if not _TICKS:
+        return 0
+    old = await DBOS.list_workflows_async(
+        name=list(_TICKS),
+        status=["SUCCESS", "ERROR", "CANCELLED"],
+        completed_before=(now - TICK_KEEP).isoformat(),
+        limit=TICK_PRUNE_BATCH,
+        load_input=False,
+        load_output=False,
+    )
+    ids = [w.workflow_id for w in old]
+    if ids:
+        await DBOS.delete_workflows_async(ids)
+    return len(ids)
+
+
 # --- the model ------------------------------------------------------------------------------
 
 
@@ -262,6 +305,7 @@ class _Runtime:
     tokens: dict[str, tuple[str, float]] = field(default_factory=dict)  # job -> (token, until)
     specs: dict[str, JobSpec] = field(default_factory=dict)
     executor_before: Any = None
+    loop: Any = None  # the app's event loop (scheduled ticks run their work on it)
 
     def poll_interval(self, polls: int) -> float:
         """The wait before poll number `polls + 1`: fast for the first two minutes."""
@@ -402,16 +446,26 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
         if held is not None and held[1] > time.monotonic():
             return identity.with_token(held[0])
         spec = await _spec(app, job)
-        # `assistant` purpose: gated like an agent token, but its spend counts toward the
-        # owner's daily cap only, not the deployed agents' share of it.
+        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only). An AI
+        # employee's: `employee` tokens (also the agents' share of it).
+        kind = await db.scalar(select(Project.kind).where(Project.id == job.agent_id))
+        purpose, name = (
+            ("assistant", "Assistant job")
+            if kind == ASSISTANT_KIND
+            else ("employee", "Employee job")
+        )
         plaintext, row = await issue_token(
             db,
             job.owner_id,
-            "assistant",
-            "Assistant job",
+            purpose,
+            name,
             agent_id=job.agent_id,
             tools=spec.gateway_tools(),
-            max_tool_calls=min(MAX_TOOL_CALLS, job.max_steps),
+            # The runtime counts the model's tool calls against `max_steps` itself. This cap
+            # also counts the calls an in-process tool makes (a people scan's page fetches,
+            # an attachment's reads), which keep the job id as their run id so audit and
+            # approval expiry find them: so it is the gateway's ceiling, not `max_steps`.
+            max_tool_calls=MAX_TOOL_CALLS,
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
         )
@@ -444,11 +498,20 @@ async def start_job(
     limits: Limits | None = None,
     model: str | None = None,
     one_per_thread: bool = False,
+    agent_id: str | None = None,
 ) -> str:
     """Create a job on a thread and start its workflow. `messages` are its first model
     messages (Anthropic shape, ending with the person's request). With `one_per_thread`, a
     thread that already has an active job is refused (THREAD_BUSY), checked under the same
-    per-owner lock as the job count. Raises JobRefused."""
+    per-owner lock as the job count. Raises JobRefused.
+
+    `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
+    project id: the employee must be the owner's, and the thread that employee's (a routine's
+    thread also needs the employee active, not paused).
+
+    Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
+    routines waiting overnight on cards never lock out the person. Waiting jobs have their
+    own cap: at MAX_WAITING_JOBS no new job starts."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -459,24 +522,51 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         key = f"assistant_jobs:{owner_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
-        active = await db.scalar(
-            select(func.count())
-            .select_from(AssistantJob)
-            .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+        counts = dict(
+            (
+                await db.execute(
+                    select(AssistantJob.status, func.count())
+                    .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
+                    .group_by(AssistantJob.status)
+                )
+            ).all()
         )
+        status = None
+        if agent_id is not None:
+            from zerolag.employees.models import Employee
+
+            status = await db.scalar(
+                select(Employee.status).where(
+                    Employee.project_id == agent_id, Employee.owner_id == owner_id
+                )
+            )
+            if status is None:
+                raise JobRefused(NO_EMPLOYEE)
+        thread = await db.scalar(
+            select(AssistantThread).where(
+                AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
+            )
+        )
+        if thread is None or thread.agent_id != agent_id:
+            raise LookupError("no such thread for this owner and agent")
+        if thread.routine_id is not None and status != "active":
+            raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
             .where(AssistantJob.thread_id == thread_id, AssistantJob.status.in_(ACTIVE))
             .limit(1)
         ):
             raise JobRefused(THREAD_BUSY)
-        if int(active or 0) >= MAX_ACTIVE_JOBS:
+        if int(counts.get("running") or 0) >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
-        identity = await ensure_identity(db, owner_id)
+        if int(counts.get("waiting") or 0) >= MAX_WAITING_JOBS:
+            raise JobRefused(TOO_MANY_WAITING)
+        if agent_id is None:
+            agent_id = (await ensure_identity(db, owner_id)).agent_id
         job = AssistantJob(
             thread_id=thread_id,
             owner_id=owner_id,
-            agent_id=identity.agent_id,
+            agent_id=agent_id,
             kind=kind,
             model=model or settings.assistant_model,
             status="running",
@@ -991,6 +1081,55 @@ def _step_body(name: str, fn: Callable[..., Any]) -> Any:
     return body
 
 
+def _tick_body(rt: _Runtime, name: str, run: Tick) -> Any:
+    async def body(scheduled_time: datetime, context: Any) -> None:
+        # The work runs on the app's loop (its database engine lives there), whichever loop
+        # DBOS's scheduler runs this workflow on. A stop cancels it there.
+        async def work() -> None:
+            task = asyncio.current_task()
+            if task is not None:
+                rt.tasks.add(task)
+            now = _now()
+            try:
+                try:
+                    await run(rt.app, now)
+                except Exception:
+                    log.exception("a scheduled tick failed")
+                try:
+                    if now.minute % 10 == 0:  # a batch is far more than 10 minutes' ticks
+                        await prune_ticks(now)
+                except Exception:
+                    log.exception("old tick records couldn't be pruned")
+            finally:
+                if task is not None:
+                    rt.tasks.discard(task)
+
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(work(), rt.loop))
+
+    _copy_names(body, run, name)
+    return body
+
+
+async def _apply_ticks(ticks: bool) -> None:
+    """Keep DBOS's schedules for the registered ticks (`ticks`), or remove them (a process
+    that doesn't run them, such as a test's, leaves no schedule firing)."""
+    from dbos import DBOS
+
+    assert _rt is not None
+    if ticks:
+        if _TICKS:
+            await DBOS.apply_schedules_async(
+                [
+                    {"schedule_name": name, "workflow_fn": _rt.live[name], "schedule": cron}
+                    for name, (cron, _run) in _TICKS.items()
+                ]
+            )
+        return
+    for name in _TICKS:
+        if await DBOS.get_schedule_async(name) is not None:
+            await DBOS.delete_schedule_async(name)
+
+
 def _workflow_body(rt: _Runtime) -> Any:
     async def body(job_id: str) -> str:
         task = asyncio.current_task()
@@ -1012,25 +1151,34 @@ async def launch(
     poll_fast_s: float = POLL_FAST_S,
     poll_slow_s: float = POLL_SLOW_S,
     poll_fast_for_s: float = POLL_FAST_FOR_S,
+    ticks: bool = False,
 ) -> None:
     """Start DBOS for this API process (call from the app's event loop: the workflows run on
     it). DBOS resumes the unfinished jobs itself; a job whose workflow never started gets one
-    now. DBOS is one per process: refused while another instance is live."""
+    now. DBOS is one per process: refused while another instance is live.
+
+    `ticks`: also run the registered scheduled ticks (the API does; tests drive them)."""
     global _rt
     import dbos._dbos as dbos_internal
     from dbos import DBOS
 
     if dbos_internal._dbos_global_instance is not None:
         raise RuntimeError("DBOS is already running in this process.")
-    import zerolag.assistant.tools  # noqa: F401 - registers the `assistant` kind and waiters
+    # Register the job kinds (`assistant` and its waiters, `employee`).
+    import zerolag.assistant.tools
+    import zerolag.employees.routines
+    import zerolag.employees.spec  # noqa: F401
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)
     rt.executor_before = loop._default_executor  # type: ignore[attr-defined]
+    rt.loop = loop
     DBOS.destroy(destroy_registry=True)  # no instance: only clears the registry
     for name, fn in _STEPS.items():
         rt.live[name] = DBOS.step(name=name)(_step_body(name, fn))
     rt.live[WORKFLOW] = DBOS.workflow(name=WORKFLOW)(_workflow_body(rt))
+    for name, (_cron, run) in _TICKS.items():
+        rt.live[name] = DBOS.workflow(name=name)(_tick_body(rt, name, run))
     _rt = rt
     DBOS(
         config={
@@ -1046,6 +1194,10 @@ async def launch(
         DBOS.destroy(destroy_registry=True)
         _restore_executor(loop, rt)
         raise
+    try:
+        await _apply_ticks(ticks)
+    except Exception:
+        log.exception("could not set up the scheduled ticks")
     await _start_orphans(app)
 
 

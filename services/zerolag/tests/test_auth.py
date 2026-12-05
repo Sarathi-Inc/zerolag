@@ -107,3 +107,39 @@ async def test_cookie_attributes(client):
     r = await _signup(client)
     c = r.headers["set-cookie"].lower()
     assert "httponly" in c and "samesite=lax" in c and "max-age=2592000" in c
+
+
+async def test_me_time_zone_starts_empty_and_is_set_by_the_session(client, app):
+    await _signup(client, "tz@example.com")
+    assert (await client.get("/api/auth/me")).json()["timezone"] is None
+    r = await client.patch("/api/auth/me", json={"timezone": "Asia/Kolkata"})
+    assert r.status_code == 200 and r.json()["timezone"] == "Asia/Kolkata"
+    async with app.state.sessionmaker() as s:
+        row = await s.scalar(select(User).where(User.email == "tz@example.com"))
+        assert row.timezone == "Asia/Kolkata"
+    assert (await client.get("/api/auth/me")).json()["timezone"] == "Asia/Kolkata"
+
+
+async def test_me_time_zone_rejects_unknown_zones(client):
+    await _signup(client, "tz2@example.com")
+    for bad in ("Mars/Olympus", "../etc/passwd", "", "x" * 100, 5):
+        r = await client.patch("/api/auth/me", json={"timezone": bad})
+        assert r.status_code == 422, bad
+    assert (await client.get("/api/auth/me")).json()["timezone"] is None
+
+
+async def test_me_time_zone_needs_a_session_and_json(client):
+    r = await client.patch("/api/auth/me", json={"timezone": "UTC"})
+    assert r.status_code == 401
+    await _signup(client, "tz3@example.com")
+    r = await client.patch("/api/auth/me", content=b'{"timezone": "UTC"}')
+    assert r.status_code == 415
+    r = await client.patch(
+        "/api/auth/me", json={"timezone": "UTC"}, headers={"Authorization": "Bearer zlm_x"}
+    )
+    assert r.status_code == 200  # the cookie decides; a token alone never gets in
+    client.cookies.clear()
+    r = await client.patch(
+        "/api/auth/me", json={"timezone": "UTC"}, headers={"Authorization": "Bearer zlm_x"}
+    )
+    assert r.status_code == 401

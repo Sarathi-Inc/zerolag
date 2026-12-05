@@ -35,6 +35,7 @@ from zerolag.accounts.models import User
 from zerolag.builder.client import BASE_URL
 from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import Project
+from zerolag.employees.plan import never_employee
 from zerolag.generate.cases import Case, evaluate
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
@@ -463,9 +464,10 @@ def _write(root: Path, files: dict[str, str]) -> Path:
 def _template(files: dict[str, str]) -> str:
     try:
         spec = yaml.safe_load(files["agent.yaml"])
-        return str(spec["template"]).partition("@")[0]
+        template = str(spec["template"]).partition("@")[0]
     except Exception as e:
         raise StartFailed("The package's agent.yaml doesn't name its template.") from e
+    return never_employee(template)
 
 
 def _import_main(module_name: str, package: Path) -> ModuleType:
@@ -568,7 +570,7 @@ async def _attempt(
         turns = [m.content for m in case.input if m.role == "user"]
     if not turns:
         return ["The test case has no user message to send."]
-    if template == "chat" and len(turns) > 1:
+    if never_employee(template) == "chat" and len(turns) > 1:
         async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
             r = await client.post("/v1/conversations")
         if r.status_code != 201:

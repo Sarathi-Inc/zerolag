@@ -15,7 +15,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.connections import approvals
+from zerolag.connections import approvals, composite
 from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.composio import MSG_RECONNECT, ComposioError
 from zerolag.connections.crypto import ConnectionsError
@@ -184,6 +186,40 @@ def args_hash(args: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8", "replace")).hexdigest()
 
 
+# In-process callers that read a result in code (an AI employee's people ranking pages mail
+# headers; attachment downloads) get it whole: not cut at 50,000 characters, file links kept.
+# A context variable: nothing that arrives over HTTP can set it, and the model never sees
+# those results whole.
+_UNCAPPED: ContextVar[bool] = ContextVar("zerolag_app_results_uncapped", default=False)
+
+
+@contextmanager
+def uncapped() -> Iterator[None]:
+    """App results within this block reach the in-process caller whole."""
+    token = _UNCAPPED.set(True)
+    try:
+        yield
+    finally:
+        _UNCAPPED.reset(token)
+
+
+FILE_LINK_KEYS = ("s3url",)  # a provider's presigned download links
+FILE_LINK = "[A file Zerolag can read for you. The link isn't shown.]"
+
+
+def _without_file_links(value: Any) -> Any:
+    """A result with the provider's presigned file links replaced: an agent never gets a
+    link that opens the owner's file without a login. Zerolag's own tools read the file."""
+    if isinstance(value, dict):
+        return {
+            k: FILE_LINK if k in FILE_LINK_KEYS and isinstance(v, str) else _without_file_links(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_file_links(v) for v in value]
+    return value
+
+
 def cap_result(result: dict) -> dict:
     """The result as is, or its first 50,000 characters with a plain marker."""
     text = json.dumps(result, ensure_ascii=False, default=str)
@@ -196,7 +232,25 @@ async def _agent_may_use(
     db: AsyncSession, owner_id: str, agent_id: str, app_slug: str, action: str | None
 ) -> bool:
     """Check 2: the agent's permission row for the app (keyed by the token's agent id, or the
-    project it belongs to). actions=None allows every read action of the app."""
+    project it belongs to). actions=None allows every read action of the app.
+
+    A composite action (`connections/composite.py`) needs its own name (or the plain action
+    it stands for, `allowed_as`) allowed in its app, and every action it runs in another app."""
+    comp = composite.get(app_slug, action) if action is not None else None
+    if comp is not None:
+        for other_app, other_action in comp.requires:
+            if not await _agent_may_use(db, owner_id, agent_id, other_app, other_action):
+                return False
+        for name in (comp.info.name, *comp.allowed_as):
+            if await _may_use_plain(db, owner_id, agent_id, app_slug, name):
+                return True
+        return False
+    return await _may_use_plain(db, owner_id, agent_id, app_slug, action)
+
+
+async def _may_use_plain(
+    db: AsyncSession, owner_id: str, agent_id: str, app_slug: str, action: str | None
+) -> bool:
     ids = [agent_id]
     project_id = await project_id_for(db, owner_id, agent_id)
     if project_id and project_id != agent_id:
@@ -501,14 +555,27 @@ async def execute(
     provider: ConnectionProvider,
     action: str,
     args: dict,
+    *,
+    app: Any = None,
 ) -> tuple[bool, Any]:
     """Run one action through its provider: (True, capped result) or (False, a plain sentence).
 
-    A revoked grant marks the connection expired. Never the provider's own text."""
+    A composite action runs Zerolag's own steps (it needs `app`). A revoked grant marks the
+    connection expired. Never the provider's own text."""
+    comp = composite.get(conn.app, action)
     try:
-        out = await asyncio.wait_for(
-            provider.execute(owner_id, conn, action, args), PROVIDER_TIMEOUT_S
-        )
+        if comp is not None:
+            if app is None:
+                return False, FAILED
+            out = await asyncio.wait_for(
+                comp.run(app, owner_id, conn, provider, args), comp.timeout_s
+            )
+        else:
+            out = await asyncio.wait_for(
+                provider.execute(owner_id, conn, action, args), PROVIDER_TIMEOUT_S
+            )
+    except composite.FileError as exc:
+        return False, str(exc)
     except ComposioError as exc:
         sentence = str(exc)
         if sentence == MSG_RECONNECT:
@@ -521,7 +588,10 @@ async def execute(
     except Exception as exc:  # noqa: BLE001 - a plain sentence, never the provider's text
         log.error("app action failed: %s", type(exc).__name__)
         return False, FAILED
-    return True, cap_result(out if isinstance(out, dict) else {"result": out})
+    whole = out if isinstance(out, dict) else {"result": out}
+    if _UNCAPPED.get():
+        return True, whole
+    return True, cap_result(_without_file_links(whole))
 
 
 class _Refusal:
@@ -557,7 +627,11 @@ async def _gate(
     if provider is None:
         return _Refusal(NEEDS_RECONNECT)
     # 4. the risk comes from the provider's own entry for this exact action name. No entry
-    # (or no listing) means no run and no approval: fail closed.
+    # (or no listing) means no run and no approval: fail closed. Zerolag's own composite
+    # actions carry their own entry.
+    comp = composite.get(app_slug, action)
+    if comp is not None:
+        return _Gated(conn, provider, comp.info, classify(app_slug, comp.info))
     try:
         listed = await _list_actions(request, token.owner_id, conn)
     except Exception as exc:  # noqa: BLE001
@@ -628,7 +702,9 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
         await _audit(request, token, app_slug, action, risk, "pending", started, args)
         return ToolResult(ok=True, result=_waiting(asked), status="pending")
     # 6b. execute: a read, or a write/send the owner always allows for this agent
-    ok, out = await execute(sm, token.owner_id, gated.conn, gated.provider, action, args)
+    ok, out = await execute(
+        sm, token.owner_id, gated.conn, gated.provider, action, args, app=request.app
+    )
     if not ok:
         return await refuse(out, "error", risk)
     # 7. audit (the gateway records the ToolEvent)

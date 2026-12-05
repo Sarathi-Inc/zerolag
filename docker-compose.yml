@@ -39,6 +39,8 @@ services:
       ZEROLAG_STUDIO_BASE_URL: http://localhost:3000
       # Uploaded knowledge files (kept as each document's original) live on a named volume.
       ZEROLAG_KNOWLEDGE_DIR: /var/lib/zerolag/knowledge
+      # Downloaded search and document models are kept on a volume and loaded at start.
+      ZEROLAG_KNOWLEDGE_WARM_MODELS: "true"
     # LOCAL USE ONLY. The Docker socket is root-equivalent on this machine: whoever
     # controls the API can start any container. Never mount it in a shared or hosted
     # deployment. The API runs as a non-root user, so it joins the socket's group
@@ -46,6 +48,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - zerolag_knowledge:/var/lib/zerolag/knowledge
+      - zerolag_models:/home/zerolag/.cache
     group_add:
       - "${DOCKER_GID:-0}"
     networks:
@@ -110,4 +113,5 @@ networks:
 
 volumes:
   zerolag_knowledge:
+  zerolag_models:
   zerolag-pg:

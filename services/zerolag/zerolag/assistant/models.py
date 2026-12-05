@@ -22,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -48,11 +49,33 @@ def _now() -> datetime:
 
 class AssistantThread(Base):
     __tablename__ = "assistant_threads"
-    __table_args__ = (Index("ix_assistant_threads_owner_id_updated_at", "owner_id", "updated_at"),)
+    __table_args__ = (
+        Index("ix_assistant_threads_owner_id_updated_at", "owner_id", "updated_at"),
+        # An AI employee has one chat thread and one thread per routine.
+        Index(
+            "uq_assistant_threads_employee_chat",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("agent_id IS NOT NULL AND routine_id IS NULL"),
+        ),
+        Index(
+            "uq_assistant_threads_routine_id",
+            "routine_id",
+            unique=True,
+            postgresql_where=text("routine_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ath"))
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[str] = mapped_column(String, default="")
+    # None: the Assistant's. Otherwise an AI employee's (its project id).
+    agent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), default=None
+    )
+    # The routine whose runs this thread holds (None: a chat). No foreign key: a routine
+    # dropped from the plan leaves its thread, and its history, behind.
+    routine_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

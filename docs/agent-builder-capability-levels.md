@@ -76,6 +76,11 @@ For each level:
 
 ## Level 5 — Integration agent
 
+> **Built (2026-12-05).** Apps through Composio, browser use through Browserbase, approvals in
+> chat, the Assistant for one-off jobs, and AI employees: a role, a chat and routines (schedules
+> or new mail, by polling) that run inside Zerolag. Notification channels beyond the in-app
+> notice, and provider webhooks, are not built yet.
+
 **Agent can**
 - Connect to apps like Gmail, using the user's login.
 - Run on demand, on a schedule, or when something happens (for example, a new email arrives).

@@ -20,6 +20,7 @@ import docker.errors
 import httpx
 import requests.exceptions
 
+from zerolag.employees.plan import never_employee
 from zerolag.runtime import images
 
 Status = Literal["running", "exited", "missing"]
@@ -119,7 +120,8 @@ def _check_role(role: str) -> None:
 def stop_timeout(labels: Mapping[str, str] | None) -> int:
     """Seconds a container gets between SIGTERM and SIGKILL, by its role and template."""
     labels = labels or {}
-    if labels.get("zerolag.role") == "deployed" and labels.get(TEMPLATE) == "task":
+    template = never_employee(labels.get(TEMPLATE, ""))
+    if labels.get("zerolag.role") == "deployed" and template == "task":
         return TASK_STOP_TIMEOUT_S
     return STOP_TIMEOUT_S
 

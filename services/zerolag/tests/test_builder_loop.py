@@ -80,10 +80,10 @@ QUESTION = {
     "allow_other": True,
 }
 DECLINE = {
-    "explanation": "I can't build that yet. Reading your Gmail needs an app connection.",
+    "explanation": "I can't build that yet. Remembering every customer needs memory.",
     "not_yet": [
-        "App integrations (Gmail, Slack…), schedules and approvals",
         "Memory across conversations",
+        "Teams of agents",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
     "Want that?",
@@ -149,6 +149,7 @@ async def test_turn_asks_question_and_stops(app, upstream_mock):
         "show_summary",
         "submit_prd",
         "list_knowledge",
+        "list_connections",
         "decline_out_of_scope",
     }
     assert p.status == "conversing"
@@ -448,7 +449,7 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     prompt = system_prompt(caps)
-    assert "Level 4" in prompt and "Level 3)" not in prompt
+    assert "Level 5" in prompt and "Level 4)" not in prompt
     for name, tool in REGISTRY.items():
         if name in (
             "apps_list",
@@ -543,6 +544,7 @@ def _expected_decline(app, explanation, names, closest) -> str:
             f"- {c.can_build}",
             f"- {c.tools}",
             f"- {c.knowledge}",
+            f"- {c.employees}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -559,7 +561,7 @@ def _expected_decline(app, explanation, names, closest) -> str:
 async def test_decline_renders_exact_capability_list(app, upstream_mock):
     _, pid = await _project(app)
     script = Script(upstream_mock, _msg([tool("decline_out_of_scope", DECLINE)]))
-    p = await _turn(app, pid, "Read my Gmail every morning and reply to customers")
+    p = await _turn(app, pid, "Remember every customer across chats")
     assert len(script.bodies) == 1
     assert [m["role"] for m in p.messages] == ["user", "assistant"]
     rendered = p.messages[-1]["text"]
@@ -569,8 +571,10 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 5 before Level 6)
-    assert rendered.index("(Level 5)") < rendered.index("Memory across conversations (Level 6)")
+    # only the named items, in capabilities() order (Level 6 before Level 8)
+    assert rendered.index("Memory across conversations (Level 6)") < rendered.index(
+        "Teams of agents (Level 8)"
+    )
     assert "Level 7" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
@@ -594,7 +598,7 @@ async def test_decline_unknown_not_yet_is_error_then_retry(app, upstream_mock):
         _msg([tool("decline_out_of_scope", bad)]),
         _msg([tool("decline_out_of_scope", DECLINE)]),
     )
-    p = await _turn(app, pid, "Read my Gmail")
+    p = await _turn(app, pid, "Remember every customer")
     assert len(script.bodies) == 2
     err = script.bodies[1]["messages"][-1]["content"][0]
     assert err["type"] == "tool_result" and err["is_error"] is True
@@ -609,7 +613,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     _, pid = await _project(app)
     bad = {**DECLINE, "not_yet": ["Gmail access"]}
     script = Script(upstream_mock, *[_msg([tool("decline_out_of_scope", bad)]) for _ in range(6)])
-    p = await _turn(app, pid, "Read my Gmail")
+    p = await _turn(app, pid, "Remember every customer")
     assert len(script.bodies) == 3
     assert p.messages[-1]["text"] == GAVE_UP_MESSAGE
 
@@ -630,7 +634,7 @@ async def test_decline_input_validated(app, upstream_mock, over):
         _msg([tool("decline_out_of_scope", {**DECLINE, **over})]),
         _msg([text("ok")], "end_turn"),
     )
-    await _turn(app, pid, "Read my Gmail")
+    await _turn(app, pid, "Remember every customer")
     err = script.bodies[1]["messages"][-1]["content"][0]
     assert err["is_error"] is True
 

@@ -15,6 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import BUILDER_TOOLS, Prd, PrdView, diff_fields, tier_for
+from zerolag.connections.models import Connection
+from zerolag.employees.models import Employee
+from zerolag.employees.plan import EMPLOYEE
 from zerolag.ids import new_id
 from zerolag.knowledge.plan import list_for_builder
 
@@ -23,6 +26,10 @@ WAITING_FOR_ANSWER = "Waiting for the person's answer."
 WAITING_FOR_REPLY = "Shown to the person; waiting for their reply."
 OUT_OF_SCOPE_OPENER = "I can't build that yet."
 SUBMIT_STATES = ("conversing", "prd")
+STAYS_EMPLOYEE = (
+    'This is an AI employee already: keep template "employee" and change its employee '
+    "settings instead."
+)
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -162,6 +169,15 @@ TOOLS: list[dict[str, Any]] = [
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "list_connections",
+        "description": (
+            "List the apps the person has connected to Zerolag (like gmail or slack) and "
+            "whether each one works: app names and status only. Call it before planning an AI "
+            "employee, to offer only apps that are connected."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "decline_out_of_scope",
         "description": (
             "Tell the person a request needs something Zerolag can't build yet. Zerolag "
@@ -229,6 +245,7 @@ def render_decline(d: DeclineOutOfScope, c: Capabilities) -> str:
             f"- {c.can_build}",
             f"- {c.tools}",
             f"- {c.knowledge}",
+            f"- {c.employees}",
             f"- {c.checked}",
             f"- {c.use}",
             f"- {c.history}",
@@ -274,13 +291,22 @@ async def latest_version(db: AsyncSession, project_id: str) -> PrdVersion | None
     )
 
 
+async def is_employee(db: AsyncSession, project_id: str) -> bool:
+    """The project is an activated AI employee (its plan can change after approval)."""
+    found = await db.scalar(select(Employee.id).where(Employee.project_id == project_id))
+    return found is not None
+
+
 async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any) -> Outcome:
-    if project.status not in SUBMIT_STATES:
+    employee = await is_employee(db, project.id)
+    if project.status not in SUBMIT_STATES and not (employee and project.status == "ready"):
         return Outcome("A plan can't be submitted now: this plan is already approved.", True)
     try:
         prd = Prd.model_validate(data)
     except ValidationError as exc:
         return Outcome(_errors(exc), is_error=True, invalid=True)
+    if employee and prd.template != EMPLOYEE:
+        return Outcome(STAYS_EMPLOYEE, is_error=True, invalid=True)
 
     previous = await latest_version(db, project.id)
     version = (previous.version if previous else 0) + 1
@@ -314,6 +340,30 @@ async def list_knowledge(data: Any, *, db: AsyncSession, project: Project) -> Ou
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
 
+async def list_connections(data: Any, *, db: AsyncSession, project: Project) -> Outcome:
+    """The owner's connected apps: app name and status in words; never ids, labels, secrets
+    or config."""
+    if data not in (None, {}):
+        return Outcome("list_connections takes no input.", is_error=True)
+    rows = await db.execute(
+        select(Connection.app, Connection.status)
+        .where(Connection.owner_id == project.owner_id)
+        .order_by(Connection.created_at)
+    )
+    # App and status only: a label is what the person typed, which the builder doesn't need.
+    listed = [{"app": app, "status": STATUS_WORDS.get(status, RECONNECT)} for app, status in rows]
+    return Outcome(json.dumps({"connections": listed}, ensure_ascii=False))
+
+
+RECONNECT = "needs reconnecting"
+STATUS_WORDS = {
+    "active": "connected",
+    "pending": "not finished connecting",
+    "expired": RECONNECT,
+    "error": RECONNECT,
+}
+
+
 async def dispatch(
     name: str, data: Any, *, db: AsyncSession, project: Project, app: Any
 ) -> Outcome:
@@ -327,4 +377,6 @@ async def dispatch(
         return decline_out_of_scope(data, app=app)
     if name == "list_knowledge":
         return await list_knowledge(data, db=db, project=project)
+    if name == "list_connections":
+        return await list_connections(data, db=db, project=project)
     return Outcome(f"There is no tool named '{name}'.", is_error=True)

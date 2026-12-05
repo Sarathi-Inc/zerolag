@@ -13,6 +13,7 @@ from sqlalchemy.engine import make_url
 
 from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.builder.prd import PrdView
+from zerolag.connections.models import Connection
 from zerolag.evals.cases import EvalCase
 from zerolag.evals.scoring import Outcome
 from zerolag.proxy.metering import UsageEvent
@@ -114,6 +115,17 @@ async def _cost(app: FastAPI, user_id: str | None) -> Decimal:
     return Decimal(total)
 
 
+async def _connect(app: FastAPI, user_id: str, apps: list[str]) -> None:
+    """Active connection rows for the case's apps: what list_connections reports. Nothing
+    calls the app during a plan-only eval."""
+    if not apps:
+        return
+    async with app.state.sessionmaker() as s:
+        for name in apps:
+            s.add(Connection(owner_id=user_id, provider="composio", app=name, status="active"))
+        await s.commit()
+
+
 async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
     """One fresh user, one project; never raises (a failure is an `error` outcome)."""
     user_id: str | None = None
@@ -127,6 +139,7 @@ async def run_case(app: FastAPI, case: EvalCase, build: bool) -> Outcome:
             email = f"eval-{case.id}-{secrets.token_hex(3)}@example.invalid"
             r = await c.post("/api/auth/signup", json={"email": email, "password": PASSWORD})
             user_id = _ok(r)["id"]
+            await _connect(app, user_id, case.connections)
 
             project = _ok(await c.post("/api/projects", json={"prompt": case.prompt}))
             turns = 1

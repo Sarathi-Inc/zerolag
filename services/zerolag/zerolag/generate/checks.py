@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel
 
 from zerolag.builder.prd import PrdView
+from zerolag.employees.plan import never_employee
 from zerolag.generate import templates
 from zerolag.generate.cases import parse_cases
 
@@ -52,7 +53,7 @@ def _agent_yaml(prd: PrdView, files: dict[str, str]) -> str:
     for key, want in expected.items():
         if data.get(key) != want:
             return f"agent.yaml '{key}' doesn't match the approved plan"
-    if not str(data.get("template", "")).startswith(f"{prd.template}@"):
+    if not str(data.get("template", "")).startswith(f"{never_employee(prd.template)}@"):
         return "agent.yaml uses a different template than the plan"
     if (data.get("output") or {}).get("format") != prd.output_format:
         return "agent.yaml's output format doesn't match the plan"
@@ -78,7 +79,8 @@ def _cases(prd: PrdView, files: dict[str, str]) -> str:
     if text is None or not text.strip():
         return "tests/cases.yaml is missing or empty"
     try:
-        cases = parse_cases(text, tools=prd.tools, template=prd.template, task=prd.task)
+        template = never_employee(prd.template)
+        cases = parse_cases(text, tools=prd.tools, template=template, task=prd.task)
     except ValueError as e:
         return str(e)
     want = len(prd.examples)
@@ -111,6 +113,7 @@ def _builds(prd: PrdView, files: dict[str, str]) -> str:
 
 
 def static(prd: PrdView, files: dict[str, str]) -> list[CheckResult]:
+    never_employee(prd.template)  # raised here, not swallowed as a failed render below
     details = [
         _agent_yaml(prd, files),
         _prompt(files),

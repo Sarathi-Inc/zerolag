@@ -4,6 +4,10 @@ Two grouped SQL queries (model calls: day x model x token purpose x project; too
 day x tool x project) do the aggregation; the few resulting rows are folded into the
 response shapes and the days are zero-filled here. Tool calls are their own source,
 "tools", whichever token made them; refused tool calls cost nothing and aren't counted.
+
+An event's project: a deployed or test agent's through its runtime; an AI employee's is its
+`agent_id` itself (an employee has no runtime). The Assistant's own project stays under
+"Other API use", as before.
 """
 
 from collections import defaultdict
@@ -16,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.builder.models import Project
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.proxy.limits import agent_cap, agent_spent_today, effective_cap, spent_today
@@ -32,6 +37,7 @@ SOURCES = {
     "knowledge": "knowledge",
     "browser": "tools",  # a browser job's own model calls (dev and test callers)
     "assistant": "assistant",  # the Assistant's jobs (and its browser jobs)
+    "employee": "employees",  # AI employees' routine runs and chats
 }
 TOOLS = "tools"
 BUILDING = "Building agents"
@@ -50,6 +56,15 @@ class _Sum:
         self.calls += calls
         self.input += inp
         self.output += out
+
+
+def _project_join(agent_id: Any, owner_id: str) -> Any:
+    """The Project join condition for an event whose agent id is `agent_id`."""
+    return (
+        (Project.id == func.coalesce(AgentRuntime.project_id, agent_id))
+        & (Project.owner_id == owner_id)
+        & (Project.kind != ASSISTANT_KIND)
+    )
 
 
 def _num(d: Decimal) -> float:
@@ -87,12 +102,12 @@ async def usage_summary(
             AgentRuntime,
             (AgentRuntime.id == UsageEvent.agent_id) & (AgentRuntime.owner_id == user.id),
         )
-        .outerjoin(Project, (Project.id == AgentRuntime.project_id) & (Project.owner_id == user.id))
+        .outerjoin(Project, _project_join(UsageEvent.agent_id, user.id))
         .where(UsageEvent.owner_id == user.id, UsageEvent.created_at >= start)
         .group_by(day, UsageEvent.model_id, ModelToken.purpose, Project.id, Project.title)
     )
     if project_id is not None:
-        stmt = stmt.where(AgentRuntime.project_id == project_id)
+        stmt = stmt.where(Project.id == project_id)
 
     per_day: dict[date, _Sum] = defaultdict(_Sum)
     per_model: dict[str, _Sum] = defaultdict(_Sum)
@@ -128,7 +143,7 @@ async def usage_summary(
             AgentRuntime,
             (AgentRuntime.id == ToolEvent.agent_id) & (AgentRuntime.owner_id == user.id),
         )
-        .outerjoin(Project, (Project.id == AgentRuntime.project_id) & (Project.owner_id == user.id))
+        .outerjoin(Project, _project_join(ToolEvent.agent_id, user.id))
         .where(
             ToolEvent.owner_id == user.id,
             ToolEvent.created_at >= start,
@@ -137,7 +152,7 @@ async def usage_summary(
         .group_by(tday, ToolEvent.tool, Project.id, Project.title)
     )
     if project_id is not None:
-        tool_stmt = tool_stmt.where(AgentRuntime.project_id == project_id)
+        tool_stmt = tool_stmt.where(Project.id == project_id)
     per_tool: dict[str, _Sum] = defaultdict(_Sum)
     for r in (await db.execute(tool_stmt)).all():
         args = (Decimal(r.cost), r.calls, 0, 0)

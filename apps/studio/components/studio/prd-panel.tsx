@@ -4,7 +4,8 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { FileText, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { taskWords, toolWords, type KnowledgePlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { taskWords, toolWords, type EmployeePlan, type KnowledgePlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { routineWhen } from "@/lib/employees";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { StatusChip } from "./status-chip";
@@ -15,6 +16,7 @@ const TEMPLATE_LABEL: Record<Prd["template"], string> = {
   chat: "Chat agent",
   io: "One-shot tool",
   task: "Long-running agent",
+  employee: "AI employee",
 };
 export const TIER_LABEL: Record<ModelTierName, string> = { small: "Small model", standard: "Standard model" };
 const TIER_SHORT: Record<ModelTierName, string> = { small: "Small", standard: "Standard" };
@@ -180,6 +182,43 @@ export function KnowledgeSection({
   );
 }
 
+/** An AI employee's plan: its role, apps, routines (timing in plain words), knowledge and
+ *  what waits for approval. Nothing is built: approving it starts the employee. */
+export function EmployeeSection({ employee }: { employee: EmployeePlan }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="font-medium text-text">{employee.role.name}</p>
+      <Bullets items={employee.role.goals} />
+      <p className="whitespace-pre-line text-[14px] text-muted">{employee.role.instructions}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[14px]">
+        <dt className="text-muted">Apps</dt>
+        <dd>{employee.apps.length ? employee.apps.map((a) => capitalize(a.app)).join(", ") : "None"}</dd>
+        {employee.knowledgeBases.length ? (
+          <>
+            <dt className="text-muted">Knowledge</dt>
+            <dd>{employee.knowledgeBases.join(", ")}</dd>
+          </>
+        ) : null}
+        <dt className="text-muted">Approvals</dt>
+        <dd>{employee.approvals}</dd>
+      </dl>
+      {employee.routines.length ? (
+        <ul aria-label="Routines" className="flex flex-col gap-2">
+          {employee.routines.map((r) => (
+            <li key={r.key} className="rounded-input border border-border bg-surface p-3">
+              <p className="text-[15px] font-medium text-text">{r.name}</p>
+              <p className="text-[13px] text-muted">{routineWhen(r)}</p>
+              <p className="mt-1 text-[14px] text-text">{r.instructions}</p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[13px] text-muted">No routines: it works when you message it.</p>
+      )}
+    </div>
+  );
+}
+
 const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 /** The server's reason for the model size, as a sentence (its "small: " prefix dropped). */
 export const tierReason = (prd: Prd) => capitalize(prd.modelTier.reason.replace(/^\w+:\s*/, ""));
@@ -226,6 +265,7 @@ export function PrdFields({
           )
         : null}
       {prd.template === "task" && prd.task ? f("task", "Long task", <Bullets items={taskWords(prd.task)} />) : null}
+      {prd.template === "employee" && prd.employee ? f("employee", "AI employee", <EmployeeSection employee={prd.employee} />) : null}
       {prd.knowledge ? f("knowledge", "Knowledge", <KnowledgeSection knowledge={prd.knowledge} agentId={agentId} missing={knowledgeMissing} />) : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
       {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}

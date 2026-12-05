@@ -1,0 +1,4692 @@
+{
+ "anchor": "2026-12-01T09:00:00Z",
+ "owner": {
+  "name": "Sam Rivera",
+  "email": "sam.rivera@example.com"
+ },
+ "people": [
+  {
+   "name": "Priya Nair",
+   "email": "priya.nair@nairlegal.example.com",
+   "expertise": "insurance law"
+  },
+  {
+   "name": "Daniel Okafor",
+   "email": "daniel@okafor-cpa.example.com",
+   "expertise": "tax"
+  },
+  {
+   "name": "Mei Tanaka",
+   "email": "mei.tanaka@pixelforge.example.com",
+   "expertise": "React"
+  },
+  {
+   "name": "Lucas Ferreira",
+   "email": "lucas.ferreira@keystonehomes.example.com",
+   "expertise": "mortgages and real estate"
+  },
+  {
+   "name": "Hannah Schulz",
+   "email": "dr.hannah.schulz@lindenclinic.example.org",
+   "expertise": "medicine (family doctor)"
+  },
+  {
+   "name": "Arjun Mehta",
+   "email": "arjun@cloudnine-ops.example.com",
+   "expertise": "Kubernetes and DevOps"
+  },
+  {
+   "name": "Sofia Rossi",
+   "email": "sofia.rossi@studiorossi.example.com",
+   "expertise": "UX and product design"
+  },
+  {
+   "name": "Tom Becker",
+   "email": "tom.becker@striderun.example.org",
+   "expertise": "running coaching"
+  }
+ ],
+ "documents": [
+  {
+   "key": "health",
+   "message_id": "msg-doc-health",
+   "attachment_id": "att-health",
+   "attachment_name": "Policy_Schedule.pdf",
+   "file": "health_policy.pdf",
+   "details": {
+    "provider": "Brightwater Health Insurance",
+    "number": "BWH-2026-448812",
+    "start": "1 April 2026",
+    "end": "31 March 2027",
+    "amount": "USD 2,340.00"
+   }
+  },
+  {
+   "key": "car",
+   "message_id": "msg-doc-car",
+   "attachment_id": "att-car",
+   "attachment_name": "Renewal_2026.pdf",
+   "file": "car_policy.pdf",
+   "details": {
+    "provider": "Northfield Motor Insurance",
+    "number": "NMI-77-30591",
+    "start": "15 June 2026",
+    "end": "14 June 2027",
+    "amount": "USD 1,185.50"
+   }
+  },
+  {
+   "key": "bank",
+   "message_id": "msg-doc-bank",
+   "attachment_id": "att-bank",
+   "attachment_name": "statement.pdf",
+   "file": "bank_statement.pdf",
+   "details": {
+    "provider": "Harbor Point Bank",
+    "number": "4821",
+    "start": "1 October 2026",
+    "end": "31 October 2026",
+    "amount": "USD 9,027.91"
+   }
+  }
+ ],
+ "messages": [
+  {
+   "messageId": "msg-priya-note",
+   "threadId": "thr-priya-note",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Insurance law update",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-28T09:00:00Z",
+   "messageText": "FYI: the new insurance regulation on claim handling deadlines takes effect in January. It helps policyholders like you.",
+   "preview": {
+    "subject": "Insurance law update",
+    "body": "FYI: the new insurance regulation on claim handling deadlines takes effect in January. It helps poli"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Insurance law update"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-28T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-note",
+   "threadId": "thr-daniel-note",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Tax deadline reminder",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-27T09:00:00Z",
+   "messageText": "Reminder: the fourth quarter estimated tax payment is due 15 January.",
+   "preview": {
+    "subject": "Tax deadline reminder",
+    "body": "Reminder: the fourth quarter estimated tax payment is due 15 January."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Tax deadline reminder"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-27T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-note",
+   "threadId": "thr-mei-note",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "React conference",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-26T09:00:00Z",
+   "messageText": "I'm speaking about React Server Components at the frontend conference in May.",
+   "preview": {
+    "subject": "React conference",
+    "body": "I'm speaking about React Server Components at the frontend conference in May."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "React conference"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-26T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-note",
+   "threadId": "thr-lucas-note",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Mortgage rates dropped",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-25T09:00:00Z",
+   "messageText": "Mortgage rates dropped this week; worth a look at refinancing again.",
+   "preview": {
+    "subject": "Mortgage rates dropped",
+    "body": "Mortgage rates dropped this week; worth a look at refinancing again."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Mortgage rates dropped"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-25T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-1b",
+   "threadId": "thr-priya-1",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Question about my insurer refusing a claim",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-24T21:00:00Z",
+   "messageText": "Sam, under most homeowner policies an insurer must point to a specific exclusion. Send me the denial letter and the policy wording; as an insurance lawyer I see these bad-faith denials every week.",
+   "preview": {
+    "subject": "Re: Question about my insurer refusing a claim",
+    "body": "Sam, under most homeowner policies an insurer must point to a specific exclusion. Send me the denial"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Question about my insurer refusing a claim"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-24T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-1a",
+   "threadId": "thr-priya-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Question about my insurer refusing a claim",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-11-23T09:00:00Z",
+   "messageText": "Hi Priya, my insurer turned down the water damage claim. Can they do that?",
+   "preview": {
+    "subject": "Question about my insurer refusing a claim",
+    "body": "Hi Priya, my insurer turned down the water damage claim. Can they do that?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Question about my insurer refusing a claim"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-23T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-01",
+   "threadId": "thr-auto-01",
+   "sender": "Legal Weekly <newsletter@legalweekly.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "This week in insurance law",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-11-19T09:00:00Z",
+   "messageText": "Insurance law digest: three appellate rulings on policy exclusions and bad faith.",
+   "preview": {
+    "subject": "This week in insurance law",
+    "body": "Insurance law digest: three appellate rulings on policy exclusions and bad faith."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Legal Weekly <newsletter@legalweekly.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "This week in insurance law"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-19T09:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<mailto:unsubscribe@legalweekly.example.org>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-1b",
+   "threadId": "thr-daniel-1",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Estimated tax payments",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-16T21:00:00Z",
+   "messageText": "Yes. Quarterly estimated tax payments avoid the underpayment penalty. As your accountant I'd pay 25% of each invoice into a tax savings account.",
+   "preview": {
+    "subject": "Re: Estimated tax payments",
+    "body": "Yes. Quarterly estimated tax payments avoid the underpayment penalty. As your accountant I'd pay 25%"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Estimated tax payments"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-16T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-1a",
+   "threadId": "thr-daniel-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Estimated tax payments",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-11-15T09:00:00Z",
+   "messageText": "Daniel, do I need to pay estimated taxes on the freelance income?",
+   "preview": {
+    "subject": "Estimated tax payments",
+    "body": "Daniel, do I need to pay estimated taxes on the freelance income?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Estimated tax payments"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-15T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-1b",
+   "threadId": "thr-mei-1",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: React state question",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-08T21:00:00Z",
+   "messageText": "You create a new object in the render, so React's memo never matches. Move it into useMemo, or lift the state down into the input component.",
+   "preview": {
+    "subject": "Re: React state question",
+    "body": "You create a new object in the render, so React's memo never matches. Move it into useMemo, or lift "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: React state question"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-08T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-1b",
+   "threadId": "thr-lucas-1",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Refinancing the mortgage",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-11-07T21:00:00Z",
+   "messageText": "If you can drop the mortgage rate by 0.75 points and stay five years, yes. As a mortgage broker I'd compare a 15-year fixed against your current loan.",
+   "preview": {
+    "subject": "Re: Refinancing the mortgage",
+    "body": "If you can drop the mortgage rate by 0.75 points and stay five years, yes. As a mortgage broker I'd "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Refinancing the mortgage"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-07T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-1a",
+   "threadId": "thr-mei-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "React state question",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-11-07T09:00:00Z",
+   "messageText": "Mei, my React component re-renders on every keystroke. Why?",
+   "preview": {
+    "subject": "React state question",
+    "body": "Mei, my React component re-renders on every keystroke. Why?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "React state question"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-07T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-1a",
+   "threadId": "thr-lucas-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Refinancing the mortgage",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-11-06T09:00:00Z",
+   "messageText": "Lucas, is it worth refinancing at today's rates?",
+   "preview": {
+    "subject": "Refinancing the mortgage",
+    "body": "Lucas, is it worth refinancing at today's rates?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Refinancing the mortgage"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-06T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-doc-bank",
+   "threadId": "thr-doc-bank",
+   "sender": "Harbor Point Bank <statements@harborpoint-bank.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your statement is ready",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-11-06T09:00:00Z",
+   "messageText": "Your monthly statement is attached as a PDF.",
+   "preview": {
+    "subject": "Your statement is ready",
+    "body": "Your monthly statement is attached as a PDF."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Harbor Point Bank <statements@harborpoint-bank.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your statement is ready"
+     },
+     {
+      "name": "Date",
+      "value": "2026-11-06T09:00:00Z"
+     },
+     {
+      "name": "Auto-Submitted",
+      "value": "auto-generated"
+     }
+    ]
+   },
+   "attachmentList": [
+    {
+     "attachmentId": "att-bank",
+     "filename": "statement.pdf",
+     "mimeType": "application/pdf",
+     "size": 871
+    }
+   ]
+  },
+  {
+   "messageId": "msg-hannah-1b",
+   "threadId": "thr-hannah-1",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Blood test results",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-10-30T21:00:00Z",
+   "messageText": "Your cholesterol is slightly high (LDL 3.6 mmol/L). As your physician I'd start with diet and exercise and retest in three months.",
+   "preview": {
+    "subject": "Re: Blood test results",
+    "body": "Your cholesterol is slightly high (LDL 3.6 mmol/L). As your physician I'd start with diet and exerci"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Blood test results"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-30T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-1b",
+   "threadId": "thr-arjun-1",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Kubernetes pods restarting",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-10-29T21:00:00Z",
+   "messageText": "Raise the memory limit and add a requests value; the JVM ignores cgroup limits on old images. I run Kubernetes clusters for a living, this is common.",
+   "preview": {
+    "subject": "Re: Kubernetes pods restarting",
+    "body": "Raise the memory limit and add a requests value; the JVM ignores cgroup limits on old images. I run "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Kubernetes pods restarting"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-29T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-02",
+   "threadId": "thr-auto-02",
+   "sender": "Legal Weekly <newsletter@legalweekly.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Insurance litigation roundup",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-10-29T21:00:00Z",
+   "messageText": "Coverage disputes and subrogation: the month in insurance litigation.",
+   "preview": {
+    "subject": "Insurance litigation roundup",
+    "body": "Coverage disputes and subrogation: the month in insurance litigation."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Legal Weekly <newsletter@legalweekly.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Insurance litigation roundup"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-29T21:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<mailto:unsubscribe@legalweekly.example.org>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-1a",
+   "threadId": "thr-hannah-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Blood test results",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-10-29T09:00:00Z",
+   "messageText": "Dr Schulz, are my blood test results fine?",
+   "preview": {
+    "subject": "Blood test results",
+    "body": "Dr Schulz, are my blood test results fine?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Blood test results"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-29T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-1a",
+   "threadId": "thr-arjun-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "Kubernetes pods restarting",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-10-28T09:00:00Z",
+   "messageText": "Arjun, our pods keep restarting with OOMKilled.",
+   "preview": {
+    "subject": "Kubernetes pods restarting",
+    "body": "Arjun, our pods keep restarting with OOMKilled."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Kubernetes pods restarting"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-28T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-1b",
+   "threadId": "thr-sofia-1",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Checkout flow feedback",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-10-21T21:00:00Z",
+   "messageText": "Five steps is too many. As a UX designer I'd merge shipping and billing and show the total before the last step.",
+   "preview": {
+    "subject": "Re: Checkout flow feedback",
+    "body": "Five steps is too many. As a UX designer I'd merge shipping and billing and show the total before th"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Checkout flow feedback"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-21T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-1b",
+   "threadId": "thr-tom-1",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Marathon training plan",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-10-20T21:00:00Z",
+   "messageText": "Sixteen weeks, four runs a week, long run building to 32 km. As your running coach I'll adjust the paces every month.",
+   "preview": {
+    "subject": "Re: Marathon training plan",
+    "body": "Sixteen weeks, four runs a week, long run building to 32 km. As your running coach I'll adjust the p"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Marathon training plan"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-20T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-1a",
+   "threadId": "thr-sofia-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Checkout flow feedback",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-10-20T09:00:00Z",
+   "messageText": "Sofia, could you review our checkout flow?",
+   "preview": {
+    "subject": "Checkout flow feedback",
+    "body": "Sofia, could you review our checkout flow?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Checkout flow feedback"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-20T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-1a",
+   "threadId": "thr-tom-1",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Marathon training plan",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-10-19T09:00:00Z",
+   "messageText": "Tom, can you set up a marathon plan for October?",
+   "preview": {
+    "subject": "Marathon training plan",
+    "body": "Tom, can you set up a marathon plan for October?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Marathon training plan"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-19T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-03",
+   "threadId": "thr-auto-03",
+   "sender": "Frontend Digest <digest@frontenddigest.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "React 20 released",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-10-09T09:00:00Z",
+   "messageText": "React news: the compiler is stable. Plus TypeScript tips.",
+   "preview": {
+    "subject": "React 20 released",
+    "body": "React news: the compiler is stable. Plus TypeScript tips."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Frontend Digest <digest@frontenddigest.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "React 20 released"
+     },
+     {
+      "name": "Date",
+      "value": "2026-10-09T09:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://frontenddigest.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-2b",
+   "threadId": "thr-priya-2",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Policy exclusions clause",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-09-26T21:00:00Z",
+   "messageText": "It is a standard exclusion. Courts read exclusions narrowly against the insurer, so a burst pipe is usually still covered. Insurance law is on your side here.",
+   "preview": {
+    "subject": "Re: Policy exclusions clause",
+    "body": "It is a standard exclusion. Courts read exclusions narrowly against the insurer, so a burst pipe is "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Policy exclusions clause"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-26T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-2a",
+   "threadId": "thr-priya-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Policy exclusions clause",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-09-25T09:00:00Z",
+   "messageText": "Priya, what does 'gradual seepage' mean in my policy?",
+   "preview": {
+    "subject": "Policy exclusions clause",
+    "body": "Priya, what does 'gradual seepage' mean in my policy?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Policy exclusions clause"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-25T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-2b",
+   "threadId": "thr-daniel-2",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Home office deduction",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-09-18T21:00:00Z",
+   "messageText": "If the room is used regularly and exclusively for work. The simplified method is $5 per square foot, up to 300 square feet. I'll add it to your tax return.",
+   "preview": {
+    "subject": "Re: Home office deduction",
+    "body": "If the room is used regularly and exclusively for work. The simplified method is $5 per square foot,"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Home office deduction"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-18T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-04",
+   "threadId": "thr-auto-04",
+   "sender": "Frontend Digest <digest@frontenddigest.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "CSS in 2026",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-09-18T21:00:00Z",
+   "messageText": "Container queries everywhere, and a React performance guide.",
+   "preview": {
+    "subject": "CSS in 2026",
+    "body": "Container queries everywhere, and a React performance guide."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Frontend Digest <digest@frontenddigest.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "CSS in 2026"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-18T21:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://frontenddigest.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-2b",
+   "threadId": "thr-mei-2",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Next.js or plain React?",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-09-17T21:00:00Z",
+   "messageText": "Next.js: server components and static pages give you SEO for free. I build React frontends for a living, and for a shop it's the clear choice.",
+   "preview": {
+    "subject": "Re: Next.js or plain React?",
+    "body": "Next.js: server components and static pages give you SEO for free. I build React frontends for a liv"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Next.js or plain React?"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-17T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-2a",
+   "threadId": "thr-daniel-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Home office deduction",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-09-17T09:00:00Z",
+   "messageText": "Can I deduct my home office?",
+   "preview": {
+    "subject": "Home office deduction",
+    "body": "Can I deduct my home office?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Home office deduction"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-17T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-2a",
+   "threadId": "thr-mei-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "Next.js or plain React?",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-09-16T09:00:00Z",
+   "messageText": "Should the shop site use Next.js or plain React?",
+   "preview": {
+    "subject": "Next.js or plain React?",
+    "body": "Should the shop site use Next.js or plain React?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Next.js or plain React?"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-16T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-2b",
+   "threadId": "thr-lucas-2",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Rental property purchase",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-09-09T21:00:00Z",
+   "messageText": "Check the cap rate: rent minus expenses over the price. Under 6% in that neighbourhood, the real estate numbers don't work.",
+   "preview": {
+    "subject": "Re: Rental property purchase",
+    "body": "Check the cap rate: rent minus expenses over the price. Under 6% in that neighbourhood, the real est"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Rental property purchase"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-09T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-2a",
+   "threadId": "thr-lucas-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Rental property purchase",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-09-08T09:00:00Z",
+   "messageText": "I'm looking at a duplex as a rental. Thoughts?",
+   "preview": {
+    "subject": "Rental property purchase",
+    "body": "I'm looking at a duplex as a rental. Thoughts?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Rental property purchase"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-08T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-2b",
+   "threadId": "thr-hannah-2",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Travel vaccinations",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-09-01T21:00:00Z",
+   "messageText": "Yellow fever, typhoid and hepatitis A, and malaria tablets. Book the clinic six weeks before you travel.",
+   "preview": {
+    "subject": "Re: Travel vaccinations",
+    "body": "Yellow fever, typhoid and hepatitis A, and malaria tablets. Book the clinic six weeks before you tra"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Travel vaccinations"
+     },
+     {
+      "name": "Date",
+      "value": "2026-09-01T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-2b",
+   "threadId": "thr-arjun-2",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: CI pipeline is slow",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-08-31T21:00:00Z",
+   "messageText": "Cache the Docker layers and run the tests in parallel shards. Your DevOps pipeline should be under ten minutes.",
+   "preview": {
+    "subject": "Re: CI pipeline is slow",
+    "body": "Cache the Docker layers and run the tests in parallel shards. Your DevOps pipeline should be under t"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: CI pipeline is slow"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-31T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-2a",
+   "threadId": "thr-hannah-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Travel vaccinations",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-08-31T09:00:00Z",
+   "messageText": "Which vaccinations do I need for Kenya?",
+   "preview": {
+    "subject": "Travel vaccinations",
+    "body": "Which vaccinations do I need for Kenya?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Travel vaccinations"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-31T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-2a",
+   "threadId": "thr-arjun-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "CI pipeline is slow",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-08-30T09:00:00Z",
+   "messageText": "Our CI pipeline takes 40 minutes.",
+   "preview": {
+    "subject": "CI pipeline is slow",
+    "body": "Our CI pipeline takes 40 minutes."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "CI pipeline is slow"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-30T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-05",
+   "threadId": "thr-auto-05",
+   "sender": "Frontend Digest <digest@frontenddigest.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Testing frontends",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-08-29T09:00:00Z",
+   "messageText": "Vitest, Playwright and React Testing Library compared.",
+   "preview": {
+    "subject": "Testing frontends",
+    "body": "Vitest, Playwright and React Testing Library compared."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Frontend Digest <digest@frontenddigest.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Testing frontends"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-29T09:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://frontenddigest.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-2b",
+   "threadId": "thr-sofia-2",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Usability testing",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-08-23T21:00:00Z",
+   "messageText": "Five users per round finds most usability problems. Run three rounds as the design changes.",
+   "preview": {
+    "subject": "Re: Usability testing",
+    "body": "Five users per round finds most usability problems. Run three rounds as the design changes."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Usability testing"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-23T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-2b",
+   "threadId": "thr-tom-2",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Running shoes",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-08-22T21:00:00Z",
+   "messageText": "A cushioned trainer with 8-10 mm drop. Rotate two pairs.",
+   "preview": {
+    "subject": "Re: Running shoes",
+    "body": "A cushioned trainer with 8-10 mm drop. Rotate two pairs."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Running shoes"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-22T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-2a",
+   "threadId": "thr-sofia-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Usability testing",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-08-22T09:00:00Z",
+   "messageText": "How many users should we test with?",
+   "preview": {
+    "subject": "Usability testing",
+    "body": "How many users should we test with?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Usability testing"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-22T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-2a",
+   "threadId": "thr-tom-2",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Running shoes",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-08-21T09:00:00Z",
+   "messageText": "Which running shoes for the long runs?",
+   "preview": {
+    "subject": "Running shoes",
+    "body": "Which running shoes for the long runs?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Running shoes"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-21T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-06",
+   "threadId": "thr-auto-06",
+   "sender": "ShopMart <noreply@shopmart.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your order has shipped",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-08-08T21:00:00Z",
+   "messageText": "Your order #55821 is on its way.",
+   "preview": {
+    "subject": "Your order has shipped",
+    "body": "Your order #55821 is on its way."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "ShopMart <noreply@shopmart.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your order has shipped"
+     },
+     {
+      "name": "Date",
+      "value": "2026-08-08T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-3b",
+   "threadId": "thr-priya-3",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Appeal letter draft",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-29T21:00:00Z",
+   "messageText": "I tightened it: cite the policy section, the date of loss and ask for the claim file. Under the state insurance code they must answer within 30 days.",
+   "preview": {
+    "subject": "Re: Appeal letter draft",
+    "body": "I tightened it: cite the policy section, the date of loss and ask for the claim file. Under the stat"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Appeal letter draft"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-29T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-3a",
+   "threadId": "thr-priya-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Appeal letter draft",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-28T09:00:00Z",
+   "messageText": "Could you look at my appeal letter to the insurer?",
+   "preview": {
+    "subject": "Appeal letter draft",
+    "body": "Could you look at my appeal letter to the insurer?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Appeal letter draft"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-28T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-3b",
+   "threadId": "thr-daniel-3",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Capital gains on the shares",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-21T21:00:00Z",
+   "messageText": "Held over a year, they are long-term capital gains taxed at 15% for your bracket. Send me the 1099-B and I'll check the cost basis.",
+   "preview": {
+    "subject": "Re: Capital gains on the shares",
+    "body": "Held over a year, they are long-term capital gains taxed at 15% for your bracket. Send me the 1099-B"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Capital gains on the shares"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-21T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-3b",
+   "threadId": "thr-mei-3",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: useEffect running twice",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-20T21:00:00Z",
+   "messageText": "That's React 18+ Strict Mode mounting twice on purpose. Make the effect idempotent, or better, fetch with React Query or a server component.",
+   "preview": {
+    "subject": "Re: useEffect running twice",
+    "body": "That's React 18+ Strict Mode mounting twice on purpose. Make the effect idempotent, or better, fetch"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: useEffect running twice"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-20T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-3a",
+   "threadId": "thr-daniel-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Capital gains on the shares",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-20T09:00:00Z",
+   "messageText": "I sold some shares this year. How are they taxed?",
+   "preview": {
+    "subject": "Capital gains on the shares",
+    "body": "I sold some shares this year. How are they taxed?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Capital gains on the shares"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-20T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-3a",
+   "threadId": "thr-mei-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "useEffect running twice",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-19T09:00:00Z",
+   "messageText": "My useEffect fetch runs twice in development.",
+   "preview": {
+    "subject": "useEffect running twice",
+    "body": "My useEffect fetch runs twice in development."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "useEffect running twice"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-19T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-07",
+   "threadId": "thr-auto-07",
+   "sender": "ShopMart <noreply@shopmart.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your order was delivered",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-19T09:00:00Z",
+   "messageText": "Order #55821 was delivered to your front door.",
+   "preview": {
+    "subject": "Your order was delivered",
+    "body": "Order #55821 was delivered to your front door."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "ShopMart <noreply@shopmart.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your order was delivered"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-19T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-3b",
+   "threadId": "thr-lucas-3",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Home appraisal came in low",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-12T21:00:00Z",
+   "messageText": "Ask the seller to drop the price to the appraisal, or challenge it with three comparable sales. I see this in about one deal in ten.",
+   "preview": {
+    "subject": "Re: Home appraisal came in low",
+    "body": "Ask the seller to drop the price to the appraisal, or challenge it with three comparable sales. I se"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Home appraisal came in low"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-12T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-3b",
+   "threadId": "thr-hannah-3",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Back pain",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-11T21:00:00Z",
+   "messageText": "Likely a muscle strain. Ibuprofen for three days, gentle stretching, and see me if it radiates down the leg.",
+   "preview": {
+    "subject": "Re: Back pain",
+    "body": "Likely a muscle strain. Ibuprofen for three days, gentle stretching, and see me if it radiates down "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Back pain"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-11T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-3a",
+   "threadId": "thr-lucas-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Home appraisal came in low",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-11T09:00:00Z",
+   "messageText": "The appraisal came in below the offer.",
+   "preview": {
+    "subject": "Home appraisal came in low",
+    "body": "The appraisal came in below the offer."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Home appraisal came in low"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-11T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-3a",
+   "threadId": "thr-hannah-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Back pain",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-10T09:00:00Z",
+   "messageText": "My lower back hurts after running.",
+   "preview": {
+    "subject": "Back pain",
+    "body": "My lower back hurts after running."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Back pain"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-10T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-3b",
+   "threadId": "thr-arjun-3",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Helm chart help",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-07-03T21:00:00Z",
+   "messageText": "Use a values.yaml toggle and a range over hosts. I'll push an example to your repo.",
+   "preview": {
+    "subject": "Re: Helm chart help",
+    "body": "Use a values.yaml toggle and a range over hosts. I'll push an example to your repo."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Helm chart help"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-03T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-3a",
+   "threadId": "thr-arjun-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "Helm chart help",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-07-02T09:00:00Z",
+   "messageText": "How do I template the ingress in our Helm chart?",
+   "preview": {
+    "subject": "Helm chart help",
+    "body": "How do I template the ingress in our Helm chart?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Helm chart help"
+     },
+     {
+      "name": "Date",
+      "value": "2026-07-02T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-08",
+   "threadId": "thr-auto-08",
+   "sender": "ShopMart <no-reply@deals.shopmart.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Black Friday deals",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-06-28T21:00:00Z",
+   "messageText": "Up to 60% off running shoes and kitchen gear.",
+   "preview": {
+    "subject": "Black Friday deals",
+    "body": "Up to 60% off running shoes and kitchen gear."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "ShopMart <no-reply@deals.shopmart.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Black Friday deals"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-28T21:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://deals.shopmart.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-3b",
+   "threadId": "thr-sofia-3",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Figma design system",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-06-25T21:00:00Z",
+   "messageText": "Yes: tokens for colour and spacing, then components. It keeps product design consistent across teams.",
+   "preview": {
+    "subject": "Re: Figma design system",
+    "body": "Yes: tokens for colour and spacing, then components. It keeps product design consistent across teams"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Figma design system"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-25T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-3b",
+   "threadId": "thr-tom-3",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Tempo run pace",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-06-24T21:00:00Z",
+   "messageText": "Your half-marathon pace minus ten seconds per km, for 20 minutes.",
+   "preview": {
+    "subject": "Re: Tempo run pace",
+    "body": "Your half-marathon pace minus ten seconds per km, for 20 minutes."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Tempo run pace"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-24T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-3a",
+   "threadId": "thr-sofia-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Figma design system",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-06-24T09:00:00Z",
+   "messageText": "Should we build a design system in Figma?",
+   "preview": {
+    "subject": "Figma design system",
+    "body": "Should we build a design system in Figma?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Figma design system"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-24T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-3a",
+   "threadId": "thr-tom-3",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Tempo run pace",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-06-23T09:00:00Z",
+   "messageText": "What pace for tempo runs?",
+   "preview": {
+    "subject": "Tempo run pace",
+    "body": "What pace for tempo runs?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Tempo run pace"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-23T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-doc-car",
+   "threadId": "thr-doc-car",
+   "sender": "Northfield Motor Insurance <policies-noreply@northfield-motor.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your renewal documents",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-06-14T09:00:00Z",
+   "messageText": "Your renewal is complete. The documents are attached to this email.",
+   "preview": {
+    "subject": "Your renewal documents",
+    "body": "Your renewal is complete. The documents are attached to this email."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Northfield Motor Insurance <policies-noreply@northfield-motor.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your renewal documents"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-14T09:00:00Z"
+     },
+     {
+      "name": "Auto-Submitted",
+      "value": "auto-generated"
+     }
+    ]
+   },
+   "attachmentList": [
+    {
+     "attachmentId": "att-car",
+     "filename": "Renewal_2026.pdf",
+     "mimeType": "application/pdf",
+     "size": 934
+    }
+   ]
+  },
+  {
+   "messageId": "msg-auto-09",
+   "threadId": "thr-auto-09",
+   "sender": "City Utilities <donotreply@cityutilities.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your electricity bill is ready",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-06-08T09:00:00Z",
+   "messageText": "Your bill of $84.20 is due on the 20th.",
+   "preview": {
+    "subject": "Your electricity bill is ready",
+    "body": "Your bill of $84.20 is due on the 20th."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "City Utilities <donotreply@cityutilities.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your electricity bill is ready"
+     },
+     {
+      "name": "Date",
+      "value": "2026-06-08T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-4b",
+   "threadId": "thr-priya-4",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Subrogation question",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-31T21:00:00Z",
+   "messageText": "Subrogation lets the insurer recover what it paid from the party at fault. It does not reduce your claim. I handle subrogation disputes in my insurance litigation practice.",
+   "preview": {
+    "subject": "Re: Subrogation question",
+    "body": "Subrogation lets the insurer recover what it paid from the party at fault. It does not reduce your c"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Subrogation question"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-31T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-4a",
+   "threadId": "thr-priya-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Subrogation question",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-30T09:00:00Z",
+   "messageText": "The insurer mentioned subrogation against the plumber. What is that?",
+   "preview": {
+    "subject": "Subrogation question",
+    "body": "The insurer mentioned subrogation against the plumber. What is that?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Subrogation question"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-30T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-4b",
+   "threadId": "thr-daniel-4",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Tax return documents",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-23T21:00:00Z",
+   "messageText": "W-2s, 1099s, mortgage interest statement, charitable receipts and the estimated tax confirmations. The filing deadline is 15 April.",
+   "preview": {
+    "subject": "Re: Tax return documents",
+    "body": "W-2s, 1099s, mortgage interest statement, charitable receipts and the estimated tax confirmations. T"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Tax return documents"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-23T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-4b",
+   "threadId": "thr-mei-4",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Testing React components",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-22T21:00:00Z",
+   "messageText": "React Testing Library with Vitest. Test what the user sees, not the hooks. I can pair with you on the first few tests.",
+   "preview": {
+    "subject": "Re: Testing React components",
+    "body": "React Testing Library with Vitest. Test what the user sees, not the hooks. I can pair with you on th"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Testing React components"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-22T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-4a",
+   "threadId": "thr-daniel-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Tax return documents",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-22T09:00:00Z",
+   "messageText": "What do you need for this year's return?",
+   "preview": {
+    "subject": "Tax return documents",
+    "body": "What do you need for this year's return?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Tax return documents"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-22T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-4a",
+   "threadId": "thr-mei-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "Testing React components",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-21T09:00:00Z",
+   "messageText": "How do you test React components?",
+   "preview": {
+    "subject": "Testing React components",
+    "body": "How do you test React components?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Testing React components"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-21T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-10",
+   "threadId": "thr-auto-10",
+   "sender": "City Utilities <donotreply@cityutilities.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Planned maintenance",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-18T21:00:00Z",
+   "messageText": "Water will be off on Tuesday 9:00-12:00.",
+   "preview": {
+    "subject": "Planned maintenance",
+    "body": "Water will be off on Tuesday 9:00-12:00."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "City Utilities <donotreply@cityutilities.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Planned maintenance"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-18T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-4b",
+   "threadId": "thr-lucas-4",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Closing costs",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-14T21:00:00Z",
+   "messageText": "Two to five percent of the loan: origination fee, title insurance, escrow and recording fees. I'll send you the loan estimate.",
+   "preview": {
+    "subject": "Re: Closing costs",
+    "body": "Two to five percent of the loan: origination fee, title insurance, escrow and recording fees. I'll s"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Closing costs"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-14T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-4b",
+   "threadId": "thr-hannah-4",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Prescription renewal",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-13T21:00:00Z",
+   "messageText": "Renewed: salbutamol inhaler, two refills. Your asthma looks well controlled.",
+   "preview": {
+    "subject": "Re: Prescription renewal",
+    "body": "Renewed: salbutamol inhaler, two refills. Your asthma looks well controlled."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Prescription renewal"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-13T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-4a",
+   "threadId": "thr-lucas-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Closing costs",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-13T09:00:00Z",
+   "messageText": "What closing costs should I expect?",
+   "preview": {
+    "subject": "Closing costs",
+    "body": "What closing costs should I expect?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Closing costs"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-13T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-4a",
+   "threadId": "thr-hannah-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Prescription renewal",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-12T09:00:00Z",
+   "messageText": "Can you renew my asthma inhaler prescription?",
+   "preview": {
+    "subject": "Prescription renewal",
+    "body": "Can you renew my asthma inhaler prescription?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Prescription renewal"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-12T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-4b",
+   "threadId": "thr-arjun-4",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Terraform state",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-05T21:00:00Z",
+   "messageText": "Use a remote backend with state locking. Then terraform state pull, fix the resource and push it back.",
+   "preview": {
+    "subject": "Re: Terraform state",
+    "body": "Use a remote backend with state locking. Then terraform state pull, fix the resource and push it bac"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Terraform state"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-05T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-4b",
+   "threadId": "thr-sofia-4",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Accessibility review",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-05-04T21:00:00Z",
+   "messageText": "The grey text fails WCAG AA at 3.1:1. Darken it to reach 4.5:1.",
+   "preview": {
+    "subject": "Re: Accessibility review",
+    "body": "The grey text fails WCAG AA at 3.1:1. Darken it to reach 4.5:1."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Accessibility review"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-04T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-4a",
+   "threadId": "thr-arjun-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "Terraform state",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-04T09:00:00Z",
+   "messageText": "Two people ran terraform apply at once and broke the state.",
+   "preview": {
+    "subject": "Terraform state",
+    "body": "Two people ran terraform apply at once and broke the state."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Terraform state"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-04T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-4a",
+   "threadId": "thr-sofia-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Accessibility review",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-05-03T09:00:00Z",
+   "messageText": "Is our colour contrast OK?",
+   "preview": {
+    "subject": "Accessibility review",
+    "body": "Is our colour contrast OK?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Accessibility review"
+     },
+     {
+      "name": "Date",
+      "value": "2026-05-03T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-11",
+   "threadId": "thr-auto-11",
+   "sender": "Tax Tips Monthly <news@taxtips.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Five deductions people miss",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-04-28T09:00:00Z",
+   "messageText": "Home office, tax credits and charitable giving: our monthly tax newsletter.",
+   "preview": {
+    "subject": "Five deductions people miss",
+    "body": "Home office, tax credits and charitable giving: our monthly tax newsletter."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tax Tips Monthly <news@taxtips.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Five deductions people miss"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-28T09:00:00Z"
+     },
+     {
+      "name": "Precedence",
+      "value": "bulk"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-4b",
+   "threadId": "thr-tom-4",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Race day nutrition",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-04-26T21:00:00Z",
+   "messageText": "A gel every 40 minutes from 45 minutes in, and water at every station.",
+   "preview": {
+    "subject": "Re: Race day nutrition",
+    "body": "A gel every 40 minutes from 45 minutes in, and water at every station."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Race day nutrition"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-26T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-4a",
+   "threadId": "thr-tom-4",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Race day nutrition",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-04-25T09:00:00Z",
+   "messageText": "What should I eat during the marathon?",
+   "preview": {
+    "subject": "Race day nutrition",
+    "body": "What should I eat during the marathon?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Race day nutrition"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-25T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-12",
+   "threadId": "thr-auto-12",
+   "sender": "Tax Tips Monthly <news@taxtips.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Year-end tax planning",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-04-07T21:00:00Z",
+   "messageText": "Harvest your losses and max out retirement contributions before year end.",
+   "preview": {
+    "subject": "Year-end tax planning",
+    "body": "Harvest your losses and max out retirement contributions before year end."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tax Tips Monthly <news@taxtips.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Year-end tax planning"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-07T21:00:00Z"
+     },
+     {
+      "name": "Precedence",
+      "value": "bulk"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-doc-health",
+   "threadId": "thr-doc-health",
+   "sender": "Brightwater Health Insurance <noreply@brightwater-health.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your policy documents",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-04-05T09:00:00Z",
+   "messageText": "Hello Sam, your documents are attached. Keep them somewhere safe.",
+   "preview": {
+    "subject": "Your policy documents",
+    "body": "Hello Sam, your documents are attached. Keep them somewhere safe."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Brightwater Health Insurance <noreply@brightwater-health.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your policy documents"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-05T09:00:00Z"
+     },
+     {
+      "name": "Auto-Submitted",
+      "value": "auto-generated"
+     }
+    ]
+   },
+   "attachmentList": [
+    {
+     "attachmentId": "att-health",
+     "filename": "Policy_Schedule.pdf",
+     "mimeType": "application/pdf",
+     "size": 920
+    }
+   ]
+  },
+  {
+   "messageId": "msg-priya-5b",
+   "threadId": "thr-priya-5",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Umbrella liability coverage",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-04-02T21:00:00Z",
+   "messageText": "With a rental property, yes. An umbrella policy sits above your home and car liability limits. Read the duty-to-defend clause; that is where insurance coverage disputes start.",
+   "preview": {
+    "subject": "Re: Umbrella liability coverage",
+    "body": "With a rental property, yes. An umbrella policy sits above your home and car liability limits. Read "
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Umbrella liability coverage"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-02T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-5b",
+   "threadId": "thr-daniel-5",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Retirement account contributions",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-04-01T21:00:00Z",
+   "messageText": "A SEP IRA contribution lowers your taxable income; you can contribute up to the tax filing deadline. It is the best tax deduction you have left.",
+   "preview": {
+    "subject": "Re: Retirement account contributions",
+    "body": "A SEP IRA contribution lowers your taxable income; you can contribute up to the tax filing deadline."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Retirement account contributions"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-01T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-5a",
+   "threadId": "thr-priya-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Umbrella liability coverage",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-04-01T09:00:00Z",
+   "messageText": "Do I need an umbrella liability policy?",
+   "preview": {
+    "subject": "Umbrella liability coverage",
+    "body": "Do I need an umbrella liability policy?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Umbrella liability coverage"
+     },
+     {
+      "name": "Date",
+      "value": "2026-04-01T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-5a",
+   "threadId": "thr-daniel-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Retirement account contributions",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-31T09:00:00Z",
+   "messageText": "Should I put money into a SEP IRA?",
+   "preview": {
+    "subject": "Retirement account contributions",
+    "body": "Should I put money into a SEP IRA?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Retirement account contributions"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-31T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-5b",
+   "threadId": "thr-mei-5",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: TypeScript props",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-03-24T21:00:00Z",
+   "messageText": "Make the component generic: function List<T>(props: ListProps<T>). React and TypeScript infer the item type from the items you pass.",
+   "preview": {
+    "subject": "Re: TypeScript props",
+    "body": "Make the component generic: function List<T>(props: ListProps<T>). React and TypeScript infer the it"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: TypeScript props"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-24T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-5a",
+   "threadId": "thr-mei-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "TypeScript props",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-23T09:00:00Z",
+   "messageText": "How should I type the props of a generic list component?",
+   "preview": {
+    "subject": "TypeScript props",
+    "body": "How should I type the props of a generic list component?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "TypeScript props"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-23T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-13",
+   "threadId": "thr-auto-13",
+   "sender": "RunClub Weekly <hello@runclub.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Your weekly running stats",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-03-18T09:00:00Z",
+   "messageText": "You ran 42 km this week. Marathon training tips inside.",
+   "preview": {
+    "subject": "Your weekly running stats",
+    "body": "You ran 42 km this week. Marathon training tips inside."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "RunClub Weekly <hello@runclub.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Your weekly running stats"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-18T09:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://runclub.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-5b",
+   "threadId": "thr-lucas-5",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Property tax reassessment",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-03-16T21:00:00Z",
+   "messageText": "Yes, the county reassesses at sale. Budget for it in the mortgage escrow.",
+   "preview": {
+    "subject": "Re: Property tax reassessment",
+    "body": "Yes, the county reassesses at sale. Budget for it in the mortgage escrow."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Property tax reassessment"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-16T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-5b",
+   "threadId": "thr-hannah-5",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Annual check-up",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-03-15T21:00:00Z",
+   "messageText": "In March. We'll repeat the blood pressure and cholesterol checks.",
+   "preview": {
+    "subject": "Re: Annual check-up",
+    "body": "In March. We'll repeat the blood pressure and cholesterol checks."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Annual check-up"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-15T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-5a",
+   "threadId": "thr-lucas-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Property tax reassessment",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-15T09:00:00Z",
+   "messageText": "Will the purchase raise my property tax?",
+   "preview": {
+    "subject": "Property tax reassessment",
+    "body": "Will the purchase raise my property tax?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Property tax reassessment"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-15T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-5a",
+   "threadId": "thr-hannah-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Annual check-up",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-14T09:00:00Z",
+   "messageText": "When is my annual physical due?",
+   "preview": {
+    "subject": "Annual check-up",
+    "body": "When is my annual physical due?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Annual check-up"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-14T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-5b",
+   "threadId": "thr-arjun-5",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Monitoring and alerts",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-03-07T21:00:00Z",
+   "messageText": "Error rate, latency p99 and saturation. Prometheus with Alertmanager; page only on user-facing symptoms.",
+   "preview": {
+    "subject": "Re: Monitoring and alerts",
+    "body": "Error rate, latency p99 and saturation. Prometheus with Alertmanager; page only on user-facing sympt"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Monitoring and alerts"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-07T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-5b",
+   "threadId": "thr-sofia-5",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Onboarding screens",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-03-06T21:00:00Z",
+   "messageText": "Ask for less up front. Progressive onboarding and an empty state that teaches.",
+   "preview": {
+    "subject": "Re: Onboarding screens",
+    "body": "Ask for less up front. Progressive onboarding and an empty state that teaches."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Onboarding screens"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-06T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-5a",
+   "threadId": "thr-arjun-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "Monitoring and alerts",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-06T09:00:00Z",
+   "messageText": "What should we alert on?",
+   "preview": {
+    "subject": "Monitoring and alerts",
+    "body": "What should we alert on?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Monitoring and alerts"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-06T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-5a",
+   "threadId": "thr-sofia-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Onboarding screens",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-03-05T09:00:00Z",
+   "messageText": "Users drop off during onboarding.",
+   "preview": {
+    "subject": "Onboarding screens",
+    "body": "Users drop off during onboarding."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Onboarding screens"
+     },
+     {
+      "name": "Date",
+      "value": "2026-03-05T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-5b",
+   "threadId": "thr-tom-5",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Recovery week",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-02-26T21:00:00Z",
+   "messageText": "Take a recovery week: cut the mileage by 40% and skip the intervals.",
+   "preview": {
+    "subject": "Re: Recovery week",
+    "body": "Take a recovery week: cut the mileage by 40% and skip the intervals."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Recovery week"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-26T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-14",
+   "threadId": "thr-auto-14",
+   "sender": "RunClub Weekly <hello@runclub.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Spring race calendar",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-02-25T21:00:00Z",
+   "messageText": "Sign up for spring marathons and half marathons.",
+   "preview": {
+    "subject": "Spring race calendar",
+    "body": "Sign up for spring marathons and half marathons."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "RunClub Weekly <hello@runclub.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Spring race calendar"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-25T21:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://runclub.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-5a",
+   "threadId": "thr-tom-5",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Recovery week",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-02-25T09:00:00Z",
+   "messageText": "My legs feel heavy.",
+   "preview": {
+    "subject": "Recovery week",
+    "body": "My legs feel heavy."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Recovery week"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-25T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-15",
+   "threadId": "thr-auto-15",
+   "sender": "CloudHost Status <status@cloudhost.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Incident resolved",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-02-05T09:00:00Z",
+   "messageText": "The Kubernetes control plane incident in eu-west is resolved.",
+   "preview": {
+    "subject": "Incident resolved",
+    "body": "The Kubernetes control plane incident in eu-west is resolved."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "CloudHost Status <status@cloudhost.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Incident resolved"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-05T09:00:00Z"
+     },
+     {
+      "name": "Auto-Submitted",
+      "value": "auto-generated"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-6b",
+   "threadId": "thr-priya-6",
+   "sender": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Claim settled, thank you",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-02-02T21:00:00Z",
+   "messageText": "Wonderful news. Keep the settlement letter with your policy documents. Happy to help with any insurance contract question.",
+   "preview": {
+    "subject": "Re: Claim settled, thank you",
+    "body": "Wonderful news. Keep the settlement letter with your policy documents. Happy to help with any insura"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Claim settled, thank you"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-02T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-6b",
+   "threadId": "thr-daniel-6",
+   "sender": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Audit letter",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-02-01T21:00:00Z",
+   "messageText": "It's a routine CP2000 notice about unreported interest. I'll draft the response; as a CPA I handle tax notices like this all the time.",
+   "preview": {
+    "subject": "Re: Audit letter",
+    "body": "It's a routine CP2000 notice about unreported interest. I'll draft the response; as a CPA I handle t"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Audit letter"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-01T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-priya-6a",
+   "threadId": "thr-priya-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Priya Nair <priya.nair@nairlegal.example.com>",
+   "subject": "Claim settled, thank you",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-02-01T09:00:00Z",
+   "messageText": "They paid the claim in full. Thank you so much!",
+   "preview": {
+    "subject": "Claim settled, thank you",
+    "body": "They paid the claim in full. Thank you so much!"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Priya Nair <priya.nair@nairlegal.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Claim settled, thank you"
+     },
+     {
+      "name": "Date",
+      "value": "2026-02-01T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-daniel-6a",
+   "threadId": "thr-daniel-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Daniel Okafor <daniel@okafor-cpa.example.com>",
+   "subject": "Audit letter",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-31T09:00:00Z",
+   "messageText": "I got a letter from the tax office. Should I worry?",
+   "preview": {
+    "subject": "Audit letter",
+    "body": "I got a letter from the tax office. Should I worry?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Daniel Okafor <daniel@okafor-cpa.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Audit letter"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-31T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-6b",
+   "threadId": "thr-mei-6",
+   "sender": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Frontend performance",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-01-24T21:00:00Z",
+   "messageText": "Split the bundle with React.lazy and Suspense, and virtualise the long table. Your largest JavaScript chunk is 900 KB.",
+   "preview": {
+    "subject": "Re: Frontend performance",
+    "body": "Split the bundle with React.lazy and Suspense, and virtualise the long table. Your largest JavaScrip"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Frontend performance"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-24T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-6b",
+   "threadId": "thr-lucas-6",
+   "sender": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Mortgage pre-approval",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-01-23T21:00:00Z",
+   "messageText": "Done: pre-approved for a $420,000 mortgage, valid 90 days.",
+   "preview": {
+    "subject": "Re: Mortgage pre-approval",
+    "body": "Done: pre-approved for a $420,000 mortgage, valid 90 days."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Mortgage pre-approval"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-23T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-mei-6a",
+   "threadId": "thr-mei-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Mei Tanaka <mei.tanaka@pixelforge.example.com>",
+   "subject": "Frontend performance",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-23T09:00:00Z",
+   "messageText": "The dashboard is slow to load.",
+   "preview": {
+    "subject": "Frontend performance",
+    "body": "The dashboard is slow to load."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Mei Tanaka <mei.tanaka@pixelforge.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Frontend performance"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-23T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-lucas-6a",
+   "threadId": "thr-lucas-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>",
+   "subject": "Mortgage pre-approval",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-22T09:00:00Z",
+   "messageText": "Can you get me pre-approved again?",
+   "preview": {
+    "subject": "Mortgage pre-approval",
+    "body": "Can you get me pre-approved again?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Lucas Ferreira <lucas.ferreira@keystonehomes.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Mortgage pre-approval"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-22T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-6b",
+   "threadId": "thr-hannah-6",
+   "sender": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Flu shot",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-01-15T21:00:00Z",
+   "messageText": "Yes, especially with asthma. The clinic has walk-in flu vaccination on Saturdays.",
+   "preview": {
+    "subject": "Re: Flu shot",
+    "body": "Yes, especially with asthma. The clinic has walk-in flu vaccination on Saturdays."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Flu shot"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-15T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-16",
+   "threadId": "thr-auto-16",
+   "sender": "Mailer Daemon <mailer-daemon@example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Delivery Status Notification (Failure)",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2026-01-15T21:00:00Z",
+   "messageText": "Your message to old.friend@example.net couldn't be delivered.",
+   "preview": {
+    "subject": "Delivery Status Notification (Failure)",
+    "body": "Your message to old.friend@example.net couldn't be delivered."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Mailer Daemon <mailer-daemon@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Delivery Status Notification (Failure)"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-15T21:00:00Z"
+     },
+     {
+      "name": "Auto-Submitted",
+      "value": "auto-replied"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-hannah-6a",
+   "threadId": "thr-hannah-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>",
+   "subject": "Flu shot",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-14T09:00:00Z",
+   "messageText": "Should I get the flu vaccine this year?",
+   "preview": {
+    "subject": "Flu shot",
+    "body": "Should I get the flu vaccine this year?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Hannah Schulz <dr.hannah.schulz@lindenclinic.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Flu shot"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-14T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-6b",
+   "threadId": "thr-arjun-6",
+   "sender": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Zero-downtime deploys",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-01-07T21:00:00Z",
+   "messageText": "Rolling updates with readiness probes in Kubernetes, and a PodDisruptionBudget.",
+   "preview": {
+    "subject": "Re: Zero-downtime deploys",
+    "body": "Rolling updates with readiness probes in Kubernetes, and a PodDisruptionBudget."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Zero-downtime deploys"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-07T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-6b",
+   "threadId": "thr-sofia-6",
+   "sender": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Design critique",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2026-01-06T21:00:00Z",
+   "messageText": "Anytime. Your new dashboard layout has a much clearer visual hierarchy.",
+   "preview": {
+    "subject": "Re: Design critique",
+    "body": "Anytime. Your new dashboard layout has a much clearer visual hierarchy."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Design critique"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-06T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-arjun-6a",
+   "threadId": "thr-arjun-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Arjun Mehta <arjun@cloudnine-ops.example.com>",
+   "subject": "Zero-downtime deploys",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-06T09:00:00Z",
+   "messageText": "Can we deploy without downtime?",
+   "preview": {
+    "subject": "Zero-downtime deploys",
+    "body": "Can we deploy without downtime?"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Arjun Mehta <arjun@cloudnine-ops.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Zero-downtime deploys"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-06T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-sofia-6a",
+   "threadId": "thr-sofia-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Sofia Rossi <sofia.rossi@studiorossi.example.com>",
+   "subject": "Design critique",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2026-01-05T09:00:00Z",
+   "messageText": "Thanks for the critique session!",
+   "preview": {
+    "subject": "Design critique",
+    "body": "Thanks for the critique session!"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sofia Rossi <sofia.rossi@studiorossi.example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Design critique"
+     },
+     {
+      "name": "Date",
+      "value": "2026-01-05T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-6b",
+   "threadId": "thr-tom-6",
+   "sender": "Tom Becker <tom.becker@striderun.example.org>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Re: Race result",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_PERSONAL"
+   ],
+   "messageTimestamp": "2025-12-29T21:00:00Z",
+   "messageText": "Brilliant, a sub-4 marathon. Rest two weeks, then we plan the spring race.",
+   "preview": {
+    "subject": "Re: Race result",
+    "body": "Brilliant, a sub-4 marathon. Rest two weeks, then we plan the spring race."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Re: Race result"
+     },
+     {
+      "name": "Date",
+      "value": "2025-12-29T21:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-tom-6a",
+   "threadId": "thr-tom-6",
+   "sender": "Sam Rivera <sam.rivera@example.com>",
+   "to": "Tom Becker <tom.becker@striderun.example.org>",
+   "subject": "Race result",
+   "labelIds": [
+    "SENT"
+   ],
+   "messageTimestamp": "2025-12-28T09:00:00Z",
+   "messageText": "I finished in 3:58!",
+   "preview": {
+    "subject": "Race result",
+    "body": "I finished in 3:58!"
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Tom Becker <tom.becker@striderun.example.org>"
+     },
+     {
+      "name": "Subject",
+      "value": "Race result"
+     },
+     {
+      "name": "Date",
+      "value": "2025-12-28T09:00:00Z"
+     }
+    ]
+   },
+   "attachmentList": []
+  },
+  {
+   "messageId": "msg-auto-17",
+   "threadId": "thr-auto-17",
+   "sender": "Home Weekly <newsletter@homeweekly.example.com>",
+   "to": "Sam Rivera <sam.rivera@example.com>",
+   "subject": "Mortgage rates this week",
+   "labelIds": [
+    "INBOX",
+    "CATEGORY_UPDATES"
+   ],
+   "messageTimestamp": "2025-12-26T09:00:00Z",
+   "messageText": "Mortgage and real estate news: rates fall for the third week.",
+   "preview": {
+    "subject": "Mortgage rates this week",
+    "body": "Mortgage and real estate news: rates fall for the third week."
+   },
+   "payload": {
+    "headers": [
+     {
+      "name": "From",
+      "value": "Home Weekly <newsletter@homeweekly.example.com>"
+     },
+     {
+      "name": "To",
+      "value": "Sam Rivera <sam.rivera@example.com>"
+     },
+     {
+      "name": "Subject",
+      "value": "Mortgage rates this week"
+     },
+     {
+      "name": "Date",
+      "value": "2025-12-26T09:00:00Z"
+     },
+     {
+      "name": "List-Unsubscribe",
+      "value": "<https://homeweekly.example.com/unsub>"
+     }
+    ]
+   },
+   "attachmentList": []
+  }
+ ]
+}

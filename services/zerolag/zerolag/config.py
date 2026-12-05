@@ -80,12 +80,18 @@ class Settings(BaseSettings):
     studio_base_url: str = "http://localhost:3000"
     # Uploaded knowledge files wait here until their ingest job has run.
     knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
+    # Load the knowledge search models in the background at start (the compose stack sets it).
+    knowledge_warm_models: bool = False
     # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
     # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.
     dbos_database_url: str = ""
     assistant_model: str = "anthropic/claude-sonnet-5-5"
     # Model plus tool spend one Assistant job may use.
     assistant_job_usd: Decimal = Field(default=Decimal("1.00"), ge=Decimal("0.10"), le=10)
+    # The most one AI employee routine run may spend (a plan may set up to this).
+    employee_run_usd_max: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0.10"), le=10)
+    # How often a "new mail" routine checks the mailbox (one app call per check).
+    employee_poll_seconds: int = Field(default=300, ge=60, le=3600)
 
     @property
     def dbos_url(self) -> str:

@@ -289,6 +289,9 @@ Builds on: Levels 1–4 (on `main`). Capability levels: `docs/agent-builder-capa
     tokens), with cursors stored durably;
   - Composio triggers when available, delivered to a signed Zerolag webhook and forwarded to the
     employee.
+- **Note (2026-12-05, plan 5):** employees run inside Zerolag on the shared job runtime, not as
+  packages (user decision), so schedules are a DBOS tick in the API. Composio triggers are parked:
+  local Zerolag has no public URL, and polling covers the acceptance jobs.
 
 ### 6.7 Studio
 

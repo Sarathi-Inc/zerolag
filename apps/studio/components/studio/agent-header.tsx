@@ -37,7 +37,7 @@ import { useRefreshAgent } from "./agent-context";
 import { StatusChip } from "./status-chip";
 import { ProjectStatusChip } from "./agent-row";
 
-function BackToAgents() {
+export function BackToAgents() {
   return (
     <Link
       href="/agents"
@@ -49,7 +49,7 @@ function BackToAgents() {
   );
 }
 
-function AgentTitle({ name, chip, description }: { name: string; chip: ReactNode; description: string }) {
+export function AgentTitle({ name, chip, description }: { name: string; chip: ReactNode; description: string }) {
   return (
     <div className="min-w-0 flex-1">
       <div className="flex min-w-0 items-center gap-3">

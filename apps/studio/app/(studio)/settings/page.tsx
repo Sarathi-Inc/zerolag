@@ -13,6 +13,7 @@ import { CodeSnippet } from "@/components/studio/code-snippet";
 import { EmptyState } from "@/components/studio/empty-state";
 import { FieldError } from "@/components/studio/field-error";
 import { useSession } from "@/components/studio/session";
+import { TimezoneSetting } from "@/components/studio/employee/timezone-setting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -275,6 +276,10 @@ export default function Page() {
               <dd className="mt-1 break-all text-[15px] text-text">{email}</dd>
             </div>
           </dl>
+        </Section>
+
+        <Section id="timezone-h" title="Time zone" description="Used for your AI employees' schedules.">
+          <TimezoneSetting />
         </Section>
 
         <Section

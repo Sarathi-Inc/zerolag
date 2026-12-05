@@ -9,6 +9,8 @@ export interface Capabilities {
   can_build: string;
   /** what knowledge agents can do (Level 4) */
   knowledge?: string;
+  /** what AI employees can do (Level 5) */
+  employees?: string;
   /** the tool agents line, e.g. "Agents that search the web, read pages, …" */
   tools: string;
   checked: string;

@@ -228,3 +228,47 @@ def test_browser_migration_downgrades_and_upgrades() -> None:
     command.downgrade(cfg, "0019")
     assert asyncio.run(run(tables)) == []
     command.upgrade(cfg, "head")
+
+
+def test_employees_migration_downgrades_and_upgrades() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    tables = "SELECT tablename FROM pg_tables WHERE tablename LIKE 'employee%'"
+    command.upgrade(cfg, "head")
+    assert {r[0] for r in asyncio.run(run(tables))} == {
+        "employees",
+        "employee_routines",
+        "employee_scan_pages",
+    }
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at, timezone) "
+            "VALUES ('u1', 'a@x.io', 'x', now(), 'Asia/Kolkata')"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO model_tokens (id, owner_id, purpose, name, token_hash, prefix, "
+            "created_at, long_running) VALUES ('t1', 'u1', 'employee', 'e', 'h', 'p', now(), "
+            "false)"
+        )
+    )
+    command.downgrade(cfg, "0025")
+    assert asyncio.run(run(tables)) == []
+    (row,) = asyncio.run(run("SELECT purpose, revoked_at FROM model_tokens"))
+    assert row[0] == "dev" and row[1] is not None  # never a live API token
+    command.upgrade(cfg, "head")

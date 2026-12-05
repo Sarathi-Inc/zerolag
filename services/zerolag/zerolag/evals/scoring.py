@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 
 from zerolag.builder.prd import PrdView
-from zerolag.evals.cases import EvalCase
+from zerolag.evals.cases import EvalCase, Expect
 
 PASS_BAR = 0.85
 
@@ -53,12 +53,29 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
         if expect.knowledge is not None and (prd.knowledge is not None) != expect.knowledge:
             want = "a knowledge section" if expect.knowledge else "no knowledge section"
             fails.append(f"expected {want}")
+        fails += _employee_fails(prd, expect)
     if outcome.turns > expect.max_turns:
         fails.append(_turns(outcome, case))
     if outcome.cost_usd > expect.max_cost_usd:
         fails.append(f"cost ${outcome.cost_usd:.4f}, limit ${expect.max_cost_usd}")
     if built and case.build and outcome.build_status != "ready":
         fails.append(f"build ended {outcome.build_status}, expected ready")
+    return fails
+
+
+def _employee_fails(prd: PrdView, expect: Expect) -> list[str]:
+    if not expect.apps_include and not expect.routine_kinds and expect.knowledge_bases is None:
+        return []
+    if prd.employee is None:
+        return ["expected an AI employee's plan"]
+    apps = {a.app for a in prd.employee.apps}
+    kinds = {r.kind for r in prd.employee.routines}
+    fails = [f"missing app {a}" for a in expect.apps_include if a not in apps]
+    fails += [f"missing a {k} routine" for k in expect.routine_kinds if k not in kinds]
+    has_bases = bool(prd.employee.knowledge_bases)
+    if expect.knowledge_bases is not None and has_bases != expect.knowledge_bases:
+        want = "a knowledge base" if expect.knowledge_bases else "no knowledge base"
+        fails.append(f"expected {want} in the employee's plan")
     return fails
 
 

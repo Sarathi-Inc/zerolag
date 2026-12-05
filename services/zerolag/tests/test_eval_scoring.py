@@ -175,3 +175,38 @@ def test_knowledge_expectation() -> None:
         "expected no knowledge section"
     ]
     assert score(case(), plan(with_knowledge), built=False) == []
+
+
+EMPLOYEE_PLAN = {
+    "role": {"name": "Inbox summariser", "goals": ["Summarise"], "instructions": "Summarise."},
+    "apps": [{"app": "gmail", "actions": None}],
+    "routines": [
+        {
+            "key": "weekly",
+            "name": "Weekly",
+            "kind": "schedule",
+            "cron": "0 8 * * 1",
+            "timezone": "UTC",
+            "instructions": "Every Monday summarise my unread email.",
+        }
+    ],
+    "approvals": "Anything it sends waits for approval.",
+}
+
+
+def test_employee_expectations() -> None:
+    p = prd(template="employee", employee=EMPLOYEE_PLAN)
+    ok = case(template="employee", apps_include=["gmail"], routine_kinds=["schedule"])
+    assert score(ok, plan(p), built=False) == []
+    bad = case(apps_include=["slack"], routine_kinds=["new_mail"])
+    assert score(bad, plan(p), built=False) == ["missing app slack", "missing a new_mail routine"]
+    assert score(bad, plan(), built=False) == ["expected an AI employee's plan"]
+    wants_kb = case(template="employee", knowledge_bases=True)
+    assert score(wants_kb, plan(p), built=False) == [
+        "expected a knowledge base in the employee's plan"
+    ]
+    with_kb = prd(template="employee", employee={**EMPLOYEE_PLAN, "knowledgeBases": ["Notes"]})
+    assert score(wants_kb, plan(with_kb), built=False) == []
+    assert score(case(knowledge_bases=False), plan(with_kb), built=False) == [
+        "expected no knowledge base in the employee's plan"
+    ]

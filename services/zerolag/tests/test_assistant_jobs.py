@@ -23,7 +23,7 @@ from conftest import TEST_DB_URL
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -409,27 +409,25 @@ def test_poll_schedule_is_3s_for_two_minutes_then_30s():
     assert rt.waited_s(40) == 120.0
 
 
-async def test_three_jobs_per_owner(running, tools):
+async def test_three_running_jobs_per_owner(running, tools):
+    """Three running jobs per owner (jobs waiting on an answer don't count: see
+    test_employees.py for the waiting cap)."""
     app = running
-    _script(app, [use("wait_for", {"ref": "never"})], loop_last=True)
-    tools.waiting["never"] = 10**9
+    _script(app, [use("slow")], loop_last=True)
+    tools.slow_s = 3600  # each job stays running until the runtime shuts down
     owner, thread = await _owner(app)
     other, other_thread = await _owner(app, "other@example.com")
     ids = [await _start(app, owner, thread) for _ in range(3)]
     with pytest.raises(jobs.JobRefused) as refused:
         await _start(app, owner, thread)
     assert str(refused.value) == "You already have 3 jobs running. Wait for one to finish."
-    other_job = await _start(app, other, other_thread)  # another owner is not affected
-    async with app.state.sessionmaker() as db:
-        assert await jobs.request_stop(db, owner, ids[0])
+    await _start(app, other, other_thread)  # another owner is not affected
+    async with app.state.sessionmaker() as db:  # one ends
+        await db.execute(
+            update(AssistantJob).where(AssistantJob.id == ids[0]).values(status="done")
+        )
         await db.commit()
-    await _ended(app, ids[0])
     await _start(app, owner, thread)  # a slot is free again
-    async with app.state.sessionmaker() as db:
-        for job_id in await db.scalars(select(AssistantJob.id)):
-            await jobs.request_stop(db, owner, job_id)
-        await jobs.request_stop(db, other, other_job)
-        await db.commit()
 
 
 # --- stop ------------------------------------------------------------------------------------
