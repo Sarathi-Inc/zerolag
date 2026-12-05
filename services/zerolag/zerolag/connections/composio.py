@@ -3,6 +3,7 @@
 Errors are plain sentences. The key, URL and headers never appear in them.
 """
 
+import hashlib
 import logging
 import time
 from typing import Any
@@ -238,6 +239,38 @@ class ComposioProvider:
             raise ComposioError(MSG_REFUSED)
         data = body.get("data")
         return data if isinstance(data, dict) else {"result": data}
+
+    async def upload_file(
+        self, owner_id: str, app: str, action: str, filename: str, mimetype: str, content: bytes
+    ) -> str:
+        """Put a file in Composio's storage for one action's file argument; its storage key
+        (an action then takes `{name, mimetype, s3key}`). See
+        tests/fixtures/composio_actions.json: `POST /files/upload/request`, then a PUT of the
+        bytes to the presigned URL."""
+        body = await self._call(
+            "POST",
+            "/files/upload/request",
+            json={
+                "toolkit_slug": app.lower(),
+                "tool_slug": action,
+                "filename": filename,
+                "mimetype": mimetype,
+                "md5": hashlib.md5(content, usedforsecurity=False).hexdigest(),
+            },
+        )
+        key = body.get("key") if isinstance(body, dict) else None
+        url = (body.get("new_presigned_url") or body.get("newPresignedUrl")) if key else None
+        if not isinstance(key, str) or not isinstance(url, str):
+            raise ComposioError(MSG_REFUSED)
+        try:
+            r = await self._http.put(
+                url, content=content, headers={"Content-Type": mimetype}, timeout=60
+            )
+        except httpx.HTTPError:
+            raise ComposioError(MSG_DOWN) from None
+        if r.status_code >= 300:
+            raise ComposioError(MSG_DOWN)
+        return key
 
     async def disconnect(self, owner_id: str, connection: Connection) -> None:
         if not connection.provider_ref:

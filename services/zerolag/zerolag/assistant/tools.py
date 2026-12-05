@@ -303,9 +303,10 @@ async def approval_outcome(ctx: jobs.JobContext, approval_id: str) -> dict | Non
     ):
         return None
     result["ok"] = state == "done" or state in ("approved", "partly_approved")
-    # The reads an app_propose batch ran at once come along with the outcome.
+    # The reads an app_propose batch ran at once (and what an employee tool left out of the
+    # batch) come along with the outcome.
     earlier = await _asked_with(ctx, approval_id)
-    for key in ("reads", "counts"):
+    for key in ("reads", "counts", "skipped"):
         if key in earlier:
             result[key] = earlier[key]
     return result

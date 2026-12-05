@@ -270,6 +270,10 @@ def schema_lookup(provider: ConnectionProvider, owner_id: str) -> SchemaLookup:
     """Find an action's input schema through the provider (None when it isn't offered)."""
 
     async def lookup(app: str, action: str) -> dict[str, Any] | None:
+        from zerolag.connections import composite
+
+        if (comp := composite.get(app, action)) is not None:
+            return comp.info.input_schema
         for info in await provider.list_actions(owner_id, app):
             if info.name == action:
                 return info.input_schema or {}

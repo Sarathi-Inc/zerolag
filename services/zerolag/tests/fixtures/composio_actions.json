@@ -1,0 +1,543 @@
+{
+  "actions": {
+    "gmail": [
+      "GMAIL_ADD_LABEL_TO_EMAIL",
+      "GMAIL_CREATE_EMAIL_DRAFT",
+      "GMAIL_CREATE_LABEL",
+      "GMAIL_DELETE_DRAFT",
+      "GMAIL_DELETE_MESSAGE",
+      "GMAIL_FETCH_EMAILS",
+      "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID",
+      "GMAIL_FETCH_MESSAGE_BY_THREAD_ID",
+      "GMAIL_GET_ATTACHMENT",
+      "GMAIL_GET_CONTACTS",
+      "GMAIL_GET_PEOPLE",
+      "GMAIL_GET_PROFILE",
+      "GMAIL_LIST_DRAFTS",
+      "GMAIL_LIST_LABELS",
+      "GMAIL_LIST_THREADS",
+      "GMAIL_MODIFY_THREAD_LABELS",
+      "GMAIL_MOVE_TO_TRASH",
+      "GMAIL_PATCH_LABEL",
+      "GMAIL_REMOVE_LABEL",
+      "GMAIL_REPLY_TO_THREAD",
+      "GMAIL_SEARCH_PEOPLE",
+      "GMAIL_SEND_DRAFT",
+      "GMAIL_SEND_EMAIL"
+    ],
+    "googledrive": [
+      "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE",
+      "GOOGLEDRIVE_COPY_FILE",
+      "GOOGLEDRIVE_CREATE_COMMENT",
+      "GOOGLEDRIVE_CREATE_DRIVE",
+      "GOOGLEDRIVE_CREATE_FILE",
+      "GOOGLEDRIVE_CREATE_FILE_FROM_TEXT",
+      "GOOGLEDRIVE_CREATE_FOLDER",
+      "GOOGLEDRIVE_CREATE_REPLY",
+      "GOOGLEDRIVE_CREATE_SHORTCUT_TO_FILE",
+      "GOOGLEDRIVE_DELETE_COMMENT",
+      "GOOGLEDRIVE_DELETE_DRIVE",
+      "GOOGLEDRIVE_DELETE_PERMISSION",
+      "GOOGLEDRIVE_DELETE_REPLY",
+      "GOOGLEDRIVE_DOWNLOAD_FILE",
+      "GOOGLEDRIVE_EDIT_FILE",
+      "GOOGLEDRIVE_EMPTY_TRASH",
+      "GOOGLEDRIVE_FILES_MODIFY_LABELS",
+      "GOOGLEDRIVE_FIND_FILE",
+      "GOOGLEDRIVE_FIND_FOLDER",
+      "GOOGLEDRIVE_GENERATE_IDS",
+      "GOOGLEDRIVE_GET_ABOUT",
+      "GOOGLEDRIVE_GET_CHANGES_START_PAGE_TOKEN",
+      "GOOGLEDRIVE_GET_COMMENT",
+      "GOOGLEDRIVE_GET_DRIVE",
+      "GOOGLEDRIVE_GET_FILE_METADATA",
+      "GOOGLEDRIVE_GET_PERMISSION",
+      "GOOGLEDRIVE_GET_REPLY",
+      "GOOGLEDRIVE_GET_REVISION",
+      "GOOGLEDRIVE_GOOGLE_DRIVE_DELETE_FOLDER_OR_FILE_ACTION",
+      "GOOGLEDRIVE_HIDE_DRIVE",
+      "GOOGLEDRIVE_LIST_CHANGES",
+      "GOOGLEDRIVE_LIST_COMMENTS",
+      "GOOGLEDRIVE_LIST_FILES",
+      "GOOGLEDRIVE_LIST_FILE_LABELS",
+      "GOOGLEDRIVE_LIST_PERMISSIONS",
+      "GOOGLEDRIVE_LIST_REPLIES_TO_COMMENT",
+      "GOOGLEDRIVE_LIST_REVISIONS",
+      "GOOGLEDRIVE_LIST_SHARED_DRIVES",
+      "GOOGLEDRIVE_MOVE_FILE",
+      "GOOGLEDRIVE_PARSE_FILE",
+      "GOOGLEDRIVE_STOP_WATCH_CHANNEL",
+      "GOOGLEDRIVE_UNHIDE_DRIVE",
+      "GOOGLEDRIVE_UNTRASH_FILE",
+      "GOOGLEDRIVE_UPDATE_COMMENT",
+      "GOOGLEDRIVE_UPDATE_DRIVE",
+      "GOOGLEDRIVE_UPDATE_FILE_PUT",
+      "GOOGLEDRIVE_UPDATE_FILE_REVISION_METADATA",
+      "GOOGLEDRIVE_UPDATE_PERMISSION",
+      "GOOGLEDRIVE_UPDATE_REPLY",
+      "GOOGLEDRIVE_UPLOAD_FILE",
+      "GOOGLEDRIVE_WATCH_CHANGES"
+    ]
+  },
+  "file_upload": {
+    "endpoint": "POST /api/v3/files/upload/request",
+    "notes": "Upload the bytes with PUT to new_presigned_url, then pass {name, mimetype, s3key: key} as GOOGLEDRIVE_UPLOAD_FILE's file_to_upload. GOOGLEDRIVE_UPLOAD_FILE says max 5 MB.",
+    "request": {
+      "filename": "string",
+      "md5": "string",
+      "mimetype": "string",
+      "tool_slug": "string",
+      "toolkit_slug": "string"
+    },
+    "response": [
+      "id",
+      "key",
+      "metadata",
+      "newPresignedUrl",
+      "new_presigned_url",
+      "type"
+    ]
+  },
+  "notes": {
+    "GMAIL_FETCH_EMAILS": "max_results up to 500; verbose=false gives the faster metadata fetch; nextPageToken pages.",
+    "GMAIL_GET_ATTACHMENT": "Returns data.file {name, mimetype, s3url}: a download URL, not bytes. file_name is required.",
+    "GOOGLEDRIVE_FIND_FOLDER": "No parent filter: Zerolag finds folders under a parent with GOOGLEDRIVE_FIND_FILE's q instead.",
+    "GOOGLEDRIVE_UPLOAD_FILE": "file_to_upload is a Composio file reference {name, mimetype, s3key}, not bytes. Max 5 MB per its description."
+  },
+  "outputs": {
+    "GMAIL_FETCH_EMAILS": {
+      "messages": [
+        {
+          "attachmentList": "array",
+          "labelIds": "array",
+          "messageId": "string",
+          "messageText": "string",
+          "messageTimestamp": "string",
+          "payload": "object",
+          "preview": "object",
+          "sender": "string",
+          "subject": "string",
+          "threadId": "string",
+          "to": "string"
+        }
+      ],
+      "nextPageToken": "string",
+      "resultSizeEstimate": "integer"
+    },
+    "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": {
+      "attachmentList": "array",
+      "labelIds": "array",
+      "messageId": "string",
+      "messageText": "string",
+      "messageTimestamp": "string",
+      "payload": "object",
+      "preview": "object",
+      "sender": "string",
+      "subject": "string",
+      "threadId": "string",
+      "to": "string"
+    },
+    "GMAIL_GET_ATTACHMENT": {
+      "file": {
+        "mimetype": "string",
+        "name": "string",
+        "s3url": "string"
+      }
+    },
+    "GMAIL_GET_PROFILE": {
+      "response_data": "object"
+    },
+    "GOOGLEDRIVE_CREATE_FOLDER": {
+      "id": "string",
+      "kind": "string",
+      "mimeType": "string",
+      "name": "string",
+      "parents": "array"
+    },
+    "GOOGLEDRIVE_FIND_FILE": {
+      "files": [
+        {
+          "id": "string",
+          "mimeType": "string",
+          "name": "string",
+          "parents": "array"
+        }
+      ],
+      "nextPageToken": "string"
+    },
+    "GOOGLEDRIVE_FIND_FOLDER": {
+      "files": [
+        {
+          "capabilities": "object",
+          "createdTime": "string",
+          "driveId": "string",
+          "iconLink": "string",
+          "id": "string",
+          "kind": "string",
+          "mimeType": "string",
+          "modifiedTime": "string",
+          "name": "string",
+          "parents": "array",
+          "shared": "boolean",
+          "teamDriveId": "string",
+          "trashed": "boolean",
+          "webViewLink": "string"
+        }
+      ],
+      "incompleteSearch": "boolean",
+      "kind": "string",
+      "nextPageToken": "string"
+    },
+    "GOOGLEDRIVE_UPLOAD_FILE": {
+      "id": "string",
+      "mimeType": "string",
+      "name": "string",
+      "parents": "array",
+      "webViewLink": "string"
+    }
+  },
+  "probed": "2026-12-05",
+  "schemas": {
+    "GMAIL_FETCH_EMAILS": {
+      "properties": {
+        "ids_only": {
+          "default": false,
+          "description": "If true, only returns message IDs from the list API without fetching individual message details. Fastest option for getting just message IDs and thread IDs.",
+          "title": "Ids Only",
+          "type": "boolean"
+        },
+        "include_payload": {
+          "default": true,
+          "description": "Set to true to include full message payload (headers, body, attachments); false for metadata only.",
+          "title": "Include Payload",
+          "type": "boolean"
+        },
+        "include_spam_trash": {
+          "default": false,
+          "description": "Set to true to include messages from 'SPAM' and 'TRASH'.",
+          "title": "Include Spam Trash",
+          "type": "boolean"
+        },
+        "label_ids": {
+          "description": "Filter by label IDs; only messages with all specified labels are returned. Common IDs: 'INBOX', 'SPAM', 'TRASH', 'UNREAD', 'STARRED', 'IMPORTANT', 'CATEGORY_PRIMARY' (alias 'CATEGORY_PERSONAL'), 'CATEGORY_SOCIAL', 'CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS'. Use 'listLabels' action for custom IDs.",
+          "items": {
+            "properties": {},
+            "type": "string"
+          },
+          "title": "Label Ids",
+          "type": "array"
+        },
+        "max_results": {
+          "default": 1,
+          "description": "Maximum number of messages to retrieve per page.",
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Max Results",
+          "type": "integer"
+        },
+        "page_token": {
+          "default": null,
+          "description": "Token for retrieving a specific page, obtained from a previous response's `nextPageToken`. Omit for the first page.",
+          "nullable": true,
+          "title": "Page Token",
+          "type": "string"
+        },
+        "query": {
+          "default": null,
+          "description": "Gmail advanced search query (e.g., 'from:user subject:meeting'). Supports operators like 'from:', 'to:', 'subject:', 'label:', 'has:attachment', 'is:unread', 'after:YYYY/MM/DD', 'before:YYYY/MM/DD', AND/OR/NOT. Use quotes for exact phrases. Omit for no query filter.",
+          "nullable": true,
+          "title": "Query",
+          "type": "string"
+        },
+        "user_id": {
+          "default": "me",
+          "description": "User's email address or 'me' for the authenticated user.",
+          "title": "User Id",
+          "type": "string"
+        },
+        "verbose": {
+          "default": true,
+          "description": "If false, uses optimized concurrent metadata fetching for faster performance (~75% improvement). If true, uses standard detailed message fetching. When false, only essential fields (subject, sender, recipient, time, labels) are guaranteed.",
+          "title": "Verbose",
+          "type": "boolean"
+        }
+      },
+      "title": "FetchEmailsRequest",
+      "type": "object"
+    },
+    "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": {
+      "properties": {
+        "format": {
+          "default": "full",
+          "description": "Format for message content: 'minimal' (ID/labels), 'full' (complete data), 'raw' (base64url string), 'metadata' (ID/labels/headers).",
+          "title": "Format",
+          "type": "string"
+        },
+        "message_id": {
+          "description": "Unique ID of the email message to retrieve, obtainable from actions like 'List Messages'.",
+          "minLength": 1,
+          "title": "Message Id",
+          "type": "string"
+        },
+        "user_id": {
+          "default": "me",
+          "description": "User's email address or 'me' for the authenticated user.",
+          "title": "User Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "title": "FetchMessageByMessageIdRequest",
+      "type": "object"
+    },
+    "GMAIL_GET_ATTACHMENT": {
+      "properties": {
+        "attachment_id": {
+          "description": "ID of the attachment to retrieve.",
+          "title": "Attachment Id",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "Desired filename for the downloaded attachment.",
+          "title": "File Name",
+          "type": "string"
+        },
+        "message_id": {
+          "description": "Immutable ID of the message containing the attachment.",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "user_id": {
+          "default": "me",
+          "description": "User's email address ('me' for authenticated user).",
+          "title": "User Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "attachment_id",
+        "file_name"
+      ],
+      "title": "GetAttachmentRequest",
+      "type": "object"
+    },
+    "GMAIL_GET_PROFILE": {
+      "properties": {
+        "user_id": {
+          "default": "me",
+          "description": "The email address of the Gmail user whose profile is to be retrieved, or the special value 'me' to indicate the currently authenticated user.",
+          "title": "User Id",
+          "type": "string"
+        }
+      },
+      "title": "GetProfileRequest",
+      "type": "object"
+    },
+    "GOOGLEDRIVE_CREATE_FOLDER": {
+      "properties": {
+        "folder_name": {
+          "description": "Name for the new folder.",
+          "title": "Folder Name",
+          "type": "string"
+        },
+        "parent_id": {
+          "default": null,
+          "description": "ID or name of the parent folder. If a name is provided, the action attempts to find it. If an ID is provided, it must be a valid Google Drive folder ID. If omitted, the folder is created in the Drive root.",
+          "nullable": true,
+          "title": "Parent Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "folder_name"
+      ],
+      "title": "CreateFolderRequest",
+      "type": "object"
+    },
+    "GOOGLEDRIVE_FIND_FILE": {
+      "properties": {
+        "corpora": {
+          "default": null,
+          "description": "Corpora to query. 'user' for user's personal files, 'drive' for files in a specific shared drive (requires 'driveId'), 'domain' for files shared with the domain, 'allDrives' for all drives the user has access to.",
+          "enum": [
+            "user",
+            "drive",
+            "domain",
+            "allDrives"
+          ],
+          "nullable": true,
+          "title": "Corpora",
+          "type": "string"
+        },
+        "driveId": {
+          "default": null,
+          "description": "ID of the shared drive to search. Required if 'corpora' is 'drive'.",
+          "nullable": true,
+          "title": "Drive Id",
+          "type": "string"
+        },
+        "fields": {
+          "default": "*",
+          "description": "Selector specifying which fields to include in a partial response. Use '*' for all fields or a comma-separated list, e.g., 'nextPageToken,files(id,name,mimeType)'.",
+          "nullable": true,
+          "title": "Fields",
+          "type": "string"
+        },
+        "includeItemsFromAllDrives": {
+          "default": false,
+          "description": "Whether both My Drive and shared drive items should be included in results. If true, 'supportsAllDrives' should also be true.",
+          "nullable": true,
+          "title": "Include Items From All Drives",
+          "type": "boolean"
+        },
+        "orderBy": {
+          "default": null,
+          "description": "A comma-separated list of sort keys. Valid keys are 'createdTime', 'folder', 'modifiedByMeTime', 'modifiedTime', 'name', 'name_natural', 'quotaBytesUsed', 'recency', 'sharedWithMeTime', 'starred', and 'viewedByMeTime'. Each key sorts ascending by default, but may be reversed with the 'desc' modifier. Example: 'modifiedTime desc,name'.",
+          "nullable": true,
+          "title": "Order By",
+          "type": "string"
+        },
+        "pageSize": {
+          "default": 100,
+          "description": "The maximum number of files to return per page.",
+          "maximum": 1000,
+          "minimum": 1,
+          "nullable": true,
+          "title": "Page Size",
+          "type": "integer"
+        },
+        "pageToken": {
+          "default": null,
+          "description": "The token for continuing a previous list request on the next page.",
+          "nullable": true,
+          "title": "Page Token",
+          "type": "string"
+        },
+        "q": {
+          "default": null,
+          "description": "A query for filtering the file results. See Google Drive API documentation for query syntax. Example: \\\"name contains 'report' and mimeType = 'application/pdf'\\\"",
+          "nullable": true,
+          "title": "Q",
+          "type": "string"
+        },
+        "spaces": {
+          "default": "drive",
+          "description": "A comma-separated list of spaces to query. Supported values are 'drive', 'appDataFolder' and 'photos'.",
+          "nullable": true,
+          "title": "Spaces",
+          "type": "string"
+        },
+        "supportsAllDrives": {
+          "default": true,
+          "description": "Whether the requesting application supports both My Drives and shared drives. If 'includeItemsFromAllDrives' is true, this must also be true.",
+          "nullable": true,
+          "title": "Supports All Drives",
+          "type": "boolean"
+        }
+      },
+      "title": "FindFileRequest",
+      "type": "object"
+    },
+    "GOOGLEDRIVE_FIND_FOLDER": {
+      "properties": {
+        "full_text_contains": {
+          "default": null,
+          "description": "A string to search for within the full text content of files within folders (if applicable and supported by Drive for the folder type or its contents). This search is case-insensitive.",
+          "nullable": true,
+          "title": "Full Text Contains",
+          "type": "string"
+        },
+        "full_text_not_contains": {
+          "default": null,
+          "description": "A string to exclude from the full text content of files within folders. This search is case-insensitive.",
+          "nullable": true,
+          "title": "Full Text Not Contains",
+          "type": "string"
+        },
+        "modified_after": {
+          "default": null,
+          "description": "Search for folders modified after a specific date and time. The timestamp must be in RFC 3339 format (e.g., '2023-01-15T10:00:00Z' or '2023-01-15T10:00:00.000Z').",
+          "nullable": true,
+          "title": "Modified After",
+          "type": "string"
+        },
+        "name_contains": {
+          "default": null,
+          "description": "A substring to search for within folder names. This search is case-insensitive.",
+          "nullable": true,
+          "title": "Name Contains",
+          "type": "string"
+        },
+        "name_exact": {
+          "default": null,
+          "description": "The exact name of the folder to search for. This search is case-sensitive.",
+          "nullable": true,
+          "title": "Name Exact",
+          "type": "string"
+        },
+        "name_not_contains": {
+          "default": null,
+          "description": "A substring to exclude from folder names. Folders with names containing this substring will not be returned. This search is case-insensitive.",
+          "nullable": true,
+          "title": "Name Not Contains",
+          "type": "string"
+        },
+        "starred": {
+          "default": null,
+          "description": "Set to true to search for folders that are starred, or false for those that are not.",
+          "nullable": true,
+          "title": "Starred",
+          "type": "boolean"
+        }
+      },
+      "title": "FindFolderRequest",
+      "type": "object"
+    },
+    "GOOGLEDRIVE_UPLOAD_FILE": {
+      "properties": {
+        "file_to_upload": {
+          "additionalProperties": false,
+          "description": "File to upload to Google Drive (max 5MB), identified by its name or path.",
+          "file_uploadable": true,
+          "properties": {
+            "mimetype": {
+              "title": "Mimetype",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "s3key": {
+              "title": "S3Key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "mimetype",
+            "s3key"
+          ],
+          "title": "FileUploadable",
+          "type": "object"
+        },
+        "folder_to_upload_to": {
+          "default": null,
+          "description": "Optional ID of the target Google Drive folder; can be obtained using 'Find Folder' or similar actions.",
+          "nullable": true,
+          "title": "Folder To Upload To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_to_upload"
+      ],
+      "title": "UploadFileRequest",
+      "type": "object"
+    }
+  },
+  "source": "Composio REST v3 GET /tools?toolkit_slug=... (provider.list_actions) and GET /tools/{slug} output_parameters; metadata only, no mailbox or Drive access"
+}

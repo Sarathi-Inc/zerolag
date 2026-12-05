@@ -130,7 +130,9 @@ async def _run_item(app: Any, who: _Who, item_id: str) -> None:
             if provider is None:
                 ok, out = False, NEEDS_RECONNECT
             else:
-                ok, out = await app_tools.execute(sm, who.owner_id, conn, provider, action, args)
+                ok, out = await app_tools.execute(
+                    sm, who.owner_id, conn, provider, action, args, app=app
+                )
 
     async with sm() as db:
         # Lock the row and write only while it is still `running`: an item the sweep already

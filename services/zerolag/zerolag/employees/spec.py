@@ -94,3 +94,9 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
 
 
 jobs.register_kind(KIND, build)
+
+# The employee-only tools (imported last: they import this module's neighbours, not it).
+from zerolag.employees import tools as _employee_tools
+
+for _tool in _employee_tools.TOOLS:
+    add_tool(_tool)
