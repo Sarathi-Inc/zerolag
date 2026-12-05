@@ -197,6 +197,25 @@ docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)   # 
 
 The **Versions** tab lists an agent's plan versions (`GET /api/projects/{id}/versions`).
 
+### AI employees (Level 5)
+
+An AI employee is recurring work described to the builder: "Every Monday at 8am, summarise my
+unread emails" or "whenever an email arrives with a document attached, file it in Drive". The
+builder plans a role (goals, instructions), the apps it may use (from your connections), its
+routines and the knowledge bases it saves to. Approving the plan turns it on: no code is built
+and nothing is deployed, because employees run inside Zerolag on the same durable job runtime as
+the Assistant.
+
+- **Routines:** schedules (checked every minute, in your time zone) and "new mail" (Gmail is
+  checked every 5 minutes; each check is one Composio call). A routine never runs twice at once,
+  and a restart runs a missed schedule once.
+- **Approvals:** anything that writes, sends, deletes or pays waits for an approval card in the
+  employee's chat (and the Approvals page). Reads need none.
+- **Chat:** each employee has a chat for questions plus one read-only thread per routine.
+- **Spend:** employee runs count toward the agents' share of your daily cap. Limits per run
+  default to 150 tool calls, $3 and 60 minutes.
+- Employees aren't downloadable and have no REST, MCP or A2A endpoint in Level 5.
+
 ### Long-running agents (Level 3)
 
 Some jobs take minutes or hours: researching a topic across many sources, or working through
@@ -390,20 +409,18 @@ the table below.
 
 ### What Level 1 covers, and what's beyond it
 
-Zerolag builds chat agents, one-shot input → output agents and long-running task agents. Ask for
-more (Gmail, documents, schedules…) and the builder says "I can't build that yet", lists what it
-can build, and offers the closest version it can. `GET /api/capabilities`
+Zerolag builds chat agents, one-shot input → output agents, long-running task agents, agents
+that answer from documents, and AI employees that use your apps and a browser on a schedule or
+when new mail arrives. Ask for more (memory, learning, teams…) and the builder says "I can't build
+that yet", lists what it can build, and offers the closest version it can. `GET /api/capabilities`
 is the source of truth. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Documents and knowledge | Level 4 |
-| App integrations (Gmail, Slack…), schedules and approvals | Level 5 |
 | Memory across conversations | Level 6 |
 | Learning from feedback | Level 7 |
 | Teams of agents | Level 8 |
 | Finding new skills on its own | Level 9 |
-| Browser tasks | a later release |
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Knowledge, Browser, Skills, Memory and Schedule tabs,
