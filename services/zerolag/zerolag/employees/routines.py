@@ -18,15 +18,20 @@ skipped ("Skipped: the previous run was still going.").
 
 New-mail routines poll Gmail (`GMAIL_FETCH_EMAILS`, `after:` the cursor) as the employee's
 own identity through the tool gateway, every `employee_poll_seconds`. The cursor is the
-latest mail time handed to a run (whole seconds) plus the ids seen at that second. The
-first poll only sets the cursor to now. A run gets at most 100 ids, oldest first; the
-cursor moves only after that run has started, so a skipped or refused run never moves it
-and no mail is passed over. A failed poll backs off (5, 15, 60 minutes, then hourly) and
-says why in a plain sentence; reconnecting Gmail makes it check again at once.
+latest mail time handed to a run (whole seconds) plus the ids handed within a 10-minute
+look-back window: each check reaches back that far, because Gmail's search can show an
+email a little after its time, and leaves out the handed ids. The first poll only sets the
+cursor to now. A run gets at most 100 ids, oldest first; the cursor moves only after that
+run has started, so a skipped or refused run never moves it and no mail is passed over. A
+run that started but whose cursor wasn't saved (a crash in between) is found at the next
+check and its emails count as handed, so no email reaches two runs. A failed poll (or one
+whose emails come without a time) backs off (5, 15, 60 minutes, then hourly) and says why
+in a plain sentence; reconnecting Gmail makes it check again at once.
 
 Each run is an `employee` job on the routine's own thread, opened by "Routine: <name>".
 """
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -55,7 +60,10 @@ EVERY_MINUTE = "* * * * *"
 MAX_IDS = 100  # emails handed to one run
 FETCH_PAGE = 500  # Gmail's largest page
 MAX_FETCH_PAGES = 10  # per window; a bigger backlog is fetched in narrower time windows
-MAX_WINDOWS = 6
+MAX_WINDOWS = 12
+# Gmail's search can show an email a little after its time: each check looks back this far
+# and leaves out, by id, the emails already handed to a run.
+LOOKBACK_S = 10 * 60
 BACKOFF_S = (5 * 60, 15 * 60, 60 * 60)  # then hourly
 SCAN_KEEP = timedelta(days=7)
 POLL_TOKEN_LIFETIME = timedelta(hours=1)
@@ -120,11 +128,14 @@ def _backoff(failures: int) -> timedelta:
 async def tick(app: Any, now: datetime) -> None:
     """One minute's work: prune old checkpoints, then fire every due routine once."""
     sm = app.state.sessionmaker
-    async with sm() as db:
-        await db.execute(
-            delete(EmployeeScanPage).where(EmployeeScanPage.created_at < now - SCAN_KEEP)
-        )
-        await db.commit()
+    try:
+        async with sm() as db:
+            await db.execute(
+                delete(EmployeeScanPage).where(EmployeeScanPage.created_at < now - SCAN_KEEP)
+            )
+            await db.commit()
+    except Exception:
+        log.exception("old scan pages couldn't be pruned")  # the routines still run
     for routine_id, seen in await _due(app, now):
         try:
             await _claim_and_fire(app, routine_id, seen, now)
@@ -209,10 +220,14 @@ async def _claim_and_fire(app: Any, routine_id: str, seen: datetime | None, now:
             routine.next_run_at = _next_at(routine, now, _poll_s(app))
             await db.commit()
             return
-        if routine.kind == "schedule" and await _ran_since(db, routine, seen):
+        ran = await _ran_since(db, routine, seen) if routine.kind == "schedule" else None
+        if ran is not None:
             # A run for this due time started already (the process stopped before the
             # claim was saved): never a second one.
             routine.next_run_at = _next_at(routine, now, _poll_s(app))
+            if routine.last_job_id != ran:
+                routine.last_job_id = ran
+                routine.last_outcome = STARTED
             await db.commit()
             return
         await fire(app, db, routine, employee, now)
@@ -236,19 +251,21 @@ async def _active_job(db: AsyncSession, thread_id: str) -> str | None:
     )
 
 
-async def _ran_since(db: AsyncSession, routine: EmployeeRoutine, due: datetime | None) -> bool:
+async def _ran_since(
+    db: AsyncSession, routine: EmployeeRoutine, due: datetime | None
+) -> str | None:
+    """The job already started for this due time (or later), if any."""
     if due is None:
-        return False
+        return None
     thread_id = await _thread_id(db, routine)
     if thread_id is None:
-        return False
-    return (
-        await db.scalar(
-            select(AssistantJob.id)
-            .where(AssistantJob.thread_id == thread_id, AssistantJob.created_at >= due)
-            .limit(1)
-        )
-    ) is not None
+        return None
+    return await db.scalar(
+        select(AssistantJob.id)
+        .where(AssistantJob.thread_id == thread_id, AssistantJob.created_at >= due)
+        .order_by(AssistantJob.created_at.desc())
+        .limit(1)
+    )
 
 
 # --- firing one routine -----------------------------------------------------------------------
@@ -291,37 +308,44 @@ async def fire(
         return None, SKIPPED
 
     trigger: dict | None = None
+    values_after: dict[str, Any] = {}
     cursor_after: dict | None = None
     count: int | None = None
     if routine.kind == "new_mail":
-        cursor = routine.cursor_json or {}
-        if "after" not in cursor:
+        raw = routine.cursor_json or {}
+        if "after" not in raw:
             # The first poll: old mail is left alone (a backfill is its own routine).
-            await settle(FIRST_POLL, cursor_json={"after": int(now.timestamp()), "seen": []})
+            start = int(now.timestamp())
+            await settle(FIRST_POLL, cursor_json={"after": start, "since": start, "handed": {}})
             return None, FIRST_POLL
-        items, error = await _new_mail(app, employee, cursor, now)
+        after, since, handed = _cursor(raw)
+        adopted = await _adopt_unsaved_run(app, db, routine, thread_id, handed, now)
+        if adopted is not None:
+            values_after["last_job_id"] = adopted
+        fetched, error = await _new_mail(app, employee, max(after - LOOKBACK_S, since), now, handed)
         if error is not None:
-            failures = int(cursor.get("failures") or 0) + 1
+            failures = int(raw.get("failures") or 0) + 1
             await settle(
                 error,
                 now + _backoff(failures),
                 cursor_json={
-                    **cursor,
+                    **_pruned(after, since, handed),
                     "failures": failures,
                     "failed_at": datetime.now(UTC).isoformat(),
                 },
+                **values_after,
             )
             return None, error
-        clean = {"after": int(cursor["after"]), "seen": list(cursor.get("seen") or [])}
+        for sec, mid in fetched:  # the handed emails' real times
+            if mid in handed:
+                handed[mid] = sec
+        items = [(sec, mid) for sec, mid in fetched if mid not in handed]
         if not items:
-            await settle(NO_MAIL, cursor_json=clean)
+            await settle(NO_MAIL, cursor_json=_pruned(after, since, handed), **values_after)
             return None, NO_MAIL
         batch, more = items[:MAX_IDS], len(items) > MAX_IDS
-        last = batch[-1][0]
-        seen = {mid for sec, mid in batch if sec == last}
-        if last == clean["after"]:
-            seen |= set(clean["seen"])
-        cursor_after = {"after": last, "seen": sorted(seen)}
+        handed.update({mid: sec for sec, mid in batch})
+        cursor_after = _pruned(max(after, batch[-1][0]), since, handed)
         count = len(batch)
         trigger = {"new_email_ids": [mid for _sec, mid in batch], "more_waiting": more}
 
@@ -394,6 +418,65 @@ async def _start(
             await db.execute(delete(AssistantMessage).where(AssistantMessage.id == message_id))
             await db.commit()
         raise
+
+
+# --- the new-mail cursor ---------------------------------------------------------------------
+
+
+def _cursor(raw: dict) -> tuple[int, int, dict[str, int]]:
+    """(the high-water second, the first poll's second: mail before it is never handed,
+    {id: second} of the emails handed to runs in the look-back window). An older cursor's
+    `seen` ids sit at its second."""
+    after = int(raw["after"])
+    since = int(raw.get("since") or 0)
+    handed = raw.get("handed")
+    if isinstance(handed, dict):
+        return after, since, {str(k): int(v) for k, v in handed.items()}
+    return after, since, {str(x): after for x in raw.get("seen") or []}
+
+
+def _pruned(after: int, since: int, handed: dict[str, int]) -> dict:
+    """The cursor to save: handed ids older than the look-back window are dropped (a query
+    never reaches back that far)."""
+    floor = after - LOOKBACK_S
+    kept = {k: v for k, v in sorted(handed.items()) if v >= floor}
+    return {"after": after, "since": since, "handed": kept}
+
+
+def _trigger_ids(app: Any, job: AssistantJob) -> list[str]:
+    """The email ids a routine run was handed (from its sealed first message)."""
+    try:
+        content = jobs.unseal(job.input_json, app.state.settings)[0]["content"]
+        data = content.split("<untrusted_data>\n", 1)[1].split("\n</untrusted_data>", 1)[0]
+        ids = json.loads(data).get("new_email_ids") or []
+    except (IndexError, KeyError, TypeError, ValueError, AttributeError):
+        return []
+    return [str(x) for x in ids if isinstance(x, str)]
+
+
+async def _adopt_unsaved_run(
+    app: Any,
+    db: AsyncSession,
+    routine: EmployeeRoutine,
+    thread_id: str,
+    handed: dict[str, int],
+    now: datetime,
+) -> str | None:
+    """A run that started but whose cursor was never saved (the process stopped between the
+    job's commit and the claim's): its emails count as handed, so no second run gets them.
+    Returns that job's id, or None. Their real times are filled in by the next fetch; until
+    then they are kept as of now, so the window never prunes them early."""
+    latest = await db.scalar(
+        select(AssistantJob)
+        .where(AssistantJob.thread_id == thread_id)
+        .order_by(AssistantJob.created_at.desc(), AssistantJob.id.desc())
+        .limit(1)
+    )
+    if latest is None or latest.id == routine.last_job_id:
+        return None
+    for mid in _trigger_ids(app, latest):
+        handed.setdefault(mid, int(now.timestamp()))
+    return latest.id
 
 
 # --- polling Gmail ----------------------------------------------------------------------------
@@ -469,52 +552,70 @@ async def _fetch(app: Any, employee: Employee, args: dict) -> tuple[dict | None,
 
 
 async def _new_mail(
-    app: Any, employee: Employee, cursor: dict, now: datetime
+    app: Any, employee: Employee, base: int, now: datetime, handed: dict[str, int]
 ) -> tuple[list[tuple[int, str]], str | None]:
-    """Every email after the cursor, oldest first, as (second, id). A backlog too big for
-    one window is fetched again in a narrower time window starting at the cursor, so the
-    oldest mail is always the one handed on."""
-    after = int(cursor["after"])
-    seen = {str(x) for x in cursor.get("seen") or []}
-    upper: int | None = None
+    """Every email from second `base` (the look-back window before the cursor) on, oldest
+    first, as (second, id), handed ones included (the caller leaves them out by id).
+
+    A backlog too big for one window is fetched in narrower time windows from `base`: the
+    oldest not-yet-handed mail is always the one handed on, and a window holding only
+    handed mail moves on to the next. Emails without a time can't be placed: a page holding
+    only such emails is a failed check, never "No new mail."."""
+    top = int(now.timestamp()) + 1
+    lo, hi = base, None
+    seen: dict[str, int] = {}
     for _ in range(MAX_WINDOWS):
-        # One second early: the boundary second's other emails (`seen` filters the rest).
-        query = f"after:{after - 1}" + (f" before:{upper}" if upper is not None else "")
-        found: dict[str, int] = {}
-        token: str | None = None
-        complete = False
-        for _page in range(MAX_FETCH_PAGES):
-            args: dict[str, Any] = {"query": query, "max_results": FETCH_PAGE, "verbose": False}
-            if token:
-                args["page_token"] = token
-            page, error = await _fetch(app, employee, args)
-            if error is not None:
-                return [], error
-            assert page is not None
-            for message in page.get("messages") or []:
-                if not isinstance(message, dict):
-                    continue
-                mid = message.get("messageId") or message.get("id")
-                ts = _when(message)
-                if not isinstance(mid, str) or not mid or ts is None:
-                    continue
-                sec = int(ts)
-                if sec < after or (sec == after and mid in seen):
-                    continue
-                found[mid] = sec
-            token = (
-                page.get("nextPageToken") if isinstance(page.get("nextPageToken"), str) else None
-            )
-            if not token:
-                complete = True
+        # One second early, whether Gmail's `after:` counts its own second or not.
+        query = f"after:{lo - 1}" + (f" before:{hi}" if hi is not None else "")
+        found, complete, error = await _window(app, employee, query, lo)
+        if error is not None:
+            return [], error
+        if not complete:
+            end = hi if hi is not None else top
+            if end - lo <= 1:
                 break
-        if complete:
-            return sorted((sec, mid) for mid, sec in found.items()), None
-        top = upper if upper is not None else int(now.timestamp()) + 1
-        if top - after <= 1:
-            break
-        upper = after + max(1, (top - after) // 2)
+            hi = lo + max(1, (end - lo) // 2)
+            continue
+        seen.update(found)
+        if hi is None or any(mid not in handed for mid in found):
+            return sorted((sec, mid) for mid, sec in seen.items()), None
+        lo, hi = hi, None  # only handed mail in this window: the next one
     return [], TOO_MUCH_MAIL
+
+
+async def _window(
+    app: Any, employee: Employee, query: str, lo: int
+) -> tuple[dict[str, int], bool, str | None]:
+    """One time window's emails ({id: second}), whether it fit in MAX_FETCH_PAGES, or the
+    failed check's sentence."""
+    found: dict[str, int] = {}
+    token: str | None = None
+    for _page in range(MAX_FETCH_PAGES):
+        args: dict[str, Any] = {"query": query, "max_results": FETCH_PAGE, "verbose": False}
+        if token:
+            args["page_token"] = token
+        page, error = await _fetch(app, employee, args)
+        if error is not None:
+            return {}, False, error
+        assert page is not None
+        listed = [m for m in page.get("messages") or [] if isinstance(m, dict)]
+        untimed = 0
+        for message in listed:
+            mid = message.get("messageId") or message.get("id")
+            ts = _when(message)
+            if not isinstance(mid, str) or not mid or ts is None:
+                untimed += 1
+                continue
+            if int(ts) >= lo:
+                found[mid] = int(ts)
+        if untimed:
+            log.warning("mail check: %d of %d emails came without a time", untimed, len(listed))
+            if untimed == len(listed):
+                return {}, False, GMAIL_FAILED
+        token = page.get("nextPageToken") if isinstance(page.get("nextPageToken"), str) else None
+        if not token:
+            return found, True, None
+    return found, False, None
 
 
 jobs.register_tick(TICK, EVERY_MINUTE, tick)

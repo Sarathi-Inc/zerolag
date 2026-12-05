@@ -29,6 +29,7 @@ from test_employees import _employee, _messages, _owner, _plan, _routines, _unti
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantThread
 from zerolag.config import Settings
+from zerolag.connections import tools as app_tools
 from zerolag.connections.fake import FakeProvider
 from zerolag.connections.models import Connection
 from zerolag.connections.provider import ActionInfo, AppInfo
@@ -101,6 +102,8 @@ class Mailbox(FakeProvider):
         self.apps = [AppInfo("gmail", "Gmail")]
         self.actions["gmail"] = [ActionInfo(FETCH_EMAILS, "Fetch emails", {"type": "object"})]
         self.mail: list[tuple[str, int]] = []
+        self.hidden: set[str] = set()  # not searchable yet (Gmail's indexing lag)
+        self.untimed = False  # answer without times
 
     async def execute(self, owner_id, connection, action, args):
         self.calls.append((owner_id, connection.app, action, args))
@@ -114,7 +117,7 @@ class Mailbox(FakeProvider):
             (
                 (sec, mid)
                 for mid, sec in self.mail
-                if sec > after and (before is None or sec < before)
+                if mid not in self.hidden and sec > after and (before is None or sec < before)
             ),
             reverse=True,
         )
@@ -131,6 +134,9 @@ class Mailbox(FakeProvider):
         }
         if start + size < len(hits):
             out["nextPageToken"] = str(start + size)
+        if self.untimed:
+            for m in out["messages"]:
+                del m["messageTimestamp"]
         return out
 
     def fetches(self) -> list[dict]:
@@ -396,7 +402,7 @@ async def test_new_mail_first_poll_then_one_run_then_pages_of_100(running, mailb
     # The first poll sets the cursor to now and processes nothing.
     await routines.tick(app, t0)
     routine = await _routine(app, employee, "new_mail")
-    assert routine.cursor_json == {"after": base, "seen": []}
+    assert routine.cursor_json == {"after": base, "since": base, "handed": {}}
     assert routine.last_outcome == routines.FIRST_POLL
     assert routine.next_run_at == t0 + timedelta(minutes=5)
     assert await _jobs_on(app, thread) == [] and mailbox.fetches() == []
@@ -415,7 +421,11 @@ async def test_new_mail_first_poll_then_one_run_then_pages_of_100(running, mailb
     assert mailbox.fetches()[0]["query"] == f"after:{base - 1}"
     await _until(app, started[0].id, "done")
     routine = await _routine(app, employee, "new_mail")
-    assert routine.cursor_json == {"after": base + 60, "seen": ["n2"]}
+    assert routine.cursor_json == {
+        "after": base + 60,
+        "since": base,
+        "handed": {"n1": base + 30, "n2": base + 60},
+    }
     assert routine.last_outcome == "Started a run for 2 new emails."
     assert routine.next_run_at == t1 + timedelta(minutes=5)
 
@@ -436,7 +446,8 @@ async def test_new_mail_first_poll_then_one_run_then_pages_of_100(running, mailb
     assert first["new_email_ids"] == [mid for mid, _s in burst[:100]]
     assert first["more_waiting"] is True
     cursor = (await _routine(app, employee, "new_mail")).cursor_json
-    assert cursor == {"after": base + 61 + 50, "seen": ["b099"]}  # b100 shares that second
+    assert cursor["after"] == base + 61 + 50
+    assert "b099" in cursor["handed"] and "b100" not in cursor["handed"]  # the same second
 
     # While that run is still going the poll is skipped and the cursor stays.
     async with app.state.sessionmaker() as db:
@@ -467,12 +478,118 @@ async def test_new_mail_first_poll_then_one_run_then_pages_of_100(running, mailb
     assert len(await _jobs_on(app, thread)) == 3
 
 
+async def _watching(app, mailbox, t0: datetime):
+    """An employee whose new-mail routine has had its first check at `t0`."""
+    _owner_id, employee = await _setup(app, NEW_MAIL)
+    routine = await _routine(app, employee, "new_mail")
+    await routines.tick(app, t0)
+    return employee, routine, await _thread_of(app, routine.id)
+
+
+async def _ids_handed(app, thread: str) -> list[list[str]]:
+    out = []
+    for job in await _jobs_on(app, thread):
+        await _until(app, job.id, "done")
+        out.append(_trigger(app, job)["new_email_ids"])
+    return out
+
+
+async def test_a_run_whose_cursor_was_never_saved_is_not_handed_its_mail_again(
+    running, mailbox, monkeypatch
+):
+    """Review I1: the job committed, then the process stopped before the cursor was saved."""
+    app = running
+    t0 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+    base = int(t0.timestamp())
+    employee, routine, thread = await _watching(app, mailbox, t0)
+    mailbox.mail = [("c1", base + 10), ("c2", base + 20)]
+    start = routines._start
+
+    async def start_then_stop(*a, **k):  # the job is committed, then the process stops
+        await start(*a, **k)
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(routines, "_start", start_then_stop)
+    await routines.tick(app, t0 + timedelta(minutes=5))  # logged; the claim rolls back
+    monkeypatch.setattr(routines, "_start", start)
+    started = await _jobs_on(app, thread)
+    assert len(started) == 1
+    routine = await _routine(app, employee, "new_mail")
+    assert routine.last_job_id is None and routine.cursor_json["handed"] == {}  # unsaved
+
+    mailbox.mail.append(("c3", base + 30))
+    await _until(app, started[0].id, "done")
+    await routines.tick(app, t0 + timedelta(minutes=5, seconds=30))  # still due
+    assert await _ids_handed(app, thread) == [["c1", "c2"], ["c3"]]
+    routine = await _routine(app, employee, "new_mail")
+    assert routine.last_job_id == (await _jobs_on(app, thread))[-1].id
+    await routines.tick(app, t0 + timedelta(minutes=11))
+    assert len(await _jobs_on(app, thread)) == 2  # c1 and c2 never again
+
+
+async def test_mail_that_becomes_searchable_late_is_handed_exactly_once(running, mailbox):
+    """Review I2: an email older than the cursor's second, visible only on a later check."""
+    app = running
+    t0 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+    base = int(t0.timestamp())
+    employee, _routine_row, thread = await _watching(app, mailbox, t0)
+    mailbox.mail = [("early", base + 3), ("later", base + 5)]
+    mailbox.hidden = {"early"}  # the later one was indexed first
+    await routines.tick(app, t0 + timedelta(minutes=5))
+    assert (await _routine(app, employee, "new_mail")).cursor_json["after"] == base + 5
+    await _ids_handed(app, thread)  # that run ends
+    mailbox.hidden = set()
+    await routines.tick(app, t0 + timedelta(minutes=10))
+    await _ids_handed(app, thread)
+    await routines.tick(app, t0 + timedelta(minutes=15))
+    assert await _ids_handed(app, thread) == [["later"], ["early"]]
+    # Later on, the handed ids fall out of the window (and out of every query).
+    mailbox.mail.append(("next", base + 30 * 60))
+    await routines.tick(app, t0 + timedelta(minutes=35))
+    assert (await _ids_handed(app, thread))[-1] == ["next"]
+    cursor = (await _routine(app, employee, "new_mail")).cursor_json
+    assert cursor["handed"] == {"next": base + 30 * 60}
+
+
+async def test_emails_without_a_time_are_a_failed_check(running, mailbox):
+    """Review I3: never "No new mail." when the answer can't be placed."""
+    app = running
+    t0 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+    base = int(t0.timestamp())
+    employee, routine, thread = await _watching(app, mailbox, t0)
+    mailbox.mail = [("u1", base + 10)]
+    mailbox.untimed = True
+    await routines.tick(app, t0 + timedelta(minutes=5))
+    routine = await _routine(app, employee, "new_mail")
+    assert routine.last_outcome == routines.GMAIL_FAILED
+    assert routine.next_run_at == t0 + timedelta(minutes=10)  # backing off
+    assert routine.cursor_json["failures"] == 1 and routine.cursor_json["after"] == base
+    assert await _jobs_on(app, thread) == []
+    mailbox.untimed = False
+    await routines.tick(app, t0 + timedelta(minutes=10))
+    assert await _ids_handed(app, thread) == [["u1"]]
+
+
+async def test_the_recorded_fetch_shape_has_a_time_field():
+    """The poll reads `messageTimestamp`, as recorded from Composio's GMAIL_FETCH_EMAILS."""
+    from pathlib import Path
+
+    recorded = json.loads(
+        (Path(__file__).parent / "fixtures" / "composio_actions.json").read_text()
+    )
+    fields = recorded["outputs"]["GMAIL_FETCH_EMAILS"]["messages"][0]
+    assert {"messageId", "messageTimestamp"} <= set(fields)
+    assert "verbose" in recorded["schemas"]["GMAIL_FETCH_EMAILS"]["properties"]
+
+
 async def test_a_backlog_bigger_than_a_window_is_taken_in_narrower_windows(
     running, mailbox, monkeypatch
 ):
     """Review Focus 3: whatever the backlog, every email reaches exactly one run, in order."""
     monkeypatch.setattr(routines, "FETCH_PAGE", 30)
     monkeypatch.setattr(routines, "MAX_FETCH_PAGES", 2)  # 60 emails per window at most
+    # Tiny windows take many fetches; minutes pass in a moment here.
+    monkeypatch.setattr(app_tools, "APP_RUN_MINUTE_LIMIT", 10_000)
     app = running
     _owner_id, employee = await _setup(app, NEW_MAIL)
     routine = await _routine(app, employee, "new_mail")
