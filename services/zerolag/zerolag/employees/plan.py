@@ -158,7 +158,7 @@ class EmployeePlan(_Strict):
     @field_validator("knowledge_bases")
     @classmethod
     def _unique_names(cls, names: list[str]) -> list[str]:
-        names = [n.strip() for n in names]
+        names = [" ".join(n.split()) for n in names]  # one line, single spaces
         if any(not n for n in names):
             raise ValueError("a knowledge base name can't be blank")
         if len({n.casefold() for n in names}) != len(names):
