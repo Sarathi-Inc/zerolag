@@ -10,6 +10,8 @@ import httpx
 from fastapi import FastAPI
 
 from zerolag.accounts.routes import router as auth_router
+from zerolag.assistant import runtime as jobs
+from zerolag.assistant.routes import router as assistant_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
 from zerolag.builder.capabilities import router as capabilities_router
@@ -61,6 +63,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await browser_runs.recover(app)  # interrupted browser jobs end; sessions close
     except Exception:
         log.exception("could not recover browser jobs")
+    await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
     sweeper = asyncio.create_task(sweep_forever(app))  # approvals expire; stuck runs fail
@@ -68,6 +71,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         sweeper.cancel()
+        try:
+            await jobs.shutdown()  # unfinished jobs stay pending and resume on the next start
+        except Exception:
+            log.exception("could not stop the Assistant's jobs")
         try:
             await browser_runs.shutdown(app)
         except Exception:
@@ -86,6 +93,22 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     await extract_pool.shutdown()  # read_page's extraction workers
                 finally:
                     await _close_owned(app)
+
+
+async def _start_jobs(app: FastAPI) -> None:
+    """DBOS for the Assistant's jobs (its own system database). Not with
+    ZEROLAG_RUNTIME=inprocess: DBOS is one per process and in-process task agents hold it.
+    Not without ZEROLAG_SECRET_KEY: jobs keep the person's data encrypted."""
+    if isinstance(app.state.target, inprocess.InProcessTarget):
+        log.warning("ZEROLAG_RUNTIME=inprocess: the Assistant is off in this process")
+        return
+    if not jobs.enabled(app):
+        log.warning("ZEROLAG_SECRET_KEY is unset: the Assistant is off")
+        return
+    try:
+        await jobs.launch(app)
+    except Exception:
+        log.exception("could not start the Assistant's job runtime")
 
 
 async def _close_owned(app: FastAPI) -> None:
@@ -155,6 +178,7 @@ def create_app(
     preview.init_state(app)
     deploy.init_state(app)
     browser_runs.init_state(app, settings)  # hidden without Browserbase keys
+    app.state.assistant_model_caller = jobs.gateway_model_caller  # tests script the model
     # The tool gateway's client factory for internal calls (never honours env proxies) and
     # DNS resolver for public fetches (None: the system resolver). Tests replace both.
     app.state.tools_http = tool_http
@@ -179,6 +203,7 @@ def create_app(
     app.include_router(connections_router)
     app.include_router(approvals_router)
     app.include_router(browser_router)
+    app.include_router(assistant_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools

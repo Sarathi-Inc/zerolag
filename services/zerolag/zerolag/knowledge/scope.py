@@ -145,3 +145,18 @@ async def scope_for_agent(db: AsyncSession, agent_id: str) -> Scope:
         )
     )
     return Scope.of(ids.all())
+
+
+async def scope_for_owner(db: AsyncSession, owner_id: str) -> Scope:
+    """Every indexed, current document in all of the owner's knowledge bases (company and
+    each agent's own): the owner's Assistant searches everything the owner has."""
+    ids = await db.scalars(
+        select(Document.id)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+        .where(
+            KnowledgeBase.account_id == owner_id,
+            Document.status == "indexed",
+            Document.superseded_by.is_(None),
+        )
+    )
+    return Scope.of(ids.all())

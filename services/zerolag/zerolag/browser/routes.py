@@ -164,7 +164,7 @@ async def stop(run_id: str, request: Request, db: Db, owner: Owner) -> dict[str,
     live = runs.handles(request.app).get(r.id)
     orphan_session = r.session_id if live is None else None
     runs.request_stop(request.app, r)
-    await runs.expire_approval(db, r.approval_id)
+    await runs.expire_approval(db, r.approval_id, owner_id=owner.id)
     await db.commit()
     await runs.close_session(request.app, orphan_session)
     return await _detail(request, db, owner, r)

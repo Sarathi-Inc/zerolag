@@ -61,7 +61,7 @@ export function TakeoverBanner({
   );
 }
 
-export function RunDetail({ id, onBack }: { id: string; onBack: () => void }) {
+export function RunDetail({ id, onBack, embedded = false }: { id: string; onBack: () => void; embedded?: boolean }) {
   const [run, setRun] = useState<BrowserRunDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,11 +108,13 @@ export function RunDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const result = run ? resultText(run.result) : null;
   return (
     <section aria-label="Browser job" className="flex flex-col gap-4">
-      <div>
-        <Button variant="tertiary" onClick={onBack}>
-          <ArrowLeft aria-hidden="true" /> All browser jobs
-        </Button>
-      </div>
+      {embedded ? null : (
+        <div>
+          <Button variant="tertiary" onClick={onBack}>
+            <ArrowLeft aria-hidden="true" /> All browser jobs
+          </Button>
+        </div>
+      )}
       {error ? (
         <p role="alert" className="text-[13px] text-danger">
           {error}

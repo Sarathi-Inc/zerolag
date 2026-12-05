@@ -6,9 +6,11 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,10 +31,21 @@ class Project(Base):
             "status IN ('conversing','prd','approved','building','ready','build_failed')",
             name="ck_projects_status",
         ),
+        CheckConstraint("kind IN ('agent','assistant')", name="ck_projects_kind"),
+        # One Assistant per owner (its built-in agent row, created lazily).
+        Index(
+            "uq_projects_owner_id_assistant",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("kind = 'assistant'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("prj"))
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # agent: built in the builder. assistant: the owner's built-in Assistant identity, hidden
+    # from every owner-scoped read (the Agents list, the builder, deploys).
+    kind: Mapped[str] = mapped_column(String, default="agent", server_default="agent")
     title: Mapped[str] = mapped_column(String)
     prompt: Mapped[str] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, default="conversing")
@@ -44,6 +57,11 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )
+
+    @classmethod
+    def owner_visible(cls) -> Any:
+        """What OwnerScope shows of this table: built agents only, never the Assistant."""
+        return cls.kind == "agent"
 
 
 class PrdVersion(Base):

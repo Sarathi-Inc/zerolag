@@ -21,7 +21,11 @@ from zerolag.db import Base
 from zerolag.ids import new_id
 
 PREFIX = "zlm_"
-Purpose = Literal["builder", "preview", "agent", "dev", "knowledge", "browser"]
+Purpose = Literal["builder", "preview", "agent", "dev", "knowledge", "browser", "assistant"]
+# Tokens that act as one agent: gated, rate limited and counted per agent. `assistant` is the
+# owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
+# the deployed agents' share of it (`limits.agent_spent_today` counts `agent` only).
+AGENT_PURPOSES = ("agent", "assistant")
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
@@ -58,7 +62,7 @@ class ModelToken(Base):
     __tablename__ = "model_tokens"
     __table_args__ = (
         CheckConstraint(
-            "purpose IN ('builder','preview','agent','dev','knowledge','browser')",
+            "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant')",
             name="ck_model_tokens_purpose",
         ),
     )
@@ -87,7 +91,7 @@ class ModelToken(Base):
     def may_use_tool(self, name: str) -> bool:
         if self.purpose == "dev":
             return True
-        if self.purpose in ("preview", "agent"):
+        if self.purpose in ("preview", *AGENT_PURPOSES):
             return isinstance(self.tools, list) and name in self.tools
         return False
 

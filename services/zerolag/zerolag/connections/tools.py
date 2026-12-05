@@ -39,7 +39,7 @@ from zerolag.connections.service import (
     refusal_for,
 )
 from zerolag.knowledge.tool import project_id_for
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 
@@ -119,6 +119,7 @@ register(
             "additionalProperties": False,
         },
         _not_wired,
+        repeatable=False,  # it may send: never re-run after a crash
     )
 )
 
@@ -157,6 +158,7 @@ register(
             "additionalProperties": False,
         },
         _not_wired,
+        repeatable=False,  # it may send: never re-run after a crash
     )
 )
 register(
@@ -806,7 +808,7 @@ def runner(
     name: str, request: Request, token: ModelToken
 ) -> Callable[[dict, ToolContext], Awaitable[ToolResult]]:
     async def run(data: dict, ctx: ToolContext) -> ToolResult:
-        if token.purpose not in ("dev", "agent", "preview"):
+        if token.purpose not in ("dev", "preview", *AGENT_PURPOSES):
             return ToolResult(ok=False, error=NEEDS_AGENT)
         if name == APPS_LIST:
             return ToolResult(

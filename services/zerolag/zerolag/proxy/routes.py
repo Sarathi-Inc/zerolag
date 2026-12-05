@@ -30,7 +30,7 @@ from zerolag.proxy.metering import Usage
 from zerolag.proxy.openai_compat.gateway import handle_openai
 from zerolag.proxy.openai_compat.request import BadRequest, UnsupportedFeature, to_openai_request
 from zerolag.proxy.sse import UsageAccumulator
-from zerolag.proxy.tokens import authenticate
+from zerolag.proxy.tokens import AGENT_PURPOSES, authenticate
 
 # Mounted by app.py at GATEWAY_PREFIX (documented) and at LEGACY_PREFIX (alias, hidden).
 # The path names the API *format* callers speak (Anthropic Messages); the provider is
@@ -119,7 +119,7 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
 
     # long_running is per token, the count per agent: an agent's tokens must share the flag.
     if (
-        token.purpose == "agent"
+        token.purpose in AGENT_PURPOSES
         and token.agent_id is not None
         and await requests_last_minute(db, token.agent_id, now)
         >= (settings.task_rpm_limit if token.long_running else settings.agent_rpm_limit)

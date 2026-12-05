@@ -56,7 +56,7 @@ from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.proxy.limits import spend_refusal
-from zerolag.proxy.tokens import ModelToken, issue_token
+from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken, issue_token
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.public_fetch import system_resolver
 
@@ -316,14 +316,19 @@ async def _revoke(app: FastAPI, token_id: str | None) -> None:
         log.exception("could not revoke a browser run token")
 
 
-async def expire_approval(db: Any, approval_id: str | None) -> None:
-    """A run that ends while its step waits: the approval can't be answered any more."""
+async def expire_approval(db: Any, approval_id: str | None, *, owner_id: str) -> None:
+    """A run that ends while its step waits: the approval can't be answered any more. Only
+    an approval of `owner_id` is touched."""
     if not approval_id:
         return
     ids = (
         await db.scalars(
             update(Approval)
-            .where(Approval.id == approval_id, Approval.status == "pending")
+            .where(
+                Approval.id == approval_id,
+                Approval.owner_id == owner_id,
+                Approval.status == "pending",
+            )
             .values(status="expired")
             .returning(Approval.id)
         )
@@ -514,13 +519,14 @@ async def start(
         )
         if int(active or 0) >= MAX_ACTIVE:
             return {"ok": False, "error": TOO_MANY}
-        # The run's own model token: an agent's run spends from the agents' share. It ends
-        # with the run (revoked) and at the latest at its minutes plus 5.
-        if token.purpose == "agent":
+        # The run's own model token: an agent's run spends from the agents' share (the
+        # Assistant's, like the Assistant, from the owner's cap only). It ends with the run
+        # (revoked) and at the latest at its minutes plus 5.
+        if token.purpose in AGENT_PURPOSES:
             plaintext, row_t = await issue_token(
                 db,
                 owner_id,
-                "agent",
+                token.purpose,
                 TOKEN_NAME,
                 agent_id=token.agent_id,
                 long_running=token.long_running,
@@ -922,7 +928,7 @@ async def _finish(
         async with app.state.sessionmaker() as db:
             row = await db.get(BrowserRun, run.id)
             if row is not None:
-                await expire_approval(db, row.approval_id)
+                await expire_approval(db, row.approval_id, owner_id=row.owner_id)
                 row.steps = max(row.steps, result.steps if result else handle.steps)
                 row.minutes = round(minutes, 3)
                 if row.status in ACTIVE:  # a stop from Studio already wrote its own end
@@ -987,7 +993,7 @@ async def recover(app: FastAPI) -> None:
             r.status = "error"
             r.error = RESTARTED
             r.ended_at = _now()
-            await expire_approval(db, r.approval_id)
+            await expire_approval(db, r.approval_id, owner_id=r.owner_id)
             sessions.append(r.session_id)
             tokens.append(r.token_id)
         await db.commit()

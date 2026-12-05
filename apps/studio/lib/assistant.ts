@@ -1,0 +1,108 @@
+import { api } from "./api";
+
+/** Typed client for /api/assistant (the chat that does things with your apps, the web and a browser). */
+
+export type JobStatus = "running" | "waiting" | "done" | "error" | "stopped";
+export type MsgKind = "text" | "plan" | "progress" | "approval" | "browser" | "employee" | "result" | "error";
+
+export interface Msg {
+  id: string;
+  role: "user" | "assistant";
+  kind: MsgKind;
+  body: Record<string, unknown>;
+  created_at: string;
+}
+export interface Job {
+  id: string;
+  status: JobStatus;
+  steps?: number;
+  error?: string | null;
+}
+export interface ThreadSummary {
+  id: string;
+  title: string;
+  updated_at: string;
+  active: boolean;
+}
+export interface Thread {
+  id: string;
+  title: string;
+  messages: Msg[];
+  job: Job | null;
+}
+export interface Events {
+  messages: Msg[];
+  job: Job | null;
+}
+export interface EmployeeBody {
+  name: string;
+  why: string;
+  request: string;
+  project_id?: string;
+}
+
+const B = "/api/assistant";
+
+export const listThreads = () => api<{ threads: ThreadSummary[] }>(`${B}/threads`).then((r) => r.threads);
+export const startThread = (message: string) =>
+  api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message } });
+export const getThread = (id: string) => api<Thread>(`${B}/threads/${id}`);
+export const sendMessage = (id: string, message: string) =>
+  api<{ job_id: string }>(`${B}/threads/${id}/messages`, { method: "POST", body: { message } });
+export const getEvents = (id: string, after?: string) =>
+  api<Events>(`${B}/threads/${id}/events${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+export const stopJob = (jobId: string) => api<void>(`${B}/jobs/${jobId}/stop`, { method: "POST" });
+/** The owner's Assistant agent id (null until it first runs), for its standing permissions. Never shown. */
+export const getIdentity = () => api<{ agent_id: string | null }>(`${B}/identity`).then((r) => r.agent_id);
+export const createEmployee = (messageId: string) =>
+  api<{ project_id: string }>(`${B}/messages/${messageId}/create-employee`, { method: "POST" });
+
+export const POLL_EVERY_MS = 2000;
+export const EMPTY_TEXT = "Ask me to do something — I can use your apps, the web and a browser.";
+export const EXAMPLES = [
+  "Look at my 20 most recent emails and tell me which 3 people I hear from most.",
+  "Find the main heading on example.com using the browser.",
+  "Draft an email to a colleague saying the report is ready.",
+];
+export const EMPLOYEE_TITLE = "Create an AI employee for this";
+/** Introduces the request the builder will start from, so it reads as the Assistant's words. */
+export const EMPLOYEE_SUGGESTS = "The Assistant suggests:";
+
+/** A job is active while it runs or waits on the person. */
+export const isActiveJob = (job: Job | null | undefined) => job?.status === "running" || job?.status === "waiting";
+/** The composer is locked while a job is active. */
+export const composerLocked = isActiveJob;
+
+export const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** Merges new messages into the list by id, keeping order. */
+export function mergeMessages(old: Msg[], incoming: Msg[]): Msg[] {
+  const seen = new Set(old.map((m) => m.id));
+  const fresh = incoming.filter((m) => !seen.has(m.id));
+  return fresh.length ? [...old, ...fresh] : old;
+}
+
+export const planSteps = (m: Msg): string[] =>
+  Array.isArray(m.body.steps) ? m.body.steps.filter((s): s is string => typeof s === "string") : [];
+
+/** The 1-based step the Assistant is on: the latest progress message after (or any for) this plan. */
+export function currentStep(messages: Msg[], plan: Msg): number {
+  const at = messages.findIndex((m) => m.id === plan.id);
+  let step = 0;
+  for (const m of messages.slice(at + 1)) {
+    if (m.kind === "plan") break;
+    if (m.kind === "progress" && typeof m.body.step === "number") step = m.body.step;
+  }
+  return step;
+}
+
+/** What the employee card's button says and whether it can be clicked. */
+export function employeeButton(body: EmployeeBody, creating: boolean): { label: string; disabled: boolean } {
+  if (body.project_id) return { label: "Open", disabled: false };
+  if (creating) return { label: "Creating…", disabled: true };
+  return { label: "Create", disabled: false };
+}
+
+/** Where a created AI employee opens. */
+export const projectHref = (projectId: string) => `/agents/${projectId}`;
+export const threadHref = (id: string) => `/assistant/${id}`;

@@ -80,6 +80,22 @@ class Settings(BaseSettings):
     studio_base_url: str = "http://localhost:3000"
     # Uploaded knowledge files wait here until their ingest job has run.
     knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
+    # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
+    # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.
+    dbos_database_url: str = ""
+    assistant_model: str = "anthropic/claude-sonnet-5-5"
+    # Model plus tool spend one Assistant job may use.
+    assistant_job_usd: Decimal = Field(default=Decimal("1.00"), ge=Decimal("0.10"), le=10)
+
+    @property
+    def dbos_url(self) -> str:
+        """The DBOS system database, in the plain `postgresql://` form DBOS takes."""
+        from sqlalchemy.engine import make_url
+
+        url = make_url(self.dbos_database_url or self.database_url)
+        if not self.dbos_database_url:
+            url = url.set(database="zerolag_dbos")
+        return url.set(drivername="postgresql").render_as_string(hide_password=False)
 
     def agent_public_url(self, slug: str) -> str:
         return f"{self.public_base_url.rstrip('/')}/agents/{slug}"

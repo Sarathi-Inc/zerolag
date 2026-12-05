@@ -2,8 +2,23 @@ import re
 from collections.abc import Callable
 
 import httpx
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+
+from zerolag.config import Settings
 
 PW = "correct-horse-battery"
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """The Assistant's rows are encrypted, so the sweep's app has a key."""
+    return settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+
 PUBLIC = {
     ("POST", "/api/auth/signup"),
     ("POST", "/api/auth/login"),
@@ -181,6 +196,82 @@ async def _create_browser_profile(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_assistant_thread(client: httpx.AsyncClient):
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantThread
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = AssistantThread(owner_id=owner, title="t")
+        s.add(row)
+        await s.flush()
+        await jobs.post_message(s, app.state.settings, row.id, "text", {"text": "hi"}, role="user")
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/assistant/threads/{rid}")).json()
+        assert [m["body"] for m in d["messages"]] == [{"text": "hi"}]
+
+    return rid, verify
+
+
+async def _create_assistant_job(client: httpx.AsyncClient):
+    from decimal import Decimal
+
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        thread = AssistantThread(owner_id=owner, title="t")
+        s.add(thread)
+        await s.flush()
+        row = AssistantJob(
+            thread_id=thread.id,
+            owner_id=owner,
+            agent_id="a",
+            kind="assistant",
+            model="m",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=1,
+            input_json="x",
+        )
+        s.add(row)
+        await s.commit()
+        rid, tid = row.id, thread.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        d = (await client_a.get(f"/api/assistant/threads/{tid}")).json()
+        assert d["job"]["id"] == rid and d["job"]["status"] == "running"
+
+    return rid, verify
+
+
+async def _create_assistant_employee(client: httpx.AsyncClient):
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantThread
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        thread = AssistantThread(owner_id=owner, title="t")
+        s.add(thread)
+        await s.flush()
+        mid = await jobs.post_message(
+            s, app.state.settings, thread.id, "employee", {"name": "n", "why": "w", "request": "r"}
+        )
+        await s.commit()
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        # B's click created nothing: no project was made from the request "r"
+        assert "r" not in [p["title"] for p in (await client_a.get("/api/projects")).json()]
+
+    return mid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -191,6 +282,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.startswith("/api/assistant/") and method == "POST":
+        return {"json": {"message": "hi"}}
     if path.endswith("/decision"):
         return {"json": {"approve": False}}
     if "/ontology/suggestions/" in path:
@@ -271,6 +364,11 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("DELETE", "/api/browser/profiles/{profile_id}"): _create_browser_profile,
     ("POST", "/api/browser/profiles/{profile_id}/login"): _create_browser_profile,
     ("DELETE", "/api/agents/{agent_id}/permissions/{app_slug}/{action}"): _create_project,
+    ("GET", "/api/assistant/threads/{thread_id}"): _create_assistant_thread,
+    ("POST", "/api/assistant/threads/{thread_id}/messages"): _create_assistant_thread,
+    ("GET", "/api/assistant/threads/{thread_id}/events"): _create_assistant_thread,
+    ("POST", "/api/assistant/jobs/{job_id}/stop"): _create_assistant_job,
+    ("POST", "/api/assistant/messages/{message_id}/create-employee"): _create_assistant_employee,
 }
 
 

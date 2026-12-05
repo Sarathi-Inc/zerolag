@@ -1,0 +1,145 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import {
+  EMPLOYEE_SUGGESTS,
+  EMPLOYEE_TITLE,
+  createEmployee,
+  currentStep,
+  employeeButton,
+  planSteps,
+  projectHref,
+  str,
+  type EmployeeBody,
+  type Msg,
+} from "@/lib/assistant";
+import { Button } from "@/components/ui/button";
+import { ApprovalCard } from "@/components/studio/approvals/approval-card";
+import { RunDetail } from "@/components/studio/browser/run-detail";
+import { cn } from "@/lib/utils";
+
+export function PlanCard({ steps, current }: { steps: string[]; current: number }) {
+  return (
+    <div className="rounded-card border border-border bg-surface p-4">
+      <p className="text-[13px] font-medium text-muted">Plan</p>
+      <ol className="mt-2 flex flex-col gap-1.5">
+        {steps.map((s, i) => (
+          <li
+            key={i}
+            data-current={i + 1 === current ? "true" : undefined}
+            aria-current={i + 1 === current ? "step" : undefined}
+            className={cn(
+              "flex gap-2 rounded-input px-2 py-1 text-[15px]",
+              i + 1 === current ? "bg-surface-muted font-medium text-text" : i + 1 < current ? "text-muted" : "text-text",
+            )}
+          >
+            <span className="w-5 shrink-0 text-muted">{i + 1}.</span>
+            <span className="min-w-0 break-words">{s}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+export function EmployeeCardView({
+  body,
+  creating,
+  dismissed = false,
+  onCreate,
+  onDismiss,
+}: {
+  body: EmployeeBody;
+  creating: boolean;
+  dismissed?: boolean;
+  onCreate: () => void;
+  onDismiss: () => void;
+}) {
+  const btn = employeeButton(body, creating);
+  if (dismissed) return null;
+  return (
+    <div className="rounded-card border border-border bg-surface p-4">
+      <p className="text-[13px] font-medium text-muted">{EMPLOYEE_TITLE}</p>
+      <p className="mt-1 text-[17px] font-semibold text-text">{body.name}</p>
+      {body.why ? <p className="mt-1 text-[15px] text-muted">{body.why}</p> : null}
+      {body.request ? (
+        <div className="mt-3 rounded-input bg-surface-muted px-3 py-2">
+          <p className="text-[13px] text-muted">{EMPLOYEE_SUGGESTS}</p>
+          <p className="mt-0.5 text-[15px] break-words whitespace-pre-wrap text-text">{body.request}</p>
+        </div>
+      ) : null}
+      <div className="mt-3 flex gap-2">
+        <Button onClick={onCreate} disabled={btn.disabled}>
+          {btn.label}
+        </Button>
+        {!body.project_id ? (
+          <Button variant="tertiary" onClick={onDismiss} disabled={creating}>
+            Not now
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function EmployeeCard({ msg }: { msg: Msg }) {
+  const router = useRouter();
+  const [creating, setCreating] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [projectId, setProjectId] = useState<string | undefined>(str(msg.body.project_id) || undefined);
+  const body: EmployeeBody = {
+    name: str(msg.body.name),
+    why: str(msg.body.why),
+    request: str(msg.body.request),
+    project_id: projectId,
+  };
+  async function create() {
+    if (projectId) return router.push(projectHref(projectId));
+    if (creating) return;
+    setCreating(true);
+    try {
+      const r = await createEmployee(msg.id);
+      setProjectId(r.project_id);
+      router.push(projectHref(r.project_id));
+    } catch (e) {
+      setCreating(false);
+      toast(errorMessage(e, "Couldn't create that — try again."));
+    }
+  }
+  return <EmployeeCardView body={body} creating={creating} dismissed={dismissed} onCreate={() => void create()} onDismiss={() => setDismissed(true)} />;
+}
+
+/** One chat message, by kind. Ids and addresses are never shown: cards load by id themselves. */
+export function MessageView({ msg, all }: { msg: Msg; all: Msg[] }) {
+  switch (msg.kind) {
+    case "plan":
+      return <PlanCard steps={planSteps(msg)} current={currentStep(all, msg)} />;
+    case "progress":
+      return <p className="px-1 text-[13px] text-muted">{str(msg.body.text)}</p>;
+    case "approval":
+      return str(msg.body.approval_id) ? <ApprovalCard id={str(msg.body.approval_id)} compact /> : null;
+    case "browser":
+      return str(msg.body.run_id) ? <RunDetail id={str(msg.body.run_id)} onBack={() => {}} embedded /> : null;
+    case "employee":
+      return <EmployeeCard msg={msg} />;
+    case "error":
+      return (
+        <p role="alert" className="text-[15px] text-danger">
+          {str(msg.body.text)}
+        </p>
+      );
+    case "result":
+      return <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+    default:
+      if (msg.role === "user")
+        return (
+          <div className="ml-auto max-w-[85%] rounded-card bg-surface-muted px-4 py-2.5 text-[15px] whitespace-pre-wrap text-text">
+            {str(msg.body.text)}
+          </div>
+        );
+      return <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+  }
+}

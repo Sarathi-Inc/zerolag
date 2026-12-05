@@ -10,6 +10,12 @@ from zerolag.accounts.models import User
 T = TypeVar("T")
 
 
+def _visible(model: type) -> tuple[Any, ...]:
+    """A model's own filter for rows owners never reach through here (`owner_visible`)."""
+    visible = getattr(model, "owner_visible", None)
+    return (visible(),) if visible is not None else ()
+
+
 class OwnerScope:
     """The only way user-facing code reads or writes owner-owned rows."""
 
@@ -19,7 +25,11 @@ class OwnerScope:
 
     async def get(self, model: type[T], id: str) -> T:
         row = await self.db.scalar(
-            select(model).where(model.id == id, model.owner_id == self.owner_id)  # type: ignore[attr-defined]
+            select(model).where(
+                model.id == id,  # type: ignore[attr-defined]
+                model.owner_id == self.owner_id,  # type: ignore[attr-defined]
+                *_visible(model),
+            )
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Not found")
@@ -28,7 +38,11 @@ class OwnerScope:
     async def list(
         self, model: type[T], *where: Any, order_by: Any = None, limit: int | None = None
     ) -> list[T]:
-        stmt = select(model).where(model.owner_id == self.owner_id, *where)  # type: ignore[attr-defined]
+        stmt = select(model).where(
+            model.owner_id == self.owner_id,  # type: ignore[attr-defined]
+            *_visible(model),
+            *where,
+        )
         if order_by is not None:
             stmt = stmt.order_by(order_by)
         if limit is not None:
