@@ -21,6 +21,7 @@ from zerolag.connections.approval_routes import router as approvals_router
 from zerolag.connections.approval_routes import sweep_forever
 from zerolag.connections.routes import router as connections_router
 from zerolag.db import make_engine, make_sessionmaker
+from zerolag.employees.routes import router as employees_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
@@ -106,7 +107,7 @@ async def _start_jobs(app: FastAPI) -> None:
         log.warning("ZEROLAG_SECRET_KEY is unset: the Assistant is off")
         return
     try:
-        await jobs.launch(app)
+        await jobs.launch(app, ticks=True)  # with AI employees' routines, every minute
     except Exception:
         log.exception("could not start the Assistant's job runtime")
 
@@ -204,6 +205,7 @@ def create_app(
     app.include_router(approvals_router)
     app.include_router(browser_router)
     app.include_router(assistant_router)
+    app.include_router(employees_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools

@@ -1,0 +1,322 @@
+"""/api/employees: the owner's AI employees, their routines and runs.
+
+Session only, like the Assistant: a model token never reads or drives them. Every row is
+scoped to the signed-in owner (another owner's id is "not found"). Writes are committed
+before the response is sent. Chatting with an employee goes through
+`POST /api/assistant/threads/{id}/messages` on its chat thread (the job kind follows the
+thread's agent id).
+"""
+
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, StrictBool
+from sqlalchemy import select, update
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.assistant import runtime as jobs
+from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
+from zerolag.builder.models import Project
+from zerolag.employees import routines
+from zerolag.employees.models import Employee, EmployeeRoutine
+from zerolag.http import require_json
+
+MSG_NOT_FOUND = "That wasn't found."
+RUNS_SHOWN = 20
+
+router = APIRouter(
+    prefix="/api/employees",
+    tags=["employees"],
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+Owner = Annotated[User, Depends(current_user)]
+
+
+class EnabledBody(BaseModel):
+    enabled: StrictBool
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return None if dt is None else dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+async def _employee(db: Db, owner: User, employee_id: str, lock: bool = False) -> Employee:
+    stmt = select(Employee).where(Employee.id == employee_id, Employee.owner_id == owner.id)
+    row = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if row is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    return row
+
+
+async def _name(db: Db, employee: Employee) -> str:
+    title = None
+    if employee.chat_thread_id:
+        title = await db.scalar(
+            select(AssistantThread.title).where(AssistantThread.id == employee.chat_thread_id)
+        )
+    if not title:
+        title = await db.scalar(select(Project.title).where(Project.id == employee.project_id))
+    return title or "AI employee"
+
+
+def _summary(employee: Employee, name: str, busy: bool) -> dict[str, Any]:
+    return {
+        "id": employee.id,
+        "agent_id": employee.project_id,
+        "name": name,
+        "status": employee.status,
+        "chat_thread_id": employee.chat_thread_id,
+        "busy": busy,
+    }
+
+
+async def _routine_threads(db: Db, ids: list[str]) -> dict[str, str]:
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(AssistantThread.routine_id, AssistantThread.id).where(
+            AssistantThread.routine_id.in_(ids)
+        )
+    )
+    return {rid: tid for rid, tid in rows.all()}
+
+
+def _routine(row: EmployeeRoutine, thread_id: str | None, poll_s: int) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": row.id,
+        "key": row.key,
+        "name": row.name,
+        "kind": row.kind,
+        "enabled": row.enabled,
+        "next_run_at": _iso(row.next_run_at),
+        "last_run_at": _iso(row.last_run_at),
+        "last_outcome": row.last_outcome,
+        "last_job_id": row.last_job_id,
+        "thread_id": thread_id,
+    }
+    if row.kind == "schedule":
+        out["cron"] = row.cron  # Studio words it ("Every Monday at 8:00"); never shown raw
+        out["timezone"] = row.timezone
+    else:
+        out["check_every_minutes"] = max(1, poll_s // 60)
+    return out
+
+
+async def _busy_agents(db: Db, owner: User) -> set[str]:
+    return set(
+        (
+            await db.scalars(
+                select(AssistantJob.agent_id).where(
+                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
+                )
+            )
+        ).all()
+    )
+
+
+@router.get("")
+async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
+    rows = (
+        await db.scalars(
+            select(Employee).where(Employee.owner_id == owner.id).order_by(Employee.created_at)
+        )
+    ).all()
+    busy = await _busy_agents(db, owner)
+    return {"employees": [_summary(e, await _name(db, e), e.project_id in busy) for e in rows]}
+
+
+@router.get("/{employee_id}")
+async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    employee = await _employee(db, owner, employee_id)
+    rows = (
+        await db.scalars(
+            select(EmployeeRoutine)
+            .where(EmployeeRoutine.employee_id == employee.id)
+            .order_by(EmployeeRoutine.created_at, EmployeeRoutine.key)
+        )
+    ).all()
+    threads = await _routine_threads(db, [r.id for r in rows])
+    poll_s = int(request.app.state.settings.employee_poll_seconds)
+    # Its last runs: jobs on its routines' threads (dropped routines' too), newest first.
+    run_threads = (
+        await db.execute(
+            select(AssistantThread.id, AssistantThread.routine_id, AssistantThread.title).where(
+                AssistantThread.agent_id == employee.project_id,
+                AssistantThread.owner_id == owner.id,
+                AssistantThread.routine_id.is_not(None),
+            )
+        )
+    ).all()
+    by_thread = {tid: (rid, title) for tid, rid, title in run_threads}
+    names = {r.id: r.name for r in rows}
+    jobs_rows = (
+        (
+            await db.scalars(
+                select(AssistantJob)
+                .where(AssistantJob.thread_id.in_(list(by_thread)))
+                .order_by(AssistantJob.created_at.desc(), AssistantJob.id.desc())
+                .limit(RUNS_SHOWN)
+            )
+        ).all()
+        if by_thread
+        else []
+    )
+    runs = []
+    for job in jobs_rows:
+        routine_id, title = by_thread[job.thread_id]
+        run: dict[str, Any] = {
+            "job_id": job.id,
+            "routine_id": routine_id,
+            "routine_name": names.get(routine_id) or title.removeprefix("Routine: "),
+            "thread_id": job.thread_id,
+            "status": job.status,
+            "steps": job.steps,
+            "spent_usd": str(job.spent_usd),
+            "started_at": _iso(job.created_at),
+            "ended_at": _iso(job.ended_at),
+        }
+        if job.error:
+            run["error"] = job.error
+        runs.append(run)
+    busy = await _busy_agents(db, owner)
+    return {
+        **_summary(employee, await _name(db, employee), employee.project_id in busy),
+        "routines": [_routine(r, threads.get(r.id), poll_s) for r in rows],
+        "runs": runs,
+    }
+
+
+async def _set_status(db: Db, owner: User, employee_id: str, status: str) -> dict[str, Any]:
+    employee = await _employee(db, owner, employee_id, lock=True)
+    if employee.status != status:
+        employee.status = status
+        if status == "active":
+            # Resumed: each routine's next time is computed afresh from now (no catch-up
+            # for the paused time).
+            await db.execute(
+                update(EmployeeRoutine)
+                .where(EmployeeRoutine.employee_id == employee.id)
+                .values(next_run_at=None)
+            )
+    name = await _name(db, employee)
+    busy = employee.project_id in await _busy_agents(db, owner)
+    out = _summary(employee, name, busy)
+    await db.commit()
+    return out
+
+
+@router.post("/{employee_id}/pause")
+async def pause(employee_id: str, db: Db, owner: Owner) -> dict[str, Any]:
+    """New routine runs stop; running ones finish (Stop in the chat stops one)."""
+    return await _set_status(db, owner, employee_id, "paused")
+
+
+@router.post("/{employee_id}/resume")
+async def resume(employee_id: str, db: Db, owner: Owner) -> dict[str, Any]:
+    return await _set_status(db, owner, employee_id, "active")
+
+
+@router.get("/{employee_id}/thread")
+async def chat_thread(employee_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    employee = await _employee(db, owner, employee_id)
+    thread = (
+        await db.scalar(
+            select(AssistantThread).where(
+                AssistantThread.id == employee.chat_thread_id,
+                AssistantThread.owner_id == owner.id,
+            )
+        )
+        if employee.chat_thread_id
+        else None
+    )
+    if thread is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    settings = request.app.state.settings
+    rows = (
+        await db.scalars(
+            select(AssistantMessage)
+            .where(AssistantMessage.thread_id == thread.id)
+            .order_by(AssistantMessage.created_at, AssistantMessage.id)
+        )
+    ).all()
+    return {
+        "id": thread.id,
+        "title": thread.title,
+        "messages": [_msg(r, settings) for r in rows],
+        "job": _job(await _latest_job(db, thread.id)),
+    }
+
+
+async def _owned_routine(
+    db: Db, owner: User, routine_id: str, *, skip_locked: bool = False
+) -> tuple[EmployeeRoutine | None, Employee]:
+    """The owner's routine and its employee (404 for anyone else's). With `skip_locked`,
+    the routine row is locked, or None while the tick holds it."""
+    found = await db.execute(
+        select(EmployeeRoutine.id, Employee)
+        .join(Employee, Employee.id == EmployeeRoutine.employee_id)
+        .where(EmployeeRoutine.id == routine_id, Employee.owner_id == owner.id)
+    )
+    row = found.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    employee = row[1]
+    stmt = select(EmployeeRoutine).where(EmployeeRoutine.id == routine_id)
+    if skip_locked:
+        stmt = stmt.with_for_update(skip_locked=True)
+    routine = await db.scalar(stmt.execution_options(populate_existing=True))
+    return routine, employee
+
+
+@router.post("/routines/{routine_id}/run")
+async def run_now(routine_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """Run a routine now (a new-mail routine checks for new mail now). Never while its
+    previous run is still going."""
+    routine, employee = await _owned_routine(db, owner, routine_id, skip_locked=True)
+    if routine is None:
+        raise HTTPException(status_code=409, detail=routines.RUN_STARTING)
+    if employee.status != "active":
+        raise HTTPException(status_code=409, detail=jobs.EMPLOYEE_PAUSED)
+    try:
+        job_id, outcome = await routines.fire(
+            request.app, db, routine, employee, datetime.now(UTC), manual=True
+        )
+    except routines.RoutineBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except jobs.JobRefused as exc:
+        status = {
+            jobs.TOO_MANY_JOBS: 429,
+            jobs.TOO_MANY_WAITING: 429,
+            jobs.EMPLOYEE_PAUSED: 409,
+            jobs.NO_EMPLOYEE: 404,
+        }.get(str(exc), 503)
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return {"job_id": job_id, "outcome": outcome}
+
+
+@router.post("/routines/{routine_id}/enabled")
+async def set_enabled(
+    routine_id: str, request: Request, db: Db, owner: Owner, body: EnabledBody
+) -> dict[str, Any]:
+    _unlocked, _employee_row = await _owned_routine(db, owner, routine_id)
+    routine = await db.scalar(
+        select(EmployeeRoutine)
+        .where(EmployeeRoutine.id == routine_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert routine is not None
+    if routine.enabled != body.enabled:
+        routine.enabled = body.enabled
+        if body.enabled:
+            routine.next_run_at = None  # its next time from now
+    await db.flush()
+    threads = await _routine_threads(db, [routine.id])
+    out = _routine(
+        routine, threads.get(routine.id), int(request.app.state.settings.employee_poll_seconds)
+    )
+    await db.commit()
+    return out

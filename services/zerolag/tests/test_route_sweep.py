@@ -272,6 +272,69 @@ async def _create_assistant_employee(client: httpx.AsyncClient):
     return mid, verify
 
 
+async def _make_employee(client: httpx.AsyncClient):
+    from sqlalchemy import select
+    from test_employees import _plan
+
+    from zerolag.builder.models import PrdVersion, Project
+    from zerolag.employees.identity import activate
+    from zerolag.employees.models import EmployeeRoutine
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    routine = {
+        "key": "weekly",
+        "name": "Weekly",
+        "kind": "schedule",
+        "cron": "0 8 * * 1",
+        "timezone": "UTC",
+        "instructions": "Summarise.",
+    }
+    async with app.state.sessionmaker() as s:
+        project = Project(owner_id=owner, title="E", prompt="", status="ready")
+        s.add(project)
+        await s.flush()
+        s.add(
+            PrdVersion(
+                project_id=project.id,
+                owner_id=owner,
+                version=1,
+                data={"template": "employee", "employee": _plan(routines=[routine])},
+            )
+        )
+        await s.flush()
+        employee = await activate(s, project, 1)
+        await s.commit()
+        routine_id = await s.scalar(
+            select(EmployeeRoutine.id).where(EmployeeRoutine.employee_id == employee.id)
+        )
+        return employee.id, routine_id
+
+
+async def _verify_employee(client_a: httpx.AsyncClient, employee_id: str) -> None:
+    d = (await client_a.get(f"/api/employees/{employee_id}")).json()
+    assert d["status"] == "active" and d["runs"] == []
+    assert [r["enabled"] for r in d["routines"]] == [True]
+
+
+async def _create_employee(client: httpx.AsyncClient):
+    employee_id, _routine_id = await _make_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+
+    return employee_id, verify
+
+
+async def _create_employee_routine(client: httpx.AsyncClient):
+    employee_id, routine_id = await _make_employee(client)
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        await _verify_employee(client_a, employee_id)
+
+    return routine_id, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -282,6 +345,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.endswith("/enabled"):
+        return {"json": {"enabled": False}}
     if path.startswith("/api/assistant/") and method == "POST":
         return {"json": {"message": "hi"}}
     if path.endswith("/decision"):
@@ -369,6 +434,12 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/assistant/threads/{thread_id}/events"): _create_assistant_thread,
     ("POST", "/api/assistant/jobs/{job_id}/stop"): _create_assistant_job,
     ("POST", "/api/assistant/messages/{message_id}/create-employee"): _create_assistant_employee,
+    ("GET", "/api/employees/{employee_id}"): _create_employee,
+    ("POST", "/api/employees/{employee_id}/pause"): _create_employee,
+    ("POST", "/api/employees/{employee_id}/resume"): _create_employee,
+    ("GET", "/api/employees/{employee_id}/thread"): _create_employee,
+    ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
+    ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
 }
 
 

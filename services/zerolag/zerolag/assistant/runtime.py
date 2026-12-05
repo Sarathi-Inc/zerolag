@@ -186,6 +186,17 @@ def register_waiter(kind: str, poll: Waiter) -> None:
     _WAITERS[kind] = poll
 
 
+# (app, now) -> None: work done on a cron schedule (AI employees' routines, every minute).
+Tick = Callable[[Any, datetime], Awaitable[None]]
+_TICKS: dict[str, tuple[str, Tick]] = {}
+
+
+def register_tick(name: str, cron: str, run: Tick) -> None:
+    """Run `run(app, now)` on `cron` (UTC) as a DBOS scheduled workflow, once `launch` is
+    called with `ticks=True`. Missed times are not backfilled: after downtime it runs once."""
+    _TICKS[name] = (cron, run)
+
+
 # --- the model ------------------------------------------------------------------------------
 
 
@@ -269,6 +280,7 @@ class _Runtime:
     tokens: dict[str, tuple[str, float]] = field(default_factory=dict)  # job -> (token, until)
     specs: dict[str, JobSpec] = field(default_factory=dict)
     executor_before: Any = None
+    loop: Any = None  # the app's event loop (scheduled ticks run their work on it)
 
     def poll_interval(self, polls: int) -> float:
         """The wait before poll number `polls + 1`: fast for the first two minutes."""
@@ -1040,6 +1052,48 @@ def _step_body(name: str, fn: Callable[..., Any]) -> Any:
     return body
 
 
+def _tick_body(rt: _Runtime, name: str, run: Tick) -> Any:
+    async def body(scheduled_time: datetime, context: Any) -> None:
+        # The work runs on the app's loop (its database engine lives there), whichever loop
+        # DBOS's scheduler runs this workflow on. A stop cancels it there.
+        async def work() -> None:
+            task = asyncio.current_task()
+            if task is not None:
+                rt.tasks.add(task)
+            try:
+                await run(rt.app, _now())
+            except Exception:
+                log.exception("a scheduled tick failed")
+            finally:
+                if task is not None:
+                    rt.tasks.discard(task)
+
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(work(), rt.loop))
+
+    _copy_names(body, run, name)
+    return body
+
+
+async def _apply_ticks(ticks: bool) -> None:
+    """Keep DBOS's schedules for the registered ticks (`ticks`), or remove them (a process
+    that doesn't run them, such as a test's, leaves no schedule firing)."""
+    from dbos import DBOS
+
+    assert _rt is not None
+    if ticks:
+        if _TICKS:
+            await DBOS.apply_schedules_async(
+                [
+                    {"schedule_name": name, "workflow_fn": _rt.live[name], "schedule": cron}
+                    for name, (cron, _run) in _TICKS.items()
+                ]
+            )
+        return
+    for name in _TICKS:
+        if await DBOS.get_schedule_async(name) is not None:
+            await DBOS.delete_schedule_async(name)
+
+
 def _workflow_body(rt: _Runtime) -> Any:
     async def body(job_id: str) -> str:
         task = asyncio.current_task()
@@ -1061,10 +1115,13 @@ async def launch(
     poll_fast_s: float = POLL_FAST_S,
     poll_slow_s: float = POLL_SLOW_S,
     poll_fast_for_s: float = POLL_FAST_FOR_S,
+    ticks: bool = False,
 ) -> None:
     """Start DBOS for this API process (call from the app's event loop: the workflows run on
     it). DBOS resumes the unfinished jobs itself; a job whose workflow never started gets one
-    now. DBOS is one per process: refused while another instance is live."""
+    now. DBOS is one per process: refused while another instance is live.
+
+    `ticks`: also run the registered scheduled ticks (the API does; tests drive them)."""
     global _rt
     import dbos._dbos as dbos_internal
     from dbos import DBOS
@@ -1073,15 +1130,19 @@ async def launch(
         raise RuntimeError("DBOS is already running in this process.")
     # Register the job kinds (`assistant` and its waiters, `employee`).
     import zerolag.assistant.tools
+    import zerolag.employees.routines
     import zerolag.employees.spec  # noqa: F401
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)
     rt.executor_before = loop._default_executor  # type: ignore[attr-defined]
+    rt.loop = loop
     DBOS.destroy(destroy_registry=True)  # no instance: only clears the registry
     for name, fn in _STEPS.items():
         rt.live[name] = DBOS.step(name=name)(_step_body(name, fn))
     rt.live[WORKFLOW] = DBOS.workflow(name=WORKFLOW)(_workflow_body(rt))
+    for name, (_cron, run) in _TICKS.items():
+        rt.live[name] = DBOS.workflow(name=name)(_tick_body(rt, name, run))
     _rt = rt
     DBOS(
         config={
@@ -1097,6 +1158,10 @@ async def launch(
         DBOS.destroy(destroy_registry=True)
         _restore_executor(loop, rt)
         raise
+    try:
+        await _apply_ticks(ticks)
+    except Exception:
+        log.exception("could not set up the scheduled ticks")
     await _start_orphans(app)
 
 
