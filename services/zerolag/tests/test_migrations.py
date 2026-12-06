@@ -272,3 +272,69 @@ def test_employees_migration_downgrades_and_upgrades() -> None:
     (row,) = asyncio.run(run("SELECT purpose, revoked_at FROM model_tokens"))
     assert row[0] == "dev" and row[1] is not None  # never a live API token
     command.upgrade(cfg, "head")
+
+
+def test_memory_migration_flags_threads_that_read_outside_data() -> None:
+    """Jobs from before 0027 whose tools read outside data (and their threads) start flagged;
+    jobs that only used exempt tools, and their threads, don't."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0026")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    for thread in ("t_mail", "t_clean", "t_none"):
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_threads (id, owner_id, title, created_at, updated_at) "
+                f"VALUES ('{thread}', 'u1', '', now(), now())"
+            )
+        )
+    for job, thread in (("j_mail", "t_mail"), ("j_plan", "t_mail"), ("j_clean", "t_clean")):
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_jobs (id, thread_id, owner_id, agent_id, kind, model, "
+                "status, steps, spent_usd, active_seconds, max_steps, max_usd, max_seconds, "
+                "input_json, created_at) VALUES "
+                f"('{job}', '{thread}', 'u1', 'a1', 'assistant', 'm', 'done', 0, 0, 0, 40, 1, "
+                "1800, 'x', now())"
+            )
+        )
+    steps = [
+        ("s1", "j_mail", 0, "model", ""),
+        ("s2", "j_mail", 1, "tool", "share_plan"),
+        ("s3", "j_mail", 2, "tool", "app_run"),
+        ("s4", "j_plan", 0, "tool", "share_plan"),
+        ("s5", "j_clean", 0, "model", ""),
+        ("s6", "j_clean", 1, "tool", "final_answer"),
+    ]
+    for sid, job, seq, kind, name in steps:
+        asyncio.run(
+            run(
+                "INSERT INTO assistant_steps (id, job_id, seq, kind, name, status, cost_usd, "
+                f"seconds, created_at) VALUES ('{sid}', '{job}', {seq}, '{kind}', '{name}', "
+                "'done', 0, 0, now())"
+            )
+        )
+    command.upgrade(cfg, "0027")
+    jobs = dict(asyncio.run(run("SELECT id, read_outside_data FROM assistant_jobs")))
+    threads = dict(asyncio.run(run("SELECT id, read_outside_data FROM assistant_threads")))
+    assert jobs == {"j_mail": True, "j_plan": False, "j_clean": False}
+    assert threads == {"t_mail": True, "t_clean": False, "t_none": False}

@@ -35,6 +35,19 @@ EVENTS = (
 )
 
 
+# Tools whose results never count as outside data (a copy of `zerolag.memory.tools.EXEMPT`:
+# migrations don't import runtime code).
+EXEMPT = (
+    "memory_search",
+    "remember",
+    "forget",
+    "share_plan",
+    "progress",
+    "final_answer",
+    "propose_employee",
+)
+
+
 def _in(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({','.join(repr(v) for v in values)})"
 
@@ -64,6 +77,17 @@ def upgrade() -> None:
     )
     op.drop_constraint("ck_assistant_messages_kind", "assistant_messages", type_="check")
     op.create_check_constraint("ck_assistant_messages_kind", "assistant_messages", NEW_KINDS)
+    # Jobs that already ran a tool read outside data, and their threads carry it as context
+    # into follow-up jobs: flag both, so a later save there waits for the person.
+    outside = f"s.kind = 'tool' AND NOT {_in('s.name', EXEMPT)}"
+    op.execute(
+        "UPDATE assistant_jobs j SET read_outside_data = true WHERE EXISTS "
+        f"(SELECT 1 FROM assistant_steps s WHERE s.job_id = j.id AND {outside})"
+    )
+    op.execute(
+        "UPDATE assistant_threads t SET read_outside_data = true WHERE EXISTS "
+        "(SELECT 1 FROM assistant_jobs j WHERE j.thread_id = t.id AND j.read_outside_data)"
+    )
 
     op.create_table(
         "memories",

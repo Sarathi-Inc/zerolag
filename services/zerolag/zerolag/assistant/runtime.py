@@ -905,6 +905,7 @@ async def _mark_outside_data(db: AsyncSession, job_id: str, thread_id: str, name
     the same transaction as the step's result."""
     from zerolag.memory.tools import EXEMPT
 
+    # By name only, on purpose: refusals, unknown tools and crashed tools set it too (errs safe).
     if name in EXEMPT:
         return
     await db.execute(

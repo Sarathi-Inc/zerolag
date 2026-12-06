@@ -15,13 +15,10 @@ refuse with the memory-off sentence (checked at call time).
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
-
 from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.memory import recall, store
-from zerolag.memory.models import Memory
 
 REMEMBER = "remember"
 FORGET = "forget"
@@ -269,12 +266,11 @@ async def _forget(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
         except store.Refused as exc:
             return _refused(exc.sentence)
         await db.commit()
-        waiting = await _waiting_removals(db, ctx.owner_id)
     if not done:
         return _refused(NOTHING_FORGOTTEN)
     forgotten: list[str] = []
     waiting_texts: list[str] = []
-    for text, outcome in done:
+    for text, outcome, memory_id in done:
         if outcome == "deleted":
             forgotten.append(text)
             await ctx.post("memory", {"action": "forgotten", "text": text})
@@ -282,7 +278,7 @@ async def _forget(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
             waiting_texts.append(text)
             await ctx.post(
                 "memory",
-                {"action": "removal_waiting", "memory_id": waiting.get(text), "text": text},
+                {"action": "removal_waiting", "memory_id": memory_id, "text": text},
             )
     return jobs.ToolOutcome(
         {
@@ -292,20 +288,6 @@ async def _forget(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
             "waiting": waiting_texts,
         }
     )
-
-
-async def _waiting_removals(db, owner_id: str) -> dict[str, str]:
-    """The owner's waiting removals by the text they remove (for their cards)."""
-    rows = await db.execute(
-        select(Memory.text, Memory.id)
-        .where(
-            Memory.owner_id == owner_id,
-            Memory.status == "waiting",
-            Memory.removes_id.is_not(None),
-        )
-        .order_by(Memory.created_at)
-    )
-    return {text: memory_id for text, memory_id in rows.all()}
 
 
 async def _search(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:

@@ -355,9 +355,11 @@ async def forget(
     thread_id: str | None,
     job_id: str | None,
     waiting_limit: int = _DEFAULTS["memory_waiting_per_job"].default,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str]]:
     """Delete the owner's memories at once, or, after outside data or in a routine, ask the
     person with a waiting removal. Ids that aren't the owner's live memories are skipped.
+    Returns (text, "deleted" or "removal_waiting", id): the deleted memory's id, or the waiting
+    removal's.
 
     Waiting removals count toward the job's waiting limit. When the new ones would pass it, the
     whole call is refused and nothing is written. A target that already has a waiting removal
@@ -380,17 +382,16 @@ async def forget(
         if row is not None:
             rows.append(row)
 
-    pending: set[str] = set()
+    pending: dict[str, str] = {}  # target id -> its waiting removal's id
     if trusted == "waiting" and rows:
-        pending = set(
-            await db.scalars(
-                select(Memory.removes_id).where(
-                    Memory.owner_id == owner_id,
-                    Memory.status == "waiting",
-                    Memory.removes_id.in_([r.id for r in rows]),
-                )
+        found = await db.execute(
+            select(Memory.removes_id, Memory.id).where(
+                Memory.owner_id == owner_id,
+                Memory.status == "waiting",
+                Memory.removes_id.in_([r.id for r in rows]),
             )
         )
+        pending = {target: removal for target, removal in found.all()}
         new = sum(1 for r in rows if r.id not in pending)
         # Without a job (owner and API paths) there is no per-job limit.
         if (
@@ -400,7 +401,7 @@ async def forget(
         ):
             raise Refused(WAITING_LIMIT)
 
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str]] = []
     for row in rows:
         memory_id = row.id
         if trusted == "active":
@@ -417,9 +418,9 @@ async def forget(
                 job_id=job_id,
                 thread_id=thread_id,
             )
-            out.append((row.text, "deleted"))
+            out.append((row.text, "deleted", memory_id))
         elif memory_id in pending:
-            out.append((row.text, "removal_waiting"))
+            out.append((row.text, "removal_waiting", pending[memory_id]))
         else:
             removal = Memory(
                 owner_id=owner_id,
@@ -448,7 +449,7 @@ async def forget(
                 job_id=job_id,
                 thread_id=thread_id,
             )
-            out.append((row.text, "removal_waiting"))
+            out.append((row.text, "removal_waiting", removal.id))
     await db.flush()
     return out
 

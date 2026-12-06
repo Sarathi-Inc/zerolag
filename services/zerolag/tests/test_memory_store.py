@@ -335,7 +335,10 @@ async def test_forget_deletes_or_waits(mapp, db) -> None:
         job_id="job_2",
     )
     await db.commit()
-    assert out == [("Likes jazz", "deleted"), ("Works from Pune", "deleted")]
+    assert out == [
+        ("Likes jazz", "deleted", a.memory_id),
+        ("Works from Pune", "deleted", b.memory_id),
+    ]
     assert await _count(db, owner) == 0
     assert await db.scalar(select(func.count()).select_from(MemoryUse)) == 0
     deleted = [e for e in await _events(db, owner) if e.event == "deleted"]
@@ -346,6 +349,7 @@ async def test_forget_deletes_or_waits(mapp, db) -> None:
 
     # After outside data (or in a routine): a waiting removal.
     c = await _save(db, mapp, owner, "Likes tea")
+    outs = []
     for flags in ({"read_outside_data": True, "routine_thread": False},
                   {"read_outside_data": False, "routine_thread": True}):  # fmt: skip
         out = await store.forget(
@@ -358,13 +362,14 @@ async def test_forget_deletes_or_waits(mapp, db) -> None:
             **flags,
         )
         await db.commit()
-        assert out == [("Likes tea", "removal_waiting")]
+        outs.append(out)
     removals = list(
         await db.scalars(
             select(Memory).where(Memory.owner_id == owner, Memory.removes_id.is_not(None))
         )
     )
     assert len(removals) == 1  # asking twice reuses the waiting removal
+    assert outs == [[("Likes tea", "removal_waiting", removals[0].id)]] * 2
     for rm in removals:
         assert rm.status == "waiting" and rm.source_kind == "outside"
         assert rm.removes_id == c.memory_id and rm.text == "Likes tea"
@@ -663,10 +668,13 @@ async def _untrusted_forget(db, owner, ids, job_id="job_f"):
 async def test_forget_removal_deduped_and_capped(mapp, db) -> None:
     owner = await _user(db)
     c = await _save(db, mapp, owner, "Likes tea")
-    assert await _untrusted_forget(db, owner, [c.memory_id]) == [("Likes tea", "removal_waiting")]
-    # Asking again returns the existing waiting removal; no second row.
-    assert await _untrusted_forget(db, owner, [c.memory_id]) == [("Likes tea", "removal_waiting")]
+    (first,) = await _untrusted_forget(db, owner, [c.memory_id])
+    assert first[:2] == ("Likes tea", "removal_waiting")
+    # Asking again returns the existing waiting removal (the same id); no second row.
+    assert await _untrusted_forget(db, owner, [c.memory_id]) == [first]
     assert await _count(db, owner, Memory.removes_id == c.memory_id) == 1
+    removal = await db.scalar(select(Memory).where(Memory.removes_id == c.memory_id))
+    assert first[2] == removal.id
 
     # The per-job waiting limit counts removals: 9 waiting adds + 1 removal = 10.
     db.add_all(_bulk(owner, 9, status="waiting", source_job_id="job_f"))
@@ -684,6 +692,5 @@ async def test_forget_removal_deduped_and_capped(mapp, db) -> None:
         )
     assert e.value.sentence == WAITING_LIMIT
     await db.rollback()
-    assert await _untrusted_forget(db, owner, [d.memory_id], job_id="job_g") == [
-        ("Likes jazz", "removal_waiting")
-    ]
+    ((text_, outcome, _id),) = await _untrusted_forget(db, owner, [d.memory_id], job_id="job_g")
+    assert (text_, outcome) == ("Likes jazz", "removal_waiting")
