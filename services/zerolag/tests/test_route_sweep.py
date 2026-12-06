@@ -335,6 +335,34 @@ async def _create_employee_routine(client: httpx.AsyncClient):
     return routine_id, verify
 
 
+async def _create_memory(client: httpx.AsyncClient):
+    from zerolag.memory import checks
+    from zerolag.memory.models import Memory
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = Memory(
+            owner_id=owner,
+            text="Likes tea",
+            kind="fact",
+            basis="stated",
+            source_kind="chat",
+            status="waiting",
+            text_hash=checks.text_hash("Likes tea"),
+        )
+        s.add(row)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/memory")).json()["memories"]
+        mine = {m["id"]: (m["text"], m["status"], m["locked"]) for m in listed}
+        assert mine[rid] == ("Likes tea", "waiting", False)
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -440,6 +468,11 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/employees/{employee_id}/thread"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
+    ("PATCH", "/api/memory/{memory_id}"): _create_memory,
+    ("DELETE", "/api/memory/{memory_id}"): _create_memory,
+    ("POST", "/api/memory/{memory_id}/undo"): _create_memory,
+    ("POST", "/api/memory/{memory_id}/approve"): _create_memory,
+    ("POST", "/api/memory/{memory_id}/reject"): _create_memory,
 }
 
 

@@ -10,6 +10,7 @@ from zerolag.accounts import service
 from zerolag.accounts.deps import COOKIE, Db, current_user
 from zerolag.accounts.models import User
 from zerolag.http import require_json
+from zerolag.memory import store
 
 router = APIRouter(prefix="/api/auth")
 
@@ -89,6 +90,8 @@ def _me(request: Request, user: User) -> dict:
         "email": user.email,
         "daily_cap_usd": f"{cap:.2f}",
         "timezone": user.timezone,
+        "memory_enabled": user.memory_enabled,
+        "memory_sensitive": user.memory_sensitive,
     }
 
 
@@ -103,12 +106,14 @@ def _zones() -> frozenset[str]:
 
 
 class MeChange(BaseModel):
-    timezone: str = Field(max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    memory_enabled: bool | None = None
+    memory_sensitive: bool | None = None
 
     @field_validator("timezone")
     @classmethod
-    def _zone(cls, v: str) -> str:
-        if v not in _zones():
+    def _zone(cls, v: str | None) -> str | None:
+        if v is not None and v not in _zones():
             raise ValueError("an unknown time zone")
         return v
 
@@ -117,9 +122,15 @@ class MeChange(BaseModel):
 async def change_me(
     request: Request, db: Db, user: Annotated[User, Depends(current_user)], body: MeChange
 ) -> dict:
-    """The account-wide time zone (IANA), used for AI employees' schedules. A session cookie
-    is the only way in: model and API tokens never reach the account routes."""
-    user.timezone = body.timezone
+    """The account-wide time zone (IANA), used for AI employees' schedules, and the Memory
+    settings. A session cookie is the only way in: model and API tokens never reach the
+    account routes."""
+    if body.timezone is not None:
+        user.timezone = body.timezone
+    if body.memory_sensitive is not None:
+        user.memory_sensitive = body.memory_sensitive
+    if body.memory_enabled is not None:
+        await store.set_enabled(db, user.id, body.memory_enabled)
     out = _me(request, user)
     await db.commit()
     return out
