@@ -5,8 +5,8 @@ or one of its routines' threads. Its spec:
 - the system prompt from `employees/prompt.py` (role, goals, instructions, approvals, the
   untrusted-data rules, plan first; a routine's run adds that nobody is watching);
 - the Assistant's tools but `propose_employee`, plus the employee-only tools registered with
-  `add_tool` (Task 2). App access is limited by the employee's own permissions (the plan's
-  apps), enforced by the tool gateway;
+  `add_tool` (Task 2), and memory's tools and prompt section when memory is on. App access is
+  limited by the employee's own permissions (the plan's apps), enforced by the tool gateway;
 - the Assistant's hook around each tool (plan first; approvals and browser jobs become waits)
   and its wrapping of results as untrusted data.
 """
@@ -81,12 +81,12 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
                 select(EmployeeRoutine.name).where(EmployeeRoutine.id == routine_id)
             )
             routine_name = routine_name or "Routine"
-    assistant = await brain.build(ctx)
-    tools = [t for t in assistant.tools if t.name not in NOT_OFFERED]
+    tools = [t for t in brain.base_tools(ctx.app) if t.name not in NOT_OFFERED]
     names = {t.name for t in tools}
     tools += [t for name, t in _EXTRA.items() if name not in names]
+    tools, memory = await brain.with_memory(ctx, tools)
     return jobs.JobSpec(
-        system_prompt=system_prompt(plan, routine_name=routine_name),
+        system_prompt=system_prompt(plan, routine_name=routine_name, memory=memory),
         tools=tools,
         wrap_result=brain.wrap_result,
         around_tool=brain.around_tool,

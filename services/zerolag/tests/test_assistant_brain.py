@@ -242,8 +242,11 @@ async def test_tools_offered_and_the_browser_only_when_set_up(running):
         "progress",
         "propose_employee",
         "final_answer",
+        "remember",
+        "forget",
+        "memory_search",
     }
-    assert model.systems[0] == SYSTEM_PROMPT
+    assert model.systems[0].startswith(SYSTEM_PROMPT)  # then memory's section
     World(app)  # Browserbase set up: the browser tools join
     try:
         owner2, thread2 = await _owner(app, "two@example.com")

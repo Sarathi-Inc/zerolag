@@ -59,10 +59,23 @@ def _search_uses(window_start: datetime):
     )
 
 
+_DEFAULTS = Settings.model_fields
+BLOCK_CHARS = _DEFAULTS["memory_block_chars"].default
+WINDOW_DAYS = _DEFAULTS["memory_use_window_days"].default
+
+
 async def select_for_block(
-    db: AsyncSession, owner_id: str, agent_id: str | None, now: datetime, *, max_chars: int = 6000
+    db: AsyncSession,
+    owner_id: str,
+    agent_id: str | None,
+    now: datetime,
+    *,
+    max_chars: int = BLOCK_CHARS,
+    window_days: int = WINDOW_DAYS,
 ) -> list[Memory]:
-    window = now - timedelta(days=Settings.model_fields["memory_use_window_days"].default)
+    """`max_chars` and `window_days`: the app's `memory_block_chars` and
+    `memory_use_window_days` (jobs pass them from settings)."""
+    window = now - timedelta(days=window_days)
     stmt: Select = (
         select(Memory)
         .where(*_visible(owner_id, agent_id, now))
@@ -91,9 +104,17 @@ async def about_block(
     agent_id: str | None,
     job_id: str,
     *,
-    max_chars: int = 6000,
+    max_chars: int = BLOCK_CHARS,
+    window_days: int = WINDOW_DAYS,
 ) -> str:
-    rows = await select_for_block(db, owner_id, agent_id, datetime.now(UTC), max_chars=max_chars)
+    rows = await select_for_block(
+        db,
+        owner_id,
+        agent_id,
+        datetime.now(UTC),
+        max_chars=max_chars,
+        window_days=window_days,
+    )
     if not rows:
         return ""
     db.add_all([MemoryUse(memory_id=r.id, job_id=job_id, how="block") for r in rows])
