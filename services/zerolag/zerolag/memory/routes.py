@@ -104,6 +104,17 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
             ).all()
         )
 
+    # The text of the facts waiting replacements would close (owner-scoped, one query).
+    replaced: dict[str, str] = {}
+    wanted_old = {r.replaces_id for r in rows if r.replaces_id}
+    if wanted_old:
+        found_old = await db.execute(
+            select(Memory.id, Memory.text).where(
+                Memory.owner_id == owner.id, Memory.id.in_(wanted_old)
+            )
+        )
+        replaced = {mid: text for mid, text in found_old.all()}
+
     def name_of(agent_id: str | None) -> str:
         return names.get(agent_id or "", ASSISTANT)
 
@@ -141,6 +152,7 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
                 else (names.get(r.source_agent_id) if r.source_agent_id else None),
                 "thread_id": r.source_thread_id,
                 "removes_id": r.removes_id,
+                "replaces_text": replaced.get(r.replaces_id) if r.replaces_id else None,
                 "created_at": _iso(r.created_at),
                 "valid_from": _iso(r.valid_from),
                 "valid_to": _iso(r.valid_to),
@@ -259,42 +271,44 @@ async def change_memory(memory_id: str, request: Request, db: Db, owner: Owner, 
 
 
 @router.delete("/{memory_id}")
-async def delete_memory(memory_id: str, db: Db, owner: Owner) -> dict[str, str]:
-    await _done(db, store.delete(db, owner.id, memory_id))
+async def delete_memory(memory_id: str, request: Request, db: Db, owner: Owner) -> dict[str, str]:
+    await _done(db, store.delete(db, owner.id, memory_id, settings=request.app.state.settings))
     return {"id": memory_id}
 
 
 @router.post("/{memory_id}/undo")
-async def undo_memory(memory_id: str, db: Db, owner: Owner) -> dict[str, str]:
-    await _done(db, store.undo(db, owner.id, memory_id))
+async def undo_memory(memory_id: str, request: Request, db: Db, owner: Owner) -> dict[str, str]:
+    await _done(db, store.undo(db, owner.id, memory_id, settings=request.app.state.settings))
     return {"id": memory_id}
 
 
 @router.post("/{memory_id}/approve")
-async def approve_memory(memory_id: str, db: Db, owner: Owner) -> dict[str, str]:
-    await _done(db, store.approve(db, owner.id, memory_id))
+async def approve_memory(memory_id: str, request: Request, db: Db, owner: Owner) -> dict[str, str]:
+    await _done(db, store.approve(db, owner.id, memory_id, settings=request.app.state.settings))
     return {"id": memory_id}
 
 
 @router.post("/{memory_id}/reject")
-async def reject_memory(memory_id: str, db: Db, owner: Owner) -> dict[str, str]:
-    await _done(db, store.reject(db, owner.id, memory_id))
+async def reject_memory(memory_id: str, request: Request, db: Db, owner: Owner) -> dict[str, str]:
+    await _done(db, store.reject(db, owner.id, memory_id, settings=request.app.state.settings))
     return {"id": memory_id}
 
 
 @router.delete("")
 async def delete_memories(
+    request: Request,
     db: Db,
     owner: Owner,
     thread_id: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
 ) -> dict[str, int]:
     box: list[int] = []
+    settings = request.app.state.settings
 
     async def run() -> None:
         if thread_id is not None:
-            box.append(await store.delete_thread(db, owner.id, thread_id))
+            box.append(await store.delete_thread(db, owner.id, thread_id, settings=settings))
         else:
-            box.append(await store.delete_all(db, owner.id))
+            box.append(await store.delete_all(db, owner.id, settings=settings))
 
     await _done(db, run())
     return {"deleted": box[0]}

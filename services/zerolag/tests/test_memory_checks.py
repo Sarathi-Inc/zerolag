@@ -43,6 +43,8 @@ def test_never_save_catches(text: str) -> None:
         "card 4111 1111 1111 1112",  # not Luhn-valid, and no run of 9 digits
         "Owns an mp34 player with bass boost",  # IBAN-shaped but fails the mod-97 check
         "Has room AB12 3456 7890 1234 booked",
+        "Prefers state-of-the-art-tooling-over-legacy-systems",
+        "example.com/docs/getting-started/installation-guide",
     ],
 )
 def test_never_save_allows(text: str) -> None:

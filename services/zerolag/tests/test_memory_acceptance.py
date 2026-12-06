@@ -30,7 +30,7 @@ from test_tools_gateway import _token
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
-from zerolag.assistant.models import AssistantThread
+from zerolag.assistant.models import AssistantMessage, AssistantThread
 from zerolag.config import Settings
 from zerolag.connections.models import Approval
 from zerolag.employees import spec as employee_spec
@@ -267,7 +267,7 @@ async def test_case4_from_mail_waits_until_approved(running):
     assert row.status == "waiting" and row.source_kind == "outside"
     assert _result(model, 3)["status"] == "waiting"
     assert await _memory_messages(app, job_id) == [
-        {"action": "waiting", "memory_id": row.id, "text": fact}
+        {"action": "waiting", "memory_id": row.id, "text": fact, "was": None}
     ]
     assert fact not in await _employee_prompt(app, employee)
     assert fact not in await _assistant_prompt(app, owner)
@@ -401,7 +401,7 @@ async def test_case7_forget_everywhere(running):
     job_id = await _chat(app, owner, thread_id, "Forget that.")
     await _done(app, job_id)
     assert _result(model, 1)["status"] == "deleted"
-    assert await _memory_messages(app, job_id) == [{"action": "forgotten", "text": SUMMARIES}]
+    assert await _memory_messages(app, job_id) == [{"action": "forgotten", "count": 1}]
     assert SUMMARIES not in await _assistant_prompt(app, owner)
     assert await _search(app, owner, "summaries words") == []
     assert (await c.get("/api/memory")).json()["memories"] == []
@@ -410,6 +410,17 @@ async def test_case7_forget_everywhere(running):
             await db.scalars(select(MemoryUse).where(MemoryUse.memory_id == fact_id))
         ).all() == []
         assert await db.get(Memory, fact_id) is None
+        # Erasure reaches chat (ruling R7): the earlier "saved" card is now a bare notice.
+        rows = (
+            await db.scalars(
+                select(AssistantMessage)
+                .join(AssistantThread, AssistantThread.id == AssistantMessage.thread_id)
+                .where(AssistantThread.owner_id == owner, AssistantMessage.kind == "memory")
+            )
+        ).all()
+        bodies = [jobs.unseal(m.body_json, app.state.settings) for m in rows]
+        assert {"action": "deleted"} in bodies
+        assert not any(SUMMARIES in json.dumps(b) for b in bodies)
     await c.aclose()
 
 

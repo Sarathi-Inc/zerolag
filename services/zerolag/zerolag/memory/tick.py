@@ -22,6 +22,7 @@ async def run(app: Any, now: datetime) -> None:
                 now,
                 waiting_days=settings.memory_waiting_days,
                 closed_days=settings.memory_closed_days,
+                settings=settings,
             )
             await db.commit()
         if n:

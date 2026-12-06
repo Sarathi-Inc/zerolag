@@ -273,8 +273,17 @@ async def test_replace_other_owners_memory_refused(mapp, db) -> None:
     assert (await _row(db, theirs.memory_id)).status == "active"
 
 
+async def _thread(db, owner_id: str, thread_id: str = "thr_1") -> str:
+    from zerolag.assistant.models import AssistantThread
+
+    db.add(AssistantThread(id=thread_id, owner_id=owner_id, title="t"))
+    await db.commit()
+    return thread_id
+
+
 async def test_stale_guard_deleted_all_and_thread_and_off(mapp, db) -> None:
     owner = await _user(db)
+    await _thread(db, owner)
     started = datetime.now(UTC) - timedelta(minutes=1)
 
     async def refused(text: str, **kw) -> str:
@@ -455,7 +464,8 @@ async def test_approve_and_reject_waiting_add(mapp, db) -> None:
     await db.commit()
     assert await _row(db, r.memory_id) is None
     rejected = [e for e in await _events(db, owner) if e.event == "rejected"]
-    assert len(rejected) == 1 and rejected[0].text_hash is None
+    # Minor 2: the hash only (no text), like every other event.
+    assert len(rejected) == 1 and rejected[0].text_hash == checks.text_hash("Likes tea")
 
 
 async def test_approve_waiting_replacement_closes_target(mapp, db) -> None:
@@ -694,3 +704,46 @@ async def test_forget_removal_deduped_and_capped(mapp, db) -> None:
     await db.rollback()
     ((text_, outcome, _id),) = await _untrusted_forget(db, owner, [d.memory_id], job_id="job_g")
     assert (text_, outcome) == ("Likes jazz", "removal_waiting")
+
+
+# --- Final review fixes. -----------------------------------------------------------------------
+
+
+async def test_waiting_replacement_reports_the_old_text(mapp, db) -> None:
+    """I2: the waiting card says which fact it would close."""
+    owner = await _user(db)
+    old = await _save(db, mapp, owner, "Lives in Paris")
+    w = await _save(db, mapp, owner, "Lives in Rome", status="waiting", replaces_id=old.memory_id)
+    assert w.status == "waiting" and w.replaced_text == "Lives in Paris"
+    assert (await _row(db, old.memory_id)).status == "active"
+
+
+async def test_trusted_save_promotes_a_waiting_add(mapp, db) -> None:
+    """Ruling R8: the person says in a clean chat what was waiting: it becomes active."""
+    owner = await _user(db)
+    w = await _save(db, mapp, owner, "Likes jazz", status="waiting", agent_id="agt_1")
+    again = await _save(db, mapp, owner, "likes jazz.", status="active", agent_id="agt_2")
+    assert again.duplicate and again.memory_id == w.memory_id and again.status == "active"
+    row = await _row(db, w.memory_id)
+    assert row.status == "active" and row.decided_at is not None
+    approved = [e for e in await _events(db, owner) if e.event == "approved"]
+    assert [(e.memory_id, e.actor) for e in approved] == [(w.memory_id, "agt_2")]
+
+    # A waiting save repeating a waiting fact leaves it waiting.
+    w2 = await _save(db, mapp, owner, "Likes tea", status="waiting")
+    again2 = await _save(db, mapp, owner, "Likes tea", status="waiting")
+    assert again2.duplicate and again2.status == "waiting"
+    assert (await _row(db, w2.memory_id)).status == "waiting"
+
+
+async def test_fact_text_whitespace_is_collapsed(mapp, db) -> None:
+    """Minor 1: one line, at save, add and edit."""
+    owner = await _user(db)
+    r = await _save(db, mapp, owner, "  Likes   jazz\nand\tblues ")
+    assert (await _row(db, r.memory_id)).text == "Likes jazz and blues"
+    mid = await store.add(db, mapp, owner, "Works\n\nfrom   Pune", "fact")
+    await db.commit()
+    assert (await _row(db, mid)).text == "Works from Pune"
+    await store.edit(db, mapp, owner, mid, "Works  from\nDelhi")
+    await db.commit()
+    assert (await _row(db, mid)).text == "Works from Delhi"

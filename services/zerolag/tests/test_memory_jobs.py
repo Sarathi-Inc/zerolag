@@ -240,7 +240,7 @@ async def test_remember_after_tool_result_waits(running):
     (row,) = await _memories(app, owner)
     assert (row.status, row.source_kind) == ("waiting", "outside")
     assert await _memory_messages(app, job_id) == [
-        {"action": "waiting", "memory_id": row.id, "text": FACT}
+        {"action": "waiting", "memory_id": row.id, "text": FACT, "was": None}
     ]
     assert '"status": "waiting"' in model.seen[3][-1]["content"][0]["content"]
     assert await _flags(app, job_id) == (True, True)
@@ -366,7 +366,7 @@ async def test_forget_in_clean_chat_deletes(running):
     job_id = await _start(app, owner, thread)
     assert (await _ended(app, job_id)).status == "done"
     assert await _memories(app, owner) == []
-    assert await _memory_messages(app, job_id) == [{"action": "forgotten", "text": FACT}]
+    assert await _memory_messages(app, job_id) == [{"action": "forgotten", "count": 1}]
 
 
 async def test_block_cap_comes_from_app_settings(mapp):

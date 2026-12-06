@@ -11,10 +11,12 @@ from typing import Literal
 
 from fastapi import FastAPI
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, or_, select, text, true
+from sqlalchemy import func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantMessage, AssistantThread
+from zerolag.assistant.runtime import seal, unseal
 from zerolag.config import Settings
 from zerolag.memory import checks
 from zerolag.memory.embed import embed_text
@@ -93,6 +95,11 @@ def _event(
     )
 
 
+def clean(text_: str) -> str:
+    """One line: runs of whitespace (newlines too) become one space."""
+    return " ".join(text_.split())
+
+
 def _check_text(text_: str) -> None:
     if checks.never_save(text_):
         raise Refused(NEVER_SAVE)
@@ -123,8 +130,58 @@ async def _owned(db: AsyncSession, owner_id: str, memory_id: str) -> Memory:
     return row
 
 
-async def _purge(db: AsyncSession, row: Memory) -> None:
-    """Remove a row and its uses (waiting removals of it go by cascade)."""
+def _owner_messages(owner_id: str):
+    """The owner's `memory` chat messages."""
+    threads = select(AssistantThread.id).where(AssistantThread.owner_id == owner_id)
+    return select(AssistantMessage).where(
+        AssistantMessage.kind == "memory",
+        AssistantMessage.thread_id.in_(threads),
+        AssistantMessage.memory_id.is_not(None),
+    )
+
+
+async def _redact(
+    db: AsyncSession, owner_id: str, ids: list[str], settings: Settings | None
+) -> None:
+    """Erasure reaches chat (spec §3, ruling R7): the owner's `memory` messages about these
+    memories become a bare "deleted" notice, and messages about facts that replaced them lose
+    the old text ("was"). Runs before the rows go, in the caller's transaction."""
+    if not ids:
+        return
+    msgs = list(
+        await db.scalars(_owner_messages(owner_id).where(AssistantMessage.memory_id.in_(ids)))
+    )
+    successors = select(Memory.id).where(Memory.owner_id == owner_id, Memory.replaces_id.in_(ids))
+    later = list(
+        await db.scalars(
+            _owner_messages(owner_id).where(
+                AssistantMessage.memory_id.in_(successors), AssistantMessage.memory_id.not_in(ids)
+            )
+        )
+    )
+    if not msgs and not later:
+        return
+    if settings is None:
+        raise RuntimeError("Redacting memory messages needs the app's settings.")
+    for msg in msgs:
+        msg.body_json = seal({"action": "deleted"}, settings)
+        msg.memory_id = None
+    for msg in later:
+        body = unseal(msg.body_json, settings) or {}
+        if body.get("was") is not None:
+            msg.body_json = seal({**body, "was": None}, settings)
+    await db.flush()
+
+
+async def _purge(db: AsyncSession, row: Memory, settings: Settings | None = None) -> None:
+    """Remove a row and its uses (waiting removals of it go by cascade), and redact the chat
+    messages about them."""
+    removals = list(
+        await db.scalars(
+            select(Memory.id).where(Memory.owner_id == row.owner_id, Memory.removes_id == row.id)
+        )
+    )
+    await _redact(db, row.owner_id, [row.id, *removals], settings)
     await db.execute(sql_delete(MemoryUse).where(MemoryUse.memory_id == row.id))
     await db.execute(
         sql_delete(Memory).where(
@@ -246,6 +303,7 @@ async def save(
 ) -> SaveResult:
     """Save one fact for the owner, or refuse with a sentence. The caller commits."""
     settings: Settings = app.state.settings
+    text = clean(text)
     await _lock(db, owner_id)
     user = await db.get(User, owner_id, populate_existing=True)
     if user is None or not user.memory_enabled:
@@ -262,7 +320,15 @@ async def save(
         db, owner_id, hash_, vector, applies_to, settings.memory_dup_cosine, replaces_id
     )
     active = await _active_count(db, owner_id)
+    actor = agent_id or "system"
     if dup is not None:
+        if (
+            status == "active"
+            and dup.status == "waiting"
+            and active < settings.memory_max_count
+            and await _promote(db, dup, actor=actor, job_id=job_id, thread_id=thread_id)
+        ):
+            active += 1
         return SaveResult(
             memory_id=dup.id,
             status=dup.status,
@@ -297,7 +363,6 @@ async def save(
     ):
         raise Refused(DELETED_SINCE)
 
-    actor = agent_id or "system"
     row = Memory(
         owner_id=owner_id,
         text=text,
@@ -317,10 +382,10 @@ async def save(
     )
     db.add(row)
     await db.flush()
-    replaced_text = None
-    # A waiting replacement leaves the old fact alone until the person approves it.
+    # The old text goes on the card either way; a waiting replacement leaves the old fact alone
+    # until the person approves it.
+    replaced_text = target.text if target is not None else None
     if target is not None and status == "active":
-        replaced_text = target.text
         _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
     _event(
         db,
@@ -344,6 +409,41 @@ async def save(
     )
 
 
+async def _promote(
+    db: AsyncSession, row: Memory, *, actor: str, job_id: str | None, thread_id: str | None
+) -> bool:
+    """Ruling R8: the person says, in a clean chat, a fact that is waiting for approval: it
+    becomes active. A waiting replacement whose target has changed or been locked since stays
+    waiting for the person."""
+    target = None
+    if row.replaces_id is not None:
+        target = await db.scalar(
+            select(Memory)
+            .where(Memory.id == row.replaces_id, Memory.owner_id == row.owner_id)
+            .with_for_update()
+        )
+        if target is None or target.status != "active" or target.locked:
+            return False
+    now = _now()
+    row.status = "active"
+    row.decided_at = now
+    row.valid_from = now
+    if target is not None:
+        _close(db, target, actor=actor, job_id=job_id, thread_id=thread_id)
+    _event(
+        db,
+        row.owner_id,
+        "approved",
+        actor=actor,
+        memory_id=row.id,
+        text_hash=row.text_hash,
+        job_id=job_id,
+        thread_id=thread_id,
+    )
+    await db.flush()
+    return True
+
+
 async def forget(
     db: AsyncSession,
     *,
@@ -355,6 +455,7 @@ async def forget(
     thread_id: str | None,
     job_id: str | None,
     waiting_limit: int = _DEFAULTS["memory_waiting_per_job"].default,
+    settings: Settings | None = None,
 ) -> list[tuple[str, str, str]]:
     """Delete the owner's memories at once, or, after outside data or in a routine, ask the
     person with a waiting removal. Ids that aren't the owner's live memories are skipped.
@@ -407,7 +508,7 @@ async def forget(
         if trusted == "active":
             # The person asked in their own words: locked rows go too.
             hash_ = row.text_hash
-            await _purge(db, row)
+            await _purge(db, row, settings)
             _event(
                 db,
                 owner_id,
@@ -458,7 +559,9 @@ async def forget(
 # isn't the owner's. ---------------------------------------------------------------------------
 
 
-async def approve(db: AsyncSession, owner_id: str, memory_id: str) -> None:
+async def approve(
+    db: AsyncSession, owner_id: str, memory_id: str, *, settings: Settings | None = None
+) -> None:
     await _lock(db, owner_id)
     row = await _owned(db, owner_id, memory_id)
     if row.status != "waiting":
@@ -474,55 +577,66 @@ async def approve(db: AsyncSession, owner_id: str, memory_id: str) -> None:
         if target is not None:
             hash_ = target.text_hash
             target_id = target.id
-            await _purge(db, target)  # takes the removal with it (cascade)
+            await _purge(db, target, settings)  # takes the removal with it (cascade)
             _event(db, owner_id, "deleted", actor="owner", memory_id=target_id, text_hash=hash_)
         else:
-            await _purge(db, row)
+            await _purge(db, row, settings)
         await db.flush()
         return
-    row.status = "active"
-    row.decided_at = now
-    row.valid_from = now
+    target = None
     if row.replaces_id is not None:
         target = await db.scalar(
             select(Memory)
             .where(Memory.id == row.replaces_id, Memory.owner_id == owner_id)
             .with_for_update()
         )
-        if target is not None and target.status == "active":
-            _close(db, target, actor="owner")
+        # The fact it closes changed or was locked since the card was shown.
+        if target is None or target.status != "active" or target.locked:
+            raise Refused(STALE)
+    row.status = "active"
+    row.decided_at = now
+    row.valid_from = now
+    if target is not None:
+        _close(db, target, actor="owner")
     _event(db, owner_id, "approved", actor="owner", memory_id=row.id, text_hash=row.text_hash)
     await db.flush()
 
 
-async def reject(db: AsyncSession, owner_id: str, memory_id: str) -> None:
+async def reject(
+    db: AsyncSession, owner_id: str, memory_id: str, *, settings: Settings | None = None
+) -> None:
     row = await _owned(db, owner_id, memory_id)
     if row.status != "waiting":
         raise Refused(STALE)
+    hash_ = row.text_hash
     row.status = "rejected"
     row.decided_at = _now()
     await db.flush()
-    await _purge(db, row)
-    _event(db, owner_id, "rejected", actor="owner", memory_id=memory_id)
+    await _purge(db, row, settings)
+    _event(db, owner_id, "rejected", actor="owner", memory_id=memory_id, text_hash=hash_)
     await db.flush()
 
 
-async def delete(db: AsyncSession, owner_id: str, memory_id: str) -> None:
+async def delete(
+    db: AsyncSession, owner_id: str, memory_id: str, *, settings: Settings | None = None
+) -> None:
     row = await _owned(db, owner_id, memory_id)
     hash_ = row.text_hash
-    await _purge(db, row)
+    await _purge(db, row, settings)
     _event(db, owner_id, "deleted", actor="owner", memory_id=memory_id, text_hash=hash_)
     await db.flush()
 
 
-async def undo(db: AsyncSession, owner_id: str, memory_id: str) -> None:
+async def undo(
+    db: AsyncSession, owner_id: str, memory_id: str, *, settings: Settings | None = None
+) -> None:
     """Undo a just-saved fact: delete it and reopen the fact it replaced."""
     await _lock(db, owner_id)
     row = await _owned(db, owner_id, memory_id)
     if row.status != "active" or row.removes_id is not None:
         raise Refused(STALE)
     replaced_id, hash_ = row.replaces_id, row.text_hash
-    await _purge(db, row)
+    await _purge(db, row, settings)
     # A `deleted` event, so the stale-run guard stops a running job saving it again.
     _event(db, owner_id, "deleted", actor="owner", memory_id=memory_id, text_hash=hash_)
     if replaced_id is not None:
@@ -543,6 +657,7 @@ async def undo(db: AsyncSession, owner_id: str, memory_id: str) -> None:
 async def edit(db: AsyncSession, app: FastAPI, owner_id: str, memory_id: str, text: str) -> None:
     """The owner's change, in place: it stays locked."""
     settings: Settings = app.state.settings
+    text = clean(text)
     row = await _owned(db, owner_id, memory_id)
     if row.status not in ("active", "waiting") or row.removes_id is not None:
         raise Refused(STALE)
@@ -580,6 +695,7 @@ async def pin(db: AsyncSession, owner_id: str, memory_id: str, pinned: bool) -> 
 async def add(db: AsyncSession, app: FastAPI, owner_id: str, text: str, kind: str) -> str:
     """A fact the owner wrote on the Memory page: active and locked."""
     settings: Settings = app.state.settings
+    text = clean(text)
     await _lock(db, owner_id)
     _check_text(text)
     _check_length(text, settings.memory_fact_chars)
@@ -605,9 +721,19 @@ async def add(db: AsyncSession, app: FastAPI, owner_id: str, text: str, kind: st
     return row.id
 
 
-async def delete_all(db: AsyncSession, owner_id: str) -> int:
-    """Everything goes; the trail is reduced to one `deleted_all` event."""
+async def delete_all(db: AsyncSession, owner_id: str, *, settings: Settings | None = None) -> int:
+    """Everything goes; the trail is reduced to one `deleted_all` event, and every chat message
+    about a memory becomes a bare "deleted" notice."""
     await _lock(db, owner_id)
+    msgs = list(await db.scalars(_owner_messages(owner_id)))
+    if msgs:
+        if settings is None:
+            raise RuntimeError("Redacting memory messages needs the app's settings.")
+        await db.execute(
+            update(AssistantMessage)
+            .where(AssistantMessage.id.in_([m.id for m in msgs]))
+            .values(body_json=seal({"action": "deleted"}, settings), memory_id=None)
+        )
     ids = select(Memory.id).where(Memory.owner_id == owner_id).scalar_subquery()
     await db.execute(sql_delete(MemoryUse).where(MemoryUse.memory_id.in_(ids)))
     # Clear self-references first so the delete order doesn't matter.
@@ -624,9 +750,18 @@ async def delete_all(db: AsyncSession, owner_id: str) -> int:
     return result.rowcount
 
 
-async def delete_thread(db: AsyncSession, owner_id: str, thread_id: str) -> int:
-    """Delete what was learned from one chat."""
+async def delete_thread(
+    db: AsyncSession, owner_id: str, thread_id: str, *, settings: Settings | None = None
+) -> int:
+    """Delete what was learned from one of the owner's chats (another's thread: nothing)."""
     await _lock(db, owner_id)
+    mine = await db.scalar(
+        select(AssistantThread.id).where(
+            AssistantThread.id == thread_id, AssistantThread.owner_id == owner_id
+        )
+    )
+    if mine is None:
+        return 0
     rows = list(
         await db.scalars(
             select(Memory).where(Memory.owner_id == owner_id, Memory.source_thread_id == thread_id)
@@ -637,7 +772,7 @@ async def delete_thread(db: AsyncSession, owner_id: str, thread_id: str) -> int:
             select(Memory).where(Memory.id == memory_id, Memory.owner_id == owner_id)
         )
         if row is not None:  # a waiting removal may have gone with its target
-            await _purge(db, row)
+            await _purge(db, row, settings)
     _event(db, owner_id, "deleted_thread", actor="owner", thread_id=thread_id)
     await db.flush()
     return len(rows)
@@ -659,6 +794,7 @@ async def expire(
     *,
     waiting_days: int = _DEFAULTS["memory_waiting_days"].default,
     closed_days: int = _DEFAULTS["memory_closed_days"].default,
+    settings: Settings | None = None,
 ) -> int:
     """Retention: unanswered waiting items after 14 days, closed history after 365 days."""
     waiting = list(
@@ -681,7 +817,7 @@ async def expire(
         if row is None:  # already gone with an earlier one
             continue
         owner_id = row.owner_id
-        await _purge(db, row)
+        await _purge(db, row, settings)
         _event(db, owner_id, "expired", actor="system", memory_id=memory_id)
         n += 1
     await db.flush()

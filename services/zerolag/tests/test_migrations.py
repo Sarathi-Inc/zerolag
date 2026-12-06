@@ -338,3 +338,16 @@ def test_memory_migration_flags_threads_that_read_outside_data() -> None:
     threads = dict(asyncio.run(run("SELECT id, read_outside_data FROM assistant_threads")))
     assert jobs == {"j_mail": True, "j_plan": False, "j_clean": False}
     assert threads == {"t_mail": True, "t_clean": False, "t_none": False}
+
+
+def test_0027_exempt_copy_matches_memory_tools() -> None:
+    """Migration 0027 keeps its own copy of the exempt tools; it must match the code's."""
+    import importlib.util
+
+    from zerolag.memory.tools import EXEMPT
+
+    path = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0027_memory.py"
+    spec = importlib.util.spec_from_file_location("migration_0027", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert set(module.EXEMPT) == set(EXEMPT) and len(module.EXEMPT) == len(EXEMPT)

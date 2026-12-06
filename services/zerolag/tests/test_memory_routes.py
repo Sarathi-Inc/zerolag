@@ -12,7 +12,7 @@ from sqlalchemy import select, update
 from zerolag.assistant.models import AssistantThread
 from zerolag.config import Settings
 from zerolag.memory import checks
-from zerolag.memory.models import Memory, MemoryUse
+from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 
 PW = "correct-horse-battery"
 NOT_FOUND = "That memory doesn't exist."
@@ -149,8 +149,16 @@ async def test_approve_reject(mapp):
     await c.aclose()
 
 
+async def _thread(app, owner_id: str, thread_id: str) -> str:
+    async with app.state.sessionmaker() as s:
+        s.add(AssistantThread(id=thread_id, owner_id=owner_id, title="t"))
+        await s.commit()
+    return thread_id
+
+
 async def test_delete_all_and_by_thread(mapp):
     c, owner = await _signup(mapp, "a@example.com")
+    await _thread(mapp, owner, "thr_1")
     t1 = await _put(mapp, owner, "From chat one", source_thread_id="thr_1")
     await _put(mapp, owner, "From chat two", source_thread_id="thr_2")
     r = await c.delete("/api/memory?thread_id=thr_1")
@@ -351,4 +359,195 @@ async def test_pinned_flag_only_for_pins_on_agent_memories(mapp):
     assert by_id[plain]["pinned"] is False
     assert by_id[written]["pinned"] is False and by_id[written]["locked"] is True
     assert by_id[edited]["pinned"] is False and by_id[edited]["locked"] is True
+    await c.aclose()
+
+
+# --- Final review fixes: erasure reaches chat (I1, ruling R7), replacement cards (I2). --------
+
+
+async def _msg(app, thread_id: str, body: dict, memory_id: str | None) -> None:
+    from zerolag.assistant import runtime as jobs
+
+    async with app.state.sessionmaker() as s:
+        await jobs.post_message(
+            s, app.state.settings, thread_id, "memory", body, memory_id=memory_id
+        )
+        await s.commit()
+
+
+async def _bodies(app, owner_id: str) -> list[dict]:
+    """The owner's `memory` chat messages, unsealed."""
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantMessage
+
+    async with app.state.sessionmaker() as s:
+        rows = (
+            await s.scalars(
+                select(AssistantMessage)
+                .join(AssistantThread, AssistantThread.id == AssistantMessage.thread_id)
+                .where(AssistantThread.owner_id == owner_id, AssistantMessage.kind == "memory")
+                .order_by(AssistantMessage.created_at, AssistantMessage.id)
+            )
+        ).all()
+        return [jobs.unseal(r.body_json, app.state.settings) for r in rows]
+
+
+def _holds(bodies: list[dict], text: str) -> bool:
+    import json
+
+    return any(text in json.dumps(b) for b in bodies)
+
+
+async def _saved(app, owner, thread, text, **kw) -> str:
+    mid = await _put(app, owner, text, source_thread_id=thread, **kw)
+    action = "waiting" if kw.get("status") == "waiting" else "saved"
+    await _msg(app, thread, {"action": action, "memory_id": mid, "text": text, "was": None}, mid)
+    return mid
+
+
+async def test_delete_and_undo_redact_chat_messages(mapp):
+    c, owner = await _signup(mapp, "red1@example.com")
+    t = await _thread(mapp, owner, "thr_red1")
+    a = await _saved(mapp, owner, t, "Likes jazz")
+    assert (await c.delete(f"/api/memory/{a}")).status_code == 200
+    bodies = await _bodies(mapp, owner)
+    assert bodies == [{"action": "deleted"}] and not _holds(bodies, "Likes jazz")
+
+    old = await _put(mapp, owner, "Lives in Paris", status="closed", valid_to=datetime.now(UTC))
+    new = await _put(mapp, owner, "Lives in Rome", replaces_id=old, source_thread_id=t)
+    await _msg(
+        mapp,
+        t,
+        {"action": "saved", "memory_id": new, "text": "Lives in Rome", "was": "Lives in Paris"},
+        new,
+    )
+    assert (await c.post(f"/api/memory/{new}/undo", json={})).status_code == 200
+    bodies = await _bodies(mapp, owner)
+    assert bodies == [{"action": "deleted"}, {"action": "deleted"}]
+    assert not _holds(bodies, "Rome") and not _holds(bodies, "Paris")
+    await c.aclose()
+
+
+async def test_deleting_a_replaced_fact_drops_it_from_the_newer_card(mapp):
+    c, owner = await _signup(mapp, "red2@example.com")
+    t = await _thread(mapp, owner, "thr_red2")
+    old = await _put(mapp, owner, "Works from Pune", status="closed", valid_to=datetime.now(UTC))
+    new = await _put(mapp, owner, "Works from Delhi", replaces_id=old, source_thread_id=t)
+    body = {
+        "action": "saved",
+        "memory_id": new,
+        "text": "Works from Delhi",
+        "was": "Works from Pune",
+    }
+    await _msg(mapp, t, body, new)
+    assert (await c.delete(f"/api/memory/{old}")).status_code == 200
+    assert await _bodies(mapp, owner) == [{**body, "was": None}]
+    await c.aclose()
+
+
+async def test_reject_approve_removal_and_expire_redact(mapp):
+    from zerolag.memory import store
+
+    c, owner = await _signup(mapp, "red3@example.com")
+    t = await _thread(mapp, owner, "thr_red3")
+    w = await _saved(mapp, owner, t, "Likes tea", status="waiting")
+    assert (await c.post(f"/api/memory/{w}/reject", json={})).status_code == 200
+
+    target = await _saved(mapp, owner, t, "Likes cocoa")
+    removal = await _put(mapp, owner, "Likes cocoa", status="waiting", removes_id=target)
+    await _msg(
+        mapp,
+        t,
+        {"action": "removal_waiting", "memory_id": removal, "text": "Likes cocoa"},
+        removal,
+    )
+    assert (await c.post(f"/api/memory/{removal}/approve", json={})).status_code == 200
+    assert await _row(mapp, target) is None and await _row(mapp, removal) is None
+
+    old = await _saved(mapp, owner, t, "Likes chess", status="waiting")
+    async with mapp.state.sessionmaker() as s:
+        await s.execute(
+            update(Memory)
+            .where(Memory.id == old)
+            .values(created_at=datetime.now(UTC) - timedelta(days=15))
+        )
+        await s.commit()
+        assert await store.expire(s, datetime.now(UTC), settings=mapp.state.settings) == 1
+        await s.commit()
+
+    bodies = await _bodies(mapp, owner)
+    assert bodies == [{"action": "deleted"}] * 4
+    for text in ("Likes tea", "Likes cocoa", "Likes chess"):
+        assert not _holds(bodies, text)
+    await c.aclose()
+
+
+async def test_delete_thread_and_delete_all_redact_only_the_owner(mapp):
+    c, owner = await _signup(mapp, "red4@example.com")
+    b, other = await _signup(mapp, "red5@example.com")
+    t1 = await _thread(mapp, owner, "thr_red4a")
+    t2 = await _thread(mapp, owner, "thr_red4b")
+    tb = await _thread(mapp, other, "thr_red5")
+    await _saved(mapp, owner, t1, "Likes jazz")
+    keep = await _saved(mapp, owner, t2, "Likes tea")
+    theirs = await _saved(mapp, other, tb, "Likes chess")
+
+    assert (await c.delete(f"/api/memory?thread_id={t1}")).json() == {"deleted": 1}
+    bodies = await _bodies(mapp, owner)
+    assert not _holds(bodies, "Likes jazz") and _holds(bodies, "Likes tea")
+
+    assert (await c.delete("/api/memory")).json() == {"deleted": 1}
+    assert await _row(mapp, keep) is None
+    bodies = await _bodies(mapp, owner)
+    assert bodies == [{"action": "deleted"}, {"action": "deleted"}]
+    # The other person's messages are untouched.
+    assert await _bodies(mapp, other) == [
+        {"action": "saved", "memory_id": theirs, "text": "Likes chess", "was": None}
+    ]
+    await c.aclose()
+    await b.aclose()
+
+
+async def test_delete_thread_of_another_owner_does_nothing(mapp):
+    c, owner = await _signup(mapp, "red6@example.com")
+    b, other = await _signup(mapp, "red7@example.com")
+    tb = await _thread(mapp, other, "thr_red7")
+    mine = await _put(mapp, owner, "From a thread id I don't own", source_thread_id=tb)
+    assert (await c.delete(f"/api/memory?thread_id={tb}")).json() == {"deleted": 0}
+    assert await _row(mapp, mine) is not None
+    async with mapp.state.sessionmaker() as s:
+        events = (await s.scalars(select(MemoryEvent).where(MemoryEvent.owner_id == owner))).all()
+    assert [e.event for e in events] == []
+    await c.aclose()
+    await b.aclose()
+
+
+async def test_waiting_replacement_shows_and_checks_what_it_replaces(mapp):
+    c, owner = await _signup(mapp, "rep@example.com")
+    old = await _put(mapp, owner, "Lives in Paris")
+    w = await _put(mapp, owner, "Lives in Rome", status="waiting", replaces_id=old)
+    plain = await _put(mapp, owner, "Likes tea", status="waiting")
+    by_id = {m["id"]: m for m in (await c.get("/api/memory?status=waiting")).json()["memories"]}
+    assert by_id[w]["replaces_text"] == "Lives in Paris"
+    assert by_id[plain]["replaces_text"] is None
+
+    # Locked since the card was shown: refused, nothing changes.
+    assert (await c.patch(f"/api/memory/{old}", json={"pinned": True})).status_code == 200
+    r = await c.post(f"/api/memory/{w}/approve", json={})
+    assert r.status_code == 409 and r.json()["detail"] == STALE
+    assert (await _row(mapp, w)).status == "waiting"
+    assert (await _row(mapp, old)).status == "active"
+
+    # No longer active (closed by another change): refused.
+    old2 = await _put(mapp, owner, "Works from Pune", status="closed", valid_to=datetime.now(UTC))
+    w2 = await _put(mapp, owner, "Works from Delhi", status="waiting", replaces_id=old2)
+    r = await c.post(f"/api/memory/{w2}/approve", json={})
+    assert r.status_code == 409 and r.json()["detail"] == STALE
+
+    # Still active and unlocked: approved, and the old fact closes.
+    old3 = await _put(mapp, owner, "Drinks coffee")
+    w3 = await _put(mapp, owner, "Drinks tea", status="waiting", replaces_id=old3)
+    assert (await c.post(f"/api/memory/{w3}/approve", json={})).status_code == 200
+    assert (await _row(mapp, w3)).status == "active"
+    assert (await _row(mapp, old3)).status == "closed"
     await c.aclose()

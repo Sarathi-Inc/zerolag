@@ -178,7 +178,7 @@ async def _remember(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     text = data.get("text")
     if not isinstance(text, str) or not text.strip():
         return _refused(BAD_TEXT)
-    text = text.strip()
+    text = store.clean(text)
     kind, basis, applies = data.get("kind"), data.get("basis"), data.get("applies_to")
     if kind not in KINDS:
         return _refused(BAD_KIND)
@@ -221,16 +221,13 @@ async def _remember(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
             return _refused(exc.sentence)
         await db.commit()
     if not saved.duplicate:
-        if saved.status == "active":
-            body = {
-                "action": "saved",
-                "memory_id": saved.memory_id,
-                "text": text,
-                "was": saved.replaced_text,
-            }
-        else:
-            body = {"action": "waiting", "memory_id": saved.memory_id, "text": text}
-        await ctx.post("memory", body)
+        body = {
+            "action": "saved" if saved.status == "active" else "waiting",
+            "memory_id": saved.memory_id,
+            "text": text,
+            "was": saved.replaced_text,
+        }
+        await ctx.post("memory", body, memory_id=saved.memory_id)
     result: dict = {"ok": True, "status": saved.status, "memory_id": saved.memory_id}
     if saved.duplicate:
         result["duplicate"] = True
@@ -261,6 +258,7 @@ async def _forget(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                 thread_id=ctx.thread_id,
                 job_id=ctx.job_id,
                 waiting_limit=ctx.settings.memory_waiting_per_job,
+                settings=ctx.settings,
                 **_trust(job, thread),
             )
         except store.Refused as exc:
@@ -273,13 +271,16 @@ async def _forget(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     for text, outcome, memory_id in done:
         if outcome == "deleted":
             forgotten.append(text)
-            await ctx.post("memory", {"action": "forgotten", "text": text})
         else:
             waiting_texts.append(text)
             await ctx.post(
                 "memory",
                 {"action": "removal_waiting", "memory_id": memory_id, "text": text},
+                memory_id=memory_id,
             )
+    if forgotten:
+        # No fact text: what was forgotten is gone from chat too (ruling R7).
+        await ctx.post("memory", {"action": "forgotten", "count": len(forgotten)})
     return jobs.ToolOutcome(
         {
             "ok": True,

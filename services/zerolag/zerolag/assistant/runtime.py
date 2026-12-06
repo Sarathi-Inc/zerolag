@@ -363,10 +363,17 @@ async def post_message(
     *,
     role: str = "assistant",
     job_id: str | None = None,
+    memory_id: str | None = None,
 ) -> str:
-    """Add a chat message (its body encrypted) and touch the thread. The caller commits."""
+    """Add a chat message (its body encrypted) and touch the thread. The caller commits.
+    `memory_id` marks a `memory` message's memory, so erasing it can redact the message."""
     row = AssistantMessage(
-        thread_id=thread_id, job_id=job_id, role=role, kind=kind, body_json=seal(body, settings)
+        thread_id=thread_id,
+        job_id=job_id,
+        role=role,
+        kind=kind,
+        body_json=seal(body, settings),
+        memory_id=memory_id,
     )
     db.add(row)
     await db.execute(
@@ -396,10 +403,16 @@ class JobContext:
         identity = await _identity(self.app, self.job_id)
         return await call_tool(self.app, identity, name, data, run_id=self.job_id)
 
-    async def post(self, kind: str, body: dict) -> str:
+    async def post(self, kind: str, body: dict, *, memory_id: str | None = None) -> str:
         async with _sm(self.app)() as db:
             message_id = await post_message(
-                db, self.settings, self.thread_id, kind, body, job_id=self.job_id
+                db,
+                self.settings,
+                self.thread_id,
+                kind,
+                body,
+                job_id=self.job_id,
+                memory_id=memory_id,
             )
             await db.commit()
         return message_id

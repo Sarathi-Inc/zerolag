@@ -17,7 +17,11 @@ _KEY_PREFIX = re.compile(
     r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}"
     r"|xox[abposr]-[A-Za-z0-9\-]{4,}|AKIA[0-9A-Z]{12,})"
 )
-_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
+# A 32+ character run counts as a token only if it mixes letters and digits and has no "/":
+# hyphenated phrases and URL paths are not secrets.
+_LONG_RUN = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
+_LETTER = re.compile(r"[A-Za-z]")
+_DIGIT = re.compile(r"\d")
 _PASSWORD = re.compile(r"\b(?:password|passcode)\s*(?::|is\b)", re.IGNORECASE)
 
 _INSTRUCTION_PATTERNS = (
@@ -86,6 +90,13 @@ def _iban(text: str) -> bool:
     return False
 
 
+def _long_token(text: str) -> bool:
+    return any(
+        "/" not in run and _LETTER.search(run) and _DIGIT.search(run)
+        for run in (m.group() for m in _LONG_RUN.finditer(text))
+    )
+
+
 def never_save(text: str) -> bool:
     """Card numbers, IBANs, long account numbers, keys, tokens and passwords."""
     if _card(text) or _iban(text):
@@ -94,7 +105,7 @@ def never_save(text: str) -> bool:
         _IBAN.search(text)
         or _LONG_DIGITS.search(text)
         or _KEY_PREFIX.search(text)
-        or _LONG_TOKEN.search(text)
+        or _long_token(text)
         or _PASSWORD.search(text)
     )
 

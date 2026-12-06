@@ -107,6 +107,7 @@ class AssistantMessage(Base):
             name="ck_assistant_messages_kind",
         ),
         Index("ix_assistant_messages_thread_id_created_at", "thread_id", "created_at"),
+        Index("ix_assistant_messages_memory_id", "memory_id"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("asm"))
@@ -116,6 +117,8 @@ class AssistantMessage(Base):
     role: Mapped[MessageRole] = mapped_column(String)
     kind: Mapped[MessageKind] = mapped_column(String)
     body_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext of the JSON body
+    # A `memory` message's memory (plain, so erasing a memory can find its messages unsealed).
+    memory_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
