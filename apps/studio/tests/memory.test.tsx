@@ -38,6 +38,7 @@ const row = (over: Partial<MemoryRow>): MemoryRow => ({
   agent: "Assistant",
   thread_id: null,
   removes_id: null,
+  replaces_text: null,
   created_at: "2026-12-01T10:00:00Z",
   valid_from: "2026-12-01T10:00:00Z",
   valid_to: null,
@@ -61,8 +62,20 @@ describe("memory chat messages", () => {
     const out = html(msg("memory", { action: "saved", memory_id: "x", text: "Likes tea", was: "Likes coffee" }));
     expect(out).toContain("was: Likes coffee");
   });
-  it("forgotten reads Forgotten", () => {
-    expect(html(msg("memory", { action: "forgotten", text: "Likes tea" }))).toContain("Forgotten: Likes tea");
+  it("forgotten shows only the count", () => {
+    expect(html(msg("memory", { action: "forgotten", count: 1 }))).toContain("Forgotten 1 memory.");
+    expect(html(msg("memory", { action: "forgotten", count: 3 }))).toContain("Forgotten 3 memories.");
+  });
+  it("deleted is a muted line with no buttons", () => {
+    const out = html(msg("memory", { action: "deleted" }));
+    expect(out).toContain("Memory deleted.");
+    expect(out).not.toContain("<button");
+  });
+  it("a waiting replacement shows what it replaces", () => {
+    const out = html(msg("memory", { action: "waiting", memory_id: "x", text: "Lives in Rome", was: "Lives in Paris" }));
+    expect(out).toContain("Replaces: Lives in Paris");
+    const plain = html(msg("memory", { action: "waiting", memory_id: "x", text: "Likes tea", was: null }));
+    expect(plain).not.toContain("Replaces:");
   });
   it("waiting has Approve and Reject", () => {
     const out = html(msg("memory", { action: "waiting", memory_id: "x", text: "Likes tea" }));
@@ -89,6 +102,10 @@ describe("memory page", () => {
     expect(out).toContain("Waiting for you");
     expect(out).toContain("Remember this?");
     expect(out).toContain("Forget this?");
+  });
+  it("Waiting shows the fact a replacement would close", () => {
+    const out = page([row({ id: "w", status: "waiting", text: "Lives in Rome", replaces_text: "Lives in Paris" })]);
+    expect(out).toContain("Replaces: Lives in Paris");
   });
   it("shows history ranges", () => {
     const out = page([row({ status: "closed", valid_to: "2026-12-05T10:00:00Z" })]);

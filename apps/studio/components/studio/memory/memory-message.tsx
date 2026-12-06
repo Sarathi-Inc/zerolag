@@ -11,11 +11,14 @@ export function DecisionCard({
   memoryId,
   text,
   removal,
+  was,
   onDone,
 }: {
   memoryId: string;
   text: string;
   removal: boolean;
+  /** The fact a waiting replacement would close, if any. */
+  was?: string | null;
   onDone?: () => void;
 }) {
   const [state, setState] = useState<"open" | "busy" | "Approved" | "Rejected" | typeof ALREADY_HANDLED>("open");
@@ -41,6 +44,7 @@ export function DecisionCard({
     <div className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4">
       <p className="text-[13px] font-medium text-muted">{removal ? "Forget this?" : "Remember this?"}</p>
       <p className="text-[15px] break-words whitespace-pre-wrap text-text">{text}</p>
+      {was && !removal ? <p className="text-[13px] break-words text-muted">Replaces: {was}</p> : null}
       {state === "open" || state === "busy" ? (
         <div className="flex gap-2">
           <Button size="sm" disabled={state === "busy"} onClick={() => void decide(true)}>
@@ -103,6 +107,12 @@ function Saved({ id, text, was }: { id: string; text: string; was: string }) {
   );
 }
 
+/** "Forgotten 1 memory." / "Forgotten 3 memories." (no fact text: it is gone from chat too). */
+export function forgottenLine(count: number): string {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+  return n === 1 ? "Forgotten 1 memory." : `Forgotten ${n} memories.`;
+}
+
 /** A chat message of kind "memory": what was noted, forgotten, or is waiting for an answer. */
 export function MemoryMessage({ body }: { body: Record<string, unknown> }) {
   const text = str(body.text);
@@ -111,10 +121,20 @@ export function MemoryMessage({ body }: { body: Record<string, unknown> }) {
     case "saved":
       return <Saved id={id} text={text} was={str(body.was)} />;
     case "forgotten":
-      return <p className="px-1 text-[15px] break-words text-text">Forgotten: {text}</p>;
+      return <p className="px-1 text-[15px] text-text">{forgottenLine(Number(body.count))}</p>;
+    case "deleted":
+      // The memory was deleted; its text is gone from chat too.
+      return <p className="px-1 text-[13px] text-muted">Memory deleted.</p>;
     case "waiting":
     case "removal_waiting":
-      return id ? <DecisionCard memoryId={id} text={text} removal={body.action === "removal_waiting"} /> : null;
+      return id ? (
+        <DecisionCard
+          memoryId={id}
+          text={text}
+          removal={body.action === "removal_waiting"}
+          was={str(body.was) || null}
+        />
+      ) : null;
     default:
       return null;
   }

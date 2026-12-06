@@ -23,6 +23,8 @@ export interface MemoryRow {
   thread_id: string | null;
   /** Set on a waiting row that asks to forget another memory. */
   removes_id: string | null;
+  /** Set on a waiting replacement: the text of the fact it would close. */
+  replaces_text: string | null;
   created_at: string | null;
   valid_from: string | null;
   valid_to: string | null;

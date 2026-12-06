@@ -14,7 +14,13 @@ export function MemoryWaiting({ rows, onChanged }: { rows: MemoryRow[]; onChange
       <ul className="flex flex-col gap-2">
         {rows.map((r) => (
           <li key={r.id}>
-            <DecisionCard memoryId={r.id} text={r.text} removal={!!r.removes_id} onDone={onChanged} />
+            <DecisionCard
+              memoryId={r.id}
+              text={r.text}
+              removal={!!r.removes_id}
+              was={r.replaces_text}
+              onDone={onChanged}
+            />
           </li>
         ))}
       </ul>
