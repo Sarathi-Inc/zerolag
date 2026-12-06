@@ -332,3 +332,23 @@ async def test_export_md_collapses_newlines(mapp):
     assert "\n## Fake heading" not in r.text
     assert "Line one ## Fake heading" in r.text
     await c.aclose()
+
+
+async def test_pinned_flag_only_for_pins_on_agent_memories(mapp):
+    c, owner = await _signup(mapp, "pin@example.com")
+    pinned = await _put(mapp, owner, "Agent saved and pinned", locked=True)
+    plain = await _put(mapp, owner, "Agent saved, not pinned")
+    written = (await c.post("/api/memory", json={"text": "Owner wrote it", "kind": "fact"})).json()[
+        "id"
+    ]
+    edited = await _put(mapp, owner, "Agent saved then edited")
+    assert (
+        await c.patch(f"/api/memory/{edited}", json={"text": "Edited by owner"})
+    ).status_code == 200
+    assert (await c.patch(f"/api/memory/{edited}", json={"pinned": True})).status_code == 200
+    by_id = {m["id"]: m for m in (await c.get("/api/memory")).json()["memories"]}
+    assert by_id[pinned]["pinned"] is True
+    assert by_id[plain]["pinned"] is False
+    assert by_id[written]["pinned"] is False and by_id[written]["locked"] is True
+    assert by_id[edited]["pinned"] is False and by_id[edited]["locked"] is True
+    await c.aclose()

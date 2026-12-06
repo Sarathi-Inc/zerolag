@@ -16,6 +16,8 @@ export interface MemoryRow {
   status: MemoryStatus;
   /** Pinned, or written or edited by the person: agents can't change it. */
   locked: boolean;
+  /** Pinned by the person on something an agent saved (the only locks Unpin can undo). */
+  pinned: boolean;
   source_kind: string;
   agent: string | null;
   thread_id: string | null;

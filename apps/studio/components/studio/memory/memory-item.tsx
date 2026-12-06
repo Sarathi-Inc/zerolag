@@ -11,6 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 
+const LOCKED_OWN = "Locked (you wrote it)";
+
 /** One remembered fact, or (read-only) one closed fact in History. */
 export function MemoryItem({
   memory: m,
@@ -78,9 +80,9 @@ export function MemoryItem({
             <span className="inline-flex h-6 items-center rounded-full bg-surface-muted px-2.5 text-xs font-medium text-text">Inferred</span>
           ) : null}
           {m.locked ? (
-            <span className="inline-flex items-center text-muted" title="Pinned">
+            <span className="inline-flex items-center text-muted" title={m.pinned ? "Pinned" : LOCKED_OWN}>
               <Lock className="size-3.5" aria-hidden="true" />
-              <span className="sr-only">Pinned</span>
+              <span className="sr-only">{m.pinned ? "Pinned" : LOCKED_OWN}</span>
             </span>
           ) : null}
         </div>
@@ -100,9 +102,11 @@ export function MemoryItem({
           <Button size="sm" variant="tertiary" disabled={busy} onClick={() => setEditing(true)}>
             Edit
           </Button>
-          <Button size="sm" variant="tertiary" disabled={busy} aria-pressed={m.locked} onClick={() => void run(() => pinMemory(m.id, !m.locked))}>
-            <Pin aria-hidden="true" /> {m.locked ? "Unpin" : "Pin"}
-          </Button>
+          {m.pinned || !m.locked ? (
+            <Button size="sm" variant="tertiary" disabled={busy} aria-pressed={m.pinned} onClick={() => void run(() => pinMemory(m.id, !m.pinned))}>
+              <Pin aria-hidden="true" /> {m.pinned ? "Unpin" : "Pin"}
+            </Button>
+          ) : null}
           <Button size="sm" variant="tertiary" disabled={busy} onClick={() => setConfirming(true)}>
             Delete
           </Button>

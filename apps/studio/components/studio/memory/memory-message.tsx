@@ -28,7 +28,7 @@ export function DecisionCard({
       setState(approve ? "Approved" : "Rejected");
       onDone?.();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
         setState(ALREADY_HANDLED);
         onDone?.();
       } else {
@@ -65,7 +65,7 @@ export function DecisionCard({
 }
 
 function Saved({ id, text, was }: { id: string; text: string; was: string }) {
-  const [state, setState] = useState<"open" | "busy" | "undone">("open");
+  const [state, setState] = useState<"open" | "busy" | "undone" | "gone">("open");
   const [error, setError] = useState<string | null>(null);
   async function undo() {
     setState("busy");
@@ -74,7 +74,8 @@ function Saved({ id, text, was }: { id: string; text: string; was: string }) {
       await undoMemory(id);
       setState("undone");
     } catch (e) {
-      setState("open");
+      const stale = e instanceof ApiError && (e.status === 404 || e.status === 409);
+      setState(stale ? "gone" : "open");
       setError(errorMessage(e));
     }
   }
@@ -86,7 +87,7 @@ function Saved({ id, text, was }: { id: string; text: string; was: string }) {
           <span role="status" className="text-[13px] text-muted">
             Undone
           </span>
-        ) : (
+        ) : state === "gone" ? null : (
           <Button size="sm" variant="tertiary" disabled={state === "busy"} onClick={() => void undo()}>
             Undo
           </Button>

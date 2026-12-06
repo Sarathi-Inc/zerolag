@@ -33,6 +33,7 @@ const row = (over: Partial<MemoryRow>): MemoryRow => ({
   sensitive: false,
   status: "active",
   locked: false,
+  pinned: false,
   source_kind: "agent",
   agent: "Assistant",
   thread_id: null,
@@ -109,6 +110,18 @@ describe("memory page", () => {
     expect(out).toContain("Used 2026-12-04");
     expect(out).toContain("Edit");
     expect(out).toContain("Delete");
+  });
+  it("pin states: Pin, Unpin, or locked with no button", () => {
+    const free = page([row({})]);
+    expect(free).toContain("Pin");
+    expect(free).not.toContain("Unpin");
+    const pinned = page([row({ locked: true, pinned: true })]);
+    expect(pinned).toContain("Unpin");
+    const own = page([row({ locked: true, pinned: false, source_kind: "owner" })]);
+    expect(own).toContain("Locked (you wrote it)");
+    expect(own).not.toContain("Unpin");
+    expect(own).not.toContain(">Pin<");
+    expect(own).not.toMatch(/Pin\s*<\/button>/);
   });
   it("labels", () => {
     expect(appliesLabel(row({ applies_label: "Everywhere" }))).toBe("Everywhere");

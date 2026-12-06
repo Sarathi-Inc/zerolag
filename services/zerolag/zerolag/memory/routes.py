@@ -16,7 +16,7 @@ from zerolag.assistant.models import AssistantJob
 from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.memory import store
-from zerolag.memory.models import Memory, MemoryUse
+from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 
 NOT_FOUND = "That memory doesn't exist."
 ASSISTANT = "Assistant"
@@ -90,6 +90,19 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
     wanted |= {r.applies_to.split(":", 1)[1] for r in rows if r.applies_to.startswith("agent:")}
     wanted |= {a for lst in uses.values() for a, _ in lst if a}
     names = await _agent_names(db, owner.id, wanted)
+    edited: set[str] = set()
+    if ids:
+        edited = set(
+            (
+                await db.scalars(
+                    select(MemoryEvent.memory_id).where(
+                        MemoryEvent.owner_id == owner.id,
+                        MemoryEvent.memory_id.in_(ids),
+                        MemoryEvent.event == "edited",
+                    )
+                )
+            ).all()
+        )
 
     def name_of(agent_id: str | None) -> str:
         return names.get(agent_id or "", ASSISTANT)
@@ -119,6 +132,9 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
                 "sensitive": r.sensitive,
                 "status": r.status,
                 "locked": r.locked,
+                # Pinned by the person on something an agent saved; written or edited
+                # memories are locked too, but unpinning them does nothing.
+                "pinned": r.locked and r.source_kind != "owner" and r.id not in edited,
                 "source_kind": r.source_kind,
                 "agent": "You"
                 if r.source_kind == "owner"
