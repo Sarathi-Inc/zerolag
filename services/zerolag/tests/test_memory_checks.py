@@ -26,6 +26,8 @@ from zerolag.memory import checks
         "exp 2027 4111 1111 1111 1111",
         "IBAN DE89 3704 0044 0532 0130 00",
         "iban de89-3704-0044-0532-0130-00 for rent",
+        "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "Zm9vYmFyYmF6cXV4/cXV1eDEyMzQ1Njc4OTBhYmNkZWZn",
     ],
 )
 def test_never_save_catches(text: str) -> None:

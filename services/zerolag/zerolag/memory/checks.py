@@ -17,9 +17,11 @@ _KEY_PREFIX = re.compile(
     r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_\w{8,}"
     r"|xox[abposr]-[A-Za-z0-9\-]{4,}|AKIA[0-9A-Z]{12,})"
 )
-# A 32+ character run counts as a token only if it mixes letters and digits and has no "/":
-# hyphenated phrases and URL paths are not secrets.
+# A 32+ character run counts as a token if it mixes letters and digits. A run with "/" is a
+# URL path (not a secret) only when every part is lowercase path words (ruling R10); base64
+# with "/" is judged whole. Hyphenated phrases have no digits.
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
+_PATH_PART = re.compile(r"[a-z0-9._-]+")
 _LETTER = re.compile(r"[A-Za-z]")
 _DIGIT = re.compile(r"\d")
 _PASSWORD = re.compile(r"\b(?:password|passcode)\s*(?::|is\b)", re.IGNORECASE)
@@ -91,10 +93,13 @@ def _iban(text: str) -> bool:
 
 
 def _long_token(text: str) -> bool:
-    return any(
-        "/" not in run and _LETTER.search(run) and _DIGIT.search(run)
-        for run in (m.group() for m in _LONG_RUN.finditer(text))
-    )
+    for m in _LONG_RUN.finditer(text):
+        run = m.group()
+        if "/" in run and all(_PATH_PART.fullmatch(part) for part in run.split("/")):
+            continue
+        if _LETTER.search(run) and _DIGIT.search(run):
+            return True
+    return False
 
 
 def never_save(text: str) -> bool:
