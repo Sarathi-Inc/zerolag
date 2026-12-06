@@ -11,7 +11,7 @@ from typing import Literal
 
 from fastapi import FastAPI
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
@@ -134,8 +134,17 @@ async def _purge(db: AsyncSession, row: Memory) -> None:
 
 
 async def _duplicate(
-    db: AsyncSession, owner_id: str, hash_: str, vector: list[float], applies_to: str, cosine: float
+    db: AsyncSession,
+    owner_id: str,
+    hash_: str,
+    vector: list[float],
+    applies_to: str,
+    cosine: float,
+    exclude_id: str | None,
 ) -> Memory | None:
+    """An existing fact this one repeats. The fact being replaced never counts (ruling R4): a
+    correction is close to what it corrects."""
+    not_target = Memory.id != exclude_id if exclude_id is not None else true()
     same = await db.scalar(
         select(Memory)
         .where(
@@ -143,6 +152,7 @@ async def _duplicate(
             Memory.text_hash == hash_,
             Memory.status.in_(("active", "waiting")),
             Memory.removes_id.is_(None),
+            not_target,
         )
         .order_by(Memory.created_at)
         .limit(1)
@@ -158,10 +168,24 @@ async def _duplicate(
             Memory.applies_to == applies_to,
             Memory.removes_id.is_(None),
             Memory.embedding.is_not(None),
+            not_target,
             distance <= 1 - cosine,
         )
         .order_by(distance)
         .limit(1)
+    )
+
+
+async def _waiting_in_job(db: AsyncSession, owner_id: str, job_id: str) -> int:
+    """Waiting saves and waiting removals from one job."""
+    return await db.scalar(
+        select(func.count())
+        .select_from(Memory)
+        .where(
+            Memory.owner_id == owner_id,
+            Memory.status == "waiting",
+            Memory.source_job_id == job_id,
+        )
     )
 
 
@@ -234,7 +258,9 @@ async def save(
     hash_ = checks.text_hash(text)
     vector = await embed_text(app, text)
     # Duplicates first (ruling R1): re-saving a known fact returns it, even at the cap.
-    dup = await _duplicate(db, owner_id, hash_, vector, applies_to, settings.memory_dup_cosine)
+    dup = await _duplicate(
+        db, owner_id, hash_, vector, applies_to, settings.memory_dup_cosine, replaces_id
+    )
     active = await _active_count(db, owner_id)
     if dup is not None:
         return SaveResult(
@@ -246,18 +272,13 @@ async def save(
         )
     if active >= settings.memory_max_count:
         raise Refused(FULL)
-    if status == "waiting" and job_id is not None:
-        waiting = await db.scalar(
-            select(func.count())
-            .select_from(Memory)
-            .where(
-                Memory.owner_id == owner_id,
-                Memory.status == "waiting",
-                Memory.source_job_id == job_id,
-            )
-        )
-        if waiting >= settings.memory_waiting_per_job:
-            raise Refused(WAITING_LIMIT)
+    # Without a job (owner and API paths) there is no per-job limit.
+    if (
+        status == "waiting"
+        and job_id is not None
+        and await _waiting_in_job(db, owner_id, job_id) >= settings.memory_waiting_per_job
+    ):
+        raise Refused(WAITING_LIMIT)
 
     target: Memory | None = None
     if replaces_id is not None:
@@ -333,13 +354,18 @@ async def forget(
     agent_id: str | None,
     thread_id: str | None,
     job_id: str | None,
+    waiting_limit: int = _DEFAULTS["memory_waiting_per_job"].default,
 ) -> list[tuple[str, str]]:
     """Delete the owner's memories at once, or, after outside data or in a routine, ask the
-    person with a waiting removal. Ids that aren't the owner's live memories are skipped."""
+    person with a waiting removal. Ids that aren't the owner's live memories are skipped.
+
+    Waiting removals count toward the job's waiting limit. When the new ones would pass it, the
+    whole call is refused and nothing is written. A target that already has a waiting removal
+    reuses it."""
     await _lock(db, owner_id)
     trusted = decide_status(routine_thread=routine_thread, read_outside_data=read_outside_data)
     actor = agent_id or "system"
-    out: list[tuple[str, str]] = []
+    rows: list[Memory] = []
     for memory_id in dict.fromkeys(query_ids):
         row = await db.scalar(
             select(Memory)
@@ -351,8 +377,32 @@ async def forget(
             )
             .with_for_update()
         )
-        if row is None:
-            continue
+        if row is not None:
+            rows.append(row)
+
+    pending: set[str] = set()
+    if trusted == "waiting" and rows:
+        pending = set(
+            await db.scalars(
+                select(Memory.removes_id).where(
+                    Memory.owner_id == owner_id,
+                    Memory.status == "waiting",
+                    Memory.removes_id.in_([r.id for r in rows]),
+                )
+            )
+        )
+        new = sum(1 for r in rows if r.id not in pending)
+        # Without a job (owner and API paths) there is no per-job limit.
+        if (
+            new
+            and job_id is not None
+            and await _waiting_in_job(db, owner_id, job_id) + new > waiting_limit
+        ):
+            raise Refused(WAITING_LIMIT)
+
+    out: list[tuple[str, str]] = []
+    for row in rows:
+        memory_id = row.id
         if trusted == "active":
             # The person asked in their own words: locked rows go too.
             hash_ = row.text_hash
@@ -368,6 +418,8 @@ async def forget(
                 thread_id=thread_id,
             )
             out.append((row.text, "deleted"))
+        elif memory_id in pending:
+            out.append((row.text, "removal_waiting"))
         else:
             removal = Memory(
                 owner_id=owner_id,

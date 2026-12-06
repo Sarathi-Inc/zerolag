@@ -364,7 +364,7 @@ async def test_forget_deletes_or_waits(mapp, db) -> None:
             select(Memory).where(Memory.owner_id == owner, Memory.removes_id.is_not(None))
         )
     )
-    assert len(removals) == 2
+    assert len(removals) == 1  # asking twice reuses the waiting removal
     for rm in removals:
         assert rm.status == "waiting" and rm.source_kind == "outside"
         assert rm.removes_id == c.memory_id and rm.text == "Likes tea"
@@ -616,3 +616,74 @@ async def test_expire_waiting_and_closed(mapp, db) -> None:
     assert await _row(db, new_wait.memory_id) is not None
     assert (await _row(db, recent_closed.memory_id)).status == "closed"
     assert "expired" in [e.event for e in await _events(db, owner)]
+
+
+async def test_replacement_not_swallowed_as_duplicate(mapp, db) -> None:
+    """Ruling R4: the replaced fact is never its own replacement's duplicate."""
+    from zerolag.knowledge import jobs as ingest
+
+    class SameVector:
+        def embed_docs(self, texts):
+            return [[1.0] + [0.0] * 767 for _ in texts]
+
+        def embed_query(self, text):
+            return [1.0] + [0.0] * 767
+
+    ingest.runtime(mapp).embedder = SameVector()
+    owner = await _user(db)
+    old = await _save(db, mapp, owner, "Prefers meetings at 9am")
+    # Without replaces it is a near-duplicate...
+    near = await _save(db, mapp, owner, "Prefers meetings at 10am")
+    assert near.duplicate and near.memory_id == old.memory_id
+    # ...with replaces it is stored and closes the old fact.
+    new = await _save(db, mapp, owner, "Prefers meetings at 10am", replaces_id=old.memory_id)
+    assert not new.duplicate and new.memory_id != old.memory_id
+    assert new.replaced_text == "Prefers meetings at 9am"
+    assert (await _row(db, old.memory_id)).status == "closed"
+    # The same text as the target (hash duplicate) is not swallowed either.
+    again = await _save(db, mapp, owner, "Prefers meetings at 10am.", replaces_id=new.memory_id)
+    assert not again.duplicate
+
+
+async def _untrusted_forget(db, owner, ids, job_id="job_f"):
+    out = await store.forget(
+        db,
+        owner_id=owner,
+        query_ids=ids,
+        read_outside_data=True,
+        routine_thread=False,
+        agent_id=None,
+        thread_id="thr_1",
+        job_id=job_id,
+    )
+    await db.commit()
+    return out
+
+
+async def test_forget_removal_deduped_and_capped(mapp, db) -> None:
+    owner = await _user(db)
+    c = await _save(db, mapp, owner, "Likes tea")
+    assert await _untrusted_forget(db, owner, [c.memory_id]) == [("Likes tea", "removal_waiting")]
+    # Asking again returns the existing waiting removal; no second row.
+    assert await _untrusted_forget(db, owner, [c.memory_id]) == [("Likes tea", "removal_waiting")]
+    assert await _count(db, owner, Memory.removes_id == c.memory_id) == 1
+
+    # The per-job waiting limit counts removals: 9 waiting adds + 1 removal = 10.
+    db.add_all(_bulk(owner, 9, status="waiting", source_job_id="job_f"))
+    await db.commit()
+    d = await _save(db, mapp, owner, "Likes jazz")
+    with pytest.raises(store.Refused) as e:
+        await _untrusted_forget(db, owner, [d.memory_id])
+    assert e.value.sentence == WAITING_LIMIT
+    await db.rollback()
+    assert await _count(db, owner, Memory.removes_id == d.memory_id) == 0
+    # A save in the same job is refused too, and another job still may ask.
+    with pytest.raises(store.Refused) as e:
+        await store.save(
+            db, mapp, owner_id=owner, text="Likes cocoa", **_args(status="waiting", job_id="job_f")
+        )
+    assert e.value.sentence == WAITING_LIMIT
+    await db.rollback()
+    assert await _untrusted_forget(db, owner, [d.memory_id], job_id="job_g") == [
+        ("Likes jazz", "removal_waiting")
+    ]

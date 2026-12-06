@@ -22,6 +22,10 @@ from zerolag.memory import checks
         "Password: hunter2",
         "the door passcode is 4321",
         "account 123456789",
+        "card 4111 1111 1111 1111 123",
+        "exp 2027 4111 1111 1111 1111",
+        "IBAN DE89 3704 0044 0532 0130 00",
+        "iban de89-3704-0044-0532-0130-00 for rent",
     ],
 )
 def test_never_save_catches(text: str) -> None:
@@ -37,6 +41,8 @@ def test_never_save_catches(text: str) -> None:
         "Is risk-averse about new vendors",
         "Changed the password policy last year",
         "card 4111 1111 1111 1112",  # not Luhn-valid, and no run of 9 digits
+        "Owns an mp34 player with bass boost",  # IBAN-shaped but fails the mod-97 check
+        "Has room AB12 3456 7890 1234 booked",
     ],
 )
 def test_never_save_allows(text: str) -> None:
