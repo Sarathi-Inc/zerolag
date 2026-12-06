@@ -23,6 +23,10 @@ import {
   type Msg,
   type ThreadSummary,
 } from "@/lib/assistant";
+import { deleteThreadMemories } from "@/lib/memory";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AssistantComposerView } from "./composer-view";
 import { MessageView } from "./message-view";
@@ -68,6 +72,7 @@ export function ThreadList({ threads, current }: { threads: ThreadSummary[] | nu
           )}
         >
           <span className="truncate">{t.title || "New chat"}</span>
+          {t.private ? <span className="shrink-0 text-xs text-muted">Private</span> : null}
           {t.active ? <span aria-label="Working" className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
         </Link>
       ))}
@@ -83,6 +88,8 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
   const [threads, setThreads] = useState<ThreadSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(!threadId);
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
   const last = useRef<string | undefined>(undefined);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -99,6 +106,7 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
         if (!live) return;
         setMessages(t.messages);
         setJob(t.job);
+        setIsPrivate(!!t.private);
         last.current = t.messages[t.messages.length - 1]?.id;
         setLoaded(true);
       },
@@ -140,7 +148,7 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
   async function send(text: string) {
     try {
       if (!threadId) {
-        const r = await startThread(text);
+        const r = await startThread(text, isPrivate);
         router.push(threadHref(r.thread_id));
         return;
       }
@@ -174,6 +182,16 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
         <ThreadList threads={threads} current={threadId} />
       </aside>
       <section aria-label="Assistant" className="flex min-w-0 flex-1 flex-col gap-4">
+        {threadId && loaded ? (
+          <div className="flex items-center justify-between gap-2">
+            {isPrivate ? <span className="text-[13px] font-medium text-muted">Private</span> : <span />}
+            {!isPrivate ? (
+              <Button variant="tertiary" size="sm" onClick={() => setForgetting(true)}>
+                Delete what this chat taught
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="flex flex-col gap-3">
           {error ? (
             <p role="alert" className="text-[15px] text-danger">
@@ -193,9 +211,32 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
           <div ref={bottom} />
         </div>
         <div className="sticky bottom-0 bg-background pb-2">
+          {!threadId ? (
+            <label className="mb-2 flex items-center gap-2 px-1 text-[13px] text-muted">
+              <Switch size="sm" checked={isPrivate} onCheckedChange={setIsPrivate} aria-label="Private chat" />
+              Private chat: nothing from it is remembered
+            </label>
+          ) : null}
           <AssistantComposerView locked={composerLocked(job)} onSend={(t) => void send(t)} onStop={() => void stop()} />
         </div>
       </section>
+      <ConfirmDialog
+        open={forgetting}
+        onOpenChange={setForgetting}
+        title="Delete what this chat taught"
+        description="Memories Zerolag saved from this chat will be deleted."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={async () => {
+          if (!threadId) return;
+          try {
+            const r = await deleteThreadMemories(threadId);
+            toast(r.deleted === 1 ? "Deleted 1 memory." : `Deleted ${r.deleted} memories.`);
+          } catch (e) {
+            toast(errorMessage(e));
+          }
+        }}
+      />
     </div>
   );
 }

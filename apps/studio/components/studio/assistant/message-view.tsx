@@ -18,6 +18,7 @@ import {
 } from "@/lib/assistant";
 import { Button } from "@/components/ui/button";
 import { ApprovalCard } from "@/components/studio/approvals/approval-card";
+import { MemoryMessage } from "@/components/studio/memory/memory-message";
 import { RunDetail } from "@/components/studio/browser/run-detail";
 import { cn } from "@/lib/utils";
 
@@ -125,6 +126,8 @@ export function MessageView({ msg, all }: { msg: Msg; all: Msg[] }) {
       return str(msg.body.run_id) ? <RunDetail id={str(msg.body.run_id)} onBack={() => {}} embedded /> : null;
     case "employee":
       return <EmployeeCard msg={msg} />;
+    case "memory":
+      return <MemoryMessage body={msg.body} />;
     case "error":
       return (
         <p role="alert" className="text-[15px] text-danger">
