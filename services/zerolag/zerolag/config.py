@@ -92,6 +92,17 @@ class Settings(BaseSettings):
     employee_run_usd_max: Decimal = Field(default=Decimal("10.00"), ge=Decimal("0.10"), le=10)
     # How often a "new mail" routine checks the mailbox (one app call per check).
     employee_poll_seconds: int = Field(default=300, ge=60, le=3600)
+    # Memory limits.
+    memory_fact_chars: int = 300
+    memory_warn_count: int = 400
+    memory_max_count: int = 500
+    memory_waiting_per_job: int = 10
+    memory_block_chars: int = 6000
+    memory_search_max: int = 8
+    memory_dup_cosine: float = 0.95
+    memory_waiting_days: int = 14
+    memory_closed_days: int = 365
+    memory_use_window_days: int = 90
 
     @property
     def dbos_url(self) -> str:

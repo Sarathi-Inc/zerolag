@@ -3,10 +3,11 @@
 Registered with the job runtime as kind `assistant` (the routes start jobs of that kind).
 
 Tools: the tool gateway's web, knowledge, app, browser and built-in tools, run as the owner's
-Assistant identity through the gateway's own checks, plus four of Zerolag's own:
+Assistant identity through the gateway's own checks, memory's three when memory is on and the
+chat isn't private (`memory/tools.py`), plus four of Zerolag's own:
 - `share_plan {steps}` posts a `plan` message `{steps}`. It must come first: any other tool
-  (but `final_answer` and `propose_employee`, which touch nothing) called before a plan is
-  refused, not run, and the model is told to share a plan.
+  (but `final_answer`, `propose_employee` and memory's three, which touch nothing outside
+  Zerolag) called before a plan is refused, not run, and the model is told to share a plan.
 - `progress {step}` posts a `progress` message `{step, text}` (the plan step's own text) when
   the model starts that step. The model calls it explicitly, often alongside the step's first
   tool. Neither it nor `share_plan` counts toward the job's step limit.
@@ -34,12 +35,13 @@ from sqlalchemy import select, update
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantStep, AssistantThread
-from zerolag.assistant.prompt import MAX_PLAN_STEPS, SYSTEM_PROMPT
+from zerolag.assistant.prompt import MAX_PLAN_STEPS, system_prompt
 from zerolag.browser import runs as browser_runs
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
 from zerolag.connections import tools as app_tools
 from zerolag.knowledge import tool as knowledge_tool
+from zerolag.memory import tools as memory
 from zerolag.tools.registry import REGISTRY
 
 KIND = "assistant"
@@ -51,7 +53,8 @@ PROGRESS = "progress"
 PROPOSE_EMPLOYEE = "propose_employee"
 FINAL_ANSWER = "final_answer"
 OWN = (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, FINAL_ANSWER)
-NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE)  # they touch nothing
+# They touch nothing outside Zerolag (memory's tools post their own chat messages).
+NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, *memory.NAMES)
 
 WEB_TOOLS = ("web_search", "read_page")
 BUILT_INS = ("calculator", "datetime_now")
@@ -360,7 +363,8 @@ def gateway_tool_names(app: Any) -> list[str]:
     return [n for n in names if n in REGISTRY]
 
 
-async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
+def base_tools(app: Any) -> list[jobs.JobTool]:
+    """The gateway tools and Zerolag's own four (memory's are added by `build`)."""
     own = _own_schemas()
     runs = {
         SHARE_PLAN: share_plan,
@@ -370,7 +374,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     }
     tools = [
         jobs.JobTool(REGISTRY[n].name, REGISTRY[n].description, REGISTRY[n].input_schema)
-        for n in gateway_tool_names(ctx.app)
+        for n in gateway_tool_names(app)
     ]
     tools += [
         jobs.JobTool(
@@ -383,8 +387,20 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
         )
         for name in (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, FINAL_ANSWER)
     ]
+    return tools
+
+
+async def with_memory(ctx: jobs.JobContext, tools: list[jobs.JobTool]) -> tuple[list, str]:
+    """`tools` plus memory's, and memory's prompt section; unchanged and "" when memory is
+    off or the thread is private."""
+    section = await memory.prompt_additions(ctx)
+    return (tools + memory.memory_tools(ctx), section) if section else (tools, "")
+
+
+async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
+    tools, section = await with_memory(ctx, base_tools(ctx.app))
     return jobs.JobSpec(
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=system_prompt(section),
         tools=tools,
         wrap_result=wrap_result,
         around_tool=around_tool,

@@ -3,7 +3,7 @@ import { api } from "./api";
 /** Typed client for /api/assistant (the chat that does things with your apps, the web and a browser). */
 
 export type JobStatus = "running" | "waiting" | "done" | "error" | "stopped";
-export type MsgKind = "text" | "plan" | "progress" | "approval" | "browser" | "employee" | "result" | "error";
+export type MsgKind = "text" | "plan" | "progress" | "approval" | "browser" | "employee" | "memory" | "result" | "error";
 
 export interface Msg {
   id: string;
@@ -23,12 +23,14 @@ export interface ThreadSummary {
   title: string;
   updated_at: string;
   active: boolean;
+  private?: boolean;
 }
 export interface Thread {
   id: string;
   title: string;
   messages: Msg[];
   job: Job | null;
+  private?: boolean;
 }
 export interface Events {
   messages: Msg[];
@@ -44,8 +46,8 @@ export interface EmployeeBody {
 const B = "/api/assistant";
 
 export const listThreads = () => api<{ threads: ThreadSummary[] }>(`${B}/threads`).then((r) => r.threads);
-export const startThread = (message: string) =>
-  api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message } });
+export const startThread = (message: string, isPrivate = false) =>
+  api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message, private: isPrivate } });
 export const getThread = (id: string) => api<Thread>(`${B}/threads/${id}`);
 export const sendMessage = (id: string, message: string) =>
   api<{ job_id: string }>(`${B}/threads/${id}/messages`, { method: "POST", body: { message } });

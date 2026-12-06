@@ -9,6 +9,7 @@ import {
   Blocks,
   Globe,
   BookOpen,
+  Brain,
   Bot,
   ShieldCheck,
   LayoutTemplate,
@@ -24,6 +25,7 @@ import { WorkspaceSwitcher } from "./workspace-switcher";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
+import { waitingCount } from "@/lib/memory";
 import { browserEnabled, showBrowserNav } from "@/lib/browser";
 import { hasNewResults, lastOpened, listEmployees, type EmployeeSummary } from "@/lib/employees";
 
@@ -33,6 +35,22 @@ function usePendingApprovals(): number {
   useEffect(() => {
     let live = true;
     const tick = () => pendingCount().then((c) => live && setN(c), () => {});
+    void tick();
+    const t = window.setInterval(tick, 30_000);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, []);
+  return n;
+}
+
+/** How many memories are waiting for an answer, refreshed every 30 seconds. */
+function useWaitingMemories(): number {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const tick = () => waitingCount().then((c) => live && setN(c), () => {});
     void tick();
     const t = window.setInterval(tick, 30_000);
     return () => {
@@ -134,6 +152,7 @@ export function SidebarBody({
 }) {
   const pathname = usePathname();
   const pending = usePendingApprovals();
+  const waitingMemories = useWaitingMemories();
   const browser = useBrowserEnabled();
   const employees = useEmployees(pathname);
   const anyFresh = employees.some((e) => e.fresh);
@@ -182,6 +201,7 @@ export function SidebarBody({
         {item("/approvals", "Approvals", ShieldCheck, false, pending)}
         {browser ? item("/browser", "Browser", Globe) : null}
         {item("/knowledge", "Knowledge", BookOpen)}
+        {item("/memory", "Memory", Brain, false, waitingMemories)}
         {item("/templates", "Templates", LayoutTemplate)}
         {item("/integrations", "Connections", Blocks)}
         <hr className="my-2 border-border" />

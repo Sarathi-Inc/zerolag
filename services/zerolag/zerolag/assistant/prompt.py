@@ -1,4 +1,5 @@
-"""The Assistant's system prompt."""
+"""The Assistant's system prompt. Memory's rules and the "About this person" block
+(`memory/tools.py` `prompt_additions`) are added at the end when memory is on."""
 
 MAX_PLAN_STEPS = 7
 
@@ -57,3 +58,9 @@ too"), or asks for it after seeing the card.
 you did, what you found, and anything that is waiting or didn't work. No ids, keys or \
 internal details.
 """
+
+
+def system_prompt(memory: str = "") -> str:
+    """`memory`: memory's section (its rules and the block), or "" when memory is off or the
+    chat is private."""
+    return SYSTEM_PROMPT + (f"\n{memory}" if memory else "")

@@ -68,8 +68,9 @@ def knowledge_section(names: list[str]) -> str:
     )
 
 
-def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None) -> str:
-    """`routine_name`: a routine's run (unattended); None: a chat with the person."""
+def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None, memory: str = "") -> str:
+    """`routine_name`: a routine's run (unattended); None: a chat with the person. `memory`:
+    memory's section (`memory/tools.py` `prompt_additions`), or "" when memory is off."""
     role = plan.role
     goals = "\n".join(f"- {g.strip()}" for g in role.goals)
     head = (
@@ -84,4 +85,4 @@ def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None) -> str
         head += f'# This run\nThis is a run of your routine "{routine_name}". {UNATTENDED}\n\n'
     else:
         head += "# This chat\nThe person is chatting with you. Answer them directly.\n\n"
-    return head + RULES
+    return head + RULES + (f"\n{memory}" if memory else "")

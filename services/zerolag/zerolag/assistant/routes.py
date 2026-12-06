@@ -49,6 +49,8 @@ Owner = Annotated[User, Depends(current_user)]
 
 class MessageBody(BaseModel):
     message: UserText
+    # Only `POST /threads` reads it: a private chat has no memory block, tools or saves.
+    private: bool = False
 
 
 def _iso(dt: datetime) -> str:
@@ -233,6 +235,8 @@ async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
                 "title": t.title,
                 "updated_at": _iso(t.updated_at),
                 "active": t.id in active,
+                "private": t.private,
+                "read_outside_data": t.read_outside_data,
             }
             for t in rows
         ]
@@ -241,7 +245,7 @@ async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
 
 @router.post("/threads", status_code=201)
 async def create_thread(request: Request, db: Db, owner: Owner, body: MessageBody) -> dict:
-    thread = AssistantThread(owner_id=owner.id, title=_title_of(body.message))
+    thread = AssistantThread(owner_id=owner.id, title=_title_of(body.message), private=body.private)
     db.add(thread)
     await db.flush()
     job_id = await _start(request, db, owner, thread, body.message, undo=[thread])
@@ -262,6 +266,8 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
     return {
         "id": thread.id,
         "title": thread.title,
+        "private": thread.private,
+        "read_outside_data": thread.read_outside_data,
         "messages": [_msg(r, settings) for r in rows],
         "job": _job(await _latest_job(db, thread.id)),
     }

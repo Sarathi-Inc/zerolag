@@ -363,10 +363,17 @@ async def post_message(
     *,
     role: str = "assistant",
     job_id: str | None = None,
+    memory_id: str | None = None,
 ) -> str:
-    """Add a chat message (its body encrypted) and touch the thread. The caller commits."""
+    """Add a chat message (its body encrypted) and touch the thread. The caller commits.
+    `memory_id` marks a `memory` message's memory, so erasing it can redact the message."""
     row = AssistantMessage(
-        thread_id=thread_id, job_id=job_id, role=role, kind=kind, body_json=seal(body, settings)
+        thread_id=thread_id,
+        job_id=job_id,
+        role=role,
+        kind=kind,
+        body_json=seal(body, settings),
+        memory_id=memory_id,
     )
     db.add(row)
     await db.execute(
@@ -396,10 +403,16 @@ class JobContext:
         identity = await _identity(self.app, self.job_id)
         return await call_tool(self.app, identity, name, data, run_id=self.job_id)
 
-    async def post(self, kind: str, body: dict) -> str:
+    async def post(self, kind: str, body: dict, *, memory_id: str | None = None) -> str:
         async with _sm(self.app)() as db:
             message_id = await post_message(
-                db, self.settings, self.thread_id, kind, body, job_id=self.job_id
+                db,
+                self.settings,
+                self.thread_id,
+                kind,
+                body,
+                job_id=self.job_id,
+                memory_id=memory_id,
             )
             await db.commit()
         return message_id
@@ -574,6 +587,8 @@ async def start_job(
             max_usd=limits.max_usd,
             max_seconds=limits.max_seconds,
             input_json=seal(messages, settings),
+            # Outside data carries over within a thread (memory's trust rule).
+            read_outside_data=thread.read_outside_data,
         )
         db.add(job)
         await db.flush()
@@ -847,6 +862,7 @@ async def tool_call(job_id: str, seq: int) -> str:
             body.update(result={"ok": False, "error": INTERRUPTED}, flag="next")
             row.status, row.body_json, row.finished_at = "unknown", seal(body, settings), _now()
             await _charge(db, job_id, Decimal(0), 0.0, steps=1)
+            await _mark_outside_data(db, job_id, job.thread_id, row.name)  # it may have read
             await db.commit()
             return "next"
         row.status = "started"
@@ -881,6 +897,7 @@ async def tool_call(job_id: str, seq: int) -> str:
         tool = spec.tool(name)
         counts = 0 if tool is not None and not tool.counts else 1
         await _charge(db, job_id, outcome.cost_usd, seconds, steps=counts)
+        await _mark_outside_data(db, job_id, ctx.thread_id, name)
         if outcome.wait is not None:
             await db.execute(
                 update(AssistantJob)
@@ -893,6 +910,27 @@ async def tool_call(job_id: str, seq: int) -> str:
             )
         await db.commit()
     return flag
+
+
+async def _mark_outside_data(db: AsyncSession, job_id: str, thread_id: str, name: str) -> None:
+    """A result of a tool not on memory's exempt list enters the job: the job and its thread
+    have read outside data, for good (memory saves from then on wait for the person). Set in
+    the same transaction as the step's result."""
+    from zerolag.memory.tools import EXEMPT
+
+    # By name only, on purpose: refusals, unknown tools and crashed tools set it too (errs safe).
+    if name in EXEMPT:
+        return
+    await db.execute(
+        update(AssistantJob)
+        .where(AssistantJob.id == job_id, AssistantJob.read_outside_data.is_(False))
+        .values(read_outside_data=True)
+    )
+    await db.execute(
+        update(AssistantThread)
+        .where(AssistantThread.id == thread_id, AssistantThread.read_outside_data.is_(False))
+        .values(read_outside_data=True)
+    )
 
 
 async def _run_tool(ctx: JobContext, spec: JobSpec, name: str, data: Any) -> ToolOutcome:

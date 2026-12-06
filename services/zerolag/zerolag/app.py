@@ -29,6 +29,8 @@ from zerolag.knowledge.jobs import models as knowledge_models
 from zerolag.knowledge.jobs import recover_jobs, stop_jobs
 from zerolag.knowledge.ontology_routes import router as knowledge_ontology_router
 from zerolag.knowledge.routes import router as knowledge_router
+from zerolag.memory import tick as _memory_tick  # noqa: F401  (registers the retention tick)
+from zerolag.memory.routes import router as memory_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
@@ -230,6 +232,7 @@ def create_app(
     app.include_router(browser_router)
     app.include_router(assistant_router)
     app.include_router(employees_router)
+    app.include_router(memory_router)
     app.include_router(knowledge_ontology_router)  # before /api/knowledge/{…} patterns
     app.include_router(knowledge_router)
     app.include_router(knowledge_agent_router)  # outside /api: a zlm_ agent token, like /tools
