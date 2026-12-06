@@ -216,6 +216,20 @@ the Assistant.
   default to 150 tool calls, $3 and 60 minutes.
 - Employees aren't downloadable and have no REST, MCP or A2A endpoint in Level 5.
 
+### Memory
+
+The Assistant and your AI employees share one memory about you, so you say a preference once
+and every employee uses it. In a chat they save short facts with `remember` (and look them up
+with `memory_search`, or drop them with `forget`); the active ones go into each job's prompt as
+an "About this person" block, marked as facts, not instructions. A fact saved after a job has
+read outside data (an email, a page, a document), anything from a routine run, and a "forget"
+asked for by such a job wait for your approval instead. Text that gives agents orders, and
+numbers or secrets such as card numbers and keys, are never saved. The **Memory** page
+(`/api/memory`) lists, edits, pins, approves, exports and deletes memories, one at a time, by
+chat or all at once; memory can be switched off, and a private chat neither reads nor writes
+it. Memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
+it. Waiting items expire after 14 days and replaced facts are kept as history for 12 months.
+
 ### Long-running agents (Level 3)
 
 Some jobs take minutes or hours: researching a topic across many sources, or working through
