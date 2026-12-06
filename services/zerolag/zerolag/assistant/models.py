@@ -31,9 +31,19 @@ from zerolag.ids import new_id
 
 MessageRole = Literal["user", "assistant"]
 MessageKind = Literal[
-    "text", "plan", "progress", "approval", "browser", "employee", "result", "error"
+    "text", "plan", "progress", "approval", "browser", "employee", "memory", "result", "error"
 ]
-MESSAGE_KINDS = ("text", "plan", "progress", "approval", "browser", "employee", "result", "error")
+MESSAGE_KINDS = (
+    "text",
+    "plan",
+    "progress",
+    "approval",
+    "browser",
+    "employee",
+    "memory",
+    "result",
+    "error",
+)
 JobStatus = Literal["running", "waiting", "done", "error", "stopped"]
 ACTIVE = ("running", "waiting")
 StepKind = Literal["model", "tool"]
@@ -76,6 +86,11 @@ class AssistantThread(Base):
     # The routine whose runs this thread holds (None: a chat). No foreign key: a routine
     # dropped from the plan leaves its thread, and its history, behind.
     routine_id: Mapped[str | None] = mapped_column(String, default=None)
+    # A tool read data from outside the conversation (mail, pages, app data): memory saves
+    # from here on wait for the person's approval.
+    read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A private thread has no memory block, no memory tools and no saves.
+    private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
@@ -87,7 +102,8 @@ class AssistantMessage(Base):
     __table_args__ = (
         CheckConstraint("role IN ('user','assistant')", name="ck_assistant_messages_role"),
         CheckConstraint(
-            "kind IN ('text','plan','progress','approval','browser','employee','result','error')",
+            "kind IN ('text','plan','progress','approval','browser','employee','memory',"
+            "'result','error')",
             name="ck_assistant_messages_kind",
         ),
         Index("ix_assistant_messages_thread_id_created_at", "thread_id", "created_at"),
@@ -131,6 +147,8 @@ class AssistantJob(Base):
     max_seconds: Mapped[int] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(String, default=None)
     stop_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Set once a tool result from outside the conversation has been read in this job.
+    read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # The job's current in-process model token (never shown; revoked when the job ends).
     token_id: Mapped[str | None] = mapped_column(String, default=None)
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages

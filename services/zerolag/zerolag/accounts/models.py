@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric, String, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from zerolag.db import Base
@@ -22,6 +22,10 @@ class User(Base):
     # IANA zone (e.g. Asia/Kolkata): set from the browser on first load, editable in Settings.
     # The builder's default for schedules. None: not known yet.
     timezone: Mapped[str | None] = mapped_column(String, default=None)
+    # Memory: whether Zerolag remembers facts about this person, and whether it may keep
+    # facts in the sensitive categories.
+    memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    memory_sensitive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
