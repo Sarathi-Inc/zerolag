@@ -129,7 +129,7 @@ async def change_me(
         user.timezone = body.timezone
     if body.memory_sensitive is not None:
         user.memory_sensitive = body.memory_sensitive
-    if body.memory_enabled is not None:
+    if body.memory_enabled is not None and body.memory_enabled != user.memory_enabled:
         await store.set_enabled(db, user.id, body.memory_enabled)
     out = _me(request, user)
     await db.commit()

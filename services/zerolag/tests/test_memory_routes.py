@@ -296,3 +296,39 @@ async def test_retention_tick_expires(mapp):
     assert await _row(mapp, stale) is None
     assert await _row(mapp, fresh) is not None
     await c.aclose()
+
+
+async def test_empty_thread_id_never_deletes_everything(mapp):
+    c, owner = await _signup(mapp, "a@example.com")
+    keep = await _put(mapp, owner, "Keep me", source_thread_id="thr_1")
+    r = await c.delete("/api/memory?thread_id=")
+    assert r.status_code == 422
+    assert await _row(mapp, keep) is not None
+    await c.aclose()
+
+
+async def test_same_memory_setting_writes_no_event(mapp):
+    from zerolag.memory.models import MemoryEvent
+
+    c, _ = await _signup(mapp, "a@example.com")
+
+    async def events() -> int:
+        async with mapp.state.sessionmaker() as s:
+            return len((await s.scalars(select(MemoryEvent))).all())
+
+    await c.patch("/api/auth/me", json={"memory_enabled": True})
+    assert await events() == 0
+    await c.patch("/api/auth/me", json={"memory_enabled": False})
+    assert await events() == 1
+    await c.patch("/api/auth/me", json={"memory_enabled": False})
+    assert await events() == 1
+    await c.aclose()
+
+
+async def test_export_md_collapses_newlines(mapp):
+    c, owner = await _signup(mapp, "a@example.com")
+    await _put(mapp, owner, "Line one\n## Fake heading")
+    r = await c.get("/api/memory/export?format=md")
+    assert "\n## Fake heading" not in r.text
+    assert "Line one ## Fake heading" in r.text
+    await c.aclose()

@@ -216,7 +216,7 @@ async def export(
             if m["valid_to"]:
                 span += f" to {_day(_parse(m['valid_to']))}"
             source = f", from {m['agent']}" if m["agent"] else ""
-            lines.append(f"- {m['text']} ({m['basis']}, {span}{source})")
+            lines.append(f"- {' '.join(m['text'].split())} ({m['basis']}, {span}{source})")
         lines.append("")
     return Response("\n".join(lines), media_type="text/markdown; charset=utf-8", headers=headers)
 
@@ -268,12 +268,14 @@ async def reject_memory(memory_id: str, db: Db, owner: Owner) -> dict[str, str]:
 
 @router.delete("")
 async def delete_memories(
-    db: Db, owner: Owner, thread_id: Annotated[str | None, Query(max_length=100)] = None
+    db: Db,
+    owner: Owner,
+    thread_id: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
 ) -> dict[str, int]:
     box: list[int] = []
 
     async def run() -> None:
-        if thread_id:
+        if thread_id is not None:
             box.append(await store.delete_thread(db, owner.id, thread_id))
         else:
             box.append(await store.delete_all(db, owner.id))
