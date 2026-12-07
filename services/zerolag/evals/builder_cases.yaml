@@ -235,7 +235,7 @@
     A support agent that remembers each customer's preferences and past conversations
     across chats, so they never have to repeat themselves.
   answers:
-    - Their preferences and anything still open, kept for 90 days.
+    - Things like their language and the products they use, forgotten after three months.
   expect: {outcome: plan, template: chat, memory: true}
 
 

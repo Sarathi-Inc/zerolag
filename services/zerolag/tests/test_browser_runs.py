@@ -839,7 +839,8 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # Re-pinned by Level 6 plan 3 Task 5 (2026-12-07): the prompt gained the memory field and
 # section, and says Level 6; the decline tool's list of "Not yet" features lost memory
 # (so MAIN_TOOLS_SHA moved again).
-MAIN_PROMPT_SHA = "d06bacea6f5e74370fca2d3113c362d2dcecadf2ac75457b26a4662bbd13d56d"
+# Re-pinned by the L6 plan 3 final review (2026-12-07): per-user memory is for chat agents.
+MAIN_PROMPT_SHA = "9a05c847a0b129b1f32cb662c18c51e9a0c50183fae20fc2b5eb4681e47bc9b6"
 # Re-pinned by Level 6 plan 3 Task 3 (2026-12-07): the plan's JSON schema gained `memory`.
 MAIN_TOOLS_SHA = "03be4825e7fb94f7005d0c8c596687e00366e8a9ad3cd088f42866d38d8dce78"
 

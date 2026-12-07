@@ -149,6 +149,9 @@ memory unasked, and never to an agent that wasn't described as remembering peopl
 - Memory is for chat agents only. An AI employee already remembers its owner, and the \
 Assistant remembers the person, so an employee's plan has no memory section. An agent that \
 takes one input and returns one output, or a long task, has none either.
+- When someone wants an AI employee, or an input-and-output or long-task agent, to remember \
+each person it deals with, say plainly that remembering each of an agent's users is only for \
+chat agents, and offer a chat agent instead or carry on without it.
 - Ask once, in one question, what kinds of things to keep and for how long (for example \
 "preferences and open requests, kept for 90 days, or until deleted"). Skip the question \
 when the person already said both.
