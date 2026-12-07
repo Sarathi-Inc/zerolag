@@ -231,7 +231,9 @@ it. Memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agen
 it. Waiting items expire after 14 days and replaced facts are kept as history for 12 months.
 
 The Assistant and AI employees can also search your past chats and employee runs (`history_search`) when you ask
-about something said earlier; private chats are never indexed or searched, and `memory_search`
+about something said earlier. A background tick indexes new messages every five minutes, and
+each search first catches up on your newest unindexed messages, so something said a moment ago
+is found too. Private chats are never indexed or searched, and `memory_search`
 can include facts that used to be true. When you decline an approval and give a reason, Zerolag
 offers it as a correction to remember: it waits for your approval like any other fact. A small
 model runs a daily upkeep that merges duplicate facts and suggests closing ones that conflict;

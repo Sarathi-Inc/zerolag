@@ -32,12 +32,20 @@ _WORD = re.compile(r"[^\W_]{3,}")
 KINDS = ("text", "result")
 
 
+def _order(newest_first: bool) -> tuple:
+    if newest_first:
+        return (AssistantMessage.created_at.desc(), AssistantMessage.id.desc())
+    return (AssistantMessage.created_at, AssistantMessage.id)
+
+
 def _text(app: FastAPI, message: AssistantMessage) -> str:
     return message_text(message.kind, unseal(message.body_json, app.state.settings) or {})
 
 
-async def index_batch(app: FastAPI, *, limit: int) -> int:
-    """Index up to `limit` unindexed messages, oldest first. A message with no text, or whose
+async def index_batch(app: FastAPI, *, limit: int, owner_id: str | None = None) -> int:
+    """Index up to `limit` unindexed messages, oldest first. With `owner_id`, only that person's,
+    newest first: `history_search` catches up this way before it searches, so a message said a
+    moment ago is found without waiting for the five-minute tick. A message with no text, or whose
     embedding fails, gets an entry with no embedding, so it isn't scanned again. Returns the rows
     written.
 
@@ -60,7 +68,8 @@ async def index_batch(app: FastAPI, *, limit: int) -> int:
                     AssistantThread.private.is_(False),
                     User.memory_enabled.is_(True),
                 )
-                .order_by(AssistantMessage.created_at, AssistantMessage.id)
+                .where(*([] if owner_id is None else [AssistantThread.owner_id == owner_id]))
+                .order_by(*_order(owner_id is not None))
                 .limit(limit)
             )
         ).all()
@@ -92,10 +101,10 @@ async def index_batch(app: FastAPI, *, limit: int) -> int:
     written = 0
     async with app.state.sessionmaker() as db:
         on: set[str] = set()
-        for owner_id in sorted({v["owner_id"] for v in values}):
-            await store._lock(db, owner_id)
-            if await db.scalar(select(User.memory_enabled).where(User.id == owner_id)):
-                on.add(owner_id)
+        for owner in sorted({v["owner_id"] for v in values}):
+            await store._lock(db, owner)
+            if await db.scalar(select(User.memory_enabled).where(User.id == owner)):
+                on.add(owner)
         for row in values:
             if row["owner_id"] not in on:
                 continue
