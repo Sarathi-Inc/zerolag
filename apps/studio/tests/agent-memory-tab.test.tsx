@@ -28,4 +28,12 @@ describe("the agent Memory tab", () => {
     expect(out).toContain("This agent doesn&#x27;t remember its users. Ask the builder to add memory.");
     expect(out).not.toContain("/v1/users");
   });
+
+  it("says memory is for chat agents on input-and-output and task agents", () => {
+    for (const template of ["io", "task"]) {
+      const out = renderToStaticMarkup(createElement(AgentMemoryView, { memory: null, template }));
+      expect(out).toContain("Memory is for chat agents.");
+      expect(out).not.toContain("Ask the builder to add memory");
+    }
+  });
 });

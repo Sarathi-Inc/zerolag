@@ -59,3 +59,21 @@ describe("deploySnippets", () => {
     for (const code of Object.values(s)) expect(code).not.toMatch(/Bearer [A-Za-z0-9_-]{20,}/);
   });
 });
+
+describe("deploySnippets for an agent with memory", () => {
+  const s = deploySnippets("faq-bot", endpoints, { memory: true });
+
+  it("shows X-User-Id in the MCP config and the A2A curl", () => {
+    expect(JSON.parse(s.mcp).mcpServers["faq-bot"].headers).toEqual({
+      Authorization: `Bearer \${${KEY_VAR}}`,
+      "X-User-Id": "user-123",
+    });
+    expect(s.a2a).toContain(`  -H "X-User-Id: user-123" \\\n`);
+  });
+
+  it("leaves them out without memory", () => {
+    const plain = deploySnippets("faq-bot", endpoints);
+    expect(plain.mcp).not.toContain("X-User-Id");
+    expect(plain.a2a).not.toContain("X-User-Id");
+  });
+});

@@ -26,7 +26,15 @@ export function deploySnippets(slug: string, e: Endpoints, opts: { memory?: bool
       `  -d '{"input": "Hello"}'`,
     // Streamable HTTP; `${VAR}` is expanded from the environment by MCP clients that support it.
     mcp: JSON.stringify(
-      { mcpServers: { [slug]: { type: "http", url: e.mcp, headers: { Authorization: `Bearer \${${KEY_VAR}}` } } } },
+      {
+        mcpServers: {
+          [slug]: {
+            type: "http",
+            url: e.mcp,
+            headers: { Authorization: `Bearer \${${KEY_VAR}}`, ...(opts.memory ? { "X-User-Id": "user-123" } : {}) },
+          },
+        },
+      },
       null,
       2,
     ),
@@ -35,6 +43,7 @@ export function deploySnippets(slug: string, e: Endpoints, opts: { memory?: bool
     a2a:
       `curl -X POST ${e.a2a} \\\n` +
       `  -H "Authorization: Bearer $${KEY_VAR}" \\\n` +
+      (opts.memory ? `  -H "X-User-Id: user-123" \\\n` : "") +
       `  -H "Content-Type: application/json" \\\n` +
       `  -d '${JSON.stringify(A2A_SEND)}'`,
   };

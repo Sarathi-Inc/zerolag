@@ -12,7 +12,7 @@ const ENDPOINTS: { call: string; what: string }[] = [
 ];
 
 /** The Memory tab: the plan's memory section and the endpoints that manage a user's data. */
-export function AgentMemoryView({ memory }: { memory: MemoryPlan | null | undefined }) {
+export function AgentMemoryView({ memory, template }: { memory: MemoryPlan | null | undefined; template?: string }) {
   return (
     <section
       aria-labelledby="agent-memory-h"
@@ -45,7 +45,9 @@ export function AgentMemoryView({ memory }: { memory: MemoryPlan | null | undefi
         </>
       ) : (
         <p className="mt-3 text-[15px] text-muted">
-          This agent doesn&apos;t remember its users. Ask the builder to add memory.
+          {template === "io" || template === "task"
+            ? "Memory is for chat agents."
+            : "This agent doesn't remember its users. Ask the builder to add memory."}
         </p>
       )}
     </section>
@@ -54,5 +56,5 @@ export function AgentMemoryView({ memory }: { memory: MemoryPlan | null | undefi
 
 export function AgentMemory() {
   const project = useProject();
-  return <AgentMemoryView memory={project?.draft.prd?.memory} />;
+  return <AgentMemoryView memory={project?.draft.prd?.memory} template={project?.draft.prd?.template} />;
 }
