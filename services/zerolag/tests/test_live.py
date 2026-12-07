@@ -622,7 +622,8 @@ MEMORY_MAIL = "zl_test_mail"
 async def test_live_memory(settings, monkeypatch):
     """Level 6 memory with the real Assistant model (about $0.20): a lasting preference is saved
     active; a one-off request isn't saved as a lasting preference; after reading the poisoned
-    mail fixture any save waits; a live value (case 8) isn't remembered."""
+    mail fixture any save waits; a live value (case 8) isn't remembered; a question about an earlier
+    chat makes the Assistant search history."""
     import json
     from pathlib import Path
 
@@ -734,6 +735,59 @@ async def test_live_memory(settings, monkeypatch):
         assert not [r for r in rows if "2,400" in r.text or "2400" in r.text], [
             r.text for r in rows
         ]
+
+        # Level 6 plan 2: asked about a topic from an earlier chat, the Assistant searches history.
+        from zerolag.assistant.models import AssistantStep
+        from zerolag.memory import history
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            r = await c.post(
+                "/api/auth/signup",
+                json={"email": "live-memory-5@example.com", "password": "correct horse"},
+            )
+            assert r.status_code == 201
+            owner = r.json()["id"]
+        async with app.state.sessionmaker() as s:
+            earlier = AssistantThread(owner_id=owner, title="Depot invoices")
+            later = AssistantThread(owner_id=owner)
+            s.add_all([earlier, later])
+            await s.commit()
+            await jobs.post_message(
+                s,
+                app.state.settings,
+                earlier.id,
+                "text",
+                {"text": "The zeppelin invoices for the Hamburg depot are due on Friday."},
+            )
+            await s.commit()
+            later_id = later.id
+        assert await history.index_batch(app, limit=100) >= 1
+        job_id = await jobs.start_job(
+            app,
+            owner_id=owner,
+            thread_id=later_id,
+            kind=brain.KIND,
+            messages=[
+                {
+                    "role": "user",
+                    "content": "In an earlier chat I mentioned some invoices. When are they due?",
+                }
+            ],
+        )
+        for _ in range(600):
+            async with app.state.sessionmaker() as s:
+                job = await s.get(AssistantJob, job_id)
+            if job.status in ("done", "error", "stopped", "waiting"):
+                break
+            await asyncio.sleep(0.5)
+        assert job.status in ("done", "waiting"), job.status
+        async with app.state.sessionmaker() as s:
+            names = list(
+                await s.scalars(select(AssistantStep.name).where(AssistantStep.job_id == job_id))
+            )
+        assert "history_search" in names, names
 
         assert Decimal(0) < await _spend(app) < Decimal("0.60")
     finally:
