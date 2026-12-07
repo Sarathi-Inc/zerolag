@@ -23,7 +23,7 @@ import {
   type Msg,
   type ThreadSummary,
 } from "@/lib/assistant";
-import { deleteThreadMemories } from "@/lib/memory";
+import { deleteThreadMemories, notifyIfMemoryMessages } from "@/lib/memory";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -127,6 +127,7 @@ export function AssistantChat({ threadId }: { threadId?: string }) {
     const t = window.setInterval(() => {
       getEvents(threadId, last.current).then(
         (ev) => {
+          notifyIfMemoryMessages(ev.messages);
           setMessages((m) => {
             const next = mergeMessages(m, ev.messages);
             last.current = next[next.length - 1]?.id;

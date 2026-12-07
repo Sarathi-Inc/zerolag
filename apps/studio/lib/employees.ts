@@ -124,6 +124,13 @@ export const runRoutine = (routineId: string) =>
 export const setRoutineEnabled = (routineId: string, enabled: boolean) =>
   api<Routine>(`${E}/routines/${routineId}/enabled`, { method: "POST", body: { enabled } });
 
+/** Starts a fresh chat thread for the employee; the new thread's id. */
+export const newConversation = (id: string) =>
+  api<{ id: string }>(`${E}/${id}/thread/new`, { method: "POST" }).then((r) => r.id);
+export const NEW_CONVERSATION_TITLE = "Start a new conversation";
+export const NEW_CONVERSATION_CONFIRM =
+  "Start a new conversation? The current one is kept for search but no longer shown here.";
+
 /** The employee behind a project, if the project is one. */
 export const employeeFor = (all: EmployeeSummary[], projectId: string) =>
   all.find((e) => e.agent_id === projectId) ?? null;

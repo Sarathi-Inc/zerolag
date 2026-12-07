@@ -22,15 +22,19 @@ import {
   ROUTINE_THREAD_NOTE,
   canMessage,
   dividerName,
+  NEW_CONVERSATION_CONFIRM,
   getEmployee,
+  newConversation,
   runAnchor,
   whenWords,
   type EmployeeSummary,
   type Routine,
 } from "@/lib/employees";
+import { deleteThreadMemories, notifyIfMemoryMessages } from "@/lib/memory";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { MessageView } from "@/components/studio/assistant/message-view";
 
 /** How often a quiet thread is checked for a new routine run or reply. */
@@ -151,11 +155,15 @@ export function EmployeeChat({
   at: string | null;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
-  const entries = threadEntries(employee.chat_thread_id, routines ?? []);
+  // A new conversation replaces the chat thread until the employee list next loads.
+  const [freshChat, setFreshChat] = useState<string | null>(null);
+  const [asking, setAsking] = useState<"new" | "forget" | null>(null);
+  const chatThreadId = freshChat ?? employee.chat_thread_id;
+  const entries = threadEntries(chatThreadId, routines ?? []);
   // A run's link names its thread; once the routines are known, an unknown one opens the chat.
   const known = !thread || routines === null || entries.some((e) => e.id === thread);
-  const current = thread && known ? thread : employee.chat_thread_id;
-  const isChat = canMessage(current, employee.chat_thread_id);
+  const current = thread && known ? thread : chatThreadId;
+  const isChat = canMessage(current, chatThreadId);
 
   useEffect(() => {
     let live = true;
@@ -177,12 +185,56 @@ export function EmployeeChat({
         <div className="md:hidden">
           <EmployeeThreadList projectId={projectId} entries={entries} current={current} />
         </div>
+        {isChat && current ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button variant="tertiary" size="sm" onClick={() => setAsking("forget")}>
+              Forget what this chat taught
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => setAsking("new")}>
+              New conversation
+            </Button>
+          </div>
+        ) : null}
         {current ? (
           <ThreadView key={current} threadId={current} isChat={isChat} at={at} />
         ) : (
           <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
         )}
       </div>
+      <ConfirmDialog
+        open={asking === "new"}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title="New conversation"
+        description={NEW_CONVERSATION_CONFIRM}
+        confirmLabel="Start new conversation"
+        onConfirm={async () => {
+          try {
+            setFreshChat(await newConversation(employee.id));
+            setAsking(null);
+          } catch (e) {
+            // the API's sentence (for example, a job is still running) is the message
+            toast(errorMessage(e));
+            setAsking(null);
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={asking === "forget"}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title="Delete what this chat taught"
+        description="Memories Zerolag saved from this chat will be deleted."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={async () => {
+          if (!current) return;
+          try {
+            const r = await deleteThreadMemories(current);
+            toast(r.deleted === 1 ? "Deleted 1 memory." : `Deleted ${r.deleted} memories.`);
+          } catch (e) {
+            toast(errorMessage(e));
+          }
+        }}
+      />
     </div>
   );
 }
@@ -222,6 +274,7 @@ function ThreadView({ threadId, isChat, at }: { threadId: string; isChat: boolea
   const poll = useCallback(() => {
     getEvents(threadId, last.current).then(
       (ev) => {
+        notifyIfMemoryMessages(ev.messages);
         setMessages((m) => {
           const next = mergeMessages(m, ev.messages);
           last.current = next[next.length - 1]?.id;

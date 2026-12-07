@@ -25,7 +25,7 @@ import { WorkspaceSwitcher } from "./workspace-switcher";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
-import { waitingCount } from "@/lib/memory";
+import { onMemoryChanged, waitingCount } from "@/lib/memory";
 import { browserEnabled, showBrowserNav } from "@/lib/browser";
 import { hasNewResults, lastOpened, listEmployees, type EmployeeSummary } from "@/lib/employees";
 
@@ -53,9 +53,11 @@ function useWaitingMemories(): number {
     const tick = () => waitingCount().then((c) => live && setN(c), () => {});
     void tick();
     const t = window.setInterval(tick, 30_000);
+    const off = onMemoryChanged(tick);
     return () => {
       live = false;
       window.clearInterval(t);
+      off();
     };
   }, []);
   return n;

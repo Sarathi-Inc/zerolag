@@ -25,6 +25,9 @@ export interface MemoryRow {
   removes_id: string | null;
   /** Set on a waiting replacement: the text of the fact it would close. */
   replaces_text: string | null;
+  /** A waiting close suggestion: `text` is the older fact, `conflicts_with` the newer one. */
+  closes: boolean;
+  conflicts_with: string | null;
   created_at: string | null;
   valid_from: string | null;
   valid_to: string | null;
@@ -61,21 +64,43 @@ export const LIMIT = 500;
 export const FULL_WARNING = `Memory is nearly full (limit ${LIMIT}).`;
 export const EMPTY_MEMORY = "Nothing remembered yet. Tell any agent something about yourself and it will be noted here.";
 export const DELETE_ALL_QUESTION = "Delete all memories? This can't be undone.";
+export const DECLINE_CARD_LABEL = "From your declined action. Remember this for next time?";
+export const CLOSE_QUESTION = "These look like they disagree. Close the older one?";
 export const ALREADY_HANDLED = "Already handled";
 
 export const listMemories = () => api<MemoryList>(B);
 /** How many memories wait for the person's answer (the sidebar badge). */
 export const waitingCount = () => api<MemoryList>(`${B}?status=waiting`).then((r) => r.memories.length);
-export const addMemory = (text: string, kind: MemoryKind) => api<{ id: string }>(B, { method: "POST", body: { text, kind } });
-export const editMemory = (id: string, text: string) => api<{ id: string }>(`${B}/${id}`, { method: "PATCH", body: { text } });
-export const pinMemory = (id: string, pinned: boolean) => api<{ id: string }>(`${B}/${id}`, { method: "PATCH", body: { pinned } });
-export const deleteMemory = (id: string) => api<{ id: string }>(`${B}/${id}`, { method: "DELETE" });
-export const undoMemory = (id: string) => api<{ id: string }>(`${B}/${id}/undo`, { method: "POST" });
-export const approveMemory = (id: string) => api<{ id: string }>(`${B}/${id}/approve`, { method: "POST" });
-export const rejectMemory = (id: string) => api<{ id: string }>(`${B}/${id}/reject`, { method: "POST" });
-export const deleteAllMemories = () => api<{ deleted: number }>(B, { method: "DELETE" });
+/** Fired on the window after a memory changes, so the sidebar badge refreshes without waiting. */
+export const MEMORY_CHANGED = "zerolag:memory-changed";
+export function notifyMemoryChanged(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(MEMORY_CHANGED));
+}
+/** Runs `fn` whenever memories change; returns the way to stop. */
+export function onMemoryChanged(fn: () => void): () => void {
+  window.addEventListener(MEMORY_CHANGED, fn);
+  return () => window.removeEventListener(MEMORY_CHANGED, fn);
+}
+const changed = <T>(p: Promise<T>): Promise<T> => p.then((r) => (notifyMemoryChanged(), r));
+
+export const addMemory = (text: string, kind: MemoryKind) =>
+  changed(api<{ id: string }>(B, { method: "POST", body: { text, kind } }));
+export const editMemory = (id: string, text: string) =>
+  changed(api<{ id: string }>(`${B}/${id}`, { method: "PATCH", body: { text } }));
+export const pinMemory = (id: string, pinned: boolean) =>
+  changed(api<{ id: string }>(`${B}/${id}`, { method: "PATCH", body: { pinned } }));
+export const deleteMemory = (id: string) => changed(api<{ id: string }>(`${B}/${id}`, { method: "DELETE" }));
+export const undoMemory = (id: string) => changed(api<{ id: string }>(`${B}/${id}/undo`, { method: "POST" }));
+export const approveMemory = (id: string) => changed(api<{ id: string }>(`${B}/${id}/approve`, { method: "POST" }));
+export const rejectMemory = (id: string) => changed(api<{ id: string }>(`${B}/${id}/reject`, { method: "POST" }));
+export const deleteAllMemories = () => changed(api<{ deleted: number }>(B, { method: "DELETE" }));
 export const deleteThreadMemories = (threadId: string) =>
-  api<{ deleted: number }>(`${B}?thread_id=${encodeURIComponent(threadId)}`, { method: "DELETE" });
+  changed(api<{ deleted: number }>(`${B}?thread_id=${encodeURIComponent(threadId)}`, { method: "DELETE" }));
+
+/** A chat poll brought a memory message: the waiting badge may have changed. */
+export function notifyIfMemoryMessages(messages: { kind: string }[]): void {
+  if (messages.some((m) => m.kind === "memory")) notifyMemoryChanged();
+}
 export const exportHref = (format: "json" | "md") => `${B}/export?format=${format}`;
 
 export interface MemorySettings {
