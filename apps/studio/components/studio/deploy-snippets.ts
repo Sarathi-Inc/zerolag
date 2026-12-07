@@ -16,11 +16,12 @@ const A2A_SEND = {
 };
 
 /** Copyable ways to call a deployed agent: REST with curl, an MCP client config, A2A (card and message/send). */
-export function deploySnippets(slug: string, e: Endpoints) {
+export function deploySnippets(slug: string, e: Endpoints, opts: { memory?: boolean } = {}) {
   return {
     rest:
       `curl -X POST ${e.rest} \\\n` +
       `  -H "Authorization: Bearer $${KEY_VAR}" \\\n` +
+      (opts.memory ? `  -H "X-User-Id: user-123" \\\n` : "") +
       `  -H "Content-Type: application/json" \\\n` +
       `  -d '{"input": "Hello"}'`,
     // Streamable HTTP; `${VAR}` is expanded from the environment by MCP clients that support it.

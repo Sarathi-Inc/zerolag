@@ -15,6 +15,7 @@ import {
   sendPreviewMessage,
   startPreview,
   startPreviewConversation,
+  clearPreviewMemory,
   type AgentTemplate,
   type PreviewReply,
   type PreviewRun,
@@ -45,7 +46,7 @@ export function ProjectTest({ project }: { project: ProjectAgent }) {
       {template === "task" ? (
         <TaskTest projectId={draft.id} name={name} plan={draft.prd?.task} />
       ) : (
-        <Session projectId={draft.id} name={name} template={template} />
+        <Session projectId={draft.id} name={name} template={template} hasMemory={!!draft.prd?.memory} />
       )}
       <section aria-labelledby="test-cases-h" className="min-w-0">
         <div className="flex items-center justify-between gap-3">
@@ -95,7 +96,17 @@ function NotReady({ project }: { project: ProjectAgent }) {
 }
 
 /** Starts, shows and ends the preview session; the playground lives inside it. */
-function Session({ projectId, name, template }: { projectId: string; name: string; template: AgentTemplate }) {
+function Session({
+  projectId,
+  name,
+  template,
+  hasMemory,
+}: {
+  projectId: string;
+  name: string;
+  template: AgentTemplate;
+  hasMemory: boolean;
+}) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
@@ -235,7 +246,7 @@ function Session({ projectId, name, template }: { projectId: string; name: strin
             ) : null}
             <AgentApprovals agentId={projectId} />
             {template === "chat" ? (
-              <ChatPlayground key={session} projectId={projectId} name={name} onGone={gone} />
+              <ChatPlayground key={session} projectId={projectId} name={name} hasMemory={hasMemory} onGone={gone} />
             ) : (
               <IoPlayground key={session} projectId={projectId} onGone={gone} />
             )}
@@ -294,7 +305,54 @@ interface Turn {
   error?: string;
 }
 
-function ChatPlayground({ projectId, name, onGone }: { projectId: string; name: string; onGone: () => void }) {
+/** The Test tab chats as the user "preview" when the agent has memory; this forgets what it learned. */
+export function PreviewUserLine({
+  projectId,
+  onCleared,
+  onGone,
+}: {
+  projectId: string;
+  onCleared: () => void;
+  onGone?: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  async function clear() {
+    setBusy(true);
+    setNote(null);
+    try {
+      await clearPreviewMemory(projectId);
+      onCleared();
+      setNote("Memory cleared.");
+    } catch (e) {
+      if (isSessionGone(e) && onGone) return onGone();
+      setNote(errorMessage(e, "Couldn't clear the memory — try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+      <span>Testing as user “preview”.</span>
+      <Button variant="tertiary" size="sm" onClick={clear} disabled={busy}>
+        Clear memory
+      </Button>
+      {note ? <span role="status">{note}</span> : null}
+    </div>
+  );
+}
+
+function ChatPlayground({
+  projectId,
+  name,
+  hasMemory,
+  onGone,
+}: {
+  projectId: string;
+  name: string;
+  hasMemory: boolean;
+  onGone: () => void;
+}) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const conversation = useRef<string | null>(null);
   const counter = useRef(0);
@@ -365,6 +423,7 @@ function ChatPlayground({ projectId, name, onGone }: { projectId: string; name: 
           </Button>
         </div>
         <Composer variant="inline" placeholder={`Message ${name}…`} busy={busy} onSubmit={send} autoFocus />
+        {hasMemory ? <PreviewUserLine projectId={projectId} onCleared={reset} onGone={onGone} /> : null}
       </div>
     </div>
   );

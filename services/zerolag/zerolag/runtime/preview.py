@@ -30,12 +30,13 @@ from typing import Annotated, Any
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import select, update
 
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
+from zerolag.generate.models import Build
 from zerolag.proxy.tokens import PREVIEW_TOKEN_TTL, ModelToken, issue_token, token_ttl
 from zerolag.runtime import agents
 from zerolag.runtime.models import AgentRuntime
@@ -513,6 +514,17 @@ def _hides_secret(text: str, session: PreviewSession, key: str) -> bool:
     return key in text or bool(session.model_token and session.model_token in text)
 
 
+PREVIEW_USER = "preview"
+PREVIEW_USER_HEADER = "X-User-Id"
+
+
+async def _has_memory(app: FastAPI, session: PreviewSession) -> bool:
+    async with app.state.sessionmaker() as s:
+        build = await s.get(Build, session.build_id)
+        plan = await agents.plan_of(s, build) if build is not None else {}
+    return bool(plan.get("memory"))
+
+
 async def _proxy(
     request: Request,
     project: Project,
@@ -521,11 +533,21 @@ async def _proxy(
     body: Any = None,
     *,
     task: bool = False,
-) -> JSONResponse:
+    as_user: bool = False,
+) -> Response:
+    """`as_user`: send `X-User-Id: preview` when the session's plan has memory."""
     app = request.app
     session, key = await _open_session(request, project, task=task)
+    headers = (
+        {PREVIEW_USER_HEADER: PREVIEW_USER} if as_user and await _has_memory(app, session) else None
+    )
     try:
-        r = await agents.call_agent(app, session.container, key, method, path, body)
+        if headers:
+            r = await agents.call_agent(
+                app, session.container, key, method, path, body, headers=headers
+            )
+        else:
+            r = await agents.call_agent(app, session.container, key, method, path, body)
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail=TIMEOUT_MESSAGE) from None
     except (httpx.TransportError, RuntimeUnavailable):
@@ -537,6 +559,8 @@ async def _proxy(
     if _hides_secret(r.text, session, key):
         log.warning("preview agent of %s echoed a session secret; reply withheld", project.id)
         raise HTTPException(status_code=502, detail=HIDDEN_MESSAGE)
+    if r.status_code == 204:
+        return Response(status_code=204)
     try:
         content = r.json()
     except ValueError:
@@ -556,7 +580,7 @@ async def preview_get_run(run_id: AgentId, request: Request, project: Owned) -> 
 
 @router.post("/{project_id}/preview/conversations")
 async def preview_conversation(request: Request, _json: Json, project: Owned) -> JSONResponse:
-    return await _proxy(request, project, "POST", "/v1/conversations")
+    return await _proxy(request, project, "POST", "/v1/conversations", as_user=True)
 
 
 @router.post("/{project_id}/preview/conversations/{conversation_id}/messages")
@@ -564,7 +588,13 @@ async def preview_message(
     conversation_id: AgentId, request: Request, _json: Json, project: Owned, body: MessageBody
 ) -> JSONResponse:
     path = f"/v1/conversations/{conversation_id}/messages"
-    return await _proxy(request, project, "POST", path, {"message": body.message})
+    return await _proxy(request, project, "POST", path, {"message": body.message}, as_user=True)
+
+
+@router.delete("/{project_id}/preview/memory", status_code=204)
+async def preview_clear_memory(request: Request, project: Owned) -> Response:
+    """Forget the "preview" user: the agent's own `DELETE /v1/users/preview`."""
+    return await _proxy(request, project, "DELETE", f"/v1/users/{PREVIEW_USER}")
 
 
 # --- task agents ----------------------------------------------------------------------------

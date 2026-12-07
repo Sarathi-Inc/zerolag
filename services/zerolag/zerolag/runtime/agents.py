@@ -168,7 +168,13 @@ async def wait_healthy(app: FastAPI, name: str, timeout: float) -> None:
 
 
 async def call_agent(
-    app: FastAPI, name: str, key: str, method: str, path: str, body: Any = None
+    app: FastAPI,
+    name: str,
+    key: str,
+    method: str,
+    path: str,
+    body: Any = None,
+    headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     """One request to the agent with its key as the bearer. Raises httpx errors as is."""
     url = f"{await app.state.target.url(name)}{path}"
@@ -176,7 +182,7 @@ async def call_agent(
         method,
         url,
         json=body,
-        headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
+        headers={"Authorization": f"Bearer {key}", "Accept": "application/json", **(headers or {})},
         timeout=AGENT_TIMEOUT_S,
     )
 
