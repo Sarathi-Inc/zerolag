@@ -66,7 +66,9 @@ class AssistantThread(Base):
             "uq_assistant_threads_employee_chat",
             "agent_id",
             unique=True,
-            postgresql_where=text("agent_id IS NOT NULL AND routine_id IS NULL"),
+            postgresql_where=text(
+                "agent_id IS NOT NULL AND routine_id IS NULL AND archived_at IS NULL"
+            ),
         ),
         Index(
             "uq_assistant_threads_routine_id",
@@ -91,6 +93,8 @@ class AssistantThread(Base):
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A private thread has no memory block, no memory tools and no saves.
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Set when the person starts a new conversation: kept for search, no longer shown.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now

@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    UniqueConstraint,
     false,
 )
 from sqlalchemy.dialects.postgresql import TSVECTOR
@@ -33,6 +34,8 @@ EVENTS = (
     "expired",
     "memory_off",
     "memory_on",
+    "merged",
+    "suggested",
 )
 
 
@@ -53,7 +56,7 @@ class Memory(Base):
         ),
         CheckConstraint(_in("basis", ("stated", "inferred")), name="ck_memories_basis"),
         CheckConstraint(
-            _in("source_kind", ("chat", "outside", "decline", "owner")),
+            _in("source_kind", ("chat", "outside", "decline", "owner", "upkeep")),
             name="ck_memories_source_kind",
         ),
         CheckConstraint(
@@ -98,6 +101,12 @@ class Memory(Base):
     )
     # Set by the person: agents can't change or remove it.
     locked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # With `removes_id`: a close suggestion (approving closes the target instead of deleting it).
+    closes: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The newer fact a close suggestion conflicts with; the suggestion goes with it.
+    related_id: Mapped[str | None] = mapped_column(
+        ForeignKey("memories.id", ondelete="CASCADE"), default=None
+    )
     text_hash: Mapped[str] = mapped_column(String(64))
     embedding: Mapped[list[float] | None] = mapped_column(Vector(768), default=None)
     tsv: Mapped[str | None] = mapped_column(
@@ -146,3 +155,28 @@ class MemoryUse(Base):
     job_id: Mapped[str] = mapped_column(String)
     how: Mapped[str] = mapped_column(String)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class HistoryEntry(Base):
+    """A searchable pointer to one chat message. The text stays in the (sealed) message; only
+    its embedding lives here. A null embedding: the message had no text, so it isn't re-scanned."""
+
+    __tablename__ = "history_entries"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_history_entries_message_id"),
+        Index("ix_history_entries_owner_id_at", "owner_id", "at"),
+        Index(
+            "ix_history_entries_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("hst"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    thread_id: Mapped[str] = mapped_column(ForeignKey("assistant_threads.id", ondelete="CASCADE"))
+    message_id: Mapped[str] = mapped_column(ForeignKey("assistant_messages.id", ondelete="CASCADE"))
+    agent_id: Mapped[str | None] = mapped_column(String, default=None)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(768), default=None)

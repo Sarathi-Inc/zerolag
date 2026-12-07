@@ -129,3 +129,70 @@ def test_memory_settings_defaults() -> None:
     assert (s.memory_waiting_per_job, s.memory_block_chars, s.memory_search_max) == (10, 6000, 8)
     assert s.memory_dup_cosine == 0.95
     assert (s.memory_waiting_days, s.memory_closed_days, s.memory_use_window_days) == (14, 365, 90)
+
+
+async def test_history_entry_cascades_with_message(_engine: AsyncEngine) -> None:
+    from zerolag.memory.models import HistoryEntry
+
+    sm = async_sessionmaker(_engine, expire_on_commit=False)
+    async with sm() as s:
+        user = _user()
+        s.add(user)
+        await s.flush()
+        thread = AssistantThread(owner_id=user.id)
+        s.add(thread)
+        await s.flush()
+        msg = AssistantMessage(thread_id=thread.id, role="user", kind="text", body_json="x")
+        s.add(msg)
+        await s.flush()
+        s.add(
+            HistoryEntry(
+                owner_id=user.id, thread_id=thread.id, message_id=msg.id, at=msg.created_at
+            )
+        )
+        await s.commit()
+        assert (await s.execute(select(HistoryEntry))).scalars().all()
+        await s.delete(msg)
+        await s.commit()
+        assert not (await s.execute(select(HistoryEntry))).scalars().all()
+
+
+async def test_close_suggestion_goes_with_related(_engine: AsyncEngine) -> None:
+    sm = async_sessionmaker(_engine, expire_on_commit=False)
+    async with sm() as s:
+        user = _user()
+        s.add(user)
+        await s.flush()
+        old, new = _memory(user.id), _memory(user.id, text="Prefers long summaries")
+        s.add_all([old, new])
+        await s.flush()
+        sug = _memory(user.id, status="waiting", removes_id=old.id, closes=True, related_id=new.id)
+        s.add(sug)
+        await s.commit()
+        assert sug.closes is True
+        await s.execute(text("DELETE FROM memories WHERE id = :i"), {"i": new.id})
+        await s.commit()
+        left = (await s.execute(select(Memory.id).where(Memory.id == sug.id))).all()
+    assert left == []
+
+
+async def test_memory_token_purpose_allowed(_engine: AsyncEngine) -> None:
+    from zerolag.proxy.tokens import AGENT_PURPOSES, SHARE_PURPOSES, issue_token
+
+    assert "memory" not in AGENT_PURPOSES and "memory" not in SHARE_PURPOSES
+    sm = async_sessionmaker(_engine, expire_on_commit=False)
+    async with sm() as s:
+        user = _user()
+        s.add(user)
+        await s.flush()
+        await issue_token(s, user.id, "memory", "x")
+        await s.flush()
+
+
+def test_plan2_settings_defaults() -> None:
+    s = Settings(_env_file=None)
+    assert (s.history_search_max, s.history_index_batch) == (8, 200)
+    assert (s.history_embed_chars, s.history_snippet_chars) == (2000, 400)
+    assert s.memory_upkeep_pair_cosine == 0.80
+    assert (s.memory_upkeep_max_pairs, s.memory_upkeep_owners_per_run) == (20, 200)
+    assert s.approval_reason_chars == 300
