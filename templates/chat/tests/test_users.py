@@ -15,7 +15,7 @@ def message_send(text, context_id):
     return {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": message}}
 
 
-BAD = "X-User-Id must be 1 to 200 characters, with no control characters."
+BAD = "X-User-Id must be 1–200 printable characters."
 
 
 def user(agent, name):

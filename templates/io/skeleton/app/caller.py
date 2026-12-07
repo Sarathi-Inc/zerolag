@@ -12,7 +12,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .auth import PUBLIC_PATHS
 
 MAX_USER_ID_CHARS = 200
-INVALID_USER = f"X-User-Id must be 1 to {MAX_USER_ID_CHARS} characters, with no control characters."
+INVALID_USER = "X-User-Id must be 1–200 printable characters."
 
 _user: ContextVar[str | None] = ContextVar("zl_user", default=None)
 
