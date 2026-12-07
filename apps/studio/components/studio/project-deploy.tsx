@@ -50,7 +50,7 @@ async function copyText(text: string, what: string) {
 export function ProjectDeploy({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   if (draft.status !== "ready" || build?.status !== "ready") return <NotReady project={project} />;
-  return <Deployment projectId={draft.id} isTask={draft.prd?.template === "task"} />;
+  return <Deployment projectId={draft.id} isTask={draft.prd?.template === "task"} hasMemory={!!draft.prd?.memory} />;
 }
 
 function NotReady({ project }: { project: ProjectAgent }) {
@@ -81,7 +81,7 @@ function NotReady({ project }: { project: ProjectAgent }) {
 
 type Busy = "deploy" | "redeploy" | "rotate" | "secret" | null;
 
-function Deployment({ projectId, isTask }: { projectId: string; isTask: boolean }) {
+function Deployment({ projectId, isTask, hasMemory }: { projectId: string; isTask: boolean; hasMemory: boolean }) {
   const [d, setD] = useState<ProjectDeployment | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<Busy>(null);
@@ -245,6 +245,7 @@ function Deployment({ projectId, isTask }: { projectId: string; isTask: boolean 
         error={errorLine}
         onConfirm={setConfirm}
         isTask={isTask}
+        hasMemory={hasMemory}
         secretRotated={secretRotated}
       />
     );
@@ -413,6 +414,7 @@ function Running({
   error,
   onConfirm,
   isTask,
+  hasMemory,
   secretRotated,
 }: {
   d: ProjectDeployment;
@@ -424,9 +426,10 @@ function Running({
   error: ReactNode;
   onConfirm: (c: "redeploy" | "rotate" | "secret" | "stop") => void;
   isTask: boolean;
+  hasMemory: boolean;
   secretRotated: boolean;
 }) {
-  const s = deploySnippets(slug, endpoints);
+  const s = deploySnippets(slug, endpoints, { memory: hasMemory });
   const t = taskSnippets(endpoints);
   const working = busy !== null;
   return (
@@ -568,6 +571,12 @@ function Running({
           <TabsContent value="rest" className="flex flex-col gap-3">
             <p className="text-[13px] text-muted">Send one input and get the agent&apos;s reply.</p>
             <CodeSnippet code={s.rest} language="bash" label="curl" />
+            {hasMemory ? (
+              <p className="text-[13px] text-muted">
+                Send each of your users&apos; ids in X-User-Id. Anyone with the key can act as any user, so keep the key
+                on your server.
+              </p>
+            ) : null}
           </TabsContent>
           <TabsContent value="mcp" className="flex flex-col gap-3">
             <p className="text-[13px] text-muted">

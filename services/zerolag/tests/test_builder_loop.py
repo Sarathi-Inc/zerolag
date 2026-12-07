@@ -80,10 +80,10 @@ QUESTION = {
     "allow_other": True,
 }
 DECLINE = {
-    "explanation": "I can't build that yet. Remembering every customer needs memory.",
+    "explanation": "I can't build that yet. Learning from feedback isn't available.",
     "not_yet": [
-        "Memory across conversations",
-        "Teams of agents",
+        "Learning from feedback",
+        "Finding new skills on its own",
     ],
     "closest_version": "I can build an agent you paste an email into that drafts a reply. "
     "Want that?",
@@ -449,7 +449,7 @@ def test_system_prompt_lists_the_tool_library_from_the_registry(app):
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     prompt = system_prompt(caps)
-    assert "Level 5" in prompt and "Level 4)" not in prompt
+    assert "Level 6" in prompt and "Level 5)" not in prompt
     for name, tool in REGISTRY.items():
         if name in (
             "apps_list",
@@ -571,11 +571,11 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     assert rendered == expected
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
-    # only the named items, in capabilities() order (Level 6 before Level 8)
-    assert rendered.index("Memory across conversations (Level 6)") < rendered.index(
-        "Teams of agents (Level 8)"
+    # only the named items, in capabilities() order (Level 7 before Level 9)
+    assert rendered.index("Learning from feedback (Level 7)") < rendered.index(
+        "Finding new skills on its own (Level 9)"
     )
-    assert "Level 7" not in rendered and "Voice agents" not in rendered
+    assert "Level 8" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []
 
@@ -622,7 +622,7 @@ async def test_decline_invalid_retried_at_most_twice(app, upstream_mock):
     "over",
     [
         {"not_yet": []},
-        {"not_yet": ["Memory across conversations"] * 5},
+        {"not_yet": ["Learning from feedback"] * 5},
         {"explanation": "Sorry, no."},
         {"closest_version": "I can build a drafting agent."},
     ],

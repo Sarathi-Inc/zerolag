@@ -1,7 +1,7 @@
 "use client";
 
-import { LaterLevel } from "@/components/studio/later-level";
+import { AgentMemory } from "@/components/studio/agent-memory";
 
 export default function Page() {
-  return <LaterLevel area="memory" />;
+  return <AgentMemory />;
 }

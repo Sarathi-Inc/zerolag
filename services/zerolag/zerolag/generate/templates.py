@@ -93,6 +93,7 @@ def context(
         "output_format": prd.output_format,
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
+        "memory": prd.memory.model_dump(by_alias=True) if prd.memory else None,
         # A downloaded knowledge agent searches its knowledge/ snapshot itself, so its package
         # also gets numpy and fastembed, the embedding model in its image, and a README
         # section. Hosted on Zerolag it searches through the gateway: none of that.

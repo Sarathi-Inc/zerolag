@@ -9,6 +9,7 @@ import logging
 import re
 import time
 
+from .caller import current_user
 from .model import Model, ModelError
 from .schema import check as check_schema
 from .settings import Settings
@@ -71,6 +72,7 @@ class Runner(Store):
             usage=usage,
             error=error,
             conversation_id=conversation_id,
+            user_id=current_user(),
             latency_ms=int((time.monotonic() - started) * 1000),
             run_id=run_id,
             tool_calls=state.calls,

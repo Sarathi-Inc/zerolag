@@ -218,3 +218,5 @@ Only new tasks use the new plan. A task left over from a different major version
 template can't be carried on safely: it ends as `interrupted`, and you start it again.
 
 Keep the data volume. Without it, running tasks are lost.
+
+Task agents don't yet keep users apart: they ignore the `X-User-Id` header (a bad one is still refused with a 400).

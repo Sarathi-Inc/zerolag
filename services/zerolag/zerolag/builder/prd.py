@@ -165,6 +165,39 @@ def knowledge_words(plan: KnowledgePlan) -> list[str]:
     return words
 
 
+MAX_MEMORY_KINDS = 6
+
+
+class MemoryPlan(_Strict):
+    """What a chat agent remembers about each person it talks to, and for how long.
+    `remember` names kinds of facts (never the facts); `retention_days` None keeps them
+    until the person deletes them."""
+
+    remember: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=120)]],
+        Field(min_length=1, max_length=MAX_MEMORY_KINDS),
+    ]
+    retention_days: Annotated[int, Field(ge=1, le=3650)] | None = None
+
+    @field_validator("remember")
+    @classmethod
+    def _unique_kinds(cls, kinds: list[str]) -> list[str]:
+        kinds = [k.strip() for k in kinds]
+        if any(not k for k in kinds):
+            raise ValueError("a kind of memory can't be blank")
+        if len({k.casefold() for k in kinds}) != len(kinds):
+            raise ValueError("each kind of memory can be listed only once")
+        return kinds
+
+
+def memory_words(plan: MemoryPlan) -> list[str]:
+    days = plan.retention_days
+    kept = (
+        "Kept until deleted" if days is None else f"Kept for {days} day{'' if days == 1 else 's'}"
+    )
+    return [*plan.remember, kept]
+
+
 class Example(_Strict):
     input: Text
     checks: Annotated[list[Text], Field(min_length=1, max_length=4)]
@@ -196,6 +229,8 @@ class Prd(_Strict):
     tools: list[ToolName] = Field(default_factory=list)
     task: TaskPlan | None = None
     knowledge: KnowledgePlan | None = None
+    # What a chat agent remembers about each person it talks to.
+    memory: MemoryPlan | None = None
     # An AI employee's role, apps, routines, knowledge bases and approvals (template
     # "employee"). Approving such a plan activates the employee; nothing is built.
     employee: EmployeePlan | None = None
@@ -214,6 +249,12 @@ class Prd(_Strict):
             self.tools = []
         elif self.employee is not None:
             raise ValueError("Only an AI employee has employee settings.")
+        return self
+
+    @model_validator(mode="after")
+    def _memory_is_for_chat(self) -> "Prd":
+        if self.memory is not None and self.template != "chat":
+            raise ValueError("Memory is for chat agents.")
         return self
 
     @model_validator(mode="after")
@@ -298,7 +339,7 @@ def _picked(prd: Prd) -> str:
 
 _DIFF_FIELDS = (
     "name", "job", "template", "input", "output", "rules", "out_of_scope", "tone", "examples",
-    "tools", "task", "knowledge", "employee",
+    "tools", "task", "knowledge", "memory", "employee",
 )  # fmt: skip
 
 

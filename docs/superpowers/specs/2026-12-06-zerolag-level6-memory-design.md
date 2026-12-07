@@ -1,7 +1,7 @@
 # Zerolag Level 6: memory across conversations (design)
 
 **Date:** 2026-12-06
-**Status:** approved by the user 2026-12-06 ("looks good to me")
+**Status:** approved by the user 2026-12-06 ("looks good to me"); plans 1–3 merged (plan 3: deployed agents' users)
 **Builds on:** Levels 1–5 (on `main`).
 **Capability levels:** `docs/agent-builder-capability-levels.md`. Level 6 is the "Memory agent".
 

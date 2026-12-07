@@ -177,6 +177,16 @@ def test_knowledge_expectation() -> None:
     assert score(case(), plan(with_knowledge), built=False) == []
 
 
+def test_memory_expectation() -> None:
+    with_memory = prd(memory={"remember": ["Preferences"], "retentionDays": 90})
+    assert score(case(memory=True), plan(with_memory), built=False) == []
+    assert score(case(memory=True), plan(), built=False) == ["expected a memory section"]
+    assert score(case(memory=False), plan(with_memory), built=False) == [
+        "expected no memory section"
+    ]
+    assert score(case(), plan(with_memory), built=False) == []
+
+
 EMPLOYEE_PLAN = {
     "role": {"name": "Inbox summariser", "goals": ["Summarise"], "instructions": "Summarise."},
     "apps": [{"app": "gmail", "actions": None}],

@@ -60,6 +60,7 @@ BUSY_MESSAGE = "This agent is busy — try again shortly."
 
 FORWARD_REQUEST = (
     "authorization",
+    "x-user-id",  # who a memory agent is talking to (the caller's own users)
     "content-type",
     "accept",
     "mcp-session-id",

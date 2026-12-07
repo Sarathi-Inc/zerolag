@@ -871,3 +871,14 @@ async def test_open_streams_never_take_in_flight_slots(app, agent, monkeypatch):
         done.set()
         await asyncio.wait_for(call, 5)
     assert app.state.proxy_streams == {}
+
+
+async def test_proxy_forwards_user_header(app, agent):
+    async with public_client(app) as pub:
+        r = await pub.post(
+            "/agents/echo/v1/conversations",
+            content=b"{}",
+            headers={"Authorization": "Bearer k", "X-User-Id": "user-123"},
+        )
+    assert r.status_code == 200
+    assert agent.seen[0].headers["x-user-id"] == "user-123"

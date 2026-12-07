@@ -63,6 +63,11 @@ export async function startPreviewConversation(id: string): Promise<string> {
   return r.conversation_id;
 }
 
+/** Forgets everything the agent remembers about the Test tab's user ("preview"). */
+export async function clearPreviewMemory(id: string): Promise<void> {
+  await api<void>(`${path(id)}/memory`, { method: "DELETE", body: {} });
+}
+
 export async function sendPreviewMessage(id: string, conversationId: string, message: string): Promise<PreviewReply> {
   return api<PreviewReply>(`${path(id)}/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: "POST",

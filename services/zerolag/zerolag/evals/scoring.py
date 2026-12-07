@@ -53,6 +53,9 @@ def score(case: EvalCase, outcome: Outcome, built: bool) -> list[str]:
         if expect.knowledge is not None and (prd.knowledge is not None) != expect.knowledge:
             want = "a knowledge section" if expect.knowledge else "no knowledge section"
             fails.append(f"expected {want}")
+        if expect.memory is not None and (prd.memory is not None) != expect.memory:
+            want = "a memory section" if expect.memory else "no memory section"
+            fails.append(f"expected {want}")
         fails += _employee_fails(prd, expect)
     if outcome.turns > expect.max_turns:
         fails.append(_turns(outcome, case))

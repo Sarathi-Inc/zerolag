@@ -22,9 +22,12 @@ TOOLS = "Agents that search the web, read pages, fetch public data, calculate an
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
 USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key."
 HISTORY = "Every run is recorded with its cost."
+MEMORY = (
+    "Memory: chat agents remember each of their users across conversations (you choose what "
+    "and for how long, and can delete a user's data); AI employees and the Assistant remember you."
+)
 
 NOT_YET = [
-    ("Memory across conversations", "Level 6"),
     ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
     ("Finding new skills on its own", "Level 9"),
@@ -45,6 +48,7 @@ class Capabilities(BaseModel):
     checked: str
     use: str
     history: str
+    memory: str
     models: list[str]
     not_yet: list[NotYet]
 
@@ -58,6 +62,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         checked=CHECKED,
         use=USE,
         history=HISTORY,
+        memory=MEMORY,
         models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
         not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
     )
@@ -73,6 +78,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.checked}",
         f"- {c.use}",
         f"- {c.history}",
+        f"- {c.memory}",
         f"- Models available: {', '.join(c.models)}",
         "",
         "Not yet:",

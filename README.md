@@ -227,8 +227,17 @@ asked for by such a job wait for your approval instead. Text that gives agents o
 numbers or secrets such as card numbers and keys, are never saved. The **Memory** page
 (`/api/memory`) lists, edits, pins, approves, exports and deletes memories, one at a time, by
 chat or all at once; memory can be switched off, and a private chat neither reads nor writes
-it. Memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
+it. This memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
 it. Waiting items expire after 14 days and replaced facts are kept as history for 12 months.
+
+**Deployed agents' users.** A deployed chat agent can remember each of its own users instead,
+when its plan has a memory section (the builder asks what to keep and for how long, and never
+adds it unasked). The caller sends `X-User-Id` to say whose conversation it is; runs, conversations
+and facts are kept apart per user in the agent's own database, and nothing reaches Zerolag.
+The agent saves short facts with its own `remember` and `forget` tools, and the agent exposes
+`GET /v1/users/{user_id}/memory`, `DELETE /v1/users/{user_id}/memory/{memory_id}` and
+`DELETE /v1/users/{user_id}` (all of that user's data). The Test tab chats as user `preview`
+(with Clear memory), and the agent's Memory tab shows the plan and the endpoints.
 
 The Assistant and AI employees can also search your past chats and employee runs (`history_search`) when you ask
 about something said earlier. A background tick indexes new messages every five minutes, and
@@ -437,19 +446,18 @@ the table below.
 
 Zerolag builds chat agents, one-shot input → output agents, long-running task agents, agents
 that answer from documents, and AI employees that use your apps and a browser on a schedule or
-when new mail arrives. Ask for more (memory, learning, teams…) and the builder says "I can't build
+when new mail arrives. Ask for more (learning, teams…) and the builder says "I can't build
 that yet", lists what it can build, and offers the closest version it can. `GET /api/capabilities`
 is the source of truth. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Memory across conversations | Level 6 |
 | Learning from feedback | Level 7 |
 | Teams of agents | Level 8 |
 | Finding new skills on its own | Level 9 |
 | Voice agents | a later release |
 
-In the app, those areas (an agent's Knowledge, Browser, Skills, Memory and Schedule tabs,
+In the app, those areas (an agent's Skills tab,
 and Integrations) show a "coming in a later level" panel. Test, Deploy, Activity, Versions,
 Usage and Settings all show real data, or an honest empty state.
 

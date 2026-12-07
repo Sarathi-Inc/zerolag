@@ -16,16 +16,25 @@ const A2A_SEND = {
 };
 
 /** Copyable ways to call a deployed agent: REST with curl, an MCP client config, A2A (card and message/send). */
-export function deploySnippets(slug: string, e: Endpoints) {
+export function deploySnippets(slug: string, e: Endpoints, opts: { memory?: boolean } = {}) {
   return {
     rest:
       `curl -X POST ${e.rest} \\\n` +
       `  -H "Authorization: Bearer $${KEY_VAR}" \\\n` +
+      (opts.memory ? `  -H "X-User-Id: user-123" \\\n` : "") +
       `  -H "Content-Type: application/json" \\\n` +
       `  -d '{"input": "Hello"}'`,
     // Streamable HTTP; `${VAR}` is expanded from the environment by MCP clients that support it.
     mcp: JSON.stringify(
-      { mcpServers: { [slug]: { type: "http", url: e.mcp, headers: { Authorization: `Bearer \${${KEY_VAR}}` } } } },
+      {
+        mcpServers: {
+          [slug]: {
+            type: "http",
+            url: e.mcp,
+            headers: { Authorization: `Bearer \${${KEY_VAR}}`, ...(opts.memory ? { "X-User-Id": "user-123" } : {}) },
+          },
+        },
+      },
       null,
       2,
     ),
@@ -34,6 +43,7 @@ export function deploySnippets(slug: string, e: Endpoints) {
     a2a:
       `curl -X POST ${e.a2a} \\\n` +
       `  -H "Authorization: Bearer $${KEY_VAR}" \\\n` +
+      (opts.memory ? `  -H "X-User-Id: user-123" \\\n` : "") +
       `  -H "Content-Type: application/json" \\\n` +
       `  -d '${JSON.stringify(A2A_SEND)}'`,
   };

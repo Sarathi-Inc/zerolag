@@ -92,7 +92,7 @@ def test_knowledge_change_is_a_diffed_field_and_has_plain_words():
 def test_builder_prompt_has_the_knowledge_rules(app):
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     prompt = system_prompt(caps)
-    assert "## What Zerolag can build today (Level 5)" in prompt
+    assert "## What Zerolag can build today (Level 6)" in prompt
     assert "Agents that answer from your documents" in prompt
     assert "## Agents that answer from documents" in prompt
     assert "call list_knowledge once" in prompt

@@ -143,18 +143,18 @@ def test_every_template_switch_raises_on_an_employee():
 # --- capabilities -----------------------------------------------------------------------------
 
 
-def test_capabilities_build_employees_and_level_6_still_declines(app):
+def test_capabilities_build_employees_and_level_7_still_declines(app):
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.employees == EMPLOYEES
     assert all(n.level != "Level 5" for n in c.not_yet)
     assert all("App integrations" not in n.feature for n in c.not_yet)
-    assert [n.level for n in c.not_yet][:4] == ["Level 6", "Level 7", "Level 8", "Level 9"]
+    assert [n.level for n in c.not_yet][:3] == ["Level 7", "Level 8", "Level 9"]
     txt = capability_text(c)
     assert f"- {EMPLOYEES}" in txt
     assert txt.index(EMPLOYEES) < txt.index("Not yet:")
     assert "(Level 5)" not in txt
-    assert "Memory across conversations (Level 6)" in txt
-    assert ("Memory across conversations", "Level 6") in NOT_YET
+    assert "Memory across conversations" not in txt
+    assert ("Learning from feedback", "Level 7") in NOT_YET
 
 
 # --- the builder: list_connections and a scripted turn ------------------------------------------
@@ -207,7 +207,7 @@ async def test_the_builder_plans_an_employee_for_a_weekly_email_summary(app, ups
     system = first["system"] if isinstance(first["system"], str) else first["system"][0]["text"]
     assert "## AI employees" in system
     assert "the person's time zone, Asia/Kolkata" in system
-    assert "Level 5" in system and "Requests beyond Level 4" not in system
+    assert "Level 6" in system and "Requests beyond Level 4" not in system
     # names and status only: no ids, refs or secrets
     (listed,) = _results(second)
     assert json.loads(listed) == {

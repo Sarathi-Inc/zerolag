@@ -12,6 +12,7 @@ SHARED_ALL = [
     "app/model.py",
     "app/tools.py",
     "app/auth.py",
+    "app/caller.py",
     "Dockerfile.j2",
     ".dockerignore",
 ]

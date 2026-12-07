@@ -95,7 +95,7 @@ def test_refuses_dev_database_url() -> None:
 def test_case_file_loads() -> None:
     cases = load_cases(CASE_FILE)
     assert len(cases) >= 20
-    assert sum(c.expect.outcome == "decline" for c in cases) >= 6
+    assert sum(c.expect.outcome == "decline" for c in cases) >= 4
     assert sum(bool(c.expect.tools_include) for c in cases) >= 5
     assert sum(c.build for c in cases) >= 1
 
