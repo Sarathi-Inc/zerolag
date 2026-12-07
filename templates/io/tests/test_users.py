@@ -44,3 +44,28 @@ async def test_delete_user_removes_only_theirs(make_agent):
     assert gone.headers["X-Deleted"] == "1"
     assert a_runs == []
     assert len(b_runs) == 1
+
+
+async def test_key_holder_reads_every_users_runs_with_all_users_flag(make_agent):
+    async with make_agent(replies=["x", "y"]) as agent:
+        a, b = user(agent, "a"), user(agent, "b")
+        id_a = (await agent.client.post("/v1/runs", json={"input": "hi"}, headers=a)).json()[
+            "run_id"
+        ]
+        id_b = (await agent.client.post("/v1/runs", json={"input": "hi"}, headers=b)).json()[
+            "run_id"
+        ]
+        plain = (await agent.client.get("/v1/runs", headers=agent.auth)).json()["runs"]
+        every = (await agent.client.get("/v1/runs?allUsers=true", headers=agent.auth)).json()[
+            "runs"
+        ]
+        one = await agent.client.get(f"/v1/runs/{id_b}?allUsers=true", headers=agent.auth)
+        plain_one = await agent.client.get(f"/v1/runs/{id_b}", headers=agent.auth)
+        scoped = (await agent.client.get("/v1/runs?allUsers=true", headers=a)).json()["runs"]
+        scoped_one = await agent.client.get(f"/v1/runs/{id_b}?allUsers=true", headers=a)
+    assert plain == []
+    assert {r["id"] for r in every} == {id_a, id_b}
+    assert one.status_code == 200 and one.json()["id"] == id_b
+    assert plain_one.status_code == 404
+    assert [r["id"] for r in scoped] == [id_a]
+    assert scoped_one.status_code == 404

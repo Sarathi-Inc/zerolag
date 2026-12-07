@@ -3,7 +3,7 @@
 Memory is on when `memory.json` holds a config and the request names a user (`X-User-Id`).
 Every active fact of that user (at most 40) goes into the system prompt, newest first, each
 tagged with its id; the model saves and removes facts with `remember` and `forget`, which run
-in this process. Nothing is shared between users, and nothing here reaches Zerolag.
+in this process. Nothing is shared between users, and Zerolag doesn't store the facts.
 """
 
 import asyncio
@@ -130,19 +130,22 @@ def _new_id() -> str:
     return "m" + secrets.token_hex(5)
 
 
-async def _active(session: AsyncSession, user_id: str) -> list[Memory]:
-    rows = await session.execute(
-        select(Memory)
-        .where(Memory.user_id == user_id, Memory.status == "active")
-        .order_by(Memory.created_at.desc(), Memory.id.desc())
-    )
+async def _active(
+    session: AsyncSession, user_id: str, retention_days: int | None = None
+) -> list[Memory]:
+    """Active facts, newest first. With `retention_days`, facts past it are left out even
+    before the sweep has deleted them."""
+    query = select(Memory).where(Memory.user_id == user_id, Memory.status == "active")
+    if retention_days is not None:
+        query = query.where(Memory.updated_at >= datetime.now(UTC) - timedelta(days=retention_days))
+    rows = await session.execute(query.order_by(Memory.created_at.desc(), Memory.id.desc()))
     return list(rows.scalars())
 
 
 async def block(sessions: Sessions, user_id: str, config: MemoryConfig) -> str:
     """The "About this user" part of the system prompt."""
     async with sessions() as s:
-        facts = await _active(s, user_id)
+        facts = await _active(s, user_id, config.retention_days)
     lines = ["## About this user", ""]
     if config.remember:
         kinds = "; ".join(config.remember)
@@ -200,10 +203,12 @@ async def forget(sessions: Sessions, user_id: str, memory_id: Any) -> dict[str, 
     return {"ok": True, "id": memory_id}
 
 
-async def listing(sessions: Sessions, user_id: str) -> list[dict[str, Any]]:
+async def listing(
+    sessions: Sessions, user_id: str, retention_days: int | None = None
+) -> list[dict[str, Any]]:
     """The user's active facts, newest first, with their dates."""
     async with sessions() as s:
-        facts = await _active(s, user_id)
+        facts = await _active(s, user_id, retention_days)
     return [
         {
             "id": f.id,

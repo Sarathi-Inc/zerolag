@@ -59,7 +59,8 @@ From the parent design:
   found"), the same as an unknown id. This applies to REST, the MCP tool's `conversation_id`
   and A2A `context_id`.
 - **Reading runs.** `GET /v1/runs/{id}` and `GET /v1/runs` show a user's runs only when the
-  request carries that user's header. With no header, they show only runs without a user.
+  request carries that user's header. With no header, they show only runs without a user. The key holder can read every
+  user's runs with `?allUsers=true` and no user header; Zerolag's Activity tab does.
 - **Why.** Conversation history is memory too. Without this, user B could read user A's chat
   by id.
 

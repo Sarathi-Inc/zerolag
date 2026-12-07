@@ -254,3 +254,25 @@ async def test_block_two_kinds_and_fact_line(make_agent):
         block = await m.block(s, "a", m.MemoryConfig.load(agent.package))
     assert "Remember only these kinds of things: preferred units; home city." in block
     assert f"\n- [{fid}] prefers metric units" in block
+
+
+async def test_listing_and_block_skip_facts_past_retention(make_agent):
+    from sqlalchemy import update
+
+    async with make_agent(prd={"memory": CONFIG}) as agent:
+        m, s = mem(agent), agent.app.state.runner.sessions
+        cfg = m.MemoryConfig.load(agent.package)
+        old = (await m.remember(s, "a", "stale fact", None))["id"]
+        await m.remember(s, "a", "fresh fact", None)
+        async with s() as session:
+            await session.execute(
+                update(m.Memory)
+                .where(m.Memory.id == old)
+                .values(updated_at=datetime.now(UTC) - timedelta(days=31))
+            )
+            await session.commit()
+        assert [f["text"] for f in await m.listing(s, "a", cfg.retention_days)] == ["fresh fact"]
+        block = await m.block(s, "a", cfg)
+        assert "fresh fact" in block and "stale fact" not in block
+        r = await agent.client.get("/v1/users/a/memory", headers=agent.auth)
+        assert [f["text"] for f in r.json()["memories"]] == ["fresh fact"]

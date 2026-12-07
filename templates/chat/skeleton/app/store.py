@@ -59,6 +59,13 @@ class Base(DeclarativeBase):
     pass
 
 
+class AllUsers:
+    """Marks a read across every user's runs (the key holder's `?allUsers=true`)."""
+
+
+ALL_USERS = AllUsers()
+
+
 class Run(Base):
     __tablename__ = "runs"
 
@@ -124,19 +131,23 @@ class Store:
     async def stop(self) -> None:
         await self.engine.dispose()
 
-    async def get(self, run_id: str, user_id: str | None) -> Run | None:
-        """A run of another user (no user is a user too) counts as missing."""
+    async def get(self, run_id: str, user_id: "str | None | AllUsers") -> Run | None:
+        """A run of another user (no user is a user too) counts as missing. `ALL_USERS`
+        (the key holder's `?allUsers=true`) reads any user's run."""
         async with self.sessions() as s:
             run = (await s.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
-        return run if run is not None and run.user_id == user_id else None
+        return run if run is not None and (user_id is ALL_USERS or run.user_id == user_id) else None
 
     async def page(
-        self, limit: int, cursor: int | None, user_id: str | None
+        self, limit: int, cursor: int | None, user_id: "str | None | AllUsers"
     ) -> tuple[list[Run], int | None]:
         """This user's runs, newest first. The cursor is the `seq` of the last run on the
         previous page."""
         query = select(Run).order_by(Run.seq.desc()).limit(limit + 1)
-        query = query.where(Run.user_id.is_(None) if user_id is None else Run.user_id == user_id)
+        if user_id is not ALL_USERS:
+            query = query.where(
+                Run.user_id.is_(None) if user_id is None else Run.user_id == user_id
+            )
         if cursor is not None:
             query = query.where(Run.seq < cursor)
         async with self.sessions() as s:
