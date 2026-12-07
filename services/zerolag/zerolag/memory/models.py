@@ -165,6 +165,7 @@ class HistoryEntry(Base):
     __table_args__ = (
         UniqueConstraint("message_id", name="uq_history_entries_message_id"),
         Index("ix_history_entries_owner_id_at", "owner_id", "at"),
+        Index("ix_history_entries_thread_id", "thread_id"),
         Index(
             "ix_history_entries_embedding",
             "embedding",

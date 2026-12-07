@@ -191,3 +191,11 @@ class AssistantStep(Base):
     browser_run_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+def message_text(kind: str, body: dict) -> str:
+    """The readable text of a message body (a plan as a numbered list), or "" when it has none."""
+    if kind == "plan":
+        steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
+        return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
+    return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()

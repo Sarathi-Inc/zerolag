@@ -18,7 +18,7 @@ from zerolag.accounts.models import User
 from zerolag.assistant.models import AssistantMessage, AssistantThread
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.config import Settings
-from zerolag.memory import checks
+from zerolag.memory import checks, history
 from zerolag.memory.embed import embed_text
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 
@@ -784,6 +784,8 @@ async def set_enabled(db: AsyncSession, owner_id: str, enabled: bool) -> None:
     if user is None:
         raise LookupError(owner_id)
     user.memory_enabled = enabled
+    if not enabled:
+        await history.drop_owner(db, owner_id)
     _event(db, owner_id, "memory_on" if enabled else "memory_off", actor="owner")
     await db.flush()
 

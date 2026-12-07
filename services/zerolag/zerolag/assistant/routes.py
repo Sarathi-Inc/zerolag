@@ -17,7 +17,13 @@ from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
-from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.assistant.models import (
+    ACTIVE,
+    AssistantJob,
+    AssistantMessage,
+    AssistantThread,
+    message_text,
+)
 from zerolag.builder.models import Project
 from zerolag.http import require_json
 
@@ -100,13 +106,6 @@ async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
     )
 
 
-def _text_of(kind: str, body: dict) -> str:
-    if kind == "plan":
-        steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
-        return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
-    return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
-
-
 async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str]]:
     """The thread's earlier text, plan and result messages as (role, text) turns: the
     person's own messages are `user`, everything the Assistant wrote is `assistant`, so text
@@ -124,7 +123,7 @@ async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str
     ).all()
     turns: list[tuple[str, str]] = []
     for r in rows:
-        text = _text_of(r.kind, jobs.unseal(r.body_json, settings) or {})
+        text = message_text(r.kind, jobs.unseal(r.body_json, settings) or {})
         if text:
             turns.append(("user" if r.role == "user" else "assistant", text))
     kept: list[tuple[str, str]] = []

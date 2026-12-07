@@ -545,3 +545,23 @@ async def test_route_sweep_tools_require_a_model_token(app):
                 assert r.status_code == 401, (name, headers, r.status_code)
     finally:
         await c.aclose()
+
+
+async def test_route_sweep_history_search_is_not_a_gateway_tool(app):
+    """`history_search` runs in-process in a job: no gateway registry entry, no /tools route."""
+    from test_tools_gateway import _token
+
+    from zerolag.tools.registry import REGISTRY
+
+    assert "history_search" not in REGISTRY
+    plaintext, _ = await _token(app, "agent", email="hs@example.com", agent_id="prj_x")
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    try:
+        r = await c.post(
+            "/tools/history_search",
+            json={"query": "x"},
+            headers={"Authorization": f"Bearer {plaintext}"},
+        )
+        assert r.status_code == 404
+    finally:
+        await c.aclose()

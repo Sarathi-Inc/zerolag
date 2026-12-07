@@ -245,6 +245,7 @@ async def test_tools_offered_and_the_browser_only_when_set_up(running):
         "remember",
         "forget",
         "memory_search",
+        "history_search",
     }
     assert model.systems[0].startswith(SYSTEM_PROMPT)  # then memory's section
     World(app)  # Browserbase set up: the browser tools join

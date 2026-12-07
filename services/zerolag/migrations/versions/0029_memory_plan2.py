@@ -66,6 +66,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("message_id", name="uq_history_entries_message_id"),
     )
     op.create_index("ix_history_entries_owner_id_at", "history_entries", ["owner_id", "at"])
+    op.create_index("ix_history_entries_thread_id", "history_entries", ["thread_id"])
     op.create_index(
         "ix_history_entries_embedding",
         "history_entries",
@@ -134,7 +135,10 @@ def downgrade() -> None:
     _swap_check("memories", "ck_memories_source_kind", OLD_SOURCES)
     op.drop_constraint("fk_memories_related_id", "memories", type_="foreignkey")
     op.drop_column("memories", "related_id")
+    # A suggestion to close a memory means nothing without the column.
+    op.execute("DELETE FROM memories WHERE closes")
     op.drop_column("memories", "closes")
     op.drop_index("ix_history_entries_embedding", table_name="history_entries")
+    op.drop_index("ix_history_entries_thread_id", table_name="history_entries")
     op.drop_index("ix_history_entries_owner_id_at", table_name="history_entries")
     op.drop_table("history_entries")
