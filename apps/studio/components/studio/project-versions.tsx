@@ -25,6 +25,7 @@ export const FIELD_LABEL: Record<string, string> = {
   examples: "Examples",
   tools: "Tools",
   knowledge: "Knowledge",
+  memory: "Memory",
   modelTier: "Model",
   outputFormat: "Output format",
 };

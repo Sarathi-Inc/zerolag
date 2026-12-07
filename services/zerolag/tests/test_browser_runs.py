@@ -837,7 +837,8 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # anywhere else means the browser work leaked into the builder. Re-pinned by the plan 5
 # knowledge-base fix (2026-12-05): an employee that saves findings plans a knowledge base.
 MAIN_PROMPT_SHA = "4e5e0dcea1207e7d7a86fd3ba42b8a7e8fbdd2cb933fc45b4b83eff4488a0baa"
-MAIN_TOOLS_SHA = "fa2fa5f66302e6cb2674483a29cbf06018ffd6aec29e00659b8cf925c837f27a"
+# Re-pinned by Level 6 plan 3 Task 3 (2026-12-07): the plan's JSON schema gained `memory`.
+MAIN_TOOLS_SHA = "deb6529b5f26abc8ccda691ac7ec24d96bec57e2a4752c9cd5499e50e38cd692"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

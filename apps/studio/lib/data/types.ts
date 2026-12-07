@@ -190,7 +190,7 @@ export interface TestReply {
 // --- Creation --------------------------------------------------------------
 export type PrdField =
   | "name" | "job" | "template" | "input" | "output"
-  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "employee";
+  | "rules" | "outOfScope" | "tone" | "examples" | "tools" | "modelTier" | "task" | "knowledge" | "memory" | "employee";
 
 /** The built-in tools a plan can give its agent (Zerolag's tool registry names). */
 export type ToolName = "web_search" | "read_page" | "fetch_json" | "calculator" | "datetime_now" | "knowledge_search";
@@ -211,6 +211,14 @@ export interface TaskPlan {
   concurrency: number;
   itemConcurrency: number;
   summary: boolean;
+}
+
+/** What a chat agent remembers about each person (prd.py MemoryPlan). */
+export interface MemoryPlan {
+  /** kinds of facts it keeps, in plain words */
+  remember: string[];
+  /** null: kept until the person deletes it */
+  retentionDays: number | null;
 }
 
 /** Where a knowledge agent's answers come from (prd.py KnowledgePlan). */
@@ -262,6 +270,8 @@ export interface Prd {
   task?: TaskPlan;
   /** a knowledge agent's documents; absent for other agents */
   knowledge?: KnowledgePlan;
+  /** what a chat agent remembers about each person; absent for agents without memory */
+  memory?: MemoryPlan | null;
   /** an AI employee's role, apps, routines and approvals; only when template is "employee" */
   employee?: EmployeePlan | null;
   /** chosen by the server from the plan's complexity; the person may switch small ↔ standard on approve */

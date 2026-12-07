@@ -4,7 +4,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { FileText, X } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
-import { taskWords, toolWords, type EmployeePlan, type KnowledgePlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
+import { taskWords, toolWords, type EmployeePlan, type KnowledgePlan, type MemoryPlan, type ModelTierName, type Prd, type PrdField } from "@/lib/data";
 import { routineWhen } from "@/lib/employees";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -182,6 +182,19 @@ export function KnowledgeSection({
   );
 }
 
+export const memoryRetentionText = (days: number | null) =>
+  days === null ? "Kept until deleted" : `Kept for ${days} ${days === 1 ? "day" : "days"}`;
+
+/** What a chat agent remembers about each person, and for how long. */
+export function MemorySection({ memory }: { memory: MemoryPlan }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Bullets items={memory.remember} />
+      <p className="text-[13px] text-muted">{memoryRetentionText(memory.retentionDays)}</p>
+    </div>
+  );
+}
+
 /** An AI employee's plan: its role, apps, routines (timing in plain words), knowledge and
  *  what waits for approval. Nothing is built: approving it starts the employee. */
 export function EmployeeSection({ employee }: { employee: EmployeePlan }) {
@@ -267,6 +280,7 @@ export function PrdFields({
       {prd.template === "task" && prd.task ? f("task", "Long task", <Bullets items={taskWords(prd.task)} />) : null}
       {prd.template === "employee" && prd.employee ? f("employee", "AI employee", <EmployeeSection employee={prd.employee} />) : null}
       {prd.knowledge ? f("knowledge", "Knowledge", <KnowledgeSection knowledge={prd.knowledge} agentId={agentId} missing={knowledgeMissing} />) : null}
+      {prd.memory ? f("memory", "Memory", <MemorySection memory={prd.memory} />) : null}
       {f("rules", "Rules", <Bullets items={prd.rules} />)}
       {f("outOfScope", "Not doing", <Bullets items={prd.outOfScope} />)}
       {f("tone", "Tone", prd.tone)}
