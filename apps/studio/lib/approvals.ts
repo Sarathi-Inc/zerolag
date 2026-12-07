@@ -41,6 +41,8 @@ export interface Approval {
   expires_at: string | null;
   decided_at: string | null;
   items: ApprovalItem[];
+  /** asked for by the Assistant or an AI employee: a decline reason can be remembered */
+  remembers?: boolean;
 }
 
 export interface Decision {

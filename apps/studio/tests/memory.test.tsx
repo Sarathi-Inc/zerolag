@@ -186,12 +186,33 @@ describe("plan 2: declines, close suggestions, badge events", () => {
   });
   it("the reason field is optional, limited to 300 and hints at memory", async () => {
     const { DeclineReason } = await import("@/components/studio/approvals/approval-card");
-    const out = renderToStaticMarkup(
-      createElement(DeclineReason, { value: "", onChange: () => {}, onSubmit: () => {}, onCancel: () => {}, busy: false }),
-    );
+    const props = { value: "", onChange: () => {}, onSubmit: () => {}, onCancel: () => {}, busy: false };
+    const out = renderToStaticMarkup(createElement(DeclineReason, { ...props, remembers: true }));
     expect(out).toContain("Why not? (optional)");
     expect(out).toContain('maxLength="300"');
     expect(out).toContain("Zerolag can remember this for next time.");
+  });
+  it("a deployed agent's approval keeps the reason field but not the memory hint", async () => {
+    const { DeclineReason } = await import("@/components/studio/approvals/approval-card");
+    const props = { value: "", onChange: () => {}, onSubmit: () => {}, onCancel: () => {}, busy: false };
+    for (const out of [
+      renderToStaticMarkup(createElement(DeclineReason, props)),
+      renderToStaticMarkup(createElement(DeclineReason, { ...props, remembers: false })),
+    ]) {
+      expect(out).toContain("Why not? (optional)");
+      expect(out).not.toContain("Zerolag can remember this for next time.");
+    }
+  });
+  it("a declined-action correction on the Memory page carries its label", () => {
+    const waiting = (source_kind: string) =>
+      renderToStaticMarkup(
+        createElement(MemoryWaiting, {
+          rows: [row({ id: "d1", status: "waiting", kind: "correction", text: "No Friday sends", source_kind })],
+          onChanged: () => {},
+        }),
+      );
+    expect(waiting("decline")).toContain("From your declined action. Remember this for next time?");
+    expect(waiting("chat")).not.toContain("From your declined action.");
   });
   it("a declined-action memory card carries its label", () => {
     const out = html(msg("memory", { action: "waiting", memory_id: "m9", text: "No Friday sends", was: null, from: "decline" }));

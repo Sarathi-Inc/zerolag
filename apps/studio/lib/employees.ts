@@ -127,7 +127,6 @@ export const setRoutineEnabled = (routineId: string, enabled: boolean) =>
 /** Starts a fresh chat thread for the employee; the new thread's id. */
 export const newConversation = (id: string) =>
   api<{ id: string }>(`${E}/${id}/thread/new`, { method: "POST" }).then((r) => r.id);
-export const NEW_CONVERSATION_TITLE = "Start a new conversation";
 export const NEW_CONVERSATION_CONFIRM =
   "Start a new conversation? The current one is kept for search but no longer shown here.";
 

@@ -125,12 +125,15 @@ export function DeclineReason({
   onSubmit,
   onCancel,
   busy,
+  remembers = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   onSubmit: () => void;
   onCancel: () => void;
   busy: boolean;
+  /** only the Assistant's and AI employees' approvals offer the reason as a memory */
+  remembers?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-2">
@@ -143,7 +146,7 @@ export function DeclineReason({
           className="min-h-16 font-normal"
         />
       </label>
-      <p className="text-xs text-muted">{DECLINE_REASON_HINT}</p>
+      {remembers ? <p className="text-xs text-muted">{DECLINE_REASON_HINT}</p> : null}
       <div className="flex gap-2">
         <Button variant="secondary" onClick={onSubmit} disabled={busy}>
           Reject
@@ -382,6 +385,7 @@ export function ApprovalCard({
           onSubmit={() => void submit(false)}
           onCancel={() => setDeclining(false)}
           busy={busy}
+          remembers={!!approval.remembers}
         />
       ) : open ? (
         <div className="flex flex-wrap items-center gap-2">
