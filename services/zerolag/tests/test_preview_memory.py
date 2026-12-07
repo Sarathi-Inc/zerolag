@@ -68,3 +68,17 @@ async def test_clear_memory_deletes_the_preview_user(app, upstream_mock, calls):
     assert (await other.delete(f"/api/projects/{pid}/preview/memory")).status_code == 404
     await c.aclose()
     await other.aclose()
+
+
+@pytest.mark.usefixtures("agents")
+@pytest.mark.parametrize("memory", [True, False])
+async def test_run_details_carry_the_preview_user_only_with_memory(
+    app, upstream_mock, calls, memory
+):
+    c, pid = await _start(app, upstream_mock, memory)
+    await c.get(f"/api/projects/{pid}/preview/runs/run_1")
+    expected = {"X-User-Id": "preview"} if memory else None
+    assert [(x["method"], x["path"], x["headers"]) for x in calls] == [
+        ("GET", "/v1/runs/run_1", expected)
+    ]
+    await c.aclose()

@@ -324,7 +324,7 @@ async def list_runs(
     src = await _source(request.app, project.id)
     if src is None:
         return _page(None, [], None)
-    params = {"limit": str(limit), **({"cursor": cursor} if cursor else {})}
+    params = {"limit": str(limit), "allUsers": "true", **({"cursor": cursor} if cursor else {})}
     try:
         status, data = await _read(request.app, src, "/v1/runs", params)
     except _Unreadable:
@@ -347,7 +347,7 @@ async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, 
     if src is None:
         raise HTTPException(status_code=409, detail=NO_SOURCE_MESSAGE)
     try:
-        status, data = await _read(request.app, src, f"/v1/runs/{run_id}")
+        status, data = await _read(request.app, src, f"/v1/runs/{run_id}", {"allUsers": "true"})
     except _Unreadable:
         raise HTTPException(status_code=502, detail=UNREADABLE_MESSAGE) from None
     if status == 404:

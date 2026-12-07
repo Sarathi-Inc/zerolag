@@ -891,3 +891,23 @@ def test_the_scan_looks_only_at_new_bytes():
     raw += b": keep-alive\n\nid: 3\nevent: y\n\n"
     scan.feed(raw, 32)
     assert scan.caught_up and scan.events == 2
+
+
+async def test_activity_reads_every_users_runs(app, upstream_mock, agents, monkeypatch):  # noqa: F811
+    seen: list[tuple[str, dict | None]] = []
+    real = activity.agents.get_agent
+
+    async def spy(app_, name, key, path, params=None, **kw):
+        seen.append((path, params))
+        return await real(app_, name, key, path, params, **kw)
+
+    monkeypatch.setattr(activity.agents, "get_agent", spy)
+    c, _, pid, out = await deployed(app, upstream_mock)
+    run = await rest_run(app, out["apiKey"], "I want my money back")
+    assert (await c.get(f"/api/projects/{pid}/runs")).status_code == 200
+    assert (await c.get(f"/api/projects/{pid}/runs/{run['run_id']}")).status_code == 200
+    assert [(p, (q or {}).get("allUsers")) for p, q in seen] == [
+        ("/v1/runs", "true"),
+        (f"/v1/runs/{run['run_id']}", "true"),
+    ]
+    await c.aclose()

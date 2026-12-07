@@ -575,7 +575,7 @@ async def preview_run(request: Request, _json: Json, project: Owned, body: RunBo
 
 @router.get("/{project_id}/preview/runs/{run_id}")
 async def preview_get_run(run_id: AgentId, request: Request, project: Owned) -> JSONResponse:
-    return await _proxy(request, project, "GET", f"/v1/runs/{run_id}")
+    return await _proxy(request, project, "GET", f"/v1/runs/{run_id}", as_user=True)
 
 
 @router.post("/{project_id}/preview/conversations")
