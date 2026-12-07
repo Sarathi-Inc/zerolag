@@ -17,6 +17,7 @@ from zerolag.assistant.runtime import ModelError, ModelReply
 from zerolag.config import Settings
 from zerolag.memory import checks, upkeep
 from zerolag.memory.models import Memory, MemoryEvent
+from zerolag.models_catalog.catalog import NoModelForTier
 from zerolag.proxy.tokens import ModelToken
 
 PW = "correct-horse-battery"
@@ -412,7 +413,9 @@ async def test_run_skips_owner_with_memory_off(mapp) -> None:
     assert call.calls == [] and await _upkept_at(mapp, owner) is None
 
 
-async def test_run_model_error_keeps_upkept_at(mapp) -> None:
+async def test_run_model_error_still_marks_upkept_at(mapp) -> None:
+    """A failed model call changes nothing for that owner but still marks them, so failing
+    owners don't stay first in the queue; the other owner is upkept as usual."""
     first = await _user(mapp, "first@example.com")
     second = await _user(mapp, "second@example.com")
     for owner in (first, second):
@@ -436,11 +439,31 @@ async def test_run_model_error_keeps_upkept_at(mapp) -> None:
     await upkeep.run(mapp, now, caller_factory=factory)
     assert len(order) == 2
     upkept = {o: await _upkept_at(mapp, o) for o in (first, second)}
-    failed = [o for o, at in upkept.items() if at is None]
-    done = [o for o, at in upkept.items() if at == now]
-    assert len(failed) == 1 and len(done) == 1
-    assert len(await _rows(mapp, failed[0])) == 2
-    assert len(await _rows(mapp, done[0])) == 1
+    assert upkept == {first: now, second: now}
+    rows = sorted([len(await _rows(mapp, o)) for o in (first, second)])
+    assert rows == [1, 2]  # one merged; the failed owner's facts are untouched
+
+    # Nothing changed for the failed owner since: the next run doesn't call the model.
+    order.clear()
+    await upkeep.run(mapp, now + timedelta(days=1), caller_factory=factory)
+    assert order == []
+
+
+async def test_run_without_small_model_does_nothing(mapp, monkeypatch, caplog) -> None:
+    owner = await _user(mapp)
+    await _put(mapp, owner, "Likes tea", 1.0)
+    await _put(mapp, owner, "Likes the tea", 0.97)
+
+    def no_model(app):
+        raise NoModelForTier("small")
+
+    monkeypatch.setattr(upkeep, "small_model", no_model)
+    call = FakeCall()
+    with caplog.at_level("WARNING", logger=upkeep.log.name):
+        await upkeep.run(mapp, datetime.now(UTC), caller_factory=_factory(call))
+    assert call.calls == [] and await _upkept_at(mapp, owner) is None
+    warnings = [r for r in caplog.records if r.name == upkeep.log.name]
+    assert len(warnings) == 1 and warnings[0].levelname == "WARNING"
 
 
 async def test_run_other_exception_does_not_stop_others(mapp) -> None:

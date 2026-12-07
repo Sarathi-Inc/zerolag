@@ -137,6 +137,46 @@ async def test_index_batch_respects_limit_and_marks_empty_text(mapp):
     assert await _index(mapp, limit=2) == 0  # the empty one is not scanned again
 
 
+async def test_memory_off_during_embedding_leaves_no_entries(mapp, monkeypatch):
+    """Memory turned off while a batch is embedding: the batch writes nothing for that owner."""
+    owner = await _user(mapp, "race@example.com")
+    thread = await _thread(mapp, owner)
+    await _say(mapp, thread, OTHER)
+    await _say(mapp, thread, TOPIC)
+    switched = []
+
+    async def embed_then_switch_off(app, text):
+        if not switched:
+            async with app.state.sessionmaker() as db:
+                await store.set_enabled(db, owner, False)
+                await db.commit()
+            switched.append(True)
+        return await embed_text(app, text)
+
+    monkeypatch.setattr(history, "embed_text", embed_then_switch_off)
+    assert await _index(mapp) == 0
+    assert switched and await _entries(mapp, owner) == []
+
+
+async def test_failed_embedding_gets_empty_entry(mapp, monkeypatch):
+    owner = await _user(mapp, "embedfail@example.com")
+    thread = await _thread(mapp, owner)
+    base = datetime.now(UTC) - timedelta(hours=1)
+    bad = await _say(mapp, thread, TOPIC, at=base)
+    good = await _say(mapp, thread, OTHER, at=base + timedelta(seconds=1))
+
+    async def flaky(app, text):
+        if text == TOPIC:
+            raise RuntimeError("embedder down")
+        return await embed_text(app, text)
+
+    monkeypatch.setattr(history, "embed_text", flaky)
+    assert await _index(mapp) == 2
+    entries = {e.message_id: e for e in await _entries(mapp, owner)}
+    assert entries[bad].embedding is None and entries[good].embedding is not None
+    assert await _index(mapp) == 0  # the failed one doesn't block later batches
+
+
 async def test_search_finds_earlier_chat_by_topic(mapp):
     f = await _fixture(mapp)
     other_thread = await _thread(

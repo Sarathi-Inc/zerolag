@@ -373,6 +373,10 @@ def test_0029_upgrade_downgrade() -> None:
         return rows
 
     command.upgrade(cfg, "head")
+    (index,) = asyncio.run(
+        run("SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_memories_related_id'")
+    )
+    assert "WHERE (related_id IS NOT NULL)" in index[0]
     asyncio.run(
         run(
             "INSERT INTO users (id, email, password_hash, created_at) "

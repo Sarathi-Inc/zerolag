@@ -224,3 +224,34 @@ async def test_approval_status_returns_reason(mapp, fake):
     assert out["declined"]["status"] == "rejected" and out["declined"]["reason"] == CLEAN
     assert "reason" not in out["blank"] and "reason" not in out["plain"]
     await c.aclose()
+
+
+async def test_decline_stands_when_offering_the_correction_fails(mapp, fake, monkeypatch):
+    from zerolag.memory import store
+
+    async def broken(app, text):
+        raise RuntimeError("embedder down")
+
+    monkeypatch.setattr(store, "embed_text", broken)
+    c, owner = await _person(mapp)
+    approval_id, _, thread_id = await _job_with_approval(mapp, owner)
+    r = await _decline(c, approval_id)
+    assert r.status_code == 200 and r.json()["status"] == "rejected"
+    assert await _status(mapp, approval_id) == "rejected"
+    assert await _memories(mapp, owner) == []
+    assert await _memory_messages(mapp, thread_id) == []
+    await c.aclose()
+
+
+async def test_approvals_say_which_ones_remember_a_reason(mapp, fake):
+    c, owner = await _person(mapp)
+    from_job, _, _ = await _job_with_approval(mapp, owner)
+    private, _, _ = await _job_with_approval(mapp, owner, private=True)
+    deployed = await _approval(mapp, owner)
+    listed = {a["id"]: a["remembers"] for a in (await c.get("/api/approvals")).json()["approvals"]}
+    assert listed == {from_job: True, private: False, deployed: False}
+    assert (await c.get(f"/api/approvals/{from_job}")).json()["remembers"] is True
+    assert (await c.get(f"/api/approvals/{deployed}")).json()["remembers"] is False
+    r = await _decline(c, deployed)
+    assert r.status_code == 200 and r.json()["remembers"] is False
+    await c.aclose()

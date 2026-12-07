@@ -199,7 +199,16 @@ async def _jobs_on(app, thread_id: str) -> list[AssistantJob]:
         )
 
 
-async def _job_row(app, owner: str, thread_id: str, agent_id: str, status: str = "running"):
+async def _job_row(
+    app,
+    owner: str,
+    thread_id: str,
+    agent_id: str,
+    status: str = "running",
+    created_at: datetime | None = None,
+):
+    """A job row; `created_at` set before a due time makes it an earlier run, whatever today's
+    date is."""
     async with app.state.sessionmaker() as db:
         row = AssistantJob(
             thread_id=thread_id,
@@ -214,6 +223,8 @@ async def _job_row(app, owner: str, thread_id: str, agent_id: str, status: str =
             input_json=jobs.seal([], app.state.settings),
             ended_at=datetime.now(UTC) if status in ("done", "error") else None,
         )
+        if created_at is not None:
+            row.created_at = created_at
         db.add(row)
         await db.commit()
         return row.id
@@ -335,7 +346,14 @@ async def test_overlap_is_skipped_with_the_sentence(running, mailbox):
     routine = await _routine(app, employee, "weekly")
     await _set(app, routine.id, next_run_at=MONDAY_8_IST)
     thread = await _thread_of(app, routine.id)
-    await _job_row(app, owner, thread, employee.project_id, status="waiting")
+    await _job_row(
+        app,
+        owner,
+        thread,
+        employee.project_id,
+        status="waiting",
+        created_at=MONDAY_8_IST - timedelta(days=7),  # the previous run, still going
+    )
     await routines.tick(app, MONDAY_8_IST + timedelta(seconds=5))
     assert len(await _jobs_on(app, thread)) == 1  # only the one still going
     routine = await _routine(app, employee, "weekly")
@@ -365,13 +383,16 @@ async def test_a_concurrency_refusal_retries_at_the_next_tick(running, mailbox):
     routine = await _routine(app, employee, "weekly")
     await _set(app, routine.id, next_run_at=MONDAY_8_IST)
     thread = await _thread_of(app, routine.id)
-    busy = [await _job_row(app, owner, employee.chat_thread_id, employee.project_id)]
+    earlier = MONDAY_8_IST - timedelta(minutes=5)
+    busy = [
+        await _job_row(app, owner, employee.chat_thread_id, employee.project_id, created_at=earlier)
+    ]
     for _ in range(2):
         other = AssistantThread(owner_id=owner, title="x")
         async with app.state.sessionmaker() as db:
             db.add(other)
             await db.commit()
-        busy.append(await _job_row(app, owner, other.id, employee.project_id))
+        busy.append(await _job_row(app, owner, other.id, employee.project_id, created_at=earlier))
     await routines.tick(app, MONDAY_8_IST + timedelta(seconds=5))
     assert await _jobs_on(app, thread) == []
     routine = await _routine(app, employee, "weekly")

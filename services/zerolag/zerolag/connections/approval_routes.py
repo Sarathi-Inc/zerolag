@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.builder.models import Project
 from zerolag.config import Settings
 from zerolag.connections import approvals
@@ -80,6 +81,25 @@ async def _agent_names(db: AsyncSession, owner_id: str, approvals_: list[Approva
     return {pid: title for pid, title in rows.all()}
 
 
+async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> set[str]:
+    """The approvals an Assistant or AI employee job asked for outside a private thread: a
+    reason given when declining one can be remembered for next time."""
+    ids = [a.id for a in approvals_]
+    if not ids:
+        return set()
+    rows = await db.scalars(
+        select(AssistantStep.approval_id)
+        .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+        .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+        .where(
+            AssistantStep.approval_id.in_(ids),
+            AssistantJob.owner_id == owner_id,
+            AssistantThread.private.is_(False),
+        )
+    )
+    return {i for i in rows.all() if i}
+
+
 def _agent_name(a: Approval, names: dict[str, str]) -> str:
     if a.agent_id is None:
         return DEV_TOKEN
@@ -116,7 +136,9 @@ def _item(item: ApprovalItem, settings, detail: bool) -> dict:
     return out
 
 
-def _dto(a: Approval, names: dict[str, str], settings, detail: bool = False) -> dict:
+def _dto(
+    a: Approval, names: dict[str, str], remembering: set[str], settings, detail: bool = False
+) -> dict:
     counts: dict[str, int] = {}
     for i in a.items:
         counts[i.risk] = counts.get(i.risk, 0) + 1
@@ -133,6 +155,7 @@ def _dto(a: Approval, names: dict[str, str], settings, detail: bool = False) -> 
         "expires_at": _iso(a.expires_at),
         "decided_at": _iso(a.decided_at),
         "items": [_item(i, settings, detail) for i in a.items],
+        "remembers": a.id in remembering,
     }
 
 
@@ -155,8 +178,9 @@ async def list_approvals(
         stmt = stmt.where(Approval.status == "pending")
     rows = list((await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(200))).all())
     names = await _agent_names(db, user.id, rows)
+    remembering = await _remembering(db, user.id, rows)
     settings = request.app.state.settings
-    return {"approvals": [_dto(a, names, settings) for a in rows]}
+    return {"approvals": [_dto(a, names, remembering, settings) for a in rows]}
 
 
 @router.get("/approvals/count")
@@ -183,7 +207,8 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     a = await _owned(db, user.id, approval_id)
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
-    return _dto(a, names, request.app.state.settings, detail=True)
+    remembering = await _remembering(db, user.id, [a])
+    return _dto(a, names, remembering, request.app.state.settings, detail=True)
 
 
 @router.get("/approvals/{approval_id}/items/{item_id}/screenshot")
@@ -266,12 +291,18 @@ async def decide(
     await db.flush()
     if was_pending and a.status == "rejected" and a.reason_ciphertext:
         # A declined Assistant or employee action with a reason: offer it as a correction.
-        await propose_correction(
-            db, request.app, owner_id=user.id, approval_id=a.id, reason=body.reason or ""
-        )
+        # Best effort in a savepoint: a failure here (e.g. embedding) never undoes the decline.
+        try:
+            async with db.begin_nested():
+                await propose_correction(
+                    db, request.app, owner_id=user.id, approval_id=a.id, reason=body.reason or ""
+                )
+        except Exception:
+            log.exception("could not offer a declined approval's reason as a correction")
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
-    dto = _dto(a, names, settings)
+    remembering = await _remembering(db, user.id, [a])
+    dto = _dto(a, names, remembering, settings)
     if a.status in RUNNABLE:
         # The session commits (and closes) before the response, so the runner sees the decision.
         background.add_task(run_approved, request.app, a.id)

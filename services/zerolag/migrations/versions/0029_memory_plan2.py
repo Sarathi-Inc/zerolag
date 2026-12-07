@@ -88,6 +88,13 @@ def upgrade() -> None:
         ["id"],
         ondelete="CASCADE",
     )
+    # Deleting a memory cascades to the suggestions that point at it.
+    op.create_index(
+        "ix_memories_related_id",
+        "memories",
+        ["related_id"],
+        postgresql_where=sa.text("related_id IS NOT NULL"),
+    )
     _swap_check("memories", "ck_memories_source_kind", NEW_SOURCES)
     _swap_check("memory_events", "ck_memory_events_event", _in("event", NEW_EVENTS))
 
@@ -133,6 +140,7 @@ def downgrade() -> None:
     _swap_check("memory_events", "ck_memory_events_event", _in("event", OLD_EVENTS))
     op.execute("DELETE FROM memories WHERE source_kind = 'upkeep'")
     _swap_check("memories", "ck_memories_source_kind", OLD_SOURCES)
+    op.drop_index("ix_memories_related_id", table_name="memories")
     op.drop_constraint("fk_memories_related_id", "memories", type_="foreignkey")
     op.drop_column("memories", "related_id")
     # A suggestion to close a memory means nothing without the column.

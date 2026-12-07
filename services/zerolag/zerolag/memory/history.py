@@ -6,6 +6,7 @@ is read back at search time. Private threads are never indexed, and are filtered
 time in case a thread became private after it was indexed.
 """
 
+import logging
 import re
 from datetime import datetime
 
@@ -23,9 +24,11 @@ from zerolag.ids import new_id
 from zerolag.memory.embed import embed_query, embed_text
 from zerolag.memory.models import HistoryEntry
 
+log = logging.getLogger(__name__)
+
 _TOP = 40
 _RRF_K = 60
-_WORD = re.compile(r"[a-z0-9]{3,}")
+_WORD = re.compile(r"[^\W_]{3,}")
 KINDS = ("text", "result")
 
 
@@ -34,10 +37,16 @@ def _text(app: FastAPI, message: AssistantMessage) -> str:
 
 
 async def index_batch(app: FastAPI, *, limit: int) -> int:
-    """Index up to `limit` unindexed messages, oldest first. A message with no text gets an entry
-    with no embedding, so it isn't scanned again. Returns the rows written."""
+    """Index up to `limit` unindexed messages, oldest first. A message with no text, or whose
+    embedding fails, gets an entry with no embedding, so it isn't scanned again. Returns the rows
+    written.
+
+    Embedding happens outside any transaction; the entries are then written under each owner's
+    memory lock, and only for owners whose memory is still on, so turning memory off while a
+    batch is embedding never leaves entries behind."""
+    from zerolag.memory import store  # store imports this module
+
     settings: Settings = app.state.settings
-    written = 0
     async with app.state.sessionmaker() as db:
         rows = (
             await db.execute(
@@ -55,20 +64,44 @@ async def index_batch(app: FastAPI, *, limit: int) -> int:
                 .limit(limit)
             )
         ).all()
-        for message, thread in rows:
-            text = _text(app, message)[: settings.history_embed_chars]
-            vector = await embed_text(app, text) if text else None
+        pending = [
+            (message, thread, _text(app, message)[: settings.history_embed_chars])
+            for message, thread in rows
+        ]
+    if not pending:
+        return 0
+    values = []
+    for message, thread, text in pending:
+        vector = None
+        if text:
+            try:
+                vector = await embed_text(app, text)
+            except Exception:  # noqa: BLE001 - the id only: the error may quote the text
+                log.warning("history index could not embed message %s", message.id)
+        values.append(
+            {
+                "id": new_id("hst"),
+                "owner_id": thread.owner_id,
+                "thread_id": thread.id,
+                "message_id": message.id,
+                "agent_id": thread.agent_id,
+                "at": message.created_at,
+                "embedding": vector,
+            }
+        )
+    written = 0
+    async with app.state.sessionmaker() as db:
+        on: set[str] = set()
+        for owner_id in sorted({v["owner_id"] for v in values}):
+            await store._lock(db, owner_id)
+            if await db.scalar(select(User.memory_enabled).where(User.id == owner_id)):
+                on.add(owner_id)
+        for row in values:
+            if row["owner_id"] not in on:
+                continue
             result = await db.execute(
                 insert(HistoryEntry)
-                .values(
-                    id=new_id("hst"),
-                    owner_id=thread.owner_id,
-                    thread_id=thread.id,
-                    message_id=message.id,
-                    agent_id=thread.agent_id,
-                    at=message.created_at,
-                    embedding=vector,
-                )
+                .values(**row)
                 .on_conflict_do_nothing(constraint="uq_history_entries_message_id")
             )
             written += result.rowcount

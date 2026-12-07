@@ -21,6 +21,7 @@ from zerolag.assistant.runtime import ModelCall
 from zerolag.config import Settings
 from zerolag.memory import store
 from zerolag.memory.models import Memory, MemoryEvent
+from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.models_catalog.routing import configured_providers
 from zerolag.proxy.tokens import ModelToken, issue_token
 
@@ -280,7 +281,7 @@ async def _revoke(app: Any, token_id: str) -> None:
 
 
 async def _upkeep_owner(
-    app: Any, owner_id: str, since: datetime | None, now: datetime, caller_factory
+    app: Any, owner_id: str, since: datetime | None, now: datetime, model: str, caller_factory
 ) -> tuple[int, int]:
     settings: Settings = app.state.settings
     async with app.state.sessionmaker() as db:
@@ -296,13 +297,20 @@ async def _upkeep_owner(
             await db.commit()
             return 0, 0
         await db.commit()  # don't hold a transaction open across the model call
-        model = small_model(app)
         async with app.state.sessionmaker() as s:
             plaintext, token = await issue_token(s, owner_id, "memory", "Memory upkeep")
             await s.commit()
             token_id = token.id
         try:
             verdicts = await classify(caller_factory(app, plaintext), model, pairs)
+        except jobs.ModelError:
+            # Still marked, so an owner whose calls keep failing (e.g. at their daily cap)
+            # doesn't stay first in line ahead of everyone else; they're looked at again
+            # once something changes.
+            log.warning("memory upkeep skipped owner %s: the model call failed", owner_id)
+            await _mark(db, owner_id, now)
+            await db.commit()
+            return 0, 0
         finally:
             await _revoke(app, token_id)
         await store._lock(db, owner_id)
@@ -317,19 +325,23 @@ async def _upkeep_owner(
 
 async def run(app: Any, now: datetime, *, caller_factory=None) -> None:
     """One upkeep pass over the owners that are due. One owner's failure never stops the
-    others; a failed model call leaves the owner due for the next run."""
+    others; an owner whose model call fails is still marked upkept, and is looked at again once
+    something changes. With no small model available, nothing runs."""
     factory = caller_factory or jobs.gateway_model_caller
     settings: Settings = app.state.settings
+    try:
+        model = small_model(app)
+    except (NoModelForTier, TierDisabled):
+        log.warning("memory upkeep skipped: no small model is available")
+        return
     async with app.state.sessionmaker() as db:
         owners = await _due_owners(db, settings.memory_upkeep_owners_per_run)
     merged = suggested = 0
     for owner_id, since in owners:
         try:
-            m, s = await _upkeep_owner(app, owner_id, since, now, factory)
+            m, s = await _upkeep_owner(app, owner_id, since, now, model, factory)
             merged += m
             suggested += s
-        except jobs.ModelError:
-            log.warning("memory upkeep skipped owner %s: the model call failed", owner_id)
         except Exception:
             log.exception("memory upkeep failed for owner %s", owner_id)
     if merged or suggested:

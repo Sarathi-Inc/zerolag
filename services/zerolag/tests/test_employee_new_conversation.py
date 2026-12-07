@@ -208,3 +208,26 @@ async def test_get_thread_returns_new_thread(mapp):
         assert (await c.get(f"/api/employees/{employee.id}/thread")).json()["id"] == third
     finally:
         await c.aclose()
+
+
+async def test_message_to_archived_thread_refused(mapp):
+    """A tab still showing the old conversation can't start a job in it."""
+    c, owner = await _client(mapp)
+    try:
+        employee = await _employee(mapp, owner)
+        old = employee.chat_thread_id
+        assert (
+            await c.post(f"/api/employees/{employee.id}/thread/new", json={})
+        ).status_code == 201
+        r = await c.post(f"/api/assistant/threads/{old}/messages", json={"message": "Hello"})
+        assert r.status_code == 409
+        assert r.json()["detail"] == (
+            "This conversation was closed. Reload to continue in the new one."
+        )
+        async with mapp.state.sessionmaker() as db:
+            jobs_in_old = (
+                await db.scalars(select(AssistantJob).where(AssistantJob.thread_id == old))
+            ).all()
+        assert jobs_in_old == []
+    finally:
+        await c.aclose()
