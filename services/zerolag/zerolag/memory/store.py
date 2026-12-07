@@ -567,6 +567,9 @@ async def approve(
     if row.status != "waiting":
         raise Refused(STALE)
     now = _now()
+    if row.removes_id is not None and row.closes:
+        await _approve_close(db, row, settings)
+        return
     if row.removes_id is not None:
         target = await db.scalar(
             select(Memory)
@@ -599,6 +602,33 @@ async def approve(
     if target is not None:
         _close(db, target, actor="owner")
     _event(db, owner_id, "approved", actor="owner", memory_id=row.id, text_hash=row.text_hash)
+    await db.flush()
+
+
+async def _approve_close(db: AsyncSession, row: Memory, settings: Settings | None) -> None:
+    """A close suggestion: the older fact closes (kept as history) and the newer one it
+    disagreed with is recorded as its successor."""
+    owner_id = row.owner_id
+    target = await db.scalar(
+        select(Memory)
+        .where(Memory.id == row.removes_id, Memory.owner_id == owner_id)
+        .with_for_update()
+    )
+    if target is None or target.status != "active":
+        raise Refused(STALE)
+    related = None
+    if row.related_id is not None:
+        related = await db.scalar(
+            select(Memory)
+            .where(Memory.id == row.related_id, Memory.owner_id == owner_id)
+            .with_for_update()
+        )
+    _event(db, owner_id, "approved", actor="owner", memory_id=row.id, text_hash=row.text_hash)
+    _close(db, target, actor="owner")
+    if related is not None and related.status == "active" and related.replaces_id is None:
+        related.replaces_id = target.id
+    await db.flush()
+    await _purge(db, row, settings)
     await db.flush()
 
 
@@ -740,7 +770,7 @@ async def delete_all(db: AsyncSession, owner_id: str, *, settings: Settings | No
     await db.execute(
         Memory.__table__.update()
         .where(Memory.owner_id == owner_id)
-        .values(replaces_id=None, removes_id=None)
+        .values(replaces_id=None, removes_id=None, related_id=None)
     )
     result = await db.execute(sql_delete(Memory).where(Memory.owner_id == owner_id))
     await db.execute(sql_delete(MemoryEvent).where(MemoryEvent.owner_id == owner_id))

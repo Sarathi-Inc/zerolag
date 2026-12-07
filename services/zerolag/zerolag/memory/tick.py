@@ -1,12 +1,12 @@
 """Memory ticks: retention (unanswered waiting items go after 14 days, closed history after 365
-days) and the history index (new chat messages, every five minutes)."""
+days), the history index (new chat messages, every five minutes) and the daily upkeep."""
 
 import logging
 from datetime import datetime
 from typing import Any
 
 from zerolag.assistant import runtime as jobs
-from zerolag.memory import history, store
+from zerolag.memory import history, store, upkeep
 
 log = logging.getLogger(__name__)
 
@@ -47,3 +47,17 @@ async def index_history(app: Any, now: datetime) -> None:
 
 
 jobs.register_tick(HISTORY_TICK, EVERY_FIVE_MINUTES, index_history)
+
+
+UPKEEP_TICK = "memory_upkeep"
+UPKEEP_DAILY = "41 4 * * *"  # UTC, once a day
+
+
+async def run_upkeep(app: Any, now: datetime) -> None:
+    try:
+        await upkeep.run(app, now)
+    except Exception:
+        log.exception("memory upkeep failed")
+
+
+jobs.register_tick(UPKEEP_TICK, UPKEEP_DAILY, run_upkeep)

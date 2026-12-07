@@ -104,9 +104,11 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
             ).all()
         )
 
-    # The text of the facts waiting replacements would close (owner-scoped, one query).
+    # The text of the facts waiting replacements would close and of the facts close suggestions
+    # conflict with (owner-scoped, one query).
     replaced: dict[str, str] = {}
     wanted_old = {r.replaces_id for r in rows if r.replaces_id}
+    wanted_old |= {r.related_id for r in rows if r.related_id}
     if wanted_old:
         found_old = await db.execute(
             select(Memory.id, Memory.text).where(
@@ -153,6 +155,8 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
                 "thread_id": r.source_thread_id,
                 "removes_id": r.removes_id,
                 "replaces_text": replaced.get(r.replaces_id) if r.replaces_id else None,
+                "closes": r.closes,
+                "conflicts_with": replaced.get(r.related_id) if r.related_id else None,
                 "created_at": _iso(r.created_at),
                 "valid_from": _iso(r.valid_from),
                 "valid_to": _iso(r.valid_to),
