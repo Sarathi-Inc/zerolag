@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
+from zerolag.config import Settings
 from zerolag.connections import approvals
 from zerolag.connections.approvals import ApprovalError
 from zerolag.connections.crypto import ConnectionsError
@@ -26,6 +27,7 @@ from zerolag.connections.executor import RUNNABLE, run_approved
 from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
+from zerolag.memory.store import propose_correction
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ MSG_STOPPED = "Zerolag stopped while this ran — check the app before trying ag
 MSG_NOT_YOURS = "That agent isn't yours or no longer exists."
 MSG_NO_PERMISSION = "That permission wasn't found."
 MSG_NO_SCREENSHOT = "That step has no screenshot."
+REASON_CHARS = Settings.model_fields["approval_reason_chars"].default
 DEV_TOKEN = "Developer token"
 DELETED_AGENT = "Deleted agent"
 
@@ -60,6 +63,8 @@ class Decision(BaseModel):
     edits: dict[str, dict[str, Any]] | None = None
     confirm_pay: bool = False
     always_allow: list[str] = Field(default_factory=list, max_length=50)
+    # Why the person declined; kept (encrypted) only on a decline.
+    reason: str | None = Field(default=None, max_length=REASON_CHARS)
 
 
 # --- views -----------------------------------------------------------------------------------
@@ -234,7 +239,7 @@ async def decide(
 ) -> dict:
     settings = request.app.state.settings
     await _expire_now(db)
-    await _owned(db, user.id, approval_id)
+    was_pending = (await _owned(db, user.id, approval_id)).status == "pending"
     try:
         a = await approvals.decide(
             db,
@@ -246,6 +251,7 @@ async def decide(
             confirm_pay=body.confirm_pay,
             schema_for=_schema_for(request, db, user.id),
             settings=settings,
+            reason=body.reason,
         )
         if body.approve and body.always_allow and a.status in RUNNABLE:
             chosen = {i.id for i in a.items if i.selected}
@@ -258,6 +264,11 @@ async def decide(
     except ApprovalError as exc:
         raise HTTPException(status_code=_status_for(exc), detail=str(exc)) from exc
     await db.flush()
+    if was_pending and a.status == "rejected" and a.reason_ciphertext:
+        # A declined Assistant or employee action with a reason: offer it as a correction.
+        await propose_correction(
+            db, request.app, owner_id=user.id, approval_id=a.id, reason=body.reason or ""
+        )
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
     dto = _dto(a, names, settings)

@@ -320,6 +320,7 @@ async def decide(
     schema_for: SchemaLookup | None = None,
     settings: Settings | None = None,
     now: datetime | None = None,
+    reason: str | None = None,
 ) -> Approval:
     """Record the owner's decision. Atomic: the row is locked, and only `pending` moves.
 
@@ -361,6 +362,8 @@ async def decide(
             item.status = "skipped"
         approval.status = "rejected"
         approval.decided_at = now
+        if reason and reason.strip():
+            approval.reason_ciphertext = _encrypt(reason.strip(), settings)
         await db.flush()
         return approval
 

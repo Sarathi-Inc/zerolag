@@ -15,8 +15,8 @@ from sqlalchemy import func, or_, select, text, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
-from zerolag.assistant.models import AssistantMessage, AssistantThread
-from zerolag.assistant.runtime import seal, unseal
+from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantStep, AssistantThread
+from zerolag.assistant.runtime import post_message, seal, unseal
 from zerolag.config import Settings
 from zerolag.memory import checks, history
 from zerolag.memory.embed import embed_text
@@ -824,3 +824,71 @@ async def expire(
         n += 1
     await db.flush()
     return n
+
+
+async def propose_correction(
+    db: AsyncSession, app: FastAPI, *, owner_id: str, approval_id: str, reason: str
+) -> str | None:
+    """Offer a declined approval's reason as a correction waiting for the person's answer.
+
+    Only for an approval an Assistant or employee job asked for (a deployed agent's has no step),
+    never in a private thread, and never when memory is off or the reason is refused: the decline
+    itself stands either way. Returns the memory id, or None. The caller commits.
+    """
+    found = (
+        await db.execute(
+            select(AssistantJob, AssistantThread)
+            .join(AssistantStep, AssistantStep.job_id == AssistantJob.id)
+            .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+            .where(
+                AssistantStep.approval_id == approval_id,
+                AssistantJob.owner_id == owner_id,
+                AssistantThread.owner_id == owner_id,
+            )
+            .limit(1)
+        )
+    ).first()
+    if found is None:
+        return None
+    job, thread = found
+    if thread.private:
+        return None
+    try:
+        result = await save(
+            db,
+            app,
+            owner_id=owner_id,
+            text=reason,
+            kind="correction",
+            applies_to=f"agent:{job.agent_id}",
+            basis="stated",
+            sensitive=False,
+            expires_at=None,
+            replaces_id=None,
+            status="waiting",
+            source_kind="decline",
+            agent_id=job.agent_id,
+            thread_id=thread.id,
+            job_id=job.id,
+            job_started_at=job.created_at,
+        )
+    except Refused:
+        return None
+    if not result.duplicate:
+        row = await _owned(db, owner_id, result.memory_id)
+        await post_message(
+            db,
+            app.state.settings,
+            thread.id,
+            "memory",
+            {
+                "action": "waiting",
+                "memory_id": row.id,
+                "text": row.text,
+                "was": None,
+                "from": "decline",
+            },
+            job_id=job.id,
+            memory_id=row.id,
+        )
+    return result.memory_id

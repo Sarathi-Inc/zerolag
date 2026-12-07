@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.connections import approvals, composite
+from zerolag.connections import approvals, composite, crypto
 from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.composio import MSG_RECONNECT, ComposioError
 from zerolag.connections.crypto import ConnectionsError
@@ -868,16 +868,22 @@ async def approval_status(request: Request, token: ModelToken, approval_id: str)
             elif item.status == "skipped":
                 entry["error"] = approvals.MSG_REJECTED
             items.append(entry)
-    return ToolResult(
-        ok=True,
-        result={
-            "approval_id": approval_id,
-            "status": status,
-            "message": STATUS_MESSAGES[status],
-            "items": cap_entries(items),
-            "note": NOTE,
-        },
-    )
+        reason = None
+        if status == "rejected" and approval.reason_ciphertext:
+            try:
+                reason = crypto.decrypt(approval.reason_ciphertext, settings)
+            except ConnectionsError:
+                reason = None
+    result: dict[str, Any] = {
+        "approval_id": approval_id,
+        "status": status,
+        "message": STATUS_MESSAGES[status],
+        "items": cap_entries(items),
+        "note": NOTE,
+    }
+    if reason:
+        result["reason"] = reason
+    return ToolResult(ok=True, result=result)
 
 
 def runner(
