@@ -26,6 +26,8 @@ class User(Base):
     # facts in the sensitive categories.
     memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     memory_sensitive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # When memory upkeep last ran for this person.
+    memory_upkept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

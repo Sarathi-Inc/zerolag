@@ -202,3 +202,24 @@ async def test_employee_pause_is_visible_immediately(app):
         assert probed.result == "paused"
     finally:
         await c.aclose()
+
+
+async def test_employee_new_conversation_is_visible_immediately(app):
+    from test_route_sweep import _make_employee
+
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def thread_id(_: bytes) -> str:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/employees/{employee_id}/thread")).json()["id"]
+
+    try:
+        employee_id, _routine_id = await _make_employee(_as(app, c))
+        url = f"/api/employees/{employee_id}/thread/new"
+        probed.arm("POST", url, thread_id)
+        r = await c.post(url, json={})
+        assert r.status_code == 201
+        assert probed.result == r.json()["id"]
+    finally:
+        await c.aclose()

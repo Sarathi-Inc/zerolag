@@ -5,6 +5,9 @@ import Link from "next/link";
 import { CheckCircle2, Clock, Pencil, TriangleAlert, XCircle } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
+  DECLINE_REASON_HINT,
+  DECLINE_REASON_LABEL,
+  DECLINE_REASON_MAX,
   EXPIRED_TEXT,
   POLL_EVERY_MS,
   POLL_MAX_MS,
@@ -16,6 +19,7 @@ import {
   approveButton,
   canAlwaysAllow,
   decide,
+  declineBody,
   expiresIn,
   getApproval,
   isBrowserItem,
@@ -114,6 +118,47 @@ function Rows({
   );
 }
 
+/** The optional "Why not?" field shown after Reject is pressed. */
+export function DeclineReason({
+  value,
+  onChange,
+  onSubmit,
+  onCancel,
+  busy,
+  remembers = false,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+  busy: boolean;
+  /** only the Assistant's and AI employees' approvals offer the reason as a memory */
+  remembers?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <label className="flex flex-col gap-1 text-[13px] font-medium text-text">
+        {DECLINE_REASON_LABEL}
+        <Textarea
+          value={value}
+          maxLength={DECLINE_REASON_MAX}
+          onChange={(e) => onChange(e.target.value)}
+          className="min-h-16 font-normal"
+        />
+      </label>
+      {remembers ? <p className="text-xs text-muted">{DECLINE_REASON_HINT}</p> : null}
+      <div className="flex gap-2">
+        <Button variant="secondary" onClick={onSubmit} disabled={busy}>
+          Reject
+        </Button>
+        <Button variant="tertiary" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** One approval: what will happen (app, action, exact details) first, the agent's own words second. */
 export function ApprovalCard({
   id,
@@ -132,6 +177,8 @@ export function ApprovalCard({
   const [always, setAlways] = useState<Record<string, boolean>>({});
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
   const startedPolling = useRef<number | null>(null);
 
   const load = useCallback(async () => {
@@ -204,10 +251,11 @@ export function ApprovalCard({
             ),
             always_allow: chosen.filter((i) => always[i]),
           }
-        : { approve: false };
+        : declineBody(reason);
       await decide(approval.id, body);
       setEditing(false);
       setConfirming(false);
+      setDeclining(false);
       startedPolling.current = null;
       const a = await load();
       if (a && !isRunning(a)) onDecided?.();
@@ -330,12 +378,21 @@ export function ApprovalCard({
         </p>
       ) : null}
 
-      {open ? (
+      {open && declining ? (
+        <DeclineReason
+          value={reason}
+          onChange={setReason}
+          onSubmit={() => void submit(false)}
+          onCancel={() => setDeclining(false)}
+          busy={busy}
+          remembers={!!approval.remembers}
+        />
+      ) : open ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={onApprove} disabled={busy || n === 0} variant={btn.step === "confirm" ? "destructive" : "primary"}>
             {btn.label}
           </Button>
-          <Button variant="secondary" onClick={() => void submit(false)} disabled={busy}>
+          <Button variant="secondary" onClick={() => setDeclining(true)} disabled={busy}>
             Reject
           </Button>
           {approval.items.some(isEditable) ? (

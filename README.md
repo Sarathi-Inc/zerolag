@@ -230,6 +230,16 @@ chat or all at once; memory can be switched off, and a private chat neither read
 it. Memory lives only in Zerolag: it isn't a tool-gateway tool, so deployed agents can't reach
 it. Waiting items expire after 14 days and replaced facts are kept as history for 12 months.
 
+The Assistant and AI employees can also search your past chats and employee runs (`history_search`) when you ask
+about something said earlier; private chats are never indexed or searched, and `memory_search`
+can include facts that used to be true. When you decline an approval and give a reason, Zerolag
+offers it as a correction to remember: it waits for your approval like any other fact. A small
+model runs a daily upkeep that merges duplicate facts and suggests closing ones that conflict;
+it is metered like other model use, and conflicts are only ever suggestions you accept or
+dismiss. An AI employee's chat can be restarted with a new conversation, which keeps the old
+one searchable; in the new one, saving what you say no longer waits just because the old chat
+read emails or pages.
+
 ### Long-running agents (Level 3)
 
 Some jobs take minutes or hours: researching a topic across many sources, or working through

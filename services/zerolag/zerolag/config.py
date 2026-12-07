@@ -103,6 +103,15 @@ class Settings(BaseSettings):
     memory_waiting_days: int = 14
     memory_closed_days: int = 365
     memory_use_window_days: int = 90
+    # History search and memory upkeep.
+    history_search_max: int = 8
+    history_index_batch: int = 200
+    history_embed_chars: int = 2000
+    history_snippet_chars: int = 400
+    memory_upkeep_pair_cosine: float = 0.80
+    memory_upkeep_max_pairs: int = 20
+    memory_upkeep_owners_per_run: int = 200
+    approval_reason_chars: int = 300
 
     @property
     def dbos_url(self) -> str:

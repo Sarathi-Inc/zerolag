@@ -17,7 +17,13 @@ from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
-from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.assistant.models import (
+    ACTIVE,
+    AssistantJob,
+    AssistantMessage,
+    AssistantThread,
+    message_text,
+)
 from zerolag.builder.models import Project
 from zerolag.http import require_json
 
@@ -25,6 +31,7 @@ MSG_SESSION_ONLY = "Only you can use the Assistant."
 MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
+MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one."
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
@@ -100,13 +107,6 @@ async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
     )
 
 
-def _text_of(kind: str, body: dict) -> str:
-    if kind == "plan":
-        steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
-        return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
-    return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()
-
-
 async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str]]:
     """The thread's earlier text, plan and result messages as (role, text) turns: the
     person's own messages are `user`, everything the Assistant wrote is `assistant`, so text
@@ -124,7 +124,7 @@ async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str
     ).all()
     turns: list[tuple[str, str]] = []
     for r in rows:
-        text = _text_of(r.kind, jobs.unseal(r.body_json, settings) or {})
+        text = message_text(r.kind, jobs.unseal(r.body_json, settings) or {})
         if text:
             turns.append(("user" if r.role == "user" else "assistant", text))
     kept: list[tuple[str, str]] = []
@@ -280,6 +280,9 @@ async def send_message(
     # The thread row is locked for the check and the new message; the runtime then checks
     # again under its per-owner lock as it creates the job, so two sends can't both start one.
     thread = await _thread(db, owner, thread_id, lock=True)
+    if thread.archived_at is not None:
+        # An employee chat that was replaced by a new conversation (e.g. in another tab).
+        raise HTTPException(status_code=409, detail=MSG_ARCHIVED)
     if thread.routine_id is not None:
         # A routine's thread is read-only: only its runs post there, so a message can't
         # start a job that re-handles the routine's mail.

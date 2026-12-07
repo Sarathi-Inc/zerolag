@@ -20,7 +20,7 @@ from assistant_jobs_support import NO_INPUT
 from conftest import TEST_DB_URL
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import PLAN, Script, use
@@ -30,11 +30,13 @@ from test_tools_gateway import _token
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
-from zerolag.assistant.models import AssistantMessage, AssistantThread
+from zerolag.assistant.models import AssistantMessage, AssistantStep, AssistantThread
 from zerolag.config import Settings
+from zerolag.connections import approvals as approval_svc
+from zerolag.connections.approvals import ItemIn
 from zerolag.connections.models import Approval
 from zerolag.employees import spec as employee_spec
-from zerolag.memory import recall, store
+from zerolag.memory import history, recall, store, upkeep
 from zerolag.memory.models import Memory, MemoryUse
 from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult, register
 
@@ -523,3 +525,161 @@ async def _say_once_direct(app, owner_id: str) -> None:
     async with app.state.sessionmaker() as db:
         await store.add(db, app, owner_id, SUMMARIES, "preference")
         await db.commit()
+
+
+# --- plan 2: history, decline corrections, new conversations, upkeep ---------------------------
+
+
+async def test_case_3_declined_correction_sticks(running):
+    app = running
+    c, owner = await _person(app)
+    employee = await _employee(app, owner)
+    rule = "Never send mail to clients before 9am."
+    # An employee job that asked for an approval.
+    Script(app, [FINAL])
+    job_id = await jobs.start_job(
+        app,
+        owner_id=owner,
+        thread_id=employee.chat_thread_id,
+        kind=employee_spec.KIND,
+        messages=[{"role": "user", "content": "Email the client."}],
+        agent_id=employee.project_id,
+    )
+    await _done(app, job_id)
+    async with app.state.sessionmaker() as db:
+        approval = await approval_svc.create(
+            db,
+            owner_id=owner,
+            agent_id=employee.project_id,
+            token_id=None,
+            summary="Send mail",
+            items=[ItemIn("gmail", "GMAIL_SEND_EMAIL", "send", {"to": "a@b.co"}, "m")],
+            settings=app.state.settings,
+        )
+        db.add(
+            AssistantStep(
+                job_id=job_id, seq=99, kind="tool", name="app_run", approval_id=approval.id
+            )
+        )
+        await db.commit()
+        approval_id = approval.id
+    r = await c.post(
+        f"/api/approvals/{approval_id}/decision", json={"approve": False, "reason": f" {rule} "}
+    )
+    assert r.status_code == 200
+    (row,) = await _memories(app, owner)
+    assert (row.status, row.kind, row.source_kind) == ("waiting", "correction", "decline")
+    assert rule not in await _employee_prompt(app, employee)  # waits for the person
+    assert (await c.post(f"/api/memory/{row.id}/approve", json={})).status_code == 200
+    model = Script(app, [FINAL])
+    await _done(
+        app,
+        await jobs.start_job(
+            app,
+            owner_id=owner,
+            thread_id=employee.chat_thread_id,
+            kind=employee_spec.KIND,
+            messages=[{"role": "user", "content": "Email the client again."}],
+            agent_id=employee.project_id,
+        ),
+    )
+    assert recall.HEADER in model.systems[0] and rule in model.systems[0]
+    await c.aclose()
+
+
+async def test_case_6_where_did_i_live_before(running):
+    app = running
+    c, owner = await _person(app)
+    old_id = await _say_once(app, owner, "Lives in Paris")
+    Script(app, [_remember("Lives in Rome", kind="person", replaces=old_id)], [FINAL])
+    await _done(app, await _chat(app, owner, await _thread(app, owner), "I moved to Rome."))
+    ask = {"query": "where the person lived before", "include_history": True}
+    model = Script(app, [use("memory_search", ask, 0)], [FINAL])
+    await _done(app, await _chat(app, owner, await _thread(app, owner), "Where did I live?"))
+    found = {m["text"]: m for m in _result(model, 1)["memories"]}
+    assert found["Lives in Paris"]["closed"] == f"{datetime.now(UTC):%Y-%m-%d}"
+    assert "closed" not in found["Lives in Rome"]
+    plain = Script(app, [use("memory_search", {"query": "where the person lived"}, 0)], [FINAL])
+    await _done(app, await _chat(app, owner, await _thread(app, owner), "Where do I live?"))
+    assert "Lives in Paris" not in [m["text"] for m in _result(plain, 1)["memories"]]
+    await c.aclose()
+
+
+async def test_case_9_history_skips_private(running):
+    app = running
+    c, owner = await _person(app)
+    shown = "The zeppelin invoices for the Hamburg depot are due on Friday."
+    hidden = "The marmalade festival surprise gift is a vintage telescope."
+    normal = await _thread(app, owner, title="Finance")
+    private = await _thread(app, owner, title="Secret", private=True)
+    async with app.state.sessionmaker() as db:
+        for thread_id, text_ in ((normal, shown), (private, hidden)):
+            await jobs.post_message(db, app.state.settings, thread_id, "text", {"text": text_})
+        await db.commit()
+    assert await history.index_batch(app, limit=100) == 1
+    for query in (shown, hidden):  # the search is by meaning: the closest normal chat answers
+        model = Script(app, [use("history_search", {"query": query}, 0)], [FINAL])
+        await _done(app, await _chat(app, owner, await _thread(app, owner), "What did I say?"))
+        result = _result(model, 1)
+        assert [m["thread"] for m in result["messages"]] == ["Finance"]
+        assert hidden not in json.dumps(result) and "Secret" not in json.dumps(result)
+    await c.aclose()
+
+
+async def test_new_employee_conversation_saves_active(running):
+    app = running
+    c, owner = await _person(app)
+    employee = await _employee(app, owner)
+    async with app.state.sessionmaker() as db:  # the old chat read outside data
+        (await db.get(AssistantThread, employee.chat_thread_id)).read_outside_data = True
+        await db.commit()
+    r = await c.post(f"/api/employees/{employee.id}/thread/new", json={})
+    assert r.status_code == 201
+    new_thread = r.json()["id"]
+    Script(app, [_remember(SUMMARIES)], [FINAL])
+    job_id = await jobs.start_job(
+        app,
+        owner_id=owner,
+        thread_id=new_thread,
+        kind=employee_spec.KIND,
+        messages=[{"role": "user", "content": "Please help."}],
+        agent_id=employee.project_id,
+    )
+    await _done(app, job_id)
+    (row,) = await _memories(app, owner)
+    assert (row.status, row.text) == ("active", SUMMARIES)
+    await c.aclose()
+
+
+async def test_upkeep_conflict_is_suggestion(running, monkeypatch):
+    monkeypatch.setattr(upkeep, "small_model", lambda app: "small-test-model")
+    app = running
+    c, owner = await _person(app)
+    old = "Works at the old firm"
+    new = "Works at the new firm"
+    old_id = await _say_once(app, owner, old)
+    new_id = await _say_once(app, owner, new)
+    async with app.state.sessionmaker() as db:  # near-identical embeddings: a candidate pair
+        for memory_id, y in ((old_id, 0.0), (new_id, 0.1)):
+            vec = [1.0, y] + [0.0] * 766
+            await db.execute(update(Memory).where(Memory.id == memory_id).values(embedding=vec))
+        await db.commit()
+
+    class Caller:
+        async def __call__(self, model, system, messages, tools, max_tokens):
+            return jobs.ModelReply(
+                content=[
+                    {
+                        "type": "text",
+                        "text": json.dumps({"pairs": [{"n": 1, "verdict": "conflict"}]}),
+                    }
+                ]
+            )
+
+    await upkeep.run(app, datetime.now(UTC), caller_factory=lambda _app, _plaintext: Caller())
+    rows = {m.id: m for m in await _memories(app, owner)}
+    assert rows[old_id].status == "active" and rows[new_id].status == "active"
+    (suggestion,) = [m for m in rows.values() if m.status == "waiting"]
+    assert suggestion.closes is True and suggestion.removes_id == old_id
+    assert suggestion.related_id == new_id
+    await c.aclose()

@@ -12,7 +12,17 @@ vi.mock("sonner", () => ({ toast: () => {} }));
 import { MessageView } from "@/components/studio/assistant/message-view";
 import { MemoryList } from "@/components/studio/memory/memory-list";
 import { startThread, type Msg } from "@/lib/assistant";
-import { FULL_WARNING, kindLabel, appliesLabel, type MemoryRow } from "@/lib/memory";
+import { MemoryWaiting } from "@/components/studio/memory/memory-waiting";
+import {
+  FULL_WARNING,
+  approveMemory,
+  kindLabel,
+  appliesLabel,
+  notifyIfMemoryMessages,
+  onMemoryChanged,
+  rejectMemory,
+  type MemoryRow,
+} from "@/lib/memory";
 
 const msg = (kind: Msg["kind"], body: Record<string, unknown>): Msg => ({
   id: "m1",
@@ -39,6 +49,8 @@ const row = (over: Partial<MemoryRow>): MemoryRow => ({
   thread_id: null,
   removes_id: null,
   replaces_text: null,
+  closes: false,
+  conflicts_with: null,
   created_at: "2026-12-01T10:00:00Z",
   valid_from: "2026-12-01T10:00:00Z",
   valid_to: null,
@@ -159,5 +171,84 @@ describe("private chats", () => {
     vi.stubGlobal("fetch", fetchMock);
     await startThread("hi");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ message: "hi", private: false });
+  });
+});
+
+describe("plan 2: declines, close suggestions, badge events", () => {
+  it("a decline sends the reason, capped at 300, and nothing when empty", async () => {
+    const { decide, declineBody } = await import("@/lib/approvals");
+    expect(declineBody("  ")).toEqual({ approve: false });
+    expect(declineBody("x".repeat(400)).reason).toHaveLength(300);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    await decide("a1", declineBody("too soon"));
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ approve: false, reason: "too soon" });
+  });
+  it("the reason field is optional, limited to 300 and hints at memory", async () => {
+    const { DeclineReason } = await import("@/components/studio/approvals/approval-card");
+    const props = { value: "", onChange: () => {}, onSubmit: () => {}, onCancel: () => {}, busy: false };
+    const out = renderToStaticMarkup(createElement(DeclineReason, { ...props, remembers: true }));
+    expect(out).toContain("Why not? (optional)");
+    expect(out).toContain('maxLength="300"');
+    expect(out).toContain("Zerolag can remember this for next time.");
+  });
+  it("a deployed agent's approval keeps the reason field but not the memory hint", async () => {
+    const { DeclineReason } = await import("@/components/studio/approvals/approval-card");
+    const props = { value: "", onChange: () => {}, onSubmit: () => {}, onCancel: () => {}, busy: false };
+    for (const out of [
+      renderToStaticMarkup(createElement(DeclineReason, props)),
+      renderToStaticMarkup(createElement(DeclineReason, { ...props, remembers: false })),
+    ]) {
+      expect(out).toContain("Why not? (optional)");
+      expect(out).not.toContain("Zerolag can remember this for next time.");
+    }
+  });
+  it("a declined-action correction on the Memory page carries its label", () => {
+    const waiting = (source_kind: string) =>
+      renderToStaticMarkup(
+        createElement(MemoryWaiting, {
+          rows: [row({ id: "d1", status: "waiting", kind: "correction", text: "No Friday sends", source_kind })],
+          onChanged: () => {},
+        }),
+      );
+    expect(waiting("decline")).toContain("From your declined action. Remember this for next time?");
+    expect(waiting("chat")).not.toContain("From your declined action.");
+  });
+  it("a declined-action memory card carries its label", () => {
+    const out = html(msg("memory", { action: "waiting", memory_id: "m9", text: "No Friday sends", was: null, from: "decline" }));
+    expect(out).toContain("From your declined action. Remember this for next time?");
+    expect(out).toContain("No Friday sends");
+  });
+  it("a close suggestion shows both texts and approves via /approve", async () => {
+    const out = renderToStaticMarkup(
+      createElement(MemoryWaiting, {
+        rows: [row({ id: "c1", status: "waiting", text: "Lives in Pune", closes: true, conflicts_with: "Lives in Delhi" })],
+        onChanged: () => {},
+      }),
+    );
+    expect(out).toContain("These look like they disagree. Close the older one?");
+    expect(out).toContain("Lives in Pune");
+    expect(out).toContain("Lives in Delhi");
+    expect(out).toContain("Older");
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ id: "c1" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    await approveMemory("c1");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/memory/c1/approve");
+  });
+  it("mutations fire the memory-changed event", async () => {
+    const win = new EventTarget();
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) }));
+    const seen = vi.fn();
+    const off = onMemoryChanged(seen);
+    await rejectMemory("c1");
+    expect(seen).toHaveBeenCalledTimes(1);
+    notifyIfMemoryMessages([{ kind: "text" }]);
+    expect(seen).toHaveBeenCalledTimes(1);
+    notifyIfMemoryMessages([{ kind: "memory" }]);
+    expect(seen).toHaveBeenCalledTimes(2);
+    off();
+    await rejectMemory("c1");
+    expect(seen).toHaveBeenCalledTimes(2);
   });
 });

@@ -66,7 +66,9 @@ class AssistantThread(Base):
             "uq_assistant_threads_employee_chat",
             "agent_id",
             unique=True,
-            postgresql_where=text("agent_id IS NOT NULL AND routine_id IS NULL"),
+            postgresql_where=text(
+                "agent_id IS NOT NULL AND routine_id IS NULL AND archived_at IS NULL"
+            ),
         ),
         Index(
             "uq_assistant_threads_routine_id",
@@ -91,6 +93,8 @@ class AssistantThread(Base):
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A private thread has no memory block, no memory tools and no saves.
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Set when the person starts a new conversation: kept for search, no longer shown.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
@@ -187,3 +191,11 @@ class AssistantStep(Base):
     browser_run_id: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+def message_text(kind: str, body: dict) -> str:
+    """The readable text of a message body (a plan as a numbered list), or "" when it has none."""
+    if kind == "plan":
+        steps = [str(x).strip() for x in body.get("steps") or [] if str(x).strip()]
+        return ("Plan:\n" + "\n".join(f"{i}. {x}" for i, x in enumerate(steps, 1))) if steps else ""
+    return str(body.get("text") or body.get("summary") or body.get("body") or "").strip()

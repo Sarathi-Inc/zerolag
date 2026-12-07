@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
 import { str } from "@/lib/assistant";
-import { ALREADY_HANDLED, approveMemory, rejectMemory, undoMemory } from "@/lib/memory";
+import { ALREADY_HANDLED, CLOSE_QUESTION, DECLINE_CARD_LABEL, approveMemory, rejectMemory, undoMemory } from "@/lib/memory";
 import { Button } from "@/components/ui/button";
 
 /** Approve or reject a waiting memory (a save, or a removal): shared by the chat and the Memory page. */
@@ -12,6 +12,9 @@ export function DecisionCard({
   text,
   removal,
   was,
+  closes,
+  newer,
+  fromDecline,
   onDone,
 }: {
   memoryId: string;
@@ -19,6 +22,11 @@ export function DecisionCard({
   removal: boolean;
   /** The fact a waiting replacement would close, if any. */
   was?: string | null;
+  /** A close suggestion: `text` is the older fact, `newer` the one that disagrees with it. */
+  closes?: boolean;
+  newer?: string | null;
+  /** The memory came from a declined action. */
+  fromDecline?: boolean;
   onDone?: () => void;
 }) {
   const [state, setState] = useState<"open" | "busy" | "Approved" | "Rejected" | typeof ALREADY_HANDLED>("open");
@@ -42,8 +50,27 @@ export function DecisionCard({
   }
   return (
     <div className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4">
-      <p className="text-[13px] font-medium text-muted">{removal ? "Forget this?" : "Remember this?"}</p>
-      <p className="text-[15px] break-words whitespace-pre-wrap text-text">{text}</p>
+      {fromDecline ? <p className="text-[13px] font-medium text-muted">{DECLINE_CARD_LABEL}</p> : null}
+      {closes ? (
+        <>
+          <p className="text-[13px] font-medium text-muted">{CLOSE_QUESTION}</p>
+          <p className="text-[15px] break-words whitespace-pre-wrap text-text">
+            <span className="text-[13px] text-muted">Older: </span>
+            {text}
+          </p>
+          {newer ? (
+            <p className="text-[15px] break-words whitespace-pre-wrap text-text">
+              <span className="text-[13px] text-muted">Newer: </span>
+              {newer}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {fromDecline ? null : <p className="text-[13px] font-medium text-muted">{removal ? "Forget this?" : "Remember this?"}</p>}
+          <p className="text-[15px] break-words whitespace-pre-wrap text-text">{text}</p>
+        </>
+      )}
       {was && !removal ? <p className="text-[13px] break-words text-muted">Replaces: {was}</p> : null}
       {state === "open" || state === "busy" ? (
         <div className="flex gap-2">
@@ -133,6 +160,7 @@ export function MemoryMessage({ body }: { body: Record<string, unknown> }) {
           text={text}
           removal={body.action === "removal_waiting"}
           was={str(body.was) || null}
+          fromDecline={body.from === "decline"}
         />
       ) : null;
     default:

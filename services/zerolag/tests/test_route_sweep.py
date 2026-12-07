@@ -466,6 +466,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{employee_id}/pause"): _create_employee,
     ("POST", "/api/employees/{employee_id}/resume"): _create_employee,
     ("GET", "/api/employees/{employee_id}/thread"): _create_employee,
+    ("POST", "/api/employees/{employee_id}/thread/new"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,
@@ -543,5 +544,25 @@ async def test_route_sweep_tools_require_a_model_token(app):
             for headers in ({}, {"Authorization": "Bearer zlm_nope"}, {"X-Api-Key": "x"}):
                 r = await c.post(f"/tools/{name}", json={"expression": "1"}, headers=headers)
                 assert r.status_code == 401, (name, headers, r.status_code)
+    finally:
+        await c.aclose()
+
+
+async def test_route_sweep_history_search_is_not_a_gateway_tool(app):
+    """`history_search` runs in-process in a job: no gateway registry entry, no /tools route."""
+    from test_tools_gateway import _token
+
+    from zerolag.tools.registry import REGISTRY
+
+    assert "history_search" not in REGISTRY
+    plaintext, _ = await _token(app, "agent", email="hs@example.com", agent_id="prj_x")
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    try:
+        r = await c.post(
+            "/tools/history_search",
+            json={"query": "x"},
+            headers={"Authorization": f"Bearer {plaintext}"},
+        )
+        assert r.status_code == 404
     finally:
         await c.aclose()

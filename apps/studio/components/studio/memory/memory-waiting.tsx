@@ -19,6 +19,9 @@ export function MemoryWaiting({ rows, onChanged }: { rows: MemoryRow[]; onChange
               text={r.text}
               removal={!!r.removes_id}
               was={r.replaces_text}
+              closes={r.closes}
+              newer={r.conflicts_with}
+              fromDecline={r.source_kind === "decline"}
               onDone={onChanged}
             />
           </li>

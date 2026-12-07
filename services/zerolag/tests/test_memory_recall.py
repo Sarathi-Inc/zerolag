@@ -169,3 +169,23 @@ async def test_search_owner_filtered(db, mapp):
         db, mapp, owner_id=a, agent_id=None, query="French", limit=5, job_id="j"
     )
     assert res == []
+
+
+async def test_search_include_history_finds_closed_fact(db, mapp):
+    """Acceptance case 6: what used to be true is found only when history is asked for."""
+    o = await _user(db)
+    old = await _mem(db, mapp, o, "Works from Pune", status="closed", valid_to=datetime.now(UTC))
+    new = await _mem(db, mapp, o, "Lives in Delhi")
+    other = await _user(db, "other@example.com")
+    await _mem(db, mapp, other, "Works from Pune", status="closed", valid_to=datetime.now(UTC))
+    kw = {"owner_id": o, "agent_id": None, "query": "Works from Pune", "limit": 10, "job_id": "j1"}
+    plain = await recall.search(db, mapp, **kw)
+    assert old.id not in {m["id"] for m in plain}
+    assert all("closed" not in m for m in plain)
+    with_history = await recall.search(db, mapp, include_history=True, **kw)
+    by_id = {m["id"]: m for m in with_history}
+    assert by_id[old.id]["closed"] == f"{datetime.now(UTC):%Y-%m-%d}"
+    assert "closed" not in by_id[new.id]
+    assert len(with_history) == 2  # the other owner's closed fact stays out
+    rows = await recall.select_for_block(db, o, None, datetime.now(UTC))
+    assert [r.id for r in rows] == [new.id]

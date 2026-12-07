@@ -118,6 +118,8 @@ class Approval(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The person's reason for declining (Fernet), offered back as a memory to keep.
+    reason_ciphertext: Mapped[str | None] = mapped_column(String, default=None)
 
     items: Mapped[list["ApprovalItem"]] = relationship(
         order_by="ApprovalItem.position",

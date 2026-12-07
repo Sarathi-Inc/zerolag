@@ -41,6 +41,8 @@ export interface Approval {
   expires_at: string | null;
   decided_at: string | null;
   items: ApprovalItem[];
+  /** asked for by the Assistant or an AI employee: a decline reason can be remembered */
+  remembers?: boolean;
 }
 
 export interface Decision {
@@ -49,6 +51,17 @@ export interface Decision {
   edits?: Record<string, Record<string, unknown>>;
   confirm_pay?: boolean;
   always_allow?: string[];
+  /** Why the person declined (declines only, at most DECLINE_REASON_MAX characters). */
+  reason?: string;
+}
+
+export const DECLINE_REASON_MAX = 300;
+export const DECLINE_REASON_LABEL = "Why not? (optional)";
+export const DECLINE_REASON_HINT = "Zerolag can remember this for next time.";
+/** The body of a decline: the reason only when one was typed. */
+export function declineBody(reason: string): Decision {
+  const r = reason.trim().slice(0, DECLINE_REASON_MAX);
+  return r ? { approve: false, reason: r } : { approve: false };
 }
 
 export interface Permission {
