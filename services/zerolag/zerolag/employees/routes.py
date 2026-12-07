@@ -273,6 +273,51 @@ async def chat_thread(employee_id: str, request: Request, db: Db, owner: Owner) 
     }
 
 
+NEW_CONVERSATION_BUSY = (
+    "Wait for the current job to finish, or stop it, before starting a new conversation."
+)
+
+
+@router.post("/{employee_id}/thread/new", status_code=201)
+async def new_conversation(employee_id: str, db: Db, owner: Owner) -> dict[str, str]:
+    """Start a fresh chat thread: the current one is archived (it keeps its messages) and the
+    new one starts clean, so a chat flagged for outside data stops blocking memory saves."""
+    employee = await _employee(db, owner, employee_id, lock=True)
+    current = (
+        await db.scalar(
+            select(AssistantThread)
+            .where(
+                AssistantThread.id == employee.chat_thread_id,
+                AssistantThread.owner_id == owner.id,
+            )
+            .with_for_update()
+        )
+        if employee.chat_thread_id
+        else None
+    )
+    if current is not None:
+        busy = await db.scalar(
+            select(AssistantJob.id)
+            .where(AssistantJob.thread_id == current.id, AssistantJob.status.in_(ACTIVE))
+            .limit(1)
+        )
+        if busy is not None:
+            raise HTTPException(status_code=409, detail=NEW_CONVERSATION_BUSY)
+        current.archived_at = datetime.now(UTC)
+        await db.flush()
+    thread = AssistantThread(
+        owner_id=owner.id,
+        title=current.title if current is not None else "",
+        agent_id=employee.project_id,
+    )
+    db.add(thread)
+    await db.flush()
+    employee.chat_thread_id = thread.id
+    out = {"id": thread.id}
+    await db.commit()
+    return out
+
+
 async def _owned_routine(
     db: Db, owner: User, routine_id: str, *, skip_locked: bool = False
 ) -> tuple[EmployeeRoutine | None, Employee]:

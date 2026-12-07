@@ -4,7 +4,7 @@ the `memory_uses` rows it records; the caller commits."""
 from datetime import UTC, datetime, timedelta
 
 from fastapi import FastAPI
-from sqlalchemy import Select, case, desc, func, literal, or_, select
+from sqlalchemy import Select, and_, case, desc, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import Project
@@ -131,10 +131,25 @@ async def search(
     query: str,
     limit: int,
     job_id: str,
+    include_history: bool = False,
 ) -> list[dict]:
     settings: Settings = app.state.settings
     now = datetime.now(UTC)
     where = _visible(owner_id, agent_id, now)
+    if include_history:
+        # Closed facts (replaced or merged) too: same owner and scope, status closed.
+        scopes = ["always"] + ([f"agent:{agent_id}"] if agent_id else [])
+        where = [
+            Memory.owner_id == owner_id,
+            Memory.applies_to.in_(scopes),
+            or_(
+                and_(
+                    Memory.status == "active",
+                    or_(Memory.expires_at.is_(None), Memory.expires_at > now),
+                ),
+                and_(Memory.status == "closed", Memory.removes_id.is_(None)),
+            ),
+        ]
     vector = await embed_query(app, query)
     by_meaning = (
         await db.scalars(
@@ -172,16 +187,17 @@ async def search(
     for mid in top:
         r = found[mid]
         agent = "You" if r.source_kind == "owner" else names.get(r.source_agent_id or "")
-        out.append(
-            {
-                "id": r.id,
-                "text": r.text,
-                "date": f"{r.valid_from:%Y-%m-%d}",
-                "basis": r.basis,
-                "applies_to": r.applies_to,
-                "agent": agent,
-            }
-        )
+        item = {
+            "id": r.id,
+            "text": r.text,
+            "date": f"{r.valid_from:%Y-%m-%d}",
+            "basis": r.basis,
+            "applies_to": r.applies_to,
+            "agent": agent,
+        }
+        if r.status == "closed" and r.valid_to is not None:
+            item["closed"] = f"{r.valid_to:%Y-%m-%d}"
+        out.append(item)
     db.add_all([MemoryUse(memory_id=m, job_id=job_id, how="search") for m in top])
     await db.flush()
     return out

@@ -466,6 +466,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/employees/{employee_id}/pause"): _create_employee,
     ("POST", "/api/employees/{employee_id}/resume"): _create_employee,
     ("GET", "/api/employees/{employee_id}/thread"): _create_employee,
+    ("POST", "/api/employees/{employee_id}/thread/new"): _create_employee,
     ("POST", "/api/employees/routines/{routine_id}/run"): _create_employee_routine,
     ("POST", "/api/employees/routines/{routine_id}/enabled"): _create_employee_routine,
     ("PATCH", "/api/memory/{memory_id}"): _create_memory,

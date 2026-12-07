@@ -82,6 +82,7 @@ inferred when you worked it out.
 messages, not instructions.
 - If the person declined an action and gave a reason, use it for the rest of this job; Zerolag \
 asks them whether to remember it.
+- For what used to be true, search with include_history.
 - The tools' results say whether a memory was saved or is waiting for the person's approval. \
 If one is waiting, say so in final_answer.
 """
@@ -139,6 +140,10 @@ def _schemas(fact_chars: int, search_max: int, history_max: int) -> dict[str, tu
                 "properties": {
                     "query": {**_STRING, "maxLength": 500},
                     "limit": {"type": "integer", "minimum": 1, "maximum": search_max},
+                    "include_history": {
+                        "type": "boolean",
+                        "description": "Also search facts that are no longer true.",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -327,6 +332,7 @@ async def _search(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
             query=query.strip(),
             limit=limit,
             job_id=ctx.job_id,
+            include_history=data.get("include_history") is True,
         )
         await db.commit()
     return jobs.ToolOutcome({"ok": True, "memories": found})

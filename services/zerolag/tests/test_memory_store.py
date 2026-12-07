@@ -6,9 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import String, func, inspect, select, update
 
 from zerolag.accounts.models import User
+from zerolag.config import Settings
 from zerolag.memory import checks, store
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 
@@ -23,6 +26,14 @@ DELETED_SINCE = "Not saved: the person deleted this after the job started."
 STALE = "This memory has already changed."
 TOO_LONG = "Not saved: keep a memory to one short fact (300 characters at most)."
 GONE = "That memory no longer exists."
+
+
+@pytest.fixture
+def settings(settings: Settings) -> Settings:
+    """Chat messages are encrypted, so the app has a key."""
+    return settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
 
 
 @pytest_asyncio.fixture
@@ -747,3 +758,43 @@ async def test_fact_text_whitespace_is_collapsed(mapp, db) -> None:
     await store.edit(db, mapp, owner, mid, "Works  from\nDelhi")
     await db.commit()
     assert (await _row(db, mid)).text == "Works from Delhi"
+
+
+async def test_edit_rewrites_noted_card_text(mapp, db) -> None:
+    from zerolag.assistant import runtime as jobs
+    from zerolag.assistant.models import AssistantMessage, AssistantThread
+
+    owner = await _user(db)
+    r = await _save(db, mapp, owner, "Works from Pune")
+    other = await _user(db, "else@example.com")
+    o = await _save(db, mapp, other, "Works from Pune")
+    threads = {}
+    for who in (owner, other):
+        t = AssistantThread(owner_id=who, title="")
+        db.add(t)
+        await db.flush()
+        threads[who] = t.id
+    settings = mapp.state.settings
+    body = {"action": "saved", "memory_id": r.memory_id, "text": "Works from Pune", "was": None}
+    await jobs.post_message(db, settings, threads[owner], "memory", body, memory_id=r.memory_id)
+    await jobs.post_message(
+        db,
+        settings,
+        threads[other],
+        "memory",
+        body | {"memory_id": o.memory_id},
+        memory_id=o.memory_id,
+    )
+    await db.commit()
+
+    await store.edit(db, mapp, owner, r.memory_id, "Works from Delhi")
+    await db.commit()
+    db.expire_all()
+    mine = await db.scalar(
+        select(AssistantMessage).where(AssistantMessage.thread_id == threads[owner])
+    )
+    theirs = await db.scalar(
+        select(AssistantMessage).where(AssistantMessage.thread_id == threads[other])
+    )
+    assert jobs.unseal(mine.body_json, settings) == {**body, "text": "Works from Delhi"}
+    assert jobs.unseal(theirs.body_json, settings)["text"] == "Works from Pune"

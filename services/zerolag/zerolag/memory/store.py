@@ -698,6 +698,13 @@ async def edit(db: AsyncSession, app: FastAPI, owner_id: str, memory_id: str, te
     row.embedding = await embed_text(app, text)
     row.locked = True
     _event(db, owner_id, "edited", actor="owner", memory_id=row.id, text_hash=row.text_hash)
+    # The "Noted" cards about this fact show the new text.
+    for msg in await db.scalars(
+        _owner_messages(owner_id).where(AssistantMessage.memory_id == row.id)
+    ):
+        body = unseal(msg.body_json, settings) or {}
+        if "text" in body:
+            msg.body_json = seal({**body, "text": text}, settings)
     await db.flush()
 
 
