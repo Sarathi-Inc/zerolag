@@ -2,9 +2,10 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from .caller import INVALID_USER, current_user, valid_user_id
 from .runs import ConversationNotFound, Run, Runner
 from .store import InvalidInput
 
@@ -73,7 +74,7 @@ async def send_message(conversation_id: str, body: MessageIn, request: Request) 
 
 @router.get("/v1/runs/{run_id}")
 async def get_run(run_id: str, request: Request) -> dict[str, Any]:
-    run = await _runner(request).get(run_id)
+    run = await _runner(request).get(run_id, current_user())
     if run is None:
         raise HTTPException(404, "No run with that id.")
     return run.to_dict()
@@ -87,8 +88,19 @@ async def list_runs(
 ) -> dict[str, Any]:
     if cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 18):
         raise HTTPException(400, "That cursor isn't valid; use next_cursor from the last page.")
-    runs, next_seq = await _runner(request).page(limit, int(cursor) if cursor else None)
+    runs, next_seq = await _runner(request).page(
+        limit, int(cursor) if cursor else None, current_user()
+    )
     return {
         "runs": [r.to_dict(listed=True) for r in runs],
         "next_cursor": str(next_seq) if next_seq is not None else None,
     }
+
+
+@router.delete("/v1/users/{user_id}", status_code=204)
+async def delete_user(user_id: str, request: Request) -> Response:
+    """Erase everything the agent holds for one user."""
+    if not valid_user_id(user_id):
+        raise HTTPException(400, INVALID_USER)
+    deleted = await _runner(request).delete_user(user_id)
+    return Response(status_code=204, headers={"X-Deleted": str(deleted)})

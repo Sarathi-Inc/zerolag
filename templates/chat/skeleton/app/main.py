@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from .a2a import build_a2a
 from .api import router
 from .auth import BearerAuth
+from .caller import CallerMiddleware
 from .mcp_server import build_mcp
 from .model import Model
 from .runs import Runner
@@ -78,6 +79,7 @@ def create_app(
     app.state.settings = settings
     app.include_router(router)
     app.router.routes.extend([*mcp_routes, *build_a2a(runner, settings)])
+    app.add_middleware(CallerMiddleware)  # added first: runs after the key check
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app
 

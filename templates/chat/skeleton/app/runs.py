@@ -11,16 +11,19 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import DateTime, String, select
+from sqlalchemy import DateTime, String, delete, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from .caller import current_user
 from .model import Model, ModelError
 from .settings import Settings
 from .store import (
     MAX_ID_CHARS,
     UNEXPECTED,
     Base,
+    ConversationNotFound,
     InvalidInput,
     Run,
     Store,
@@ -35,15 +38,12 @@ log = logging.getLogger("agent.runs")
 MAX_HISTORY_TURNS = 40  # earlier turns sent with each message
 
 
-class ConversationNotFound(LookupError):
-    pass
-
-
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(String(MAX_ID_CHARS), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    user_id: Mapped[str | None] = mapped_column(String(MAX_ID_CHARS), nullable=True)
 
 
 class Runner(Store):
@@ -58,7 +58,9 @@ class Runner(Store):
 
     async def new_conversation(self, conversation_id: str | None = None) -> Conversation:
         conv = Conversation(
-            id=conversation_id or f"conv_{uuid.uuid4().hex}", created_at=datetime.now(UTC)
+            id=conversation_id or f"conv_{uuid.uuid4().hex}",
+            created_at=datetime.now(UTC),
+            user_id=current_user(),
         )
         async with self.sessions() as s:
             s.add(conv)
@@ -70,7 +72,10 @@ class Runner(Store):
         if len(context_id) > MAX_ID_CHARS:
             raise InvalidInput(f"A context id has at most {MAX_ID_CHARS} characters.")
         async with self.sessions() as s:
-            if await s.get(Conversation, context_id) is not None:
+            existing = await s.get(Conversation, context_id)
+            if existing is not None:
+                if existing.user_id != current_user():
+                    raise ConversationNotFound(context_id)
                 return context_id
         try:
             await self.new_conversation(context_id)
@@ -82,7 +87,8 @@ class Runner(Store):
         """Raises `InvalidInput`, or `ConversationNotFound` for an unknown conversation id
         (nothing is run or recorded)."""
         check_input(input)
-        messages = await self._history(conversation_id) if conversation_id else []
+        user_id = current_user()
+        messages = await self._history(conversation_id, user_id) if conversation_id else []
         messages.append({"role": "user", "content": input})
         started = time.monotonic()
         run_id = new_run_id()
@@ -104,6 +110,7 @@ class Runner(Store):
             usage=usage,
             error=error,
             conversation_id=conversation_id,
+            user_id=user_id,
             latency_ms=int((time.monotonic() - started) * 1000),
             run_id=run_id,
             tool_calls=state.calls,
@@ -111,9 +118,14 @@ class Runner(Store):
         log.info(log_line(run, usage.truncated))
         return run
 
-    async def _history(self, conversation_id: str) -> list[dict[str, Any]]:
+    async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
+        result = await session.execute(delete(Conversation).where(Conversation.user_id == user_id))
+        return result.rowcount
+
+    async def _history(self, conversation_id: str, user_id: str | None) -> list[dict[str, Any]]:
         async with self.sessions() as s:
-            if await s.get(Conversation, conversation_id) is None:
+            conv = await s.get(Conversation, conversation_id)
+            if conv is None or conv.user_id != user_id:
                 raise ConversationNotFound(conversation_id)
             turns = (
                 await s.execute(

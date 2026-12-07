@@ -17,12 +17,18 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    delete,
     inspect,
     select,
     text,
 )
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .model import Usage
@@ -32,6 +38,10 @@ MAX_INPUT_CHARS = 100_000
 MAX_ID_CHARS = 200
 MAX_LISTED_INPUT = 512  # characters of a tool call's input in the run list
 UNEXPECTED = "Something went wrong running the agent."
+
+
+class ConversationNotFound(LookupError):
+    pass
 
 
 class InvalidInput(ValueError):
@@ -68,6 +78,7 @@ class Run(Base):
     conversation_id: Mapped[str | None] = mapped_column(
         String(MAX_ID_CHARS), nullable=True, index=True
     )
+    user_id: Mapped[str | None] = mapped_column(String(MAX_ID_CHARS), nullable=True)
     # [{name, input, ok, error?, provider?, latency_ms}], in call order
     tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
 
@@ -101,17 +112,31 @@ class Store:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.run_sync(_add_missing_columns)
+            for table in Base.metadata.sorted_tables:
+                if "user_id" in table.columns:
+                    await conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS ix_{table.name}_user_id "
+                            f"ON {table.name} (user_id)"
+                        )
+                    )
 
     async def stop(self) -> None:
         await self.engine.dispose()
 
-    async def get(self, run_id: str) -> Run | None:
+    async def get(self, run_id: str, user_id: str | None) -> Run | None:
+        """A run of another user (no user is a user too) counts as missing."""
         async with self.sessions() as s:
-            return (await s.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
+            run = (await s.execute(select(Run).where(Run.id == run_id))).scalar_one_or_none()
+        return run if run is not None and run.user_id == user_id else None
 
-    async def page(self, limit: int, cursor: int | None) -> tuple[list[Run], int | None]:
-        """Newest first. The cursor is the `seq` of the last run on the previous page."""
+    async def page(
+        self, limit: int, cursor: int | None, user_id: str | None
+    ) -> tuple[list[Run], int | None]:
+        """This user's runs, newest first. The cursor is the `seq` of the last run on the
+        previous page."""
         query = select(Run).order_by(Run.seq.desc()).limit(limit + 1)
+        query = query.where(Run.user_id.is_(None) if user_id is None else Run.user_id == user_id)
         if cursor is not None:
             query = query.where(Run.seq < cursor)
         async with self.sessions() as s:
@@ -129,6 +154,7 @@ class Store:
         usage: Usage,
         error: str | None,
         conversation_id: str | None,
+        user_id: str | None,
         latency_ms: int,
         run_id: str | None = None,
         tool_calls: list[dict[str, Any]] | None = None,
@@ -145,12 +171,25 @@ class Store:
             latency_ms=latency_ms,
             error=error,
             conversation_id=conversation_id,
+            user_id=user_id,
             tool_calls=tool_calls or [],
         )
         async with self.sessions() as s:
             s.add(run)
             await s.commit()
         return run
+
+    async def delete_user(self, user_id: str) -> int:
+        """Erase one user's data; returns the rows deleted."""
+        async with self.sessions() as s:
+            count = (await s.execute(delete(Run).where(Run.user_id == user_id))).rowcount
+            count += await self._delete_user_extra(s, user_id)
+            await s.commit()
+        return count
+
+    async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
+        """Other tables holding a user's rows (overridden); returns the rows deleted."""
+        return 0
 
 
 def new_run_id() -> str:

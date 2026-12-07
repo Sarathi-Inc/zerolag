@@ -28,7 +28,7 @@ from starlette.routing import BaseRoute, Route
 
 from .runs import Runner
 from .settings import Settings
-from .store import UNEXPECTED, InvalidInput
+from .store import UNEXPECTED, ConversationNotFound, InvalidInput
 
 log = logging.getLogger("agent.a2a")
 
@@ -51,6 +51,8 @@ class Executor(AgentExecutor):
             result = await self.runner.run(text, conversation_id)
         except InvalidInput as e:
             raise RunFailed(str(e)) from None
+        except ConversationNotFound:
+            raise RunFailed("No conversation with that id.") from None
         except Exception:
             log.exception("An A2A message failed unexpectedly")
             raise RunFailed(UNEXPECTED) from None

@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from . import batch, events_api, tasks_api, workflows  # noqa: F401  (workflows: declared before DBOS launches)
 from .a2a import build_a2a
 from .auth import BearerAuth
+from .caller import CallerMiddleware
 from .durable import Durable
 from .mcp_server import build_mcp
 from .model import Model
@@ -100,6 +101,7 @@ def create_app(
     mcp, mcp_routes = build_mcp(app.state, spec["name"], spec["job"])
     app.router.routes.extend([*mcp_routes, *build_a2a(app.state, settings)])
 
+    app.add_middleware(CallerMiddleware)  # added first: runs after the key check
     app.add_middleware(BearerAuth, api_key=settings.agent_api_key)
     return app
 
