@@ -1,9 +1,9 @@
 // Features not built yet, and the level each arrives in (documents and knowledge are
-// built: Level 4; schedules and the browser are AI employees': Level 5). One list for the
+// built: Level 4; schedules and the browser are AI employees': Level 5; memory: Level 6). One list for the
 // later-level panels, the agent Overview cards and the composer chips, so they
 // all agree; e2e/later-level.spec.ts checks it against GET /api/capabilities.
 
-export type LaterArea = "skills" | "memory";
+export type LaterArea = "skills";
 
 export interface LaterFeature {
   /** panel heading: "<feature> are coming in <level>" */
@@ -15,5 +15,4 @@ export interface LaterFeature {
 
 export const LATER_LEVELS: Record<LaterArea, LaterFeature> = {
   skills: { feature: "Skills", level: "Level 9", capability: "Finding new skills on its own" },
-  memory: { feature: "Saved memories", level: "Level 6", capability: "Memory across conversations" },
 };

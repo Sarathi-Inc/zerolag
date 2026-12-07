@@ -836,9 +836,12 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # purpose by plan 5 Task 4 (AI employees, `list_connections`, browser out of Not yet); a change
 # anywhere else means the browser work leaked into the builder. Re-pinned by the plan 5
 # knowledge-base fix (2026-12-05): an employee that saves findings plans a knowledge base.
-MAIN_PROMPT_SHA = "4e5e0dcea1207e7d7a86fd3ba42b8a7e8fbdd2cb933fc45b4b83eff4488a0baa"
+# Re-pinned by Level 6 plan 3 Task 5 (2026-12-07): the prompt gained the memory field and
+# section, and says Level 6; the decline tool's list of "Not yet" features lost memory
+# (so MAIN_TOOLS_SHA moved again).
+MAIN_PROMPT_SHA = "d06bacea6f5e74370fca2d3113c362d2dcecadf2ac75457b26a4662bbd13d56d"
 # Re-pinned by Level 6 plan 3 Task 3 (2026-12-07): the plan's JSON schema gained `memory`.
-MAIN_TOOLS_SHA = "deb6529b5f26abc8ccda691ac7ec24d96bec57e2a4752c9cd5499e50e38cd692"
+MAIN_TOOLS_SHA = "03be4825e7fb94f7005d0c8c596687e00366e8a9ad3cd088f42866d38d8dce78"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):

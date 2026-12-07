@@ -58,6 +58,10 @@ Tool agents can take up to about 2 minutes per call.
 
 Every call except `/health` needs `Authorization: Bearer $AGENT_API_KEY`.
 
+**Users.** Send `X-User-Id: <id>` (1–200 printable characters) to say whose call it is. The agent
+doesn't authenticate users: the app that holds the key vouches for them. Runs are kept apart per user: a run of another user counts as missing (404).
+A call without the header is its own anonymous user; a bad one gets a 400.
+
 ```sh
 curl -s localhost:8000/v1/runs \
   -H "Authorization: Bearer $AGENT_API_KEY" -H 'content-type: application/json' \
@@ -67,6 +71,7 @@ curl -s localhost:8000/v1/runs \
 
 - `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
 - `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page.
+- `DELETE /v1/users/{user_id}`: erase that user's runs (answers 204; `X-Deleted` counts what went).
 - `GET /health`: liveness, no key needed.
 
 ## MCP

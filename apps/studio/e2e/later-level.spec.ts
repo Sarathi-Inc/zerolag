@@ -5,7 +5,6 @@ const SUPPORT = "/agents/customer-support-agent";
 
 const PANELS = [
   { path: `${SUPPORT}/skills`, feature: "Skills", level: "Level 9" },
-  { path: `${SUPPORT}/memory`, feature: "Saved memories", level: "Level 6" },
 ];
 
 for (const p of PANELS) {
@@ -32,7 +31,7 @@ for (const p of PANELS) {
 for (const theme of ["light", "dark"] as const) {
   test(`later-level panel a11y (${theme})`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
-    for (const path of [`${SUPPORT}/memory`]) {
+    for (const path of [`${SUPPORT}/skills`]) {
       await page.goto(path);
       await expect(page.getByRole("list", { name: "Not yet available" })).toBeVisible();
       await expectNoA11yViolations(page);
@@ -64,13 +63,13 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
   await expect(box).toHaveValue("A research helper");
 });
 
-test("overview cards say later level, except Tools and Knowledge", async ({ page }) => {
+test("overview cards say later level, except Tools, Knowledge and Memory", async ({ page }) => {
   await page.goto(SUPPORT);
   const caps = page.getByRole("region", { name: "Agent capabilities" });
   await expect(caps.getByRole("link")).toHaveCount(4); // schedules and the browser are AI employees' now
   for (const link of await caps.getByRole("link").all()) {
     const text = (await link.textContent()) ?? "";
-    if (text.startsWith("Tools") || text.startsWith("Knowledge")) await expect(link).not.toContainText("Later level");
+    if (text.startsWith("Tools") || text.startsWith("Knowledge") || text.startsWith("Memory")) await expect(link).not.toContainText("Later level");
     else await expect(link).toContainText("Later level");
   }
   await expect(caps.getByRole("link", { name: /^Tools/ })).toContainText("No tools");
@@ -101,7 +100,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   const cards = page.getByRole("region", { name: "Agent capabilities" });
   for (const [name, area] of [
     ["Skills", "skills"],
-    ["Memory", "memory"],
   ] as const) {
     await expect(cards.getByRole("link", { name: new RegExp(`^${name}`) })).toContainText(
       `Arrives in ${levelOf(LATER_LEVELS[area].capability)}`,
@@ -110,7 +108,6 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
   // and what the pages render agrees with the API
   const PAGES: Record<string, string> = {
     skills: `${SUPPORT}/skills`,
-    memory: `${SUPPORT}/memory`,
   };
   for (const [area, path] of Object.entries(PAGES)) {
     const f = LATER_LEVELS[area as keyof typeof LATER_LEVELS];
@@ -144,10 +141,18 @@ test("the later-level panel says so when the list can't load", async ({ page }) 
   await page.route("**/api/capabilities", (route) =>
     route.fulfill({ status: 500, json: { detail: "Zerolag hit a problem." } }),
   );
-  await page.goto(`${SUPPORT}/memory`);
-  const panel = page.getByRole("region", { name: "Saved memories are coming in Level 6" });
+  await page.goto(`${SUPPORT}/skills`);
+  const panel = page.getByRole("region", { name: "Skills are coming in Level 9" });
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("Couldn't load the list just now. Reload the page to try again.");
   await expect(panel.getByRole("list")).toHaveCount(0);
   await expect(panel.locator('[aria-busy="true"]')).toHaveCount(0);
+});
+
+test("the Memory tab of a sample agent says it doesn't remember its users", async ({ page }) => {
+  await page.goto(`${SUPPORT}/memory`);
+  await expect(page.getByRole("main")).toContainText(
+    "This agent doesn't remember its users. Ask the builder to add memory.",
+  );
+  await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
 });

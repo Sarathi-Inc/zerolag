@@ -16,7 +16,7 @@ import { StatusChip } from "@/components/studio/status-chip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LATER_LEVELS, type LaterArea } from "@/lib/later-levels";
 
-type CardKey = LaterArea | "tools" | "knowledge";
+type CardKey = LaterArea | "tools" | "knowledge" | "memory";
 const CARDS: { key: CardKey; name: string; icon: LucideIcon }[] = [
   { key: "knowledge", name: "Knowledge", icon: BookOpen },
   { key: "tools", name: "Tools", icon: Plug },
@@ -145,13 +145,19 @@ function knowledgeSummary(tools: Prd["tools"] | undefined): string {
   return tools?.includes("knowledge_search") ? "Answers from its documents" : "Add documents in its Knowledge tab";
 }
 
-function summaryFor(key: CardKey, tools: Prd["tools"] | undefined): string {
+/** The Memory card is live too (Level 6): whether a chat agent remembers its users. */
+function memorySummary(memory: Prd["memory"] | undefined): string {
+  return memory ? "Remembers its users" : "Doesn't remember its users";
+}
+
+function summaryFor(key: CardKey, tools: Prd["tools"] | undefined, memory: Prd["memory"] | undefined): string {
   if (key === "tools") return toolsSummary(tools);
   if (key === "knowledge") return knowledgeSummary(tools);
+  if (key === "memory") return memorySummary(memory);
   return `Arrives in ${LATER_LEVELS[key].level}`;
 }
 
-function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"] }) {
+function Capabilities({ agentId, tools, memory }: { agentId: string; tools?: Prd["tools"]; memory?: Prd["memory"] }) {
   return (
     <Section id="cap-h" title="Agent capabilities">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -161,8 +167,8 @@ function Capabilities({ agentId, tools }: { agentId: string; tools?: Prd["tools"
             href={`/agents/${agentId}/${c.key}`}
             icon={c.icon}
             name={c.name}
-            summary={summaryFor(c.key, tools)}
-            later={c.key !== "tools" && c.key !== "knowledge"}
+            summary={summaryFor(c.key, tools, memory)}
+            later={c.key === "skills"}
           />
         ))}
       </div>
@@ -193,7 +199,7 @@ export default function Page() {
     <div className="flex flex-col gap-10">
       <ProjectOverview project={project} />
       <ProjectGlance projectId={project.draft.id} />
-      <Capabilities agentId={project.draft.id} tools={project.draft.prd?.tools} />
+      <Capabilities agentId={project.draft.id} tools={project.draft.prd?.tools} memory={project.draft.prd?.memory} />
     </div>
   );
 }

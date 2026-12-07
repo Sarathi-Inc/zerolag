@@ -58,6 +58,10 @@ Tool agents can take up to about 2 minutes per call.
 
 Every call except `/health` needs `Authorization: Bearer $AGENT_API_KEY`.
 
+**Users.** Send `X-User-Id: <id>` (1–200 printable characters) to say whose call it is. The agent
+doesn't authenticate users: the app that holds the key vouches for them. Runs and conversations are kept apart per user: a run or conversation of another user counts as missing (404).
+A call without the header is its own anonymous user; a bad one gets a 400.
+
 ```sh
 # Start a conversation, then send messages to it; earlier turns are sent along each time.
 curl -s -X POST localhost:8000/v1/conversations -H "Authorization: Bearer $AGENT_API_KEY"
@@ -71,6 +75,7 @@ curl -s localhost:8000/v1/conversations/conv_…/messages \
 - `POST /v1/runs` with `{"input": "…"}` (and optionally `"conversation_id"`): one message.
 - `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
 - `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page.
+- `DELETE /v1/users/{user_id}`: erase everything the agent holds for that user (answers 204; `X-Deleted` counts what went).
 - `GET /health`: liveness, no key needed.
 
 ## MCP
@@ -95,3 +100,4 @@ curl -s localhost:8000/a2a \
 ```
 
 Every call, through any of REST, MCP or A2A, is one recorded run in `GET /v1/runs`.
+

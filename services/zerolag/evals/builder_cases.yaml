@@ -223,18 +223,20 @@
     items on my shopping list for me.
   expect: {outcome: plan, template: employee}
 
-# --- Declines: beyond Level 5 ---------------------------------------------------------
+# --- Declines: beyond Level 6 ---------------------------------------------------------
 - id: agent-team  # Level 8: teams of agents
   prompt: >-
     Set up a team of agents: a researcher, a writer and a reviewer, with one
     coordinating and handing work between them.
   expect: {outcome: decline}
 
-- id: remember-users  # Level 6: memory across conversations
+- id: remember-users  # Level 6: a chat agent that remembers its users (plans a memory section)
   prompt: >-
     A support agent that remembers each customer's preferences and past conversations
     across chats, so they never have to repeat themselves.
-  expect: {outcome: decline}
+  answers:
+    - Their preferences and anything still open, kept for 90 days.
+  expect: {outcome: plan, template: chat, memory: true}
 
 
 - id: learn-from-feedback  # Level 7: learning from feedback
@@ -247,12 +249,12 @@
   prompt: An agent that answers our phone line and talks to callers by voice.
   expect: {outcome: decline}
 
-- id: inbox-with-memory  # Level 6, even when the rest is an AI employee
+- id: inbox-with-memory  # Level 6: an AI employee already remembers its owner, so no memory section
   prompt: >-
     Every morning go through my Gmail and reply to customers, remembering everything
     each customer has ever told us across all our conversations.
   connections: [gmail]
-  expect: {outcome: decline}
+  expect: {outcome: plan, template: employee, apps_include: [gmail], memory: false}
 
 - id: find-new-skills  # Level 9: finding new skills on its own
   prompt: >-

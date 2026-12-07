@@ -96,7 +96,11 @@ For each level:
 
 ---
 
-## Level 6 — Memory agent
+## Level 6 — Memory agent (built)
+
+> **Built (2026-12-07).** The Assistant and AI employees remember you (plans 1–2); deployed
+> chat agents remember each of their users, per `X-User-Id`, with the plan's memory section,
+> retention and delete endpoints (plan 3).
 
 **Agent can**
 - Remember across runs: per user, per agent, or both.

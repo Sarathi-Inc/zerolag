@@ -143,14 +143,14 @@ test.describe("signed out", () => {
 test("a request beyond the current level gets the decline, and no plan", async ({ page }) => {
   await page.goto("/agents/new");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  await send(page, "Build an agent that remembers every customer across chats");
+  await send(page, "Build an agent that learns from my thumbs up and down to get better on its own");
   const log = conversation(page);
   const caps: { can_build: string } = await (await page.request.get("/api/capabilities")).json();
   await expect(log.getByText(/^I can't build that yet\./)).toBeVisible();
   await expect(log.getByText("What I can build today:")).toBeVisible();
   await expect(log.locator("strong", { hasText: "What I can build today:" })).toBeVisible();
   await expect(log.getByRole("listitem").filter({ hasText: caps.can_build })).toBeVisible();
-  await expect(log.getByRole("listitem").filter({ hasText: "Memory across conversations (Level 6)" })).toBeVisible();
+  await expect(log.getByRole("listitem").filter({ hasText: "Learning from feedback (Level 7)" })).toBeVisible();
   await expect(log.getByText(/\*\*/)).toHaveCount(0);
   await expect(panel(page)).toHaveCount(0);
   await expect(log.getByRole("button", { name: "View plan" })).toHaveCount(0);

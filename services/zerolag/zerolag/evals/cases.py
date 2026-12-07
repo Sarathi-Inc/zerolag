@@ -29,6 +29,7 @@ class Expect(_Strict):
     tier: Literal["small", "standard"] | None = None
     output_format: Literal["text", "json"] | None = None
     knowledge: bool | None = None  # whether the plan has a knowledge section
+    memory: bool | None = None  # whether the plan has a memory section
     # An AI employee's plan: apps it must have, and the kinds its routines must include.
     apps_include: list[str] = []
     routine_kinds: list[Literal["schedule", "new_mail"]] = []
