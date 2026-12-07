@@ -107,6 +107,7 @@ def render(
         "template": manifest,
         "output_format": prd.get("outputFormat", "text"),
         "output_schema": prd.get("outputSchema"),
+        "memory": prd.get("memory"),
     }
     if tools is not None:
         context["tools"] = tools

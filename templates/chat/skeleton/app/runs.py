@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from . import memory
 from .caller import current_user
 from .model import Model, ModelError
 from .settings import Settings
@@ -55,6 +56,20 @@ class Runner(Store):
         self.model = model
         self.tools = tools or ToolAdapter([])
         self.system = settings.prompt + (SYSTEM_SUFFIX if self.tools.specs else "")
+        self._prompt = settings.prompt
+        self.memory = memory.MemoryConfig.load(settings.root)  # None: memory is off
+
+    async def start(self) -> None:
+        await super().start()
+        if self.memory is not None:
+            await self._sweep()
+
+    async def _sweep(self) -> None:
+        assert self.memory is not None
+        try:
+            await memory.maybe_sweep(self.sessions, self.memory, datetime.now(UTC))
+        except Exception:
+            log.exception("The memory sweep failed")
 
     async def new_conversation(self, conversation_id: str | None = None) -> Conversation:
         conv = Conversation(
@@ -88,6 +103,13 @@ class Runner(Store):
         (nothing is run or recorded)."""
         check_input(input)
         user_id = current_user()
+        system, tools = self.system, self.tools
+        if self.memory is not None:
+            await self._sweep()
+            if user_id is not None:
+                about = await memory.block(self.sessions, user_id, self.memory)
+                tools = memory.MemoryTools(self.tools, self.sessions, user_id)
+                system = f"{self._prompt}{SYSTEM_SUFFIX}\n\n{about}"
         messages = await self._history(conversation_id, user_id) if conversation_id else []
         messages.append({"role": "user", "content": input})
         started = time.monotonic()
@@ -96,7 +118,7 @@ class Runner(Store):
         text: str | None = None
         error: str | None = None
         try:
-            text = await run_loop(self.model, self.system, messages, self.tools, run_id, state)
+            text = await run_loop(self.model, system, messages, tools, run_id, state)
         except ModelError as e:
             error = str(e)
         except Exception:
@@ -120,7 +142,7 @@ class Runner(Store):
 
     async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
         result = await session.execute(delete(Conversation).where(Conversation.user_id == user_id))
-        return result.rowcount
+        return result.rowcount + await memory.delete_user(session, user_id)
 
     async def _history(self, conversation_id: str, user_id: str | None) -> list[dict[str, Any]]:
         async with self.sessions() as s:

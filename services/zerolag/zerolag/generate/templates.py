@@ -76,6 +76,11 @@ def model_prices(model_id: str, catalog: Catalog | None = None) -> dict[str, flo
     }
 
 
+def _memory(prd: PrdView) -> dict[str, Any] | None:
+    memory = getattr(prd, "memory", None)  # Task 3
+    return memory.model_dump(by_alias=True) if memory else None
+
+
 def context(
     prd: PrdView,
     *,
@@ -93,6 +98,8 @@ def context(
         "output_format": prd.output_format,
         "output_schema": prd.output_schema,
         "tools": tool_specs(list(prd.tools)),
+        # Task 3 adds the PRD's `memory` field; until then there is none.
+        "memory": _memory(prd),
         # A downloaded knowledge agent searches its knowledge/ snapshot itself, so its package
         # also gets numpy and fastembed, the embedding model in its image, and a README
         # section. Hosted on Zerolag it searches through the gateway: none of that.

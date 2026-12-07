@@ -5,6 +5,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import memory
 from .caller import INVALID_USER, current_user, valid_user_id
 from .runs import ConversationNotFound, Run, Runner
 from .store import InvalidInput
@@ -104,3 +105,20 @@ async def delete_user(user_id: str, request: Request) -> Response:
         raise HTTPException(400, INVALID_USER)
     deleted = await _runner(request).delete_user(user_id)
     return Response(status_code=204, headers={"X-Deleted": str(deleted)})
+
+
+@router.get("/v1/users/{user_id}/memory")
+async def list_memory(user_id: str, request: Request) -> dict[str, Any]:
+    """The active facts the agent remembers about one user."""
+    if not valid_user_id(user_id):
+        raise HTTPException(400, INVALID_USER)
+    return {"memories": await memory.listing(_runner(request).sessions, user_id)}
+
+
+@router.delete("/v1/users/{user_id}/memory/{memory_id}", status_code=204)
+async def delete_memory(user_id: str, memory_id: str, request: Request) -> Response:
+    if not valid_user_id(user_id):
+        raise HTTPException(400, INVALID_USER)
+    if not await memory.delete_one(_runner(request).sessions, user_id, memory_id):
+        raise HTTPException(404, memory.NO_SUCH)
+    return Response(status_code=204)
