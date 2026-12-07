@@ -293,3 +293,48 @@ async def test_history_search_marks_outside_data(running):
     assert await _flags(app, job_id) == (True, True)
     rows = await _memories(app, owner)
     assert [(r.status, r.source_kind) for r in rows] == [("waiting", "outside")]
+
+
+async def test_history_search_catches_up_on_unindexed_messages(mapp):
+    """A message said moments ago in another chat is found without waiting for the tick."""
+    owner, thread = await _owner(mapp)
+    old = await _thread(mapp, owner, title="Finance")
+    await _say(mapp, old, TOPIC)
+    secret = await _thread(mapp, owner, title="Secret", private=True)
+    await _say(mapp, secret, f"Private: {TOPIC}")
+    stranger = await _user(mapp, "stranger2@example.com")
+    await _say(mapp, await _thread(mapp, stranger), TOPIC)
+    ctx = await _ctx(mapp, owner, thread)
+    spec = await brain.build(ctx)
+    out = await _tool(spec, "history_search").run(ctx, {"query": "zeppelin invoices"})
+    assert [m["thread"] for m in out.result["messages"]] == ["Finance"]
+    assert {e.thread_id for e in await _entries(mapp, owner)} == {old}
+    assert await _entries(mapp, stranger) == []
+
+
+async def test_catch_up_is_newest_first_and_capped(mapp):
+    owner = await _user(mapp, "cap@example.com")
+    thread = await _thread(mapp, owner)
+    base = datetime.now(UTC) - timedelta(minutes=10)
+    ids = [
+        await _say(mapp, thread, f"{OTHER} {i}", at=base + timedelta(minutes=i)) for i in range(3)
+    ]
+    assert await history.index_batch(mapp, limit=2, owner_id=owner) == 2
+    assert {e.message_id for e in await _entries(mapp, owner)} == set(ids[1:])
+
+
+async def test_history_search_still_answers_when_catch_up_fails(mapp, monkeypatch):
+    owner, thread = await _owner(mapp)
+    old = await _thread(mapp, owner, title="Finance")
+    await _say(mapp, old, TOPIC)
+    await _index(mapp)
+
+    async def boom(*a, **kw):
+        raise RuntimeError("embedder down")
+
+    monkeypatch.setattr(history, "index_batch", boom)
+    ctx = await _ctx(mapp, owner, thread)
+    spec = await brain.build(ctx)
+    out = await _tool(spec, "history_search").run(ctx, {"query": "zeppelin invoices"})
+    assert out.result["ok"] is True
+    assert [m["thread"] for m in out.result["messages"]] == ["Finance"]

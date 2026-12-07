@@ -13,12 +13,15 @@ Memory switched off mid-job: the job's spec is cached, so the tools stay offered
 refuse with the memory-off sentence (checked at call time).
 """
 
+import logging
 from datetime import UTC, date, datetime
 
 from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.memory import history, recall, store
+
+log = logging.getLogger(__name__)
 
 REMEMBER = "remember"
 FORGET = "forget"
@@ -349,6 +352,13 @@ async def _history_search(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     async with ctx.app.state.sessionmaker() as db:
         if await _state(db, ctx) is None:
             return _refused(store.MEMORY_OFF)
+    try:  # index what this person said since the last tick, so it can be found now
+        await history.index_batch(
+            ctx.app, limit=ctx.settings.history_catchup_max, owner_id=ctx.owner_id
+        )
+    except Exception:  # noqa: BLE001 - the tick retries; search what is indexed
+        log.warning("history catch-up failed for job %s", ctx.job_id)
+    async with ctx.app.state.sessionmaker() as db:
         found = await history.search(
             db,
             ctx.app,

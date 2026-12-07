@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     # History search and memory upkeep.
     history_search_max: int = 8
     history_index_batch: int = 200
+    history_catchup_max: int = 50  # messages history_search indexes before searching
     history_embed_chars: int = 2000
     history_snippet_chars: int = 400
     memory_upkeep_pair_cosine: float = 0.80

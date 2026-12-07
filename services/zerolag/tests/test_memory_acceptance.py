@@ -621,7 +621,9 @@ async def test_case_9_history_skips_private(running):
         model = Script(app, [use("history_search", {"query": query}, 0)], [FINAL])
         await _done(app, await _chat(app, owner, await _thread(app, owner), "What did I say?"))
         result = _result(model, 1)
-        assert [m["thread"] for m in result["messages"]] == ["Finance"]
+        # earlier "What did I say?" chats are found too: search catches up on unindexed messages
+        assert {m["thread"] for m in result["messages"]} <= {"Finance", "What did I say?"}
+        assert "Finance" in {m["thread"] for m in result["messages"]}
         assert hidden not in json.dumps(result) and "Secret" not in json.dumps(result)
     await c.aclose()
 

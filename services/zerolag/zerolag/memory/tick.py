@@ -1,5 +1,6 @@
 """Memory ticks: retention (unanswered waiting items go after 14 days, closed history after 365
-days), the history index (new chat messages, every five minutes) and the daily upkeep."""
+days), the history index (new chat messages, every five minutes; `history_search` also catches up
+before it searches) and the daily upkeep."""
 
 import logging
 from datetime import datetime
