@@ -25,7 +25,7 @@ export const NEW_CASE = JSON.stringify(
 );
 
 /** The case's input in a line: the last message of a conversation, cut short. */
-export function inputPreview(c: Record<string, unknown>): string {
+export function inputPreview(c: { input?: unknown }): string {
   const i = c.input;
   let text = "";
   if (typeof i === "string") text = i;
@@ -38,6 +38,38 @@ export function checksSummary(c: Record<string, unknown>): string {
   const checks = Array.isArray(c.checks) ? (c.checks as { kind?: string }[]) : [];
   if (checks.length === 0) return "No checks";
   return `${checks.length} ${checks.length === 1 ? "check" : "checks"}: ${checks.map((k) => (k.kind ?? "?").replace(/_/g, " ")).join(", ")}`;
+}
+
+export const MAX_POLL_FAILURES = 30;
+
+/**
+ * Follow a run until it ends. Stops with a plain message on a 4xx, or after too many failures in a
+ * row (5xx or network), so the caller can free the Run button.
+ */
+export async function followRun(opts: {
+  get: () => Promise<CaseRun>;
+  onRun: (r: CaseRun) => void;
+  onStop: (message: string | null) => void;
+  isLive: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  let failures = 0;
+  for (;;) {
+    await sleep(RUN_POLL_MS);
+    if (!opts.isLive()) return;
+    try {
+      const r = await opts.get();
+      if (!opts.isLive()) return;
+      failures = 0;
+      opts.onRun(r);
+      if (r.status !== "running") return opts.onStop(null);
+    } catch (e) {
+      if (!opts.isLive()) return;
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) return opts.onStop(e.detail);
+      if (++failures >= MAX_POLL_FAILURES) return opts.onStop("Zerolag lost track of the test run. Try running it again.");
+    }
+  }
 }
 
 export interface Editor {
@@ -86,7 +118,7 @@ function RunResults({ run }: { run: CaseRun }) {
           <li key={r.index} className="flex flex-col gap-1 p-3">
             <p className="text-[13px] text-text">
               <span className="mr-2 font-medium">{r.passed ? (r.flaky ? "Flaky" : "Pass") : "Fail"}</span>
-              {r.input}
+              {inputPreview(r)}
             </p>
             {r.needs_documents ? <p className="text-[13px] text-muted">Needs the agent&apos;s documents to run.</p> : null}
             {r.failures.map((f, i) => (
@@ -260,30 +292,20 @@ export function SavedTests({
   useEffect(() => {
     if (!runId) return;
     let on = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
-      try {
-        const r = await getCaseRun(projectId, runId);
-        if (!on) return;
-        setRun(r);
-        if (r.status !== "running") {
-          setRunId(null);
-          return;
+    void followRun({
+      get: () => getCaseRun(projectId, runId),
+      onRun: setRun,
+      isLive: () => on,
+      onStop: (message) => {
+        setRunId(null);
+        if (message) {
+          setRun(null);
+          setError(message);
         }
-      } catch (e) {
-        if (!on) return;
-        if (e instanceof ApiError && e.status < 500) {
-          setError(e.detail);
-          setRunId(null);
-          return;
-        }
-      }
-      timer = setTimeout(tick, RUN_POLL_MS);
-    };
-    timer = setTimeout(tick, RUN_POLL_MS);
+      },
+    });
     return () => {
       on = false;
-      clearTimeout(timer);
     };
   }, [runId, projectId]);
 

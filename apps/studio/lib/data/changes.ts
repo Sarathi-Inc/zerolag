@@ -40,7 +40,7 @@ export interface SavedCase {
 
 export interface CaseResultRow {
   index: number;
-  input: string;
+  input: string | { role: string; content: string }[];
   passed: boolean;
   flaky: boolean;
   failures: string[];

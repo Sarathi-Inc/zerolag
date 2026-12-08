@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { ApiError } from "@/lib/api";
+import type { CaseRun } from "@/lib/data";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   checksSummary,
+  followRun,
   inputPreview,
   SavedTestsView,
   type SavedTestsViewProps,
@@ -98,5 +101,47 @@ describe("Saved tests", () => {
   it("says a failed run's reason plainly", () => {
     const h = html({ run: { id: "r", version: 2, status: "failed", passed: 0, total: 0, results: [], error: "The judge couldn't be reached." } });
     expect(h).toContain("The judge couldn&#x27;t be reached.");
+  });
+});
+
+describe("run results and polling", () => {
+  it("renders a conversation input by its last message", () => {
+    const h = html({
+      run: {
+        id: "r", version: 2, status: "done", passed: 1, total: 1, error: null,
+        results: [{ index: 0, input: [{ role: "user", content: "hello" }, { role: "user", content: "last words" }], passed: true, flaky: false, failures: [] }],
+      },
+    });
+    expect(h).toContain("last words");
+  });
+
+  const running: CaseRun = { id: "r", version: 2, status: "running", passed: 0, total: 0, results: [], error: null };
+  const go = (get: () => Promise<CaseRun>) => {
+    const out = { stops: [] as (string | null)[], runs: 0 };
+    return followRun({ get, onRun: () => out.runs++, onStop: (m) => out.stops.push(m), isLive: () => true, sleep: async () => {} }).then(() => out);
+  };
+
+  it("stops with the API sentence on a 4xx, so the caller can clear the run", async () => {
+    const out = await go(async () => {
+      throw new ApiError(404, "No such test run.");
+    });
+    expect(out.stops).toEqual(["No such test run."]);
+  });
+
+  it("stops after 30 failures in a row with a plain message", async () => {
+    let n = 0;
+    const out = await go(async () => {
+      n++;
+      throw new Error("network");
+    });
+    expect(n).toBe(30);
+    expect(out.stops[0]).toContain("lost track");
+  });
+
+  it("ends quietly when the run is done", async () => {
+    let n = 0;
+    const out = await go(async () => (++n < 3 ? running : { ...running, status: "done" }));
+    expect(out.stops).toEqual([null]);
+    expect(out.runs).toBe(3);
   });
 });
