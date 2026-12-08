@@ -225,3 +225,26 @@ async def test_deploy_and_preview_use_current_build(app, upstream_mock, fake_tar
     r = await c.post(f"/api/projects/{pid}/preview", json={})
     assert r.status_code == 200, r.text
     assert fake_target.containers[f"zl-preview-{pid}"].image == f"zerolag-agent/{pid}:{b1}"
+
+
+async def test_package_download_uses_the_current_version(app):
+    import io
+    import zipfile
+
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    r = await c.post("/api/auth/signup", json={"email": f"{uuid4().hex}@x.com", "password": PW})
+    assert r.status_code == 201
+    owner = (await c.get("/api/auth/me")).json()["id"]
+    pid, b1, _b2, (v1, _v2) = await _two_versions_with_files(app, owner)
+    async with app.state.sessionmaker() as s:
+        s.add(BuildFile(build_id=b1, path="ONLY_IN_V1.txt", content="v1"))
+        (await s.get(Project, pid)).current_version_id = v1.id
+        await s.commit()
+    names = zipfile.ZipFile(io.BytesIO((await c.get(f"/api/projects/{pid}/package.zip")).content))
+    assert any(n.endswith("/ONLY_IN_V1.txt") for n in names.namelist())
+    async with app.state.sessionmaker() as s:
+        (await s.get(Project, pid)).current_version_id = None
+        await s.commit()
+    names = zipfile.ZipFile(io.BytesIO((await c.get(f"/api/projects/{pid}/package.zip")).content))
+    assert not any(n.endswith("/ONLY_IN_V1.txt") for n in names.namelist())
+    await c.aclose()

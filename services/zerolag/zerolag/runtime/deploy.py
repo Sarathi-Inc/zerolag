@@ -672,7 +672,7 @@ def _add(z: zipfile.ZipFile, name: str, data: bytes | str) -> None:
 @router.get("/{project_id}/package.zip")
 async def package_zip(request: Request, project: Owned) -> Response:
     async with request.app.state.sessionmaker() as s:
-        build = await agents.latest_ready_build(s, project.id)
+        build = await agents.current_build(s, project.id)
         if build is None:
             raise HTTPException(status_code=409, detail=NO_PACKAGE_MESSAGE)
         files = await images.package_files(s, build.id)
