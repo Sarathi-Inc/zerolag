@@ -115,7 +115,7 @@ async def test_revert_errors(app):
     assert (await c.post(url, json={"version": 0})).status_code == 422
     await c.post(url, json={"version": 1})
     r = await c.post(url, json={"version": 1})
-    assert r.status_code == 409
+    assert (r.status_code, r.json()["detail"]) == (409, "v1 is already the current version.")
 
 
 async def test_revert_during_a_build_is_refused(app):
