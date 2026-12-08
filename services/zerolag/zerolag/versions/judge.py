@@ -3,8 +3,10 @@
 Runs in Zerolag through the gateway, on the small tier, under a short-lived `judge` token, so
 every call is metered and capped under the owner like any other."""
 
+import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from sqlalchemy import func, update
@@ -19,6 +21,8 @@ from zerolag.proxy.tokens import ModelToken, issue_token
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 200
+TIMEOUT_S = 60
+_FENCE = re.compile(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 UNREADABLE = "The judge's answer couldn't be read."
 UNREACHABLE = "The judge couldn't be reached."
 
@@ -33,16 +37,25 @@ SYSTEM = (
 )
 
 
+def _inert(text: str) -> str:
+    """Text with < and > escaped, so it can't close or open a data block."""
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _prompt(rubric: str, case_input: Any, output: str) -> str:
     shown = (
         case_input if isinstance(case_input, str) else json.dumps(case_input, ensure_ascii=False)
     )
+    rubric, shown, output = _inert(rubric), _inert(shown), _inert(output)
     return f"<rubric>\n{rubric}\n</rubric>\n<input>\n{shown}\n</input>\n<reply>\n{output}\n</reply>"
 
 
 def _verdict(text: str) -> str | None:
+    text = text.strip()
+    if (m := _FENCE.match(text)) is not None:  # one surrounding code fence is allowed
+        text = m.group(1).strip()
     try:
-        data = json.loads(text.strip())
+        data = json.loads(text)
     except ValueError:
         return UNREADABLE
     if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
@@ -82,13 +95,19 @@ async def judge_check(
         token_id = token.id
     try:
         call = app.state.assistant_model_caller(app, plaintext)
-        reply = await call(
-            model,
-            SYSTEM,
-            [{"role": "user", "content": _prompt(rubric, case_input, output)}],
-            [],
-            MAX_TOKENS,
+        reply = await asyncio.wait_for(
+            call(
+                model,
+                SYSTEM,
+                [{"role": "user", "content": _prompt(rubric, case_input, output)}],
+                [],
+                MAX_TOKENS,
+                temperature=0,
+            ),
+            TIMEOUT_S,
         )
+    except TimeoutError:
+        return UNREACHABLE
     except jobs.ModelError as e:
         if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
             raise CapReached(e.sentence) from None

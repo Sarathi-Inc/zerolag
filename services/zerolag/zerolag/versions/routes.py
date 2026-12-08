@@ -308,6 +308,8 @@ async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) 
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
+    if runs.end_if_interrupted(run):  # cut off by a restart: no run here owns it
+        await scope.db.commit()
     results: list[Any] = []
     error = run.error
     if run.results_json is not None:
