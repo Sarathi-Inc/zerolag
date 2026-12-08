@@ -369,6 +369,8 @@ export interface ProjectDeployment {
   status: DeployState;
   endpoints: Endpoints | null;
   deployedAt: string | null;
+  /** the version number the running agent was built from, when it has one */
+  version?: number | null;
   /** a plain sentence when it failed or stopped by itself */
   error: string | null;
   /** only right after it was made (first deploy, or a rotation): never shown again */

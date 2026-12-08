@@ -1,0 +1,83 @@
+import { api } from "../api";
+
+/** One saved build of an agent. */
+export interface AgentVersion {
+  number: number;
+  kind: string;
+  summary: string;
+  createdAt: string;
+  planVersion: number | null;
+  casesPassed: number;
+  casesTotal: number;
+}
+
+/** A line of the agent's history that is not a version (a revert, a saved test changed). */
+export interface ChangeLine {
+  id: string;
+  kind: string;
+  summary: string;
+  versionNumber: number | null;
+  createdAt: string;
+}
+
+export interface Changes {
+  current: number | null;
+  live: number | null;
+  versions: AgentVersion[];
+  changes: ChangeLine[];
+}
+
+export type CaseSource = string;
+
+/** A saved test case: `case` is the editable JSON (input, checks, …). */
+export interface SavedCase {
+  id: string;
+  source: CaseSource;
+  case: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CaseResultRow {
+  index: number;
+  input: string;
+  passed: boolean;
+  flaky: boolean;
+  failures: string[];
+  needs_documents?: boolean;
+  caseId?: string | null;
+}
+
+export interface CaseRun {
+  id: string;
+  version: number;
+  status: "running" | "done" | "failed";
+  passed: number;
+  total: number;
+  results: CaseResultRow[];
+  error: string | null;
+}
+
+const base = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
+
+export const getChanges = (id: string) => api<Changes>(`${base(id)}/changes`);
+
+export const revertToVersion = (id: string, version: number) =>
+  api<Changes>(`${base(id)}/changes/revert`, { method: "POST", body: { version } });
+
+export async function listCases(id: string): Promise<SavedCase[]> {
+  return (await api<{ cases: SavedCase[] }>(`${base(id)}/cases`)).cases;
+}
+
+export const addCase = (id: string, c: unknown) => api<SavedCase>(`${base(id)}/cases`, { method: "POST", body: { case: c } });
+
+export const updateCase = (id: string, caseId: string, c: unknown) =>
+  api<SavedCase>(`${base(id)}/cases/${encodeURIComponent(caseId)}`, { method: "PUT", body: { case: c } });
+
+export const removeCase = (id: string, caseId: string) =>
+  api<void>(`${base(id)}/cases/${encodeURIComponent(caseId)}`, { method: "DELETE" });
+
+export const startCaseRun = (id: string, version: number) =>
+  api<{ id: string }>(`${base(id)}/cases/runs`, { method: "POST", body: { version } });
+
+export const getCaseRun = (id: string, runId: string) => api<CaseRun>(`${base(id)}/cases/runs/${encodeURIComponent(runId)}`);

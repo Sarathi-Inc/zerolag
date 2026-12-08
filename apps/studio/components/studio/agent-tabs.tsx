@@ -15,6 +15,7 @@ export const AGENT_TABS = [
   { slug: "schedule", label: "Schedule", path: "/schedule" },
   { slug: "activity", label: "Activity", path: "/activity" },
   { slug: "versions", label: "Versions", path: "/versions" },
+  { slug: "changes", label: "Changes", path: "/changes" },
   { slug: "deploy", label: "Deploy", path: "/deploy" },
 ] as const;
 

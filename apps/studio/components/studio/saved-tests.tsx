@@ -1,0 +1,352 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, errorMessage } from "@/lib/api";
+import {
+  addCase,
+  getCaseRun,
+  listCases,
+  removeCase,
+  startCaseRun,
+  updateCase,
+  type AgentVersion,
+  type CaseRun,
+  type SavedCase,
+} from "@/lib/data";
+import { Button } from "@/components/ui/button";
+
+export const RUN_POLL_MS = 2000;
+
+/** What a new case starts as in the editor. */
+export const NEW_CASE = JSON.stringify(
+  { example: 0, input: "", checks: [{ kind: "contains", value: "" }] },
+  null,
+  2,
+);
+
+/** The case's input in a line: the last message of a conversation, cut short. */
+export function inputPreview(c: Record<string, unknown>): string {
+  const i = c.input;
+  let text = "";
+  if (typeof i === "string") text = i;
+  else if (Array.isArray(i) && i.length) text = String((i[i.length - 1] as { content?: unknown })?.content ?? "");
+  return text.length > 100 ? `${text.slice(0, 100)}…` : text;
+}
+
+/** The kinds of checks a case makes, in plain words. */
+export function checksSummary(c: Record<string, unknown>): string {
+  const checks = Array.isArray(c.checks) ? (c.checks as { kind?: string }[]) : [];
+  if (checks.length === 0) return "No checks";
+  return `${checks.length} ${checks.length === 1 ? "check" : "checks"}: ${checks.map((k) => (k.kind ?? "?").replace(/_/g, " ")).join(", ")}`;
+}
+
+export interface Editor {
+  /** null while adding a new case */
+  caseId: string | null;
+  text: string;
+  error: string | null;
+}
+
+export interface SavedTestsViewProps {
+  /** null while loading */
+  cases: SavedCase[] | null;
+  /** a plain sentence instead of the section (the agent can't have saved tests, or loading failed) */
+  unavailable: string | null;
+  editor: Editor | null;
+  error: string | null;
+  versions: AgentVersion[];
+  runVersion: number | null;
+  run: CaseRun | null;
+  running: boolean;
+  onAdd: () => void;
+  onEdit: (c: SavedCase) => void;
+  onRemove: (c: SavedCase) => void;
+  onEditorText: (t: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onRunVersion: (n: number) => void;
+  onRun: () => void;
+}
+
+function RunResults({ run }: { run: CaseRun }) {
+  if (run.status === "running") return <p role="status" className="text-[13px] text-muted">Running v{run.version}…</p>;
+  if (run.status === "failed")
+    return (
+      <p role="alert" className="text-[13px] text-danger">
+        {run.error ?? "The test run couldn't finish."}
+      </p>
+    );
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-[15px] font-medium text-text">
+        v{run.version}: {run.passed}/{run.total} passed
+      </p>
+      <ul aria-label="Test results" className="divide-y divide-border rounded-card border border-border bg-surface">
+        {run.results.map((r) => (
+          <li key={r.index} className="flex flex-col gap-1 p-3">
+            <p className="text-[13px] text-text">
+              <span className="mr-2 font-medium">{r.passed ? (r.flaky ? "Flaky" : "Pass") : "Fail"}</span>
+              {r.input}
+            </p>
+            {r.needs_documents ? <p className="text-[13px] text-muted">Needs the agent&apos;s documents to run.</p> : null}
+            {r.failures.map((f, i) => (
+              <p key={i} className="text-[13px] text-danger">
+                {f}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The saved tests section, drawn from its state (the container holds the state). */
+export function SavedTestsView(p: SavedTestsViewProps) {
+  return (
+    <section aria-labelledby="saved-h" className="flex flex-col gap-4">
+      <div>
+        <h2 id="saved-h" className="text-xl font-semibold text-text">
+          Saved tests
+        </h2>
+        <p className="mt-1 text-[13px] text-muted">
+          Cases Zerolag checks any version against. Judge checks are graded by a small model and count toward your usage.
+        </p>
+      </div>
+      {p.unavailable ? (
+        <p role="status" className="text-[15px] text-muted">
+          {p.unavailable}
+        </p>
+      ) : !p.cases ? (
+        <p role="status" className="text-[15px] text-muted">
+          Loading the saved tests…
+        </p>
+      ) : (
+        <>
+          {p.error ? (
+            <p role="alert" className="text-[13px] text-danger">
+              {p.error}
+            </p>
+          ) : null}
+          {p.cases.length === 0 ? (
+            <p className="text-[15px] text-muted">No saved tests yet. They are copied from each ready build, or add your own.</p>
+          ) : (
+            <ul aria-label="Saved tests" className="divide-y divide-border rounded-card border border-border bg-surface">
+              {p.cases.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-start gap-3 p-4">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <p className="text-[15px] text-text">{inputPreview(c.case) || "(empty input)"}</p>
+                    <p className="text-[13px] text-muted">
+                      {checksSummary(c.case)} · {c.source}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <Button variant="secondary" onClick={() => p.onEdit(c)}>
+                      Edit
+                    </Button>
+                    <Button variant="secondary" onClick={() => p.onRemove(c)}>
+                      Remove
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {p.editor ? (
+            <div className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4">
+              <label htmlFor="case-json" className="text-[13px] font-medium text-text">
+                {p.editor.caseId ? "Edit test case (JSON)" : "New test case (JSON)"}
+              </label>
+              <textarea
+                id="case-json"
+                value={p.editor.text}
+                onChange={(e) => p.onEditorText(e.target.value)}
+                rows={10}
+                spellCheck={false}
+                className="w-full rounded-input border border-border bg-bg p-2 font-mono text-[13px] text-text"
+              />
+              {p.editor.error ? (
+                <p role="alert" className="text-[13px] text-danger">
+                  {p.editor.error}
+                </p>
+              ) : null}
+              <div className="flex gap-2">
+                <Button onClick={p.onSave}>Save test</Button>
+                <Button variant="secondary" onClick={p.onCancel}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <Button variant="secondary" onClick={p.onAdd}>
+                Add a test
+              </Button>
+            </div>
+          )}
+          {p.versions.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="run-version" className="text-[13px] text-muted">
+                Version
+              </label>
+              <select
+                id="run-version"
+                value={p.runVersion ?? ""}
+                onChange={(e) => p.onRunVersion(Number(e.target.value))}
+                className="rounded-input border border-border bg-bg px-2 py-1.5 text-[13px] text-text"
+              >
+                {p.versions.map((v) => (
+                  <option key={v.number} value={v.number}>
+                    v{v.number}
+                  </option>
+                ))}
+              </select>
+              <Button disabled={p.running || p.runVersion === null || (p.cases?.length ?? 0) === 0} onClick={p.onRun}>
+                {p.runVersion !== null ? `Run on v${p.runVersion}` : "Run"}
+              </Button>
+            </div>
+          ) : null}
+          {p.run ? <RunResults run={p.run} /> : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Saved tests for one agent: list, add, edit, remove, and run on a chosen version. */
+export function SavedTests({
+  projectId,
+  versions,
+  current,
+}: {
+  projectId: string;
+  versions: AgentVersion[];
+  current: number | null;
+}) {
+  const [cases, setCases] = useState<SavedCase[] | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [picked, setPicked] = useState<number | null>(null);
+  const [run, setRun] = useState<CaseRun | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
+  const live = useRef(true);
+
+  const runVersion = picked ?? current ?? versions[0]?.number ?? null;
+
+  const reload = useCallback(async () => {
+    try {
+      const next = await listCases(projectId);
+      if (live.current) setCases(next);
+    } catch (e) {
+      if (!live.current) return;
+      // a 409 here is the agent kind (or key) sentence: show it in place of the section
+      setUnavailable(errorMessage(e, "Can't load the saved tests right now."));
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    live.current = true;
+    listCases(projectId).then(
+      (next) => live.current && setCases(next),
+      (e) => live.current && setUnavailable(errorMessage(e, "Can't load the saved tests right now.")),
+    );
+    return () => {
+      live.current = false;
+    };
+  }, [projectId]);
+
+  // follow a run until it is done or failed
+  useEffect(() => {
+    if (!runId) return;
+    let on = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const r = await getCaseRun(projectId, runId);
+        if (!on) return;
+        setRun(r);
+        if (r.status !== "running") {
+          setRunId(null);
+          return;
+        }
+      } catch (e) {
+        if (!on) return;
+        if (e instanceof ApiError && e.status < 500) {
+          setError(e.detail);
+          setRunId(null);
+          return;
+        }
+      }
+      timer = setTimeout(tick, RUN_POLL_MS);
+    };
+    timer = setTimeout(tick, RUN_POLL_MS);
+    return () => {
+      on = false;
+      clearTimeout(timer);
+    };
+  }, [runId, projectId]);
+
+  async function save() {
+    if (!editor) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(editor.text);
+    } catch {
+      setEditor({ ...editor, error: "That isn't valid JSON." });
+      return;
+    }
+    try {
+      if (editor.caseId) await updateCase(projectId, editor.caseId, parsed);
+      else await addCase(projectId, parsed);
+      setEditor(null);
+      setError(null);
+      await reload();
+    } catch (e) {
+      setEditor({ ...editor, error: errorMessage(e, "Zerolag couldn't save that test — try again.") });
+    }
+  }
+
+  async function remove(c: SavedCase) {
+    setError(null);
+    try {
+      await removeCase(projectId, c.id);
+      await reload();
+    } catch (e) {
+      setError(errorMessage(e, "Zerolag couldn't remove that test — try again."));
+    }
+  }
+
+  async function startRun() {
+    if (runVersion === null) return;
+    setError(null);
+    setRun({ id: "", version: runVersion, status: "running", passed: 0, total: 0, results: [], error: null });
+    try {
+      setRunId((await startCaseRun(projectId, runVersion)).id);
+    } catch (e) {
+      setRun(null);
+      setError(errorMessage(e, "Zerolag couldn't start the run — try again."));
+    }
+  }
+
+  return (
+    <SavedTestsView
+      cases={cases}
+      unavailable={unavailable}
+      editor={editor}
+      error={error}
+      versions={versions}
+      runVersion={runVersion}
+      run={run}
+      running={run?.status === "running"}
+      onAdd={() => setEditor({ caseId: null, text: NEW_CASE, error: null })}
+      onEdit={(c) => setEditor({ caseId: c.id, text: JSON.stringify(c.case, null, 2), error: null })}
+      onRemove={(c) => void remove(c)}
+      onEditorText={(t) => editor && setEditor({ ...editor, text: t })}
+      onSave={() => void save()}
+      onCancel={() => setEditor(null)}
+      onRunVersion={setPicked}
+      onRun={() => void startRun()}
+    />
+  );
+}
