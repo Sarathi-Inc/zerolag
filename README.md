@@ -160,8 +160,10 @@ set on any version. A run goes on in the background (one at a time per agent); t
 two seconds and shows each case as pass, fail with its sentences, or flaky. Besides the usual checks, a
 saved case can have a **judge** check with a rubric: a small model, called through Zerolag's gateway at
 temperature 0 and metered against your daily cap like any other call, grades the output and gives a
-reason when it fails. The output is passed to the judge as data to grade, never as instructions. If you
-hit the cap or the judge can't be reached, the run ends as failed with a plain sentence. Saved cases are
+reason when it fails. The output is passed to the judge as data to grade, never as instructions. If the
+judge can't be reached, that check fails ("The judge couldn't be reached.") and the run goes on; only
+hitting the daily cap ends the run, as failed, with a plain sentence. A run is cut off, as failed, after
+15 minutes plus four minutes per case (at most 6 hours). Saved cases are
 stored sealed with `ZEROLAG_SECRET_KEY`; without it, saved tests answer with a plain message.
 
 ### Usage and costs

@@ -50,7 +50,9 @@ PREVIEW_TOKEN_TTL = BUILDER_TOKEN_TTL
 # test runs on preview tokens. Its tokens carry `long_running` (all of a task agent's tokens
 # do), which is how the TTL tells the template apart.
 TASK_BUILD_TOKEN_TTL = timedelta(minutes=35)
-_TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL}
+# A judge token lives for one judge call (it is revoked when the call ends).
+JUDGE_TOKEN_TTL = timedelta(minutes=10)
+_TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL, "judge": JUDGE_TOKEN_TTL}
 
 
 def token_ttl(purpose: str, long_running: bool = False) -> timedelta | None:
@@ -99,8 +101,8 @@ class ModelToken(Base):
     # higher per-minute model and tool limits.
     max_tool_calls: Mapped[int | None] = mapped_column(Integer, default=None)
     long_running: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    # A hard end for this one token (a browser run's token: its minutes plus 5), on top of
-    # the purpose's TTL. Null: none.
+    # A hard end for this one token (a browser run's token: its minutes plus 5; a saved test
+    # run's), replacing the purpose's TTL. Null: the purpose's TTL.
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     def may_use_tool(self, name: str) -> bool:
@@ -155,11 +157,15 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
     row = await db.scalar(select(ModelToken).where(ModelToken.token_hash == hash_token(plaintext)))
     if row is None or row.revoked_at is not None:
         return None
-    ttl = token_ttl(row.purpose, row.long_running)
-    if ttl is not None and row.created_at < _now() - ttl:
-        return None
-    if row.expires_at is not None and row.expires_at <= _now():
-        return None
+    if row.expires_at is not None:
+        # A token with its own end (a browser run's, a saved test run's) lives until then,
+        # whatever its purpose's default lifetime.
+        if row.expires_at <= _now():
+            return None
+    else:
+        ttl = token_ttl(row.purpose, row.long_running)
+        if ttl is not None and row.created_at < _now() - ttl:
+            return None
     row.last_used_at = _now()
     await db.flush()
     return row

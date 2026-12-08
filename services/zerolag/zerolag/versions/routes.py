@@ -302,12 +302,7 @@ async def start_run(
     return {"id": run.id}
 
 
-@router.get("/{project_id}/cases/runs/{run_id}")
-async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) -> dict[str, Any]:
-    project = await scope.get(Project, project_id)
-    run = await scope.get(CaseRun, run_id)
-    if run.project_id != project.id:
-        raise HTTPException(status_code=404, detail="Not found")
+async def _run_json(scope: OwnerScope, request: Request, run: CaseRun) -> dict[str, Any]:
     if runs.end_if_interrupted(run):  # cut off by a restart: no run here owns it
         await scope.db.commit()
     results: list[Any] = []
@@ -326,3 +321,26 @@ async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) 
         "results": results,
         "error": error,
     }
+
+
+@router.get("/{project_id}/cases/runs/latest")
+async def get_latest_run(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    project = await scope.get(Project, project_id)
+    run = await scope.db.scalar(
+        select(CaseRun)
+        .where(CaseRun.project_id == project.id)
+        .order_by(CaseRun.created_at.desc(), CaseRun.id.desc())
+        .limit(1)
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="No test runs yet for this agent.")
+    return await _run_json(scope, request, run)
+
+
+@router.get("/{project_id}/cases/runs/{run_id}")
+async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    project = await scope.get(Project, project_id)
+    run = await scope.get(CaseRun, run_id)
+    if run.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    return await _run_json(scope, request, run)

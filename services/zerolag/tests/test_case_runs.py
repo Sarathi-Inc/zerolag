@@ -12,7 +12,7 @@ from test_generate_runner import Upstream
 from test_versions import _two_versions_with_files
 
 from zerolag.assistant.runtime import ModelError, ModelReply
-from zerolag.proxy.tokens import ModelToken
+from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.versions import runs
 from zerolag.versions.judge import UNREACHABLE, UNREADABLE
 
@@ -334,3 +334,110 @@ async def test_unreadable_saved_case_fails_the_run_with_its_sentence(app, upstre
     body = await _run(c, pid)
     assert body["status"] == "failed"
     assert body["error"] == "A saved test case can't be read; check ZEROLAG_SECRET_KEY."
+
+
+def test_run_lifetime_grows_with_the_set_and_is_capped():
+    from datetime import timedelta
+
+    from zerolag.generate.runner import ATTEMPT_TIMEOUT_S
+
+    assert runs.run_lifetime(0) == timedelta(minutes=15)
+    assert runs.run_lifetime(10) == timedelta(minutes=15) + timedelta(
+        seconds=10 * 2 * ATTEMPT_TIMEOUT_S
+    )
+    assert runs.run_lifetime(10_000) == timedelta(hours=6)
+
+
+async def test_saved_run_token_outlives_fifteen_minutes(app, upstream_mock):
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.generate.runner import issue_preview_token
+    from zerolag.proxy.tokens import authenticate
+
+    c, pid = await _setup(app, upstream_mock, Judge())
+    oid = (await c.get("/api/auth/me")).json()["id"]
+    lifetime = runs.run_lifetime(100)
+    plain, tid = await issue_preview_token(
+        app, oid, pid, [], expires_at=datetime.now(UTC) + lifetime
+    )
+    plain_default, tid_default = await issue_preview_token(app, oid, pid, [])
+    async with app.state.sessionmaker() as s:
+        for t in (tid, tid_default):
+            (await s.get(ModelToken, t)).created_at = datetime.now(UTC) - timedelta(minutes=20)
+        await s.commit()
+        assert await authenticate(s, plain) is not None  # past 15 minutes, inside its lifetime
+        assert await authenticate(s, plain_default) is None
+
+
+async def test_run_deadline_ends_the_run_failed(app, upstream_mock, monkeypatch):
+    from datetime import timedelta
+
+    from zerolag.versions import runs as runs_mod
+
+    async def hang(*a, **k):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(runs_mod, "run_cases", hang)
+    monkeypatch.setattr(runs_mod, "run_lifetime", lambda n: timedelta(milliseconds=50))
+    c, pid = await _setup(app, upstream_mock, Judge())
+    body = await _run(c, pid)
+    assert body["status"] == "failed"
+    assert body["error"] == "The test run took longer than 1 minutes."
+
+
+async def test_run_passes_its_lifetime_to_the_runner(app, upstream_mock, monkeypatch):
+    from zerolag.versions import runs as runs_mod
+
+    seen = {}
+
+    async def fake(*a, **k):
+        seen.update(k)
+        return []
+
+    monkeypatch.setattr(runs_mod, "run_cases", fake)
+    c, pid = await _setup(app, upstream_mock, Judge())
+    await _run(c, pid)
+    assert seen["token_lifetime"] == runs.run_lifetime(2)
+
+
+async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftovers(
+    app, upstream_mock
+):
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.generate.build import recover_interrupted
+    from zerolag.proxy.tokens import authenticate, token_ttl
+
+    assert token_ttl("judge") == timedelta(minutes=10)
+    judge = Judge()
+    c, pid = await _setup(app, upstream_mock, judge, (JUDGE,))
+    await _run(c, pid)
+    async with app.state.sessionmaker() as s:
+        (tok,) = list(await s.scalars(select(ModelToken).where(ModelToken.purpose == "judge")))
+        assert tok.agent_id == pid  # its spend counts toward the agent
+        oid = tok.owner_id
+        plain, left = await issue_token(s, oid, "judge", "left over")
+        await s.commit()
+        left_id = left.id
+        tok.created_at = datetime.now(UTC) - timedelta(minutes=11)
+        left.created_at = datetime.now(UTC) - timedelta(minutes=11)
+        await s.commit()
+        assert await authenticate(s, plain) is None  # expired
+    async with app.state.sessionmaker() as s:
+        (await s.get(ModelToken, left_id)).created_at = datetime.now(UTC)
+        await s.commit()
+    await recover_interrupted(app)
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(ModelToken, left_id)).revoked_at is not None
+
+
+async def test_latest_run(app, upstream_mock):
+    c, pid = await _setup(app, upstream_mock, Judge())
+    r = await c.get(f"/api/projects/{pid}/cases/runs/latest")
+    assert r.status_code == 404 and r.json() == {"detail": "No test runs yet for this agent."}
+    first = await _run(c, pid)
+    second = await _run(c, pid)
+    r = await c.get(f"/api/projects/{pid}/cases/runs/latest")
+    assert r.status_code == 200
+    assert r.json() == second and r.json()["id"] != first["id"]
+    assert set(r.json()) == {"id", "version", "status", "passed", "total", "results", "error"}

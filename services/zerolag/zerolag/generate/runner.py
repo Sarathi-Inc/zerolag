@@ -20,7 +20,7 @@ import tempfile
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -192,6 +192,7 @@ async def issue_preview_token(
     *,
     max_tool_calls: int | None = None,
     long_running: bool = False,
+    expires_at: datetime | None = None,
 ) -> tuple[str, str]:
     """A case run's `preview` token, committed at once: (plaintext, token id). It counts
     toward the build's project when `project_id` is the owner's."""
@@ -210,6 +211,7 @@ async def issue_preview_token(
             tools=list(tools),
             max_tool_calls=max_tool_calls,
             long_running=long_running,
+            expires_at=expires_at,
         )
         await s.commit()
         return plaintext, row.id
@@ -231,19 +233,27 @@ async def run_cases(
     project_id: str | None = None,
     tools: Sequence[str] = (),
     judge: JudgeFn | None = None,
+    token_lifetime: timedelta | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
     (a failure is rerun once; passing then marks it flaky) and call `on_case` after each.
     The run's token may call exactly `tools` (the build's plan), through the in-process
     tool gateway. Raises `StartFailed` when the agent doesn't start, `CapReached` when the
-    daily cap refuses a model call and `SearchUnavailable` when web search is down."""
+    daily cap refuses a model call and `SearchUnavailable` when web search is down. The run's
+    token lives `token_lifetime` (default: the preview token's 15 minutes)."""
     tmp = Path(tempfile.mkdtemp(prefix="zerolag-preview-"))
     module_name = f"zl_agent_{uuid.uuid4().hex}"
     token_id: str | None = None
     try:
         package = _write(tmp / "package", files)
         template = _template(files)
-        plaintext, token_id = await issue_preview_token(app, owner_id, project_id, tools)
+        plaintext, token_id = await issue_preview_token(
+            app,
+            owner_id,
+            project_id,
+            tools,
+            expires_at=None if token_lifetime is None else datetime.now(UTC) + token_lifetime,
+        )
         tap = KnowledgeTap()
         async with httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app),

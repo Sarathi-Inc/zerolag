@@ -4,7 +4,8 @@ One run per agent at a time (in this process). The results are sealed in the run
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+import math
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -13,7 +14,13 @@ from sqlalchemy import select
 from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.generate.models import Build
-from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed, run_cases
+from zerolag.generate.runner import (
+    ATTEMPT_TIMEOUT_S,
+    CapReached,
+    SearchUnavailable,
+    StartFailed,
+    run_cases,
+)
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions.judge import judge_check
@@ -24,6 +31,16 @@ log = logging.getLogger(__name__)
 BUSY = "A test run is already going for this agent."
 FAILED = "The test run couldn't finish."
 INTERRUPTED = "The test run was interrupted."
+
+# A saved run's token (and the run itself) lives 15 minutes plus two attempts' worth per case
+# (a failure is rerun once), up to this cap.
+RUN_BASE = timedelta(minutes=15)
+RUN_MAX = timedelta(hours=6)
+
+
+def run_lifetime(n_cases: int) -> timedelta:
+    return min(RUN_MAX, RUN_BASE + timedelta(seconds=n_cases * 2 * ATTEMPT_TIMEOUT_S))
+
 
 _active: set[str] = set()  # project ids with a run going
 _tasks: set["asyncio.Task[None]"] = set()
@@ -83,6 +100,7 @@ async def _finish(
 
 
 async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
+    loaded: list[Any] = []
     try:
         async with app.state.sessionmaker() as db:
             loaded = await saved.load_cases(db, app, project_id)
@@ -90,16 +108,19 @@ async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: 
             files = await images.package_files(db, build_id)
             tools = await agents.tools_of(db, build) if build is not None else []
         ids = [cid for cid, _ in loaded]
-        results = await run_cases(
-            app,
-            owner_id,
-            files,
-            [c for _, c in loaded],
-            lambda _result: None,
-            project_id=project_id,
-            tools=tools,
-            judge=partial(judge_check, app, owner_id),
-        )
+        lifetime = run_lifetime(len(loaded))
+        async with asyncio.timeout(lifetime.total_seconds()):
+            results = await run_cases(
+                app,
+                owner_id,
+                files,
+                [c for _, c in loaded],
+                lambda _result: None,
+                project_id=project_id,
+                tools=tools,
+                judge=partial(judge_check, app, owner_id, project_id=project_id),
+                token_lifetime=lifetime,
+            )
         shown = [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
         await _finish(
             app,
@@ -113,6 +134,11 @@ async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: 
         await _finish(app, run_id, "failed", error=str(e))
     except (CapReached, StartFailed, SearchUnavailable) as e:
         await _finish(app, run_id, "failed", error=str(e) or FAILED)
+    except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
+        minutes = math.ceil(run_lifetime(len(loaded)).total_seconds() / 60)
+        await _finish(
+            app, run_id, "failed", error=f"The test run took longer than {minutes} minutes."
+        )
     except asyncio.CancelledError:  # a shutdown: end the row, then let the cancel go on
         await asyncio.shield(_finish(app, run_id, "failed", error=INTERRUPTED))
         raise

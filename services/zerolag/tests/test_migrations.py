@@ -501,8 +501,10 @@ def test_0030_upgrade_downgrade() -> None:
         run("UPDATE projects SET current_version_id = (SELECT id FROM agent_versions LIMIT 1)")
     )
     command.downgrade(cfg, "0029")
-    (row,) = asyncio.run(run("SELECT purpose FROM model_tokens WHERE id = 'm1'"))
-    assert row[0] == "dev"
+    (row,) = asyncio.run(
+        run("SELECT purpose, revoked_at IS NOT NULL FROM model_tokens WHERE id = 'm1'")
+    )
+    assert tuple(row) == ("dev", True)  # never a live dev token
     (gone,) = asyncio.run(run("SELECT to_regclass('agent_versions')"))
     assert gone[0] is None
     command.upgrade(cfg, "head")

@@ -81,7 +81,12 @@ async def _revoke(app: Any, token_id: str) -> None:
 
 
 async def judge_check(
-    app: Any, owner_id: str, rubric: str, case_input: Any, output: str
+    app: Any,
+    owner_id: str,
+    rubric: str,
+    case_input: Any,
+    output: str,
+    project_id: str | None = None,
 ) -> str | None:
     """None when the reply meets the rubric, else a plain failure sentence. Raises
     `CapReached` when the daily cap refuses the call."""
@@ -90,7 +95,9 @@ async def judge_check(
     except (NoModelForTier, TierDisabled):
         return UNREACHABLE
     async with app.state.sessionmaker() as s:
-        plaintext, token = await issue_token(s, owner_id, "judge", "Test judge")
+        plaintext, token = await issue_token(
+            s, owner_id, "judge", "Test judge", agent_id=project_id
+        )
         await s.commit()
         token_id = token.id
     try:

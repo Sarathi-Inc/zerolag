@@ -154,7 +154,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("UPDATE model_tokens SET purpose = 'dev' WHERE purpose = 'judge'")
+    # Their usage rows are metering: keep them, under the generic API purpose. Revoked, so
+    # none becomes a live API token.
+    op.execute(
+        "UPDATE model_tokens SET purpose = 'dev', revoked_at = coalesce(revoked_at, now()) "
+        "WHERE purpose = 'judge'"
+    )
     _swap_check("model_tokens", "ck_model_tokens_purpose", OLD_PURPOSES)
     op.drop_constraint("fk_projects_current_version", "projects", type_="foreignkey")
     op.drop_column("projects", "current_version_id")
