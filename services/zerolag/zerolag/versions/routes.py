@@ -5,10 +5,11 @@ Owner-scoped through `OwnerScope`: another person's project is a 404.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from zerolag.assistant.runtime import seal, unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate.build import BUILDING_MESSAGE, build_running
@@ -17,8 +18,9 @@ from zerolag.runtime import deploy, preview
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.versions import cases as saved
 from zerolag.versions import store
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import AgentVersion, SavedCase
 
 router = APIRouter(prefix="/api/projects", tags=["versions"])
 
@@ -133,3 +135,109 @@ async def revert(
     await db.commit()
     await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     return await _changes(scope, project)
+
+
+class CaseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    case: dict[str, Any]
+
+
+def _case_json(row: SavedCase, settings: Any) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "source": row.source,
+        "case": unseal(row.case_ciphertext, settings),
+        "createdAt": _iso(row.created_at),
+        "updatedAt": _iso(row.updated_at),
+    }
+
+
+async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
+    """The owned project and its latest plan; 409 unless it is a chat or io agent."""
+    project = await scope.get(Project, project_id)
+    plan = await saved.plan_data(scope.db, project.id)
+    if plan.get("template") not in saved.SAVED_TEMPLATES:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
+    return project, plan
+
+
+def _checked(body: CaseBody, plan: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return saved.validate_case(
+            body.case, saved.plan_tools(plan), str(plan.get("template") or "") or None
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@router.get("/{project_id}/cases")
+async def list_cases(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    project, _plan = await _saved_project(scope, project_id)
+    settings = request.app.state.settings
+    rows = await saved.list_rows(scope.db, project.id)
+    return {"cases": [_case_json(r, settings) for r in rows]}
+
+
+@router.post("/{project_id}/cases", status_code=201)
+async def add_case(
+    project_id: str, body: CaseBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    db, settings = scope.db, request.app.state.settings
+    project, plan = await _saved_project(scope, project_id)
+    case = _checked(body, plan)
+    await db.refresh(project, with_for_update=True)  # one writer at a time: the cap and hash hold
+    if await saved.count(db, project.id) >= saved.MAX_SAVED_CASES:
+        raise HTTPException(status_code=409, detail=saved.OVER_CAP)
+    if await saved.find_by_hash(db, project.id, saved.case_hash(case)) is not None:
+        raise HTTPException(status_code=409, detail=saved.DUPLICATE)
+    row = await saved.add_case(db, settings, project.id, project.owner_id, "owner", case)
+    await store.record_change(
+        db, project.id, project.owner_id, "case_added", "Added a saved test case."
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _case_json(row, settings)
+
+
+async def _saved_case(scope: OwnerScope, project: Project, case_id: str) -> SavedCase:
+    row = await scope.get(SavedCase, case_id)
+    if row.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    return row
+
+
+@router.put("/{project_id}/cases/{case_id}")
+async def edit_case(
+    project_id: str, case_id: str, body: CaseBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    db, settings = scope.db, request.app.state.settings
+    project, plan = await _saved_project(scope, project_id)
+    row = await _saved_case(scope, project, case_id)
+    case = _checked(body, plan)
+    await db.refresh(project, with_for_update=True)
+    digest = saved.case_hash(case)
+    other = await saved.find_by_hash(db, project.id, digest)
+    if other is not None and other.id != row.id:
+        raise HTTPException(status_code=409, detail=saved.DUPLICATE)
+    row.case_ciphertext = seal(case, settings)
+    row.case_hash = digest
+    await db.flush()
+    await store.record_change(
+        db, project.id, project.owner_id, "case_edited", "Edited a saved test case."
+    )
+    await db.commit()
+    await db.refresh(row)
+    return _case_json(row, settings)
+
+
+@router.delete("/{project_id}/cases/{case_id}", status_code=204)
+async def remove_case(project_id: str, case_id: str, scope: Scope) -> Response:
+    db = scope.db
+    project, _plan = await _saved_project(scope, project_id)
+    row = await _saved_case(scope, project, case_id)
+    await db.delete(row)
+    await store.record_change(
+        db, project.id, project.owner_id, "case_removed", "Removed a saved test case."
+    )
+    await db.commit()
+    return Response(status_code=204)

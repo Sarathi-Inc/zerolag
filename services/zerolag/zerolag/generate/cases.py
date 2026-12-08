@@ -117,6 +117,15 @@ class CitesDocument(_Strict):
     page: bool = True
 
 
+class Judge(_Strict):
+    """A small model grades the reply against `rubric` (Zerolag's runner scores it; only saved
+    test sets may hold one, and `evaluate` skips it)."""
+
+    kind: Literal["judge"]
+    rubric: Annotated[str, Field(min_length=1, max_length=300)]
+
+
+NO_JUDGE = "judge checks are only for saved test sets."
 TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls, CitesDocument)
 KNOWLEDGE_TOOL = "knowledge_search"
 NEEDS_DOCUMENTS = "Add documents in the Knowledge tab to run this check."
@@ -142,7 +151,8 @@ Check = Annotated[
     | DidNotUseTool
     | CitesUrl
     | MaxToolCalls
-    | CitesDocument,
+    | CitesDocument
+    | Judge,
     Field(discriminator="kind"),
 ]
 
@@ -322,11 +332,13 @@ def parse_cases(
     tools: Sequence[str] = (),
     template: str | None = None,
     task: "TaskPlan | None" = None,
+    allow_judge: bool = False,
 ) -> list[Any]:
     """Parse a cases.yaml for an agent with `tools`; raises ValueError with a plain
     message. Tool-trace checks need tools, and `used_tool` one the agent has. A `task`
     template's file holds TaskCase objects (its plan settings `task` check shape and
-    limits); every other template's holds Case objects."""
+    limits); every other template's holds Case objects. `judge` checks are refused unless
+    `allow_judge` (saved test sets)."""
     if template is not None:
         never_employee(template)
     if len(text.encode()) > MAX_CASES_BYTES:
@@ -338,7 +350,9 @@ def parse_cases(
     if not isinstance(data, list) or not data:
         raise ValueError("tests/cases.yaml must be a list of test cases")
     if template == "task":
-        return _parse_task_cases(data, tools, task)
+        parsed = _parse_task_cases(data, tools, task)
+        _vet_judge(parsed, allow_judge)
+        return parsed
     cases: list[Case] = []
     for i, item in enumerate(data, 1):
         try:
@@ -346,7 +360,13 @@ def parse_cases(
         except ValidationError as e:
             raise ValueError(_invalid(i, e)) from None
         _vet_tool_checks(i, cases[-1], tools)
+    _vet_judge(cases, allow_judge)
     return cases
+
+
+def _vet_judge(cases: Sequence[Any], allow_judge: bool) -> None:
+    if not allow_judge and any(isinstance(c, Judge) for case in cases for c in case.checks):
+        raise ValueError(NO_JUDGE)
 
 
 SOURCE_TOOLS = ("web_search", "read_page", "fetch_json")

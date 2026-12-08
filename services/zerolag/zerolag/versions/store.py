@@ -1,10 +1,13 @@
 """Versions and the Changes list: reads and writes on the caller's session (no commit)."""
 
+from typing import Any
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import Project
 from zerolag.generate.models import Build
+from zerolag.versions.cases import copy_build_cases
 from zerolag.versions.models import AgentChange, AgentVersion
 
 TEMPLATE_SUMMARY = "Rebuilt on the latest template."
@@ -34,9 +37,12 @@ async def record_change(
     return change
 
 
-async def add_version(db: AsyncSession, build: Build, kind: str) -> AgentVersion:
-    """Make a ready build the project's next version, note it in the Changes list and clear
-    the pin. The caller holds the transaction that marks the build ready."""
+async def add_version(
+    db: AsyncSession, build: Build, kind: str, settings: Any = None
+) -> AgentVersion:
+    """Make a ready build the project's next version, note it in the Changes list, clear the
+    pin and copy the build's own test cases into the saved set. The caller holds the
+    transaction that marks the build ready, with the build's files already added."""
     number = (
         await db.scalar(
             select(func.coalesce(func.max(AgentVersion.number), 0)).where(
@@ -61,6 +67,7 @@ async def add_version(db: AsyncSession, build: Build, kind: str) -> AgentVersion
     project = await db.get(Project, build.project_id)
     if project is not None:
         project.current_version_id = None
+    await copy_build_cases(db, settings, build)
     return version
 
 

@@ -458,8 +458,6 @@ async def _finish(
                 build.status = status
                 build.error = error
                 build.finished_at = datetime.now(UTC)
-                if status == "ready":
-                    await add_version(s, build, "template" if template_rebuild else "plan")
                 if state is not None and state.files:
                     await s.execute(delete(BuildFile).where(BuildFile.build_id == build_id))
                     stored = dict(state.files)
@@ -479,6 +477,14 @@ async def _finish(
                     s.add_all(
                         BuildFile(build_id=build_id, path=p, content=c)
                         for p, c in sorted(stored.items())
+                    )
+                    await s.flush()
+                if status == "ready":
+                    await add_version(
+                        s,
+                        build,
+                        "template" if template_rebuild else "plan",
+                        app.state.settings,
                     )
             project = await s.get(Project, project_id)
             if project is not None and project.status == "building":
