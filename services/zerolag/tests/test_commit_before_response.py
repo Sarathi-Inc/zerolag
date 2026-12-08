@@ -223,3 +223,32 @@ async def test_employee_new_conversation_is_visible_immediately(app):
         assert probed.result == r.json()["id"]
     finally:
         await c.aclose()
+
+
+async def test_revert_is_visible_immediately(app):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def current(_: bytes) -> int:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/projects/{pid}/changes")).json()["current"]
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _versions_for(app, me)
+        url = f"/api/projects/{pid}/changes/revert"
+        probed.arm("POST", url, current)
+        assert (await c.post(url, json={"version": 1})).status_code == 200
+        assert probed.result == 1
+    finally:
+        await c.aclose()
+
+
+async def _versions_for(app, owner_id: str) -> str:
+    from test_generate_build import _project
+    from test_versions import _finish_build, _new_build
+
+    pid = await _project(app, owner_id, status="ready")
+    for _ in range(2):
+        await _finish_build(app, pid, await _new_build(app, pid, owner_id, 1), "ready")
+    return pid

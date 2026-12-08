@@ -69,7 +69,7 @@ async def current_version(db: AsyncSession, project_id: str) -> AgentVersion | N
     pinned = await db.scalar(
         select(AgentVersion)
         .join(Project, Project.current_version_id == AgentVersion.id)
-        .where(Project.id == project_id)
+        .where(Project.id == project_id, AgentVersion.project_id == project_id)
     )
     if pinned is not None:
         return pinned

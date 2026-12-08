@@ -45,6 +45,7 @@ from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
+from zerolag.versions.routes import router as versions_router
 
 log = logging.getLogger(__name__)
 
@@ -226,6 +227,7 @@ def create_app(
     app.include_router(builds_router)
     app.include_router(preview.router)
     app.include_router(deploy.router)
+    app.include_router(versions_router)
     app.include_router(activity.router)
     app.include_router(connections_router)
     app.include_router(approvals_router)

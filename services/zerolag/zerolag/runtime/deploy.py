@@ -57,6 +57,7 @@ from zerolag.runtime.target import (
     volume_name,
 )
 from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.versions.models import AgentVersion
 
 log = logging.getLogger(__name__)
 
@@ -159,9 +160,11 @@ def _view(
     runtime: AgentRuntime | None,
     api_key: str | None = None,
     webhook_secret: str | None = None,
+    version: int | None = None,
 ) -> dict:
     if runtime is None:
         return {
+            "version": None,
             "slug": None,
             "status": "none",
             "endpoints": None,
@@ -174,12 +177,32 @@ def _view(
         "endpoints": endpoints(app, runtime.slug) if runtime.slug else None,
         "deployedAt": _iso(runtime.deployed_at),
         "error": runtime.last_error,
+        "version": version,
     }
     if api_key is not None:
         out["apiKey"] = api_key  # only when newly made: it is never shown again
     if webhook_secret is not None:
         out["webhookSecret"] = webhook_secret  # the same: shown once
     return out
+
+
+async def deployed_version(app: FastAPI, runtime: AgentRuntime | None) -> int | None:
+    """The number of the version the deployed build is, if it is one."""
+    if runtime is None or not runtime.deployed_build_id:
+        return None
+    async with app.state.sessionmaker() as s:
+        return await s.scalar(
+            select(AgentVersion.number).where(AgentVersion.build_id == runtime.deployed_build_id)
+        )
+
+
+async def _view_of(
+    app: FastAPI,
+    runtime: AgentRuntime | None,
+    api_key: str | None = None,
+    webhook_secret: str | None = None,
+) -> dict:
+    return _view(app, runtime, api_key, webhook_secret, await deployed_version(app, runtime))
 
 
 # --- deploy / undeploy ----------------------------------------------------------------------
@@ -233,8 +256,18 @@ class _Plan:
     new_secret: bool = False
 
 
-async def _build_to_deploy(s: Any, project: Project | None, rotate_secret: bool) -> Build:
-    """The current build; for a secret rotation, the build that is deployed now."""
+async def _build_to_deploy(
+    s: Any, project: Project | None, rotate_secret: bool, build_id: str | None = None
+) -> Build:
+    """The current build; for a secret rotation, the build that is deployed now; for a
+    revert, the given ready build of this project."""
+    if build_id is not None:
+        build = await s.get(Build, build_id) if project else None
+        if build is None or project is None or build.project_id != project.id:
+            raise _NotReady
+        if build.status != "ready":
+            raise _NotReady
+        return build
     if not rotate_secret:
         build = await agents.current_build(s, project.id) if project else None
         if project is None or project.status != "ready" or build is None:
@@ -256,7 +289,11 @@ async def _build_to_deploy(s: Any, project: Project | None, rotate_secret: bool)
 
 
 async def _prepare(
-    app: FastAPI, project_id: str, rotate_key: bool, rotate_secret: bool = False
+    app: FastAPI,
+    project_id: str,
+    rotate_key: bool,
+    rotate_secret: bool = False,
+    build_id: str | None = None,
 ) -> _Plan:
     """The quick part, answered to the request: check the build, fix the slug, choose the
     key (kept from the running container unless it is new or rotated) and, for a `task`
@@ -265,7 +302,7 @@ async def _prepare(
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
-        build = await _build_to_deploy(s, project, rotate_secret)
+        build = await _build_to_deploy(s, project, rotate_secret, build_id)
         assert project is not None
         build_id, owner_id = build.id, project.owner_id
         model = await agents.model_of(s, build)
@@ -395,10 +432,11 @@ async def _deploy(
     rotate_key: bool,
     ready: "asyncio.Future[Any]",
     rotate_secret: bool = False,
+    build_id: str | None = None,
 ) -> None:
     """`_prepare`, whose outcome answers the request through `ready`, then `_finish`."""
     try:
-        plan = await _prepare(app, project_id, rotate_key, rotate_secret)
+        plan = await _prepare(app, project_id, rotate_key, rotate_secret, build_id)
         async with app.state.sessionmaker() as s:
             runtime = await s.get(AgentRuntime, plan.runtime_id)
             assert runtime is not None
@@ -514,13 +552,17 @@ async def _exclusive(app: FastAPI, project_id: str, coro: Any) -> Any:
 
 
 async def _start_deploy(
-    app: FastAPI, project_id: str, rotate_key: bool, rotate_secret: bool = False
+    app: FastAPI,
+    project_id: str,
+    rotate_key: bool,
+    rotate_secret: bool = False,
+    build_id: str | None = None,
 ) -> tuple[AgentRuntime, str | None, str | None]:
     """Start a deploy; answer as soon as its quick part is done (the rest carries on):
     the runtime, and the key and webhook secret when they were made."""
     ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     ready.add_done_callback(_retrieve_future)
-    _track(app, project_id, _deploy(app, project_id, rotate_key, ready, rotate_secret))
+    _track(app, project_id, _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id))
     return await asyncio.shield(ready)
 
 
@@ -610,7 +652,7 @@ async def deploy_route(
         raise HTTPException(status_code=409, detail=NOT_READY_MESSAGE) from None
     except RuntimeUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
-    return _view(app, runtime, key, secret)
+    return await _view_of(app, runtime, key, secret)
 
 
 @router.post("/{project_id}/deployment/webhook-secret")
@@ -624,14 +666,14 @@ async def rotate_webhook_secret(request: Request, _json: Json, project: Owned) -
         raise HTTPException(status_code=409, detail=str(e)) from None
     except RuntimeUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
-    return _view(app, runtime, key, secret)
+    return await _view_of(app, runtime, key, secret)
 
 
 @router.get("/{project_id}/deployment")
 async def get_deployment(request: Request, project: Owned) -> dict[str, Any]:
     async with request.app.state.sessionmaker() as s:
         runtime = await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
-        return _view(request.app, runtime)
+        return await _view_of(request.app, runtime)
 
 
 @router.post("/{project_id}/undeploy")
@@ -644,7 +686,7 @@ async def undeploy_route(request: Request, _json: Json, project: Owned) -> dict[
     except docker.errors.APIError as e:
         log.warning("undeploy of %s failed: %s", project.id, e)
         raise HTTPException(status_code=503, detail=STOP_FAILED_MESSAGE) from None
-    return _view(app, runtime)
+    return await _view_of(app, runtime)
 
 
 REBUILD_MESSAGE = "Build the agent again to download it."
