@@ -159,3 +159,77 @@ async def test_another_owner_gets_404(app):
     ):
         assert r.status_code == 404
     assert len(await _rows(app, pid)) == 1
+
+
+async def test_a_failing_copy_never_blocks_the_build(app, monkeypatch):
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("secret case text must not be logged")
+
+    monkeypatch.setattr(saved, "add_case", boom)
+    bid = await _ready_build(app, pid, oid)
+    async with app.state.sessionmaker() as s:
+        from zerolag.generate.models import Build
+        from zerolag.versions.models import AgentVersion
+
+        assert (await s.get(Build, bid)).status == "ready"
+        versions = list(await s.scalars(select(AgentVersion).where(AgentVersion.project_id == pid)))
+    assert [v.build_id for v in versions] == [bid]
+    assert await _rows(app, pid) == []
+
+
+async def test_an_integrity_clash_during_the_copy_keeps_the_version(app, monkeypatch):
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    real = saved.add_case
+
+    async def clash(db, settings, project_id, owner_id, source, case):
+        await real(db, settings, project_id, owner_id, source, case)
+        return await real(db, settings, project_id, owner_id, source, case)  # same hash
+
+    monkeypatch.setattr(saved, "add_case", clash)
+    bid = await _ready_build(app, pid, oid)
+    async with app.state.sessionmaker() as s:
+        from zerolag.versions.models import AgentVersion
+
+        versions = list(await s.scalars(select(AgentVersion).where(AgentVersion.project_id == pid)))
+    assert [v.build_id for v in versions] == [bid]
+    assert await _rows(app, pid) == []
+
+
+async def test_routes_say_so_plainly_without_a_key(app):
+    c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    url = f"/api/projects/{pid}/cases"
+    assert (await c.post(url, json={"case": OTHER})).status_code == 201
+    cid = (await c.get(url)).json()["cases"][0]["id"]
+    app.state.settings = app.state.settings.model_copy(update={"zerolag_secret_key": SecretStr("")})
+    for r in (
+        await c.get(url),
+        await c.post(url, json={"case": JUDGE}),
+        await c.put(f"{url}/{cid}", json={"case": JUDGE}),
+    ):
+        assert r.status_code == 409
+        assert r.json()["detail"] == "Saved test cases need ZEROLAG_SECRET_KEY set."
+
+
+async def test_unreadable_ciphertext_is_a_plain_409(app):
+    c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    url = f"/api/projects/{pid}/cases"
+    assert (await c.post(url, json={"case": OTHER})).status_code == 201
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    r = await c.get(url)
+    assert r.status_code == 409
+    assert r.json()["detail"] == "A saved test case can't be read; check ZEROLAG_SECRET_KEY."
+
+
+def test_evaluate_ignores_judge_checks():
+    from zerolag.generate.cases import Case, evaluate
+
+    case = Case.model_validate(JUDGE)
+    assert evaluate(case, "anything at all") == []

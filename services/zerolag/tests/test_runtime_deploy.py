@@ -960,12 +960,12 @@ async def _two_ready_versions(app, owner: str, pid: str, first: str) -> tuple[st
     files, _ = package()
     async with app.state.sessionmaker() as s:
         b1 = await s.get(Build, first)
-        await store.add_version(s, b1, "plan")
+        await store.add_version(s, b1, "plan", app.state.settings)
         b2 = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
         s.add(b2)
         await s.flush()
         s.add_all(BuildFile(build_id=b2.id, path=k, content=v) for k, v in files.items())
-        await store.add_version(s, b2, "plan")
+        await store.add_version(s, b2, "plan", app.state.settings)
         await s.commit()
         return first, b2.id
 

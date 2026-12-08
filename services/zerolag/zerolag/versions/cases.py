@@ -24,6 +24,8 @@ MAX_SAVED_CASES = 200
 SAVED_TEMPLATES = ("chat", "io")
 WRONG_TEMPLATE = "Saved test sets are for chat and io agents."
 OVER_CAP = f"This agent has {MAX_SAVED_CASES} saved test cases. Remove one first."
+NO_KEY = "Saved test cases need ZEROLAG_SECRET_KEY set."
+UNREADABLE = "A saved test case can't be read; check ZEROLAG_SECRET_KEY."
 DUPLICATE = "That test case is already saved."
 CASES_PATH = "tests/cases.yaml"
 
@@ -77,7 +79,7 @@ async def add_case(
         project_id=project_id,
         owner_id=owner_id,
         source=source,
-        case_ciphertext=seal(case, settings),
+        case_ciphertext=seal_case(case, settings),
         case_hash=case_hash(case),
     )
     db.add(row)
@@ -96,37 +98,61 @@ async def list_rows(db: AsyncSession, project_id: str) -> list[SavedCase]:
 
 async def load_cases(db: AsyncSession, app: Any, project_id: str) -> list[tuple[str, Case]]:
     """The saved cases, unsealed and parsed, in creation order, as (case id, case)."""
-    return [
-        (r.id, Case.model_validate(unseal(r.case_ciphertext, app.state.settings)))
-        for r in await list_rows(db, project_id)
-    ]
+    out = []
+    for r in await list_rows(db, project_id):
+        out.append((r.id, Case.model_validate(open_case(r, app.state.settings))))
+    return out
+
+
+def open_case(row: SavedCase, settings: Any) -> dict[str, Any]:
+    """The row's plain case; ConnectionsError with a plain sentence when it can't be read."""
+    try:
+        return unseal(row.case_ciphertext, settings)
+    except ConnectionsError as e:
+        raise ConnectionsError(NO_KEY if "SECRET_KEY" in str(e) else UNREADABLE) from None
+    except ValueError:
+        raise ConnectionsError(UNREADABLE) from None
+
+
+def seal_case(case: dict[str, Any], settings: Any) -> str:
+    try:
+        return seal(case, settings)
+    except ConnectionsError:
+        raise ConnectionsError(NO_KEY) from None
 
 
 async def copy_build_cases(db: AsyncSession, settings: Any, build: Build) -> int:
     """Copy a ready build's own cases into the saved set (chat and io agents), skipping ones
     already there. Never raises: a build's own cases must not fail the build's outcome."""
     try:
-        plan = await plan_data(db, build.project_id)
-        template = str(plan.get("template", ""))
-        if template not in SAVED_TEMPLATES:
-            return 0
-        text = (await images.package_files(db, build.id)).get(CASES_PATH)
-        if not text:
-            return 0
-        tools = plan_tools(plan)
-        parsed = parse_cases(text, tools, template)
-        total = await count(db, build.project_id)
-        added = 0
-        for case in parsed:
-            if total >= MAX_SAVED_CASES:
-                break
-            plain = case_dict(case)
-            if await find_by_hash(db, build.project_id, case_hash(plain)) is not None:
-                continue
-            await add_case(db, settings, build.project_id, build.owner_id, "build", plain)
-            total += 1
-            added += 1
-        return added
-    except (ValueError, ConnectionsError):
-        log.exception("could not copy build %s's cases to the saved set", build.id)
+        async with db.begin_nested():  # a failed copy rolls back alone, never the build
+            return await _copy(db, settings, build)
+    except Exception as e:  # noqa: BLE001 - a failed copy must never fail the build
+        log.warning(
+            "could not copy build %s's cases to the saved set: %s", build.id, type(e).__name__
+        )
         return 0
+
+
+async def _copy(db: AsyncSession, settings: Any, build: Build) -> int:
+    plan = await plan_data(db, build.project_id)
+    template = str(plan.get("template", ""))
+    if template not in SAVED_TEMPLATES:
+        return 0
+    text = (await images.package_files(db, build.id)).get(CASES_PATH)
+    if not text:
+        return 0
+    tools = plan_tools(plan)
+    parsed = parse_cases(text, tools, template)
+    total = await count(db, build.project_id)
+    added = 0
+    for case in parsed:
+        if total >= MAX_SAVED_CASES:
+            break
+        plain = case_dict(case)
+        if await find_by_hash(db, build.project_id, case_hash(plain)) is not None:
+            continue
+        await add_case(db, settings, build.project_id, build.owner_id, "build", plain)
+        total += 1
+        added += 1
+    return added

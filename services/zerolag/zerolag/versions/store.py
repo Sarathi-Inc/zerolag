@@ -37,9 +37,7 @@ async def record_change(
     return change
 
 
-async def add_version(
-    db: AsyncSession, build: Build, kind: str, settings: Any = None
-) -> AgentVersion:
+async def add_version(db: AsyncSession, build: Build, kind: str, settings: Any) -> AgentVersion:
     """Make a ready build the project's next version, note it in the Changes list, clear the
     pin and copy the build's own test cases into the saved set. The caller holds the
     transaction that marks the build ready, with the build's files already added."""
