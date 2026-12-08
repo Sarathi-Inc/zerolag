@@ -288,3 +288,34 @@ async def test_saved_case_writes_are_visible_immediately(app):
         assert probed.result == 0
     finally:
         await c.aclose()
+
+
+async def test_started_case_run_is_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import func, select
+
+    from zerolag.versions import runs
+    from zerolag.versions.models import CaseRun
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def rows(_: bytes) -> int:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(func.count()).select_from(CaseRun)) or 0
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _versions_for(app, me)
+        url = f"/api/projects/{pid}/cases/runs"
+        probed.arm("POST", url, rows)
+        r = await c.post(url, json={"version": 1})
+        assert r.status_code == 202, r.text
+        assert probed.result == 1
+        await runs.wait_idle()
+    finally:
+        await c.aclose()

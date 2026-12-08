@@ -36,7 +36,7 @@ from zerolag.builder.client import BASE_URL
 from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
-from zerolag.generate.cases import Case, evaluate
+from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag.runtime.models import AgentRuntime
@@ -217,6 +217,8 @@ async def issue_preview_token(
 
 OnCase = Callable[[CaseResult], Awaitable[None] | None]
 OnStarted = Callable[[], Awaitable[None] | None]
+# (rubric, case input, output) -> a failure sentence, or None when the reply passes
+JudgeFn = Callable[[str, "str | list[dict[str, str]]", str], Awaitable[str | None]]
 
 
 async def run_cases(
@@ -228,6 +230,7 @@ async def run_cases(
     on_started: OnStarted | None = None,
     project_id: str | None = None,
     tools: Sequence[str] = (),
+    judge: JudgeFn | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files`, check /health (then call `on_started`), run every case
     (a failure is rerun once; passing then marks it flaky) and call `on_case` after each.
@@ -256,7 +259,16 @@ async def run_cases(
                 raise StartFailed(f"The agent didn't start: {e}") from e
             try:
                 return await _serve(
-                    app, owner_id, agent, agent_key, template, cases, on_case, on_started, tap
+                    app,
+                    owner_id,
+                    agent,
+                    agent_key,
+                    template,
+                    cases,
+                    on_case,
+                    on_started,
+                    tap,
+                    judge,
                 )
             finally:
                 try:
@@ -283,6 +295,7 @@ async def _serve(
     on_case: OnCase,
     on_started: OnStarted | None,
     tap: KnowledgeTap | None = None,
+    judge: JudgeFn | None = None,
 ) -> list[CaseResult]:
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=agent),
@@ -296,7 +309,7 @@ async def _serve(
                 await started
         results: list[CaseResult] = []
         for index, case in enumerate(cases):
-            result = await _run_case(app, owner_id, client, template, index, case, tap)
+            result = await _run_case(app, owner_id, client, template, index, case, tap, judge)
             results.append(result)
             done = on_case(result)
             if inspect.isawaitable(done):
@@ -525,12 +538,13 @@ async def _run_case(
     index: int,
     case: Case,
     tap: KnowledgeTap | None = None,
+    judge: JudgeFn | None = None,
 ) -> CaseResult:
     shown = case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
-    failures = await _timed_attempt(app, owner_id, client, template, case, tap)
+    failures = await _timed_attempt(app, owner_id, client, template, case, tap, judge)
     if not failures:
         return CaseResult(index, shown, passed=True)
-    if not await _timed_attempt(app, owner_id, client, template, case, tap):
+    if not await _timed_attempt(app, owner_id, client, template, case, tap, judge):
         return CaseResult(index, shown, passed=True, flaky=True)
     return CaseResult(index, shown, passed=False, failures=failures)
 
@@ -542,12 +556,13 @@ async def _timed_attempt(
     template: str,
     case: Case,
     tap: KnowledgeTap | None = None,
+    judge: JudgeFn | None = None,
 ) -> list[str]:
     """A timed-out attempt is a failure like any other: each request to the agent (each user
     turn of a conversation) has ATTEMPT_TIMEOUT_S to itself. The gateway runs an in-flight model
     call to completion in its own task, so its usage is still recorded."""
     try:
-        return await _attempt(app, owner_id, client, template, case, tap)
+        return await _attempt(app, owner_id, client, template, case, tap, judge)
     except TimeoutError:
         return [TIMEOUT_MESSAGE]
 
@@ -559,6 +574,7 @@ async def _attempt(
     template: str,
     case: Case,
     tap: KnowledgeTap | None = None,
+    judge: JudgeFn | None = None,
 ) -> list[str]:
     """One try of a case: plain-sentence failures, empty when it passes. Tool checks see
     the calls of the last turn only (a reply cites what this turn found)."""
@@ -603,7 +619,14 @@ async def _attempt(
         return [error]
     # CPU-bound (regex, JSON Schema): off the event loop.
     last = tap.attach(tool_trace(result))
-    return await asyncio.to_thread(evaluate, case, result.get("output") or "", last)
+    output = result.get("output") or ""
+    failures = await asyncio.to_thread(evaluate, case, output, last)
+    if judge is not None and len(output) <= MAX_OUTPUT_CHARS:
+        shown = case.input if isinstance(case.input, str) else [m.model_dump() for m in case.input]
+        for check in case.checks:
+            if isinstance(check, Judge) and (f := await judge(check.rubric, shown, output)):
+                failures.append(f)
+    return failures
 
 
 def _search_down(called: list[dict[str, Any]]) -> bool:

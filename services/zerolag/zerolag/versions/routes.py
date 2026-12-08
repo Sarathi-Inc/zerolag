@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
@@ -19,8 +20,8 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.versions import cases as saved
-from zerolag.versions import store
-from zerolag.versions.models import AgentVersion, SavedCase
+from zerolag.versions import runs, store
+from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 
 router = APIRouter(prefix="/api/projects", tags=["versions"])
 
@@ -260,3 +261,66 @@ async def remove_case(project_id: str, case_id: str, scope: Scope) -> Response:
     )
     await db.commit()
     return Response(status_code=204)
+
+
+class RunBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+
+
+# Declared before `/cases/{case_id}` routes, which only take PUT and DELETE.
+@router.post("/{project_id}/cases/runs", status_code=202)
+async def start_run(
+    project_id: str, body: RunBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, str]:
+    """Run the saved set on a version in the background; poll the run for the results."""
+    app, db = request.app, scope.db
+    project, _plan = await _saved_project(scope, project_id)
+    version = await db.scalar(
+        select(AgentVersion).where(
+            AgentVersion.project_id == project.id, AgentVersion.number == body.version
+        )
+    )
+    if version is None:
+        raise HTTPException(status_code=404, detail=f"No version {body.version} for this agent.")
+    if not runs.reserve(project.id):
+        raise HTTPException(status_code=409, detail=runs.BUSY)
+    try:
+        await runs.fail_interrupted(db, project.id)  # rows no run here still owns
+        run = CaseRun(
+            project_id=project.id,
+            owner_id=project.owner_id,
+            version_number=body.version,
+            status="running",
+        )
+        db.add(run)
+        await db.commit()
+    except BaseException:
+        runs.release(project.id)
+        raise
+    runs.start(app, run.id, project.id, project.owner_id, version.build_id)
+    return {"id": run.id}
+
+
+@router.get("/{project_id}/cases/runs/{run_id}")
+async def get_run(project_id: str, run_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    project = await scope.get(Project, project_id)
+    run = await scope.get(CaseRun, run_id)
+    if run.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    results: list[Any] = []
+    error = run.error
+    if run.results_json is not None:
+        try:
+            results = unseal(run.results_json, request.app.state.settings)
+        except (ConnectionsError, ValueError):
+            error = saved.UNREADABLE
+    return {
+        "id": run.id,
+        "version": run.version_number,
+        "status": run.status,
+        "passed": run.passed,
+        "total": run.total,
+        "results": results,
+        "error": error,
+    }
