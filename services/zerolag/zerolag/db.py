@@ -27,7 +27,8 @@ def import_all_models() -> None:
     import zerolag.proxy.metering
     import zerolag.proxy.tokens
     import zerolag.runtime.models
-    import zerolag.tools.models  # noqa: F401
+    import zerolag.tools.models
+    import zerolag.versions.models  # noqa: F401
 
 
 def make_engine(url: str) -> AsyncEngine:

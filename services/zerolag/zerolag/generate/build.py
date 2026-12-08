@@ -55,6 +55,7 @@ from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
+from zerolag.versions.store import add_version
 
 log = logging.getLogger(__name__)
 
@@ -402,7 +403,7 @@ async def run_build(
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
     try:
-        await _finish(app, project_id, build_id, state, status, error)
+        await _finish(app, project_id, build_id, state, status, error, slots is not None)
     finally:
         _running.discard(project_id)
 
@@ -436,8 +437,10 @@ async def _finish(
     state: _State | None,
     status: str,
     error: str | None,
+    template_rebuild: bool = False,
 ) -> None:
-    """Record the outcome on the build and the project. Never raises."""
+    """Record the outcome on the build and the project. Never raises. A ready build becomes
+    the agent's next version in the same transaction."""
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -455,6 +458,8 @@ async def _finish(
                 build.status = status
                 build.error = error
                 build.finished_at = datetime.now(UTC)
+                if status == "ready":
+                    await add_version(s, build, "template" if template_rebuild else "plan")
                 if state is not None and state.files:
                     await s.execute(delete(BuildFile).where(BuildFile.build_id == build_id))
                     stored = dict(state.files)

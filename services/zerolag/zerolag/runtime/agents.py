@@ -20,6 +20,7 @@ from zerolag.generate.models import Build
 from zerolag.runtime import images
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import ImageMissing, Volumes
+from zerolag.versions import store as versions_store
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,14 @@ async def latest_ready_build(db: AsyncSession, project_id: str) -> Build | None:
         .where(Build.project_id == project_id, Build.status == "ready")
         .order_by(Build.created_at.desc(), Build.id.desc())
         .limit(1)
+    )
+
+
+async def current_build(db: AsyncSession, project_id: str) -> Build | None:
+    """The build the agent runs: the pinned version's, else the latest version's. Falls back to
+    the latest ready build for a project with no version rows."""
+    return await versions_store.current_build(db, project_id) or await latest_ready_build(
+        db, project_id
     )
 
 

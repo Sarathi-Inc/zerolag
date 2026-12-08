@@ -234,9 +234,9 @@ class _Plan:
 
 
 async def _build_to_deploy(s: Any, project: Project | None, rotate_secret: bool) -> Build:
-    """The latest ready build; for a secret rotation, the build that is deployed now."""
+    """The current build; for a secret rotation, the build that is deployed now."""
     if not rotate_secret:
-        build = await agents.latest_ready_build(s, project.id) if project else None
+        build = await agents.current_build(s, project.id) if project else None
         if project is None or project.status != "ready" or build is None:
             raise _NotReady
         return build

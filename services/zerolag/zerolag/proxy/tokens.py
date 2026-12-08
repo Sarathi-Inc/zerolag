@@ -22,7 +22,16 @@ from zerolag.ids import new_id
 
 PREFIX = "zlm_"
 Purpose = Literal[
-    "builder", "preview", "agent", "dev", "knowledge", "browser", "assistant", "employee", "memory"
+    "builder",
+    "preview",
+    "agent",
+    "dev",
+    "knowledge",
+    "browser",
+    "assistant",
+    "employee",
+    "memory",
+    "judge",
 ]
 # Tokens that act as one agent: gated, rate limited and counted per agent. `assistant` is the
 # owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
@@ -68,7 +77,7 @@ class ModelToken(Base):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant',"
-            "'employee','memory')",
+            "'employee','memory','judge')",
             name="ck_model_tokens_purpose",
         ),
     )

@@ -1,0 +1,104 @@
+"""Versions: every ready build is a numbered version; the Changes list; saved test cases."""
+
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from zerolag.db import Base
+from zerolag.ids import new_id
+
+VERSION_KINDS = ("plan", "template", "improve")
+CHANGE_KINDS = ("version", "revert", "case_added", "case_edited", "case_removed")
+CASE_SOURCES = ("build", "owner", "feedback")
+RUN_STATUSES = ("running", "done", "failed")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({','.join(repr(v) for v in values)})"
+
+
+class AgentVersion(Base):
+    __tablename__ = "agent_versions"
+    __table_args__ = (
+        UniqueConstraint("project_id", "number", name="uq_agent_versions_project_number"),
+        CheckConstraint(_in("kind", VERSION_KINDS), name="ck_agent_versions_kind"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ver"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    build_id: Mapped[str] = mapped_column(ForeignKey("builds.id", ondelete="CASCADE"), unique=True)
+    kind: Mapped[str] = mapped_column(String)
+    summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AgentChange(Base):
+    __tablename__ = "agent_changes"
+    __table_args__ = (CheckConstraint(_in("kind", CHANGE_KINDS), name="ck_agent_changes_kind"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("chg"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    kind: Mapped[str] = mapped_column(String)
+    version_number: Mapped[int | None] = mapped_column(Integer, default=None)
+    summary: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class SavedCase(Base):
+    __tablename__ = "saved_cases"
+    __table_args__ = (
+        UniqueConstraint("project_id", "case_hash", name="uq_saved_cases_project_hash"),
+        CheckConstraint(_in("source", CASE_SOURCES), name="ck_saved_cases_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("cas"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    source: Mapped[str] = mapped_column(String)
+    case_ciphertext: Mapped[str] = mapped_column(Text)
+    case_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+
+class CaseRun(Base):
+    __tablename__ = "case_runs"
+    __table_args__ = (CheckConstraint(_in("status", RUN_STATUSES), name="ck_case_runs_status"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("crn"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    version_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)
+    results_json: Mapped[str | None] = mapped_column(Text, default=None)
+    passed: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

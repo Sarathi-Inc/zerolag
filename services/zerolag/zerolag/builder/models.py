@@ -53,6 +53,16 @@ class Project(Base):
     # (`p.messages = [*p.messages, msg]`), never append to the loaded one.
     messages: Mapped[list[Any]] = mapped_column(JSON, default=list)
     transcript: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    # The pinned (reverted-to) version; null means the latest version is current.
+    current_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "agent_versions.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_projects_current_version",
+        ),
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
