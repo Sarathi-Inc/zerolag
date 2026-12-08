@@ -81,3 +81,6 @@ export const startCaseRun = (id: string, version: number) =>
   api<{ id: string }>(`${base(id)}/cases/runs`, { method: "POST", body: { version } });
 
 export const getCaseRun = (id: string, runId: string) => api<CaseRun>(`${base(id)}/cases/runs/${encodeURIComponent(runId)}`);
+
+/** The newest test run for the agent (any version); an ApiError 404 when there is none yet. */
+export const getLatestCaseRun = (id: string) => api<CaseRun>(`${base(id)}/cases/runs/latest`);

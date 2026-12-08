@@ -32,8 +32,9 @@ describe("Changes list", () => {
     expect(h).toContain("Live"); // v2 is deployed
     expect(h).toContain("Current"); // v3 is pinned but not deployed
     expect(h).toContain("Revert to v1");
-    expect(h).not.toContain("Revert to v2");
-    expect(h).not.toContain("Revert to v3");
+    expect(h).toContain("Revert to v2"); // the live version can be reverted to when it isn't pinned
+    expect(h).not.toContain("Revert to v3"); // the pinned one is already current
+    expect(html({ ...data, current: 2 })).not.toContain("Revert to v2");
   });
 
   it("shows other changes as plain lines, newest first, without repeating versions", () => {

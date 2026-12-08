@@ -5,6 +5,7 @@ import { ApiError, errorMessage } from "@/lib/api";
 import {
   addCase,
   getCaseRun,
+  getLatestCaseRun,
   listCases,
   removeCase,
   startCaseRun,
@@ -14,6 +15,7 @@ import {
   type SavedCase,
 } from "@/lib/data";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 
 export const RUN_POLL_MS = 2000;
 
@@ -38,6 +40,18 @@ export function checksSummary(c: Record<string, unknown>): string {
   const checks = Array.isArray(c.checks) ? (c.checks as { kind?: string }[]) : [];
   if (checks.length === 0) return "No checks";
   return `${checks.length} ${checks.length === 1 ? "check" : "checks"}: ${checks.map((k) => (k.kind ?? "?").replace(/_/g, " ")).join(", ")}`;
+}
+
+/** The confirmation before a saved case is removed. */
+export const REMOVE_QUESTION = "Remove this saved test case? It can't be restored.";
+
+/** The agent's newest run, or null when it has none (or it can't be read: the section still works). */
+export async function loadLatestRun(get: () => Promise<CaseRun>): Promise<CaseRun | null> {
+  try {
+    return await get();
+  } catch {
+    return null;
+  }
 }
 
 export const MAX_POLL_FAILURES = 30;
@@ -262,6 +276,7 @@ export function SavedTests({
   const [picked, setPicked] = useState<number | null>(null);
   const [run, setRun] = useState<CaseRun | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<SavedCase | null>(null);
   const live = useRef(true);
 
   const runVersion = picked ?? current ?? versions[0]?.number ?? null;
@@ -283,6 +298,12 @@ export function SavedTests({
       (next) => live.current && setCases(next),
       (e) => live.current && setUnavailable(errorMessage(e, "Can't load the saved tests right now.")),
     );
+    // pick up the newest run: follow it when it is still going, else show its results
+    void loadLatestRun(() => getLatestCaseRun(projectId)).then((latest) => {
+      if (!live.current || !latest) return;
+      setRun((prev) => prev ?? latest);
+      if (latest.status === "running") setRunId((prev) => prev ?? latest.id);
+    });
     return () => {
       live.current = false;
     };
@@ -352,23 +373,34 @@ export function SavedTests({
   }
 
   return (
-    <SavedTestsView
-      cases={cases}
-      unavailable={unavailable}
-      editor={editor}
-      error={error}
-      versions={versions}
-      runVersion={runVersion}
-      run={run}
-      running={run?.status === "running"}
-      onAdd={() => setEditor({ caseId: null, text: NEW_CASE, error: null })}
-      onEdit={(c) => setEditor({ caseId: c.id, text: JSON.stringify(c.case, null, 2), error: null })}
-      onRemove={(c) => void remove(c)}
-      onEditorText={(t) => editor && setEditor({ ...editor, text: t })}
-      onSave={() => void save()}
-      onCancel={() => setEditor(null)}
-      onRunVersion={setPicked}
-      onRun={() => void startRun()}
-    />
+    <>
+      <SavedTestsView
+        cases={cases}
+        unavailable={unavailable}
+        editor={editor}
+        error={error}
+        versions={versions}
+        runVersion={runVersion}
+        run={run}
+        running={run?.status === "running"}
+        onAdd={() => setEditor({ caseId: null, text: NEW_CASE, error: null })}
+        onEdit={(c) => setEditor({ caseId: c.id, text: JSON.stringify(c.case, null, 2), error: null })}
+        onRemove={setRemoving}
+        onEditorText={(t) => editor && setEditor({ ...editor, text: t })}
+        onSave={() => void save()}
+        onCancel={() => setEditor(null)}
+        onRunVersion={setPicked}
+        onRun={() => void startRun()}
+      />
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={REMOVE_QUESTION}
+        description="Other saved tests and past versions are not affected."
+        confirmLabel="Remove"
+        destructive
+        onConfirm={() => (removing ? remove(removing) : undefined)}
+      />
+    </>
   );
 }

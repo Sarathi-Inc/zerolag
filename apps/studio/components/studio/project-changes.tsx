@@ -44,16 +44,17 @@ function VersionItem({
           {relativeTime(v.createdAt)} · {testsText(v)}
         </p>
       </div>
-      <div className="shrink-0 self-center">
+      <div className="flex shrink-0 items-center gap-2 self-center">
         {live ? (
           <span className="rounded-full bg-primary-soft px-2 py-0.5 text-xs font-medium text-text">Live</span>
         ) : current ? (
           <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-medium text-text">Current</span>
-        ) : (
+        ) : null}
+        {!current ? (
           <Button variant="secondary" disabled={busy} onClick={() => onRevert(v.number)}>
             Revert to v{v.number}
           </Button>
-        )}
+        ) : null}
       </div>
     </li>
   );
@@ -62,7 +63,8 @@ function VersionItem({
 /**
  * The agent's history, newest first: versions with their test results and a Revert button,
  * and the other changes (a revert, a saved test added, edited or removed) as plain lines.
- * A deployed agent shows `Live` on the version it runs; the pinned one shows `Current`.
+ * A deployed agent shows `Live` on the version it runs (with Revert too when another version is
+ * the pinned one); the pinned one shows `Current`.
  */
 export function ChangesList({
   data,

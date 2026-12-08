@@ -8,6 +8,8 @@ import {
   checksSummary,
   followRun,
   inputPreview,
+  loadLatestRun,
+  REMOVE_QUESTION,
   SavedTestsView,
   type SavedTestsViewProps,
 } from "@/components/studio/saved-tests";
@@ -143,5 +145,21 @@ describe("run results and polling", () => {
     const out = await go(async () => (++n < 3 ? running : { ...running, status: "done" }));
     expect(out.stops).toEqual([null]);
     expect(out.runs).toBe(3);
+  });
+});
+
+describe("latest run and removal", () => {
+  it("resumes the newest run, or nothing when there is none", async () => {
+    const run: CaseRun = { id: "r", version: 2, status: "running", passed: 0, total: 0, results: [], error: null };
+    expect(await loadLatestRun(async () => run)).toEqual(run);
+    expect(
+      await loadLatestRun(async () => {
+        throw new ApiError(404, "No test runs yet for this agent.");
+      }),
+    ).toBeNull();
+  });
+
+  it("asks before removing a saved case", () => {
+    expect(REMOVE_QUESTION).toBe("Remove this saved test case? It can't be restored.");
   });
 });
