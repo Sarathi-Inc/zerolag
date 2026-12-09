@@ -46,7 +46,6 @@ const props = (items: FeedbackItem[], o: Partial<FeedbackListProps> = {}): Feedb
   template: "chat",
   editor: null,
   busyId: null,
-  notes: {},
   onAccept: noop,
   onEditorText: noop,
   onSaveCase: noop,
@@ -116,6 +115,15 @@ describe("Feedback inbox", () => {
     expect(html([item({ ...pref, source: "owner" })])).not.toContain("Save to their memory");
     expect(html([item()])).not.toContain("Save to their memory");
     expect(canSavePreference(pref, true, "chat")).toBe(true);
+  });
+
+  it("shows the server's status note, and hides Save once it says saved", () => {
+    expect(html([item({ status: "dismissed", statusNote: "Not useful" })])).toContain("Not useful");
+    const saved = item({ label: "preference", status: "preference", draft: null, statusNote: "Saved to their memory." });
+    const h = html([saved]);
+    expect(h).toContain("Saved to their memory.");
+    expect(h).not.toContain("Save to their memory<");
+    expect(canSavePreference(saved, true, "chat")).toBe(false);
   });
 
   it("calls the right routes for accept, dismiss, relabel, sort and save-preference", async () => {

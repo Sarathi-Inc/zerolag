@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import { rateRun } from "@/lib/data";
@@ -14,6 +14,7 @@ export interface RateRunViewProps {
   text: string;
   busy: boolean;
   done: string | null;
+  rated?: "up" | "down" | null;
   error: string | null;
   onUp: () => void;
   onDown: () => void;
@@ -22,13 +23,14 @@ export interface RateRunViewProps {
 }
 
 export function RateRunView(p: RateRunViewProps) {
+  const fieldId = useId();
   return (
     <div className="flex flex-col gap-2" data-testid="rate-run">
       <div className="flex items-center gap-1">
-        <Button variant="tertiary" size="sm" aria-label="Good answer" disabled={p.busy} onClick={p.onUp}>
+        <Button variant="tertiary" size="sm" aria-label="Good answer" aria-pressed={p.rated === "up"} disabled={p.busy} onClick={p.onUp}>
           <ThumbsUp aria-hidden="true" />
         </Button>
-        <Button variant="tertiary" size="sm" aria-label="Bad answer" disabled={p.busy} onClick={p.onDown}>
+        <Button variant="tertiary" size="sm" aria-label="Bad answer" aria-pressed={p.rated === "down"} disabled={p.busy} onClick={p.onDown}>
           <ThumbsDown aria-hidden="true" />
         </Button>
         {p.done ? (
@@ -39,11 +41,11 @@ export function RateRunView(p: RateRunViewProps) {
       </div>
       {p.open ? (
         <div className="flex flex-col gap-2">
-          <label className="text-[13px] text-text" htmlFor="rate-correction">
+          <label className="text-[13px] text-text" htmlFor={fieldId}>
             What should it have said?
           </label>
           <Textarea
-            id="rate-correction"
+            id={fieldId}
             value={p.text}
             maxLength={CORRECTION_MAX}
             onChange={(e) => p.onText(e.target.value)}
@@ -70,6 +72,7 @@ export function RateRun({ projectId, runId, from }: { projectId: string; runId: 
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [rated, setRated] = useState<"up" | "down" | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,6 +83,7 @@ export function RateRun({ projectId, runId, from }: { projectId: string; runId: 
       const correction = rating === "down" ? text.trim() : "";
       const item = await rateRun(projectId, { runId, rating, ...(correction ? { correction } : {}), from });
       setDone(item.statusText);
+      setRated(rating);
       setOpen(false);
     } catch (e) {
       setError(errorMessage(e, "Couldn't send that — try again."));
@@ -94,6 +98,7 @@ export function RateRun({ projectId, runId, from }: { projectId: string; runId: 
       text={text}
       busy={busy}
       done={done}
+      rated={rated}
       error={error}
       onUp={() => {
         setOpen(false);

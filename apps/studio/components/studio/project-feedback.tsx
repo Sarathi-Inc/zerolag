@@ -56,8 +56,10 @@ export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Ra
 export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status !== "dismissed";
 
 /** Save to their memory: a user's preference, on a chat agent that has memory. */
+export const SAVED_NOTE = "Saved to their memory.";
+
 export function canSavePreference(i: FeedbackItem, hasMemory: boolean, template: string): boolean {
-  return i.source === "caller" && i.label === "preference" && hasMemory && template === "chat";
+  return i.statusNote !== SAVED_NOTE && i.source === "caller" && i.label === "preference" && hasMemory && template === "chat";
 }
 
 export const ACCEPT_UP_QUESTION = "This answer was rated thumbs up. Add it as a test case anyway?";
@@ -74,7 +76,6 @@ export interface FeedbackListProps {
   template: string;
   editor: FeedbackEditor | null;
   busyId: string | null;
-  notes: Record<string, string>;
   onAccept: (i: FeedbackItem) => void;
   onEditorText: (t: string) => void;
   onSaveCase: () => void;
@@ -129,7 +130,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
   const busy = p.busyId === i.id;
   const editing = p.editor?.itemId === i.id ? p.editor : null;
   const history = i.history ?? [];
-  const note = p.notes[i.id] ?? i.statusNote;
+  const note = i.statusNote;
   return (
     <li className="flex flex-col gap-3 p-4" data-testid="feedback-item">
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
@@ -283,7 +284,6 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
   const [editor, setEditor] = useState<FeedbackEditor | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notes, setNotes] = useState<Record<string, string>>({});
   const [askUp, setAskUp] = useState<FeedbackItem | null>(null);
 
   useEffect(() => {
@@ -316,7 +316,6 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
       try {
         await call();
         setEditor(null);
-        setNotes((n) => ({ ...n, [i.id]: "" }));
         reload();
         return true;
       } catch (e) {
@@ -414,7 +413,6 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
                 template={template}
                 editor={editor}
                 busyId={busyId}
-                notes={notes}
                 onAccept={(i) => (i.rating === "up" ? setAskUp(i) : openEditor(i))}
                 onEditorText={(t) => setEditor((e) => (e ? { ...e, text: t } : e))}
                 onSaveCase={saveCase}

@@ -31,6 +31,13 @@ describe("RateRun", () => {
     expect(html({ error: "Nope." })).toContain('role="alert"');
   });
 
+  it("marks the chosen thumb as pressed and still allows re-rating", () => {
+    const h = html({ rated: "down", done: "Saved" });
+    expect(h).toContain('aria-label="Bad answer" aria-pressed="true"');
+    expect(h).toContain('aria-label="Good answer" aria-pressed="false"');
+    expect(h).not.toContain('disabled=""');
+  });
+
   it("posts {runId, rating, correction, from} to the feedback route", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ statusText: "Turned into a test case" }), { status: 201 }));
     vi.stubGlobal("fetch", fetchMock);
