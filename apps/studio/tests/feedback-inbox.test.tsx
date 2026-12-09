@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ApiError } from "@/lib/api";
 import {
+  ACCEPT_SUSPICIOUS_QUESTION,
+  ACCEPT_UP_QUESTION,
+  acceptQuestion,
+  isTemplateGate,
+  unreadableText,
   canSavePreference,
   FeedbackList,
   StatusChips,
@@ -26,7 +32,7 @@ const item = (o: Partial<FeedbackItem> = {}): FeedbackItem => ({
   input: "hi",
   output: "Yo",
   history: [{ role: "user", content: "earlier" }],
-  userId: "user-secret-42",
+  hasUser: true,
   label: "fix",
   labelReason: "It missed the greeting",
   duplicateOf: null,
@@ -83,6 +89,7 @@ describe("Feedback inbox", () => {
     expect(h).toContain("Waiting for you to add it as a test case");
     expect(h).toContain("Conversation");
     expect(h).not.toContain("user-secret-42");
+    expect(Object.keys(item())).not.toContain("userId");
     expect(html([item({ source: "owner" })])).toContain("You");
   });
 
@@ -124,6 +131,23 @@ describe("Feedback inbox", () => {
     expect(h).toContain("Saved to their memory.");
     expect(h).not.toContain("Save to their memory<");
     expect(canSavePreference(saved, true, "chat")).toBe(false);
+  });
+
+  it("asks before adding a suspicious or thumbs-up item, never for a plain fix", () => {
+    expect(acceptQuestion(item())).toBeNull();
+    expect(acceptQuestion(item({ label: "suspicious" }))).toBe(ACCEPT_SUSPICIOUS_QUESTION);
+    expect(acceptQuestion(item({ rating: "up", label: "suspicious" }))).toBe(ACCEPT_UP_QUESTION);
+    expect(acceptQuestion(item({ rating: "up" }))).toBe(ACCEPT_UP_QUESTION);
+  });
+
+  it("tells the template gate from other 409s, and offers no memory save without a user", () => {
+    const gate = "Saved test sets are for chat and io agents.";
+    expect(isTemplateGate(new ApiError(409, gate))).toBe(true);
+    expect(isTemplateGate(new ApiError(409, "That page marker isn't valid."))).toBe(false);
+    expect(isTemplateGate(new Error("x"))).toBe(false);
+    expect(unreadableText(2)).toBe("2 items couldn't be opened and are left out.");
+    const pref = item({ label: "preference", status: "preference", draft: null, hasUser: false });
+    expect(canSavePreference(pref, true, "chat")).toBe(false);
   });
 
   it("calls the right routes for accept, dismiss, relabel, sort and save-preference", async () => {

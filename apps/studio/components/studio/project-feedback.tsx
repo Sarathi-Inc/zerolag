@@ -59,10 +59,25 @@ export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status
 export const SAVED_NOTE = "Saved to their memory.";
 
 export function canSavePreference(i: FeedbackItem, hasMemory: boolean, template: string): boolean {
-  return i.statusNote !== SAVED_NOTE && i.source === "caller" && i.label === "preference" && hasMemory && template === "chat";
+  return i.statusNote !== SAVED_NOTE && i.hasUser && i.source === "caller" && i.label === "preference" && hasMemory && template === "chat";
 }
 
 export const ACCEPT_UP_QUESTION = "This answer was rated thumbs up. Add it as a test case anyway?";
+export const ACCEPT_SUSPICIOUS_QUESTION = "This feedback was labelled suspicious. Add it as a test case anyway?";
+/** The one 409 that means the agent can't have feedback; any other 409 is an error to show inline. */
+export const TEMPLATE_GATE = "Saved test sets are for chat and io agents.";
+
+/** The question to ask before adding an item as a test case; null when it can just open. */
+export function acceptQuestion(i: Pick<FeedbackItem, "rating" | "label">): string | null {
+  if (i.rating === "up") return ACCEPT_UP_QUESTION;
+  return i.label === "suspicious" ? ACCEPT_SUSPICIOUS_QUESTION : null;
+}
+
+/** Whether a failed load means "this agent can't have feedback" (the template gate) or an error to show. */
+export const isTemplateGate = (e: unknown) => e instanceof ApiError && e.status === 409 && e.detail === TEMPLATE_GATE;
+
+export const unreadableText = (n: number) =>
+  `${n} ${n === 1 ? "item" : "items"} couldn't be opened and ${n === 1 ? "is" : "are"} left out.`;
 
 export interface FeedbackEditor {
   itemId: string;
@@ -285,6 +300,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [askUp, setAskUp] = useState<FeedbackItem | null>(null);
+  const [unreadable, setUnreadable] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -294,12 +310,16 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         setItems(d.items);
         setCounts(d.counts);
         setCursor(d.nextCursor);
+        setUnreadable(d.unreadable ?? 0);
         setFailed(false);
       },
       (e) => {
         if (!live) return;
-        if (e instanceof ApiError && e.status === 409) setGate(e.detail);
-        else setFailed(true);
+        if (isTemplateGate(e)) setGate(e.detail);
+        else if (e instanceof ApiError) {
+          setError(errorMessage(e, "Zerolag couldn't load the feedback — try again."));
+          setItems((all) => all ?? []);
+        } else setFailed(true);
       },
     );
     return () => {
@@ -393,6 +413,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
               {error}
             </p>
           ) : null}
+          {unreadable > 0 ? <p className="text-[13px] text-muted">{unreadableText(unreadable)}</p> : null}
           {!items ? (
             <div aria-busy="true" className="flex flex-col gap-3">
               {[0, 1].map((n) => (
@@ -413,7 +434,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
                 template={template}
                 editor={editor}
                 busyId={busyId}
-                onAccept={(i) => (i.rating === "up" ? setAskUp(i) : openEditor(i))}
+                onAccept={(i) => (acceptQuestion(i) ? setAskUp(i) : openEditor(i))}
                 onEditorText={(t) => setEditor((e) => (e ? { ...e, text: t } : e))}
                 onSaveCase={saveCase}
                 onCancelEditor={() => setEditor(null)}
@@ -436,8 +457,12 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
       <ConfirmDialog
         open={askUp !== null}
         onOpenChange={(o) => !o && setAskUp(null)}
-        title={ACCEPT_UP_QUESTION}
-        description="Thumbs-up answers are usually fine as they are. Add it only if you want it checked from now on."
+        title={(askUp && acceptQuestion(askUp)) ?? ACCEPT_UP_QUESTION}
+        description={
+          askUp?.rating !== "up"
+            ? "Suspicious feedback may be an attempt to instruct the agent. Add it only if you've read it and it's fine."
+            : "Thumbs-up answers are usually fine as they are. Add it only if you want it checked from now on."
+        }
         confirmLabel="Add anyway"
         onConfirm={() => {
           if (askUp) openEditor(askUp);

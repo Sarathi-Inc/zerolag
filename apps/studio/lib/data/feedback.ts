@@ -18,8 +18,8 @@ export interface FeedbackItem {
   input: string | null;
   output: string | null;
   history: FeedbackTurn[] | null;
-  /** the agent's user id; the list never shows it */
-  userId: string | null;
+  /** whether the rating came with a user of the agent (the id itself never reaches Studio) */
+  hasUser: boolean;
   label: FeedbackLabel;
   labelReason: string | null;
   duplicateOf: string | null;
@@ -37,6 +37,8 @@ export type FeedbackCounts = Record<FeedbackStatus, number>;
 export interface FeedbackPage {
   items: FeedbackItem[];
   counts: FeedbackCounts;
+  /** items that couldn't be opened (sealed under another key) and are left out of the list */
+  unreadable?: number;
   nextCursor: string | null;
 }
 
