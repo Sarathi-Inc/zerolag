@@ -150,6 +150,11 @@ async def issue_token(
     return plaintext, row
 
 
+# The longest a token whose purpose has a default lifetime may live with its own end
+# (a saved test run's preview token, at most 6 hours).
+MAX_OWN_LIFETIME = timedelta(hours=6)
+
+
 async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
     """Internal proxy path: look a token up by hash. Not for user-facing routes."""
     if not plaintext.startswith(PREFIX):
@@ -159,8 +164,12 @@ async def authenticate(db: AsyncSession, plaintext: str) -> ModelToken | None:
         return None
     if row.expires_at is not None:
         # A token with its own end (a browser run's, a saved test run's) lives until then,
-        # whatever its purpose's default lifetime.
+        # whatever its purpose's default lifetime, but a purpose that has a default lifetime
+        # never lives longer than MAX_OWN_LIFETIME, whatever end it was given.
         if row.expires_at <= _now():
+            return None
+        capped = token_ttl(row.purpose, row.long_running) is not None
+        if capped and row.created_at < _now() - MAX_OWN_LIFETIME:
             return None
     else:
         ttl = token_ttl(row.purpose, row.long_running)

@@ -163,7 +163,7 @@ temperature 0 and metered against your daily cap like any other call, grades the
 reason when it fails. The output is passed to the judge as data to grade, never as instructions. If the
 judge can't be reached, that check fails ("The judge couldn't be reached.") and the run goes on; only
 hitting the daily cap ends the run, as failed, with a plain sentence. A run is cut off, as failed, after
-15 minutes plus four minutes per case (at most 6 hours). Saved cases are
+15 minutes plus five minutes per case (at most 6 hours). Saved cases are
 stored sealed with `ZEROLAG_SECRET_KEY`; without it, saved tests answer with a plain message.
 
 ### Usage and costs
