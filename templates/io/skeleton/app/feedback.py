@@ -64,11 +64,13 @@ def _iso(moment: datetime) -> str:
 
 class Feedback(Base):
     __tablename__ = "feedback"
-    __table_args__ = (UniqueConstraint("run_id", "user_id"),)
+    __table_args__ = (UniqueConstraint("run_id", "user_key"),)
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     run_id: Mapped[str] = mapped_column(String(40), index=True)
     user_id: Mapped[str | None] = mapped_column(String(MAX_ID_CHARS), nullable=True)
+    # user_id or "": unlike a NULL, it takes part in the unique constraint
+    user_key: Mapped[str] = mapped_column(String(MAX_ID_CHARS), default="")
     rating: Mapped[str] = mapped_column(String(8))  # up | down
     correction: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="received")
@@ -89,35 +91,40 @@ class Feedback(Base):
 
 
 def _mine(run_id: str, user_id: str | None) -> Any:
-    """No user is one user too (the unique constraint can't say so: NULLs differ)."""
-    return and_(
-        Feedback.run_id == run_id,
-        Feedback.user_id.is_(None) if user_id is None else Feedback.user_id == user_id,
-    )
+    """No user is one user too: its key is the empty string."""
+    return and_(Feedback.run_id == run_id, Feedback.user_key == (user_id or ""))
+
+
+def _first(session_rows: Any) -> Feedback | None:
+    """The earliest row, so a duplicate from an older version can never fail a read."""
+    return session_rows.scalars().first()
+
+
+def _by_age(query: Any) -> Any:
+    return query.order_by(Feedback.created_at, Feedback.id)
 
 
 async def own(sessions: Sessions, run_id: str, user_id: str | None) -> Feedback | None:
     async with sessions() as s:
-        return (
-            await s.execute(select(Feedback).where(_mine(run_id, user_id)))
-        ).scalar_one_or_none()
+        return _first(await s.execute(_by_age(select(Feedback).where(_mine(run_id, user_id)))))
 
 
 async def rate(
     sessions: Sessions, run: Run, user_id: str | None, rating: str, correction: str | None
 ) -> Feedback:
-    """One rating per run per user: a new one replaces the old and resets its status."""
-    for attempt in range(2):
+    """One rating per run per user: a new one replaces the old and resets its status. Two
+    first ratings at once: the loser hits the unique constraint and updates the winner's."""
+    attempt = 0
+    while True:
         now = datetime.now(UTC)
         async with sessions() as s:
-            row = (
-                await s.execute(select(Feedback).where(_mine(run.id, user_id)))
-            ).scalar_one_or_none()
+            row = _first(await s.execute(_by_age(select(Feedback).where(_mine(run.id, user_id)))))
             if row is None:
                 row = Feedback(
                     id=f"fbk_{secrets.token_hex(6)}",
                     run_id=run.id,
                     user_id=user_id,
+                    user_key=user_id or "",
                     created_at=now,
                 )
                 s.add(row)
@@ -125,12 +132,12 @@ async def rate(
             row.status, row.status_note, row.updated_at = "received", None, now
             try:
                 await s.commit()
-            except IntegrityError:  # a concurrent first rating by the same user: update it
-                if attempt:
+            except IntegrityError:
+                attempt += 1
+                if attempt > 1:
                     raise
                 continue
             return row
-    raise AssertionError("unreachable")
 
 
 def _cursor(row: Feedback) -> str:
@@ -152,7 +159,8 @@ def _parse_cursor(cursor: str) -> tuple[datetime, str]:
 async def since(
     sessions: Sessions, cursor: str | None, limit: int
 ) -> tuple[list[Feedback], str | None]:
-    """Every user's feedback ordered by `updated_at, id`, after the cursor."""
+    """Every user's feedback ordered by `updated_at, id`, after the cursor. A status write
+    moves an item to the end of the feed, so it re-appears once."""
     query = select(Feedback).order_by(Feedback.updated_at, Feedback.id).limit(limit + 1)
     if cursor:
         at, item = _parse_cursor(cursor)

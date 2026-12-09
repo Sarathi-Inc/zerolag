@@ -270,3 +270,19 @@ async def test_feedback_needs_the_key(make_agent, path):
     async with make_agent() as agent:
         r = await agent.client.get(path)
     assert r.status_code == 401
+
+
+async def test_two_first_ratings_without_a_user_make_one_row(make_agent):
+    import asyncio
+
+    async with make_agent(replies=["x"]) as agent:
+        run_id = await ask(agent, "hi", agent.auth)
+        a, b = await asyncio.gather(
+            rate(agent, run_id, agent.auth, rating="up"),
+            rate(agent, run_id, agent.auth, rating="down"),
+        )
+        got = await agent.client.get(f"/v1/runs/{run_id}/feedback", headers=agent.auth)
+        items = (await agent.client.get("/v1/feedback", headers=agent.auth)).json()["items"]
+    assert a.status_code == 200 and b.status_code == 200
+    assert a.json()["id"] == b.json()["id"] == got.json()["id"]
+    assert len(items) == 1
