@@ -193,18 +193,14 @@ async def add_case(
     db, settings = scope.db, request.app.state.settings
     project, plan = await _saved_project(scope, project_id)
     case = _checked(body, plan)
-    await db.refresh(project, with_for_update=True)  # one writer at a time: the cap and hash hold
-    if await saved.count(db, project.id) >= saved.MAX_SAVED_CASES:
-        raise HTTPException(status_code=409, detail=saved.OVER_CAP)
-    if await saved.find_by_hash(db, project.id, saved.case_hash(case)) is not None:
-        raise HTTPException(status_code=409, detail=saved.DUPLICATE)
     try:
-        row = await saved.add_case(db, settings, project.id, project.owner_id, "owner", case)
+        row = await store.add_saved_case(
+            db, settings, project, project.owner_id, "owner", case, "Added a saved test case."
+        )
+    except saved.CaseRefused as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:
         raise _plain(e) from None
-    await store.record_change(
-        db, project.id, project.owner_id, "case_added", "Added a saved test case."
-    )
     await db.commit()
     await db.refresh(row)
     try:

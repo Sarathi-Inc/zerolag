@@ -22,6 +22,7 @@ from zerolag.connections.approval_routes import sweep_forever
 from zerolag.connections.routes import router as connections_router
 from zerolag.db import make_engine, make_sessionmaker
 from zerolag.employees.routes import router as employees_router
+from zerolag.feedback.routes import router as feedback_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
@@ -228,6 +229,7 @@ def create_app(
     app.include_router(preview.router)
     app.include_router(deploy.router)
     app.include_router(versions_router)
+    app.include_router(feedback_router)
     app.include_router(activity.router)
     app.include_router(connections_router)
     app.include_router(approvals_router)

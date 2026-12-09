@@ -373,6 +373,8 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.endswith("/feedback"):
+        return {"json": {"runId": "run_1", "rating": "down", "from": "test"}}
     if path.endswith("/changes/revert"):
         return {"json": {"version": 1}}
     if path.endswith("/cases/runs"):
@@ -417,6 +419,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/cases/runs/latest"): _create_project,
     ("PUT", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild-template"): _create_project,
     ("POST", "/api/projects/{project_id}/preview"): _create_project,

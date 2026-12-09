@@ -1,0 +1,77 @@
+"""Feedback items: one rated run, its sealed contents, the sorter's label and its status."""
+
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from zerolag.db import Base
+from zerolag.ids import new_id
+
+SOURCES = ("owner", "caller")
+RATINGS = ("up", "down")
+LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
+STATUSES = ("received", "case_waiting", "case_added", "preference", "duplicate", "dismissed")
+STATUS_TEXT = {
+    "received": "Received",
+    "case_waiting": "Turned into a test case, waiting for the owner",
+    "case_added": "Turned into a test case",
+    "preference": "Not used: personal preference",
+    "duplicate": "Not used: duplicate",
+    "dismissed": "Not used: dismissed",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({','.join(repr(v) for v in values)})"
+
+
+class FeedbackItem(Base):
+    __tablename__ = "feedback_items"
+    __table_args__ = (
+        UniqueConstraint("project_id", "agent_feedback_id", name="uq_feedback_items_agent_fb"),
+        CheckConstraint(_in("source", SOURCES), name="ck_feedback_items_source"),
+        CheckConstraint(_in("rating", RATINGS), name="ck_feedback_items_rating"),
+        CheckConstraint(_in("label", LABELS), name="ck_feedback_items_label"),
+        CheckConstraint(_in("status", STATUSES), name="ck_feedback_items_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("fbi"))
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    source: Mapped[str] = mapped_column(String)
+    agent_feedback_id: Mapped[str | None] = mapped_column(String, default=None)
+    run_id: Mapped[str] = mapped_column(String)
+    rating: Mapped[str] = mapped_column(String)
+    # sealed {"correction", "input", "output", "history", "userId"}
+    content_ciphertext: Mapped[str] = mapped_column(Text)
+    label: Mapped[str] = mapped_column(String, default="unlabelled")
+    label_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    duplicate_of: Mapped[str | None] = mapped_column(
+        ForeignKey("feedback_items.id", ondelete="SET NULL"), default=None
+    )
+    status: Mapped[str] = mapped_column(String, default="received")
+    status_note: Mapped[str | None] = mapped_column(Text, default=None)
+    draft_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
+    case_id: Mapped[str | None] = mapped_column(
+        ForeignKey("saved_cases.id", ondelete="SET NULL"), default=None
+    )
+    version_number: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )

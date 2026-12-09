@@ -30,6 +30,10 @@ DUPLICATE = "That test case is already saved."
 CASES_PATH = "tests/cases.yaml"
 
 
+class CaseRefused(Exception):
+    """A case was not added: the saved set is full or already has it. The message is plain."""
+
+
 def case_hash(case: dict[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(case, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()

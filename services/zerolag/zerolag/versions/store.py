@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import Project
 from zerolag.generate.models import Build
-from zerolag.versions.cases import copy_build_cases
-from zerolag.versions.models import AgentChange, AgentVersion
+from zerolag.versions import cases as saved
+from zerolag.versions.cases import CaseRefused, copy_build_cases
+from zerolag.versions.models import AgentChange, AgentVersion, SavedCase
 
 TEMPLATE_SUMMARY = "Rebuilt on the latest template."
 
@@ -35,6 +36,28 @@ async def record_change(
     db.add(change)
     await db.flush()
     return change
+
+
+async def add_saved_case(
+    db: AsyncSession,
+    settings: Any,
+    project: Project,
+    owner_id: str,
+    source: str,
+    case: dict[str, Any],
+    summary: str,
+) -> SavedCase:
+    """Add one valid case to the agent's saved set and note it in the Changes list. Locks the
+    project row so the cap and the duplicate check hold; raises `CaseRefused` (a plain sentence)
+    when the set is full or already has the case. The caller commits."""
+    await db.refresh(project, with_for_update=True)
+    if await saved.count(db, project.id) >= saved.MAX_SAVED_CASES:
+        raise CaseRefused(saved.OVER_CAP)
+    if await saved.find_by_hash(db, project.id, saved.case_hash(case)) is not None:
+        raise CaseRefused(saved.DUPLICATE)
+    row = await saved.add_case(db, settings, project.id, owner_id, source, case)
+    await record_change(db, project.id, owner_id, "case_added", summary)
+    return row
 
 
 async def add_version(db: AsyncSession, build: Build, kind: str, settings: Any) -> AgentVersion:
