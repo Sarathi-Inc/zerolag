@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from . import memory
+from . import feedback, memory
 from .caller import current_user
 from .model import Model, ModelError
 from .settings import Settings
@@ -142,7 +142,33 @@ class Runner(Store):
 
     async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
         result = await session.execute(delete(Conversation).where(Conversation.user_id == user_id))
-        return result.rowcount + await memory.delete_user(session, user_id)
+        return (
+            result.rowcount
+            + await memory.delete_user(session, user_id)
+            + await feedback.delete_user(session, user_id)
+        )
+
+    async def feedback_history(self, session: AsyncSession, run: Run) -> list[dict[str, Any]]:
+        """The turns of a conversation before a rated run, oldest first."""
+        if run.conversation_id is None:
+            return []
+        turns = (
+            await session.execute(
+                select(Run)
+                .where(
+                    Run.conversation_id == run.conversation_id,
+                    Run.status == "succeeded",
+                    Run.seq < run.seq,
+                )
+                .order_by(Run.seq.desc())
+                .limit(feedback.MAX_HISTORY_RUNS)
+            )
+        ).scalars()
+        messages: list[dict[str, Any]] = []
+        for turn in reversed(list(turns)):
+            messages.append({"role": "user", "content": turn.input})
+            messages.append({"role": "assistant", "content": turn.output})
+        return messages
 
     async def _history(self, conversation_id: str, user_id: str | None) -> list[dict[str, Any]]:
         async with self.sessions() as s:

@@ -79,6 +79,10 @@ curl -s localhost:8000/v1/conversations/conv_…/messages \
 - `GET /v1/runs/{run_id}`: one run, with its tokens, latency and any error.
 - `GET /v1/runs?limit=20&cursor=…`: run history, newest first; pass `next_cursor` to page. A call with no user header sees only the anonymous user's runs; add `allUsers=true` (to this and to `GET /v1/runs/{run_id}`) to read every user's runs. With a user header the header wins.
 - `DELETE /v1/users/{user_id}`: erase everything the agent holds for that user (answers 204; `X-Deleted` counts what went).
+- `POST /v1/runs/{run_id}/feedback` with `{"rating": "up"|"down", "correction"?: "…"}` (correction up to 2,000 characters): rate a run you can read (404 "No run with that id." otherwise). One rating per run per user; rating again replaces it and resets its status to `received`. Answers `{"id", "rating", "correction", "status", "statusNote", "createdAt", "updatedAt"}`.
+- `GET /v1/runs/{run_id}/feedback`: your own feedback on that run, or 404 "No feedback on that run.".
+- `GET /v1/feedback?since=…&limit=50` (key holder only: send no `X-User-Id`, else 403): every user's feedback, oldest update first, as `{"items": [{"id", "runId", "userId", "rating", "correction", "status", "createdAt", "updatedAt", "run": {"input", "output", "conversationId", "createdAt"}, "history": [{"role", "content"}]}], "next": "…"|null}`; pass `next` as `since` for the next page. `history` holds the conversation turns before the rated run (at most 20 earlier runs; always empty for an agent without conversations).
+- `PUT /v1/feedback/{id}/status` with `{"status", "note"?}` (key holder only): record what became of an item (204; 404 if there is no such item). Statuses: `received`, `case_waiting`, `case_added`, `preference`, `duplicate`, `dismissed`, `proposed`, `live`, `reverted`.
 - `GET /health`: liveness, no key needed.
 
 ## MCP
