@@ -3,7 +3,7 @@
 Owner-scoped through `OwnerScope`: another person's project is a 404. Chat and io agents only.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -173,11 +173,19 @@ async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> di
     return out
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _cursor_of(item: FeedbackItem) -> str:
+    """URL-safe page marker: microseconds since the epoch, a dot, the item id."""
+    return f"{(item.created_at - _EPOCH) // timedelta(microseconds=1)}.{item.id}"
+
+
 def _cursor(value: str) -> tuple[datetime, str]:
-    stamp, _, iid = value.partition("|")
+    micros, _, iid = value.partition(".")
     try:
-        return datetime.fromisoformat(stamp), iid
-    except ValueError:
+        return _EPOCH + timedelta(microseconds=int(micros)), iid
+    except (ValueError, OverflowError):
         raise HTTPException(status_code=422, detail=BAD_CURSOR) from None
 
 
@@ -227,7 +235,7 @@ async def list_feedback(
     return {
         "items": items,
         "counts": counts,
-        "nextCursor": f"{last.created_at.isoformat()}|{last.id}" if last else None,
+        "nextCursor": _cursor_of(last) if last else None,
     }
 
 
@@ -303,7 +311,7 @@ async def sort_feedback(
         raise HTTPException(status_code=409, detail=UP_NOT_SORTED)
     if item.case_id is not None:
         raise HTTPException(status_code=409, detail=ALREADY_MADE)
-    if fid in sorter._active:
+    if sorter.is_sorting(fid):
         raise HTTPException(status_code=409, detail=SORTING)
     store.reset_unsorted(item)
     caller = item.source == "caller"

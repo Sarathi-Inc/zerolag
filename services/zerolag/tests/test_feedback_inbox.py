@@ -396,3 +396,76 @@ async def test_no_second_concurrent_sort_for_one_item(app, fleet):
     await sorter.wait_idle()
     await asyncio.sleep(0)
     assert iid not in sorter._active
+
+
+# --- a sort never overwrites newer changes ------------------------------------------------------
+
+
+class Gated:
+    """A sorter model that answers `reply` only once `release` is set."""
+
+    def __init__(self, reply) -> None:
+        self.reply = reply
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def __call__(self, app, plaintext):
+        import json
+
+        from zerolag.assistant.runtime import ModelReply
+
+        async def call(model, system, messages, tools, max_tokens, temperature=None):
+            self.started.set()
+            await self.release.wait()
+            return ModelReply([{"type": "text", "text": json.dumps(self.reply)}], 0)
+
+        return call
+
+
+async def test_rating_up_during_a_sort_is_not_overwritten(app, agent_runs):
+    c, oid = await _login(app)
+    pid = await _project(app, oid, status="ready")
+    gate = Gated(FIX)
+    app.state.assistant_model_caller = gate
+    r = await c.post(_url(pid), json={"runId": "run_1", "rating": "down", "from": "test"})
+    assert r.status_code == 201
+    await asyncio.wait_for(gate.started.wait(), 5)
+    up = await c.post(_url(pid), json={"runId": "run_1", "rating": "up", "from": "test"})
+    assert up.status_code == 201
+    gate.release.set()
+    await sorter.wait_idle()
+    async with app.state.sessionmaker() as s:
+        assert list(await s.scalars(select(SavedCase))) == []
+        (item,) = list(await s.scalars(select(FeedbackItem)))
+    assert (item.rating, item.label, item.status, item.case_id) == (
+        "up", "unlabelled", "received", None,
+    )  # fmt: skip
+    assert item.draft_ciphertext is None
+
+
+async def test_dismiss_during_a_sort_stays_dismissed(app, fleet):
+    c, oid, pid, _agent = await _setup(app, fleet)
+    gate = Gated(FIX)
+    app.state.assistant_model_caller = gate
+    iid = await _add(app, pid, oid, 1, agent_feedback_id="fbk_a")
+    assert sorter.start(app, iid)
+    await asyncio.wait_for(gate.started.wait(), 5)
+    assert sorter.is_sorting(iid)
+    r = await c.post(_url(pid, iid, "dismiss"), json={"reason": "No."})
+    assert r.json()["status"] == "dismissed"
+    gate.release.set()
+    await sorter.wait_idle()
+    item = await _get(app, iid)
+    assert (item.status, item.status_note, item.label) == ("dismissed", "No.", "unlabelled")
+    assert item.draft_ciphertext is None and not sorter.is_sorting(iid)
+
+
+async def test_cursor_survives_the_query_string(app, fleet, monkeypatch):
+    c, oid, pid, _agent = await _setup(app, fleet)
+    ids = [await _add(app, pid, oid, n) for n in (1, 2, 3)]
+    monkeypatch.setattr(routes, "PAGE_MAX", 2)
+    first = (await c.get(_url(pid))).json()
+    cursor = first["nextCursor"]
+    assert all(ch.isalnum() or ch in "._-" for ch in cursor)
+    second = (await c.get(_url(pid) + "?cursor=" + cursor)).json()  # no encoding help
+    assert [i["id"] for i in first["items"] + second["items"]] == ids[::-1]
