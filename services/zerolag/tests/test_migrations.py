@@ -547,9 +547,9 @@ def test_0031_upgrade_downgrade() -> None:
         v = {"source": "owner", "rating": "down", "label": "unlabelled", "status": "received"}
         v.update(over)
         return (
-            "INSERT INTO feedback_items (id, project_id, owner_id, source, run_id, rating, "
+            "INSERT INTO feedback_items (id, project_id, owner_id, source, origin, run_id, rating, "
             "content_ciphertext, label, status, created_at, updated_at) VALUES "
-            f"('{iid}', 'p1', 'u1', '{v['source']}', 'r1', '{v['rating']}', 'x', "
+            f"('{iid}', 'p1', 'u1', '{v['source']}', 'test', 'r1', '{v['rating']}', 'x', "
             f"'{v['label']}', '{v['status']}', now(), now())"
         )
 

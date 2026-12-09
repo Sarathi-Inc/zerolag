@@ -54,6 +54,8 @@ class FeedbackItem(Base):
     )
     owner_id: Mapped[str] = mapped_column(String, index=True)
     source: Mapped[str] = mapped_column(String)
+    # Where an owner's rating came from: "test" (the Test tab) or "activity"; None for callers.
+    origin: Mapped[str | None] = mapped_column(String, default=None)
     agent_feedback_id: Mapped[str | None] = mapped_column(String, default=None)
     run_id: Mapped[str] = mapped_column(String)
     rating: Mapped[str] = mapped_column(String)

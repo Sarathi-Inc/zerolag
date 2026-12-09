@@ -28,6 +28,7 @@ def upgrade() -> None:
         sa.Column("project_id", sa.String(), nullable=False),
         sa.Column("owner_id", sa.String(), nullable=False),
         sa.Column("source", sa.String(), nullable=False),
+        sa.Column("origin", sa.String(), nullable=True),
         sa.Column("agent_feedback_id", sa.String(), nullable=True),
         sa.Column("run_id", sa.String(), nullable=False),
         sa.Column("rating", sa.String(), nullable=False),

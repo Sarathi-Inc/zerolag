@@ -143,6 +143,13 @@ def set_status(item: FeedbackItem, status: str, note: str | None = None) -> None
     item.status, item.status_note = status, note
 
 
+def reset_unsorted(item: FeedbackItem) -> None:
+    """Back to unlabelled and received, as a rating that changed no longer fits its label.
+    The caller only does this when no case was made from the item."""
+    item.label, item.label_reason, item.duplicate_of = "unlabelled", None, None
+    item.status, item.status_note, item.draft_ciphertext = "received", None, None
+
+
 def is_pending(item: FeedbackItem) -> bool:
     """A caller item whose status the agent has not been told yet."""
     return item.source == "caller" and (item.pushed_status or "received") != item.status

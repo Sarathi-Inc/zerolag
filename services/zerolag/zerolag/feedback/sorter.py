@@ -215,10 +215,12 @@ async def sort_item(app: Any, db: AsyncSession, item: FeedbackItem) -> None:
     elif verdict["label"] == "duplicate":
         item.status = "duplicate"
     elif verdict["label"] == "fix" and draft is not None:
-        if item.source == "caller":
-            item.status = "case_waiting"
-        else:
+        if item.source == "owner" and item.origin == "test":
             await _add_for_owner(db, settings, project, item, draft)
+        else:
+            # Callers' items, and runs the owner rated from Activity (content written by
+            # outside callers), wait for the owner to accept.
+            item.status = "case_waiting"
 
 
 async def _add_for_owner(
@@ -242,6 +244,7 @@ async def _add_for_owner(
 # --- in the background -----------------------------------------------------------------------
 
 _tasks: set["asyncio.Task[None]"] = set()
+_active: set[str] = set()  # item ids being sorted now: one sort per item at a time
 
 
 async def _sort_in_own_session(app: Any, item_id: str) -> None:
@@ -254,12 +257,28 @@ async def _sort_in_own_session(app: Any, item_id: str) -> None:
             await db.commit()
     except Exception:
         log.exception("could not sort feedback item %s", item_id)
+    finally:
+        _active.discard(item_id)
 
 
-def start(app: Any, item_id: str) -> None:
+def start(app: Any, item_id: str) -> bool:
+    """Sort in the background. False (nothing started) when this item is already being sorted."""
+    if item_id in _active:
+        return False
+    _active.add(item_id)
     task = asyncio.create_task(_sort_in_own_session(app, item_id))
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
+    return True
+
+
+async def sort_now(app: Any, item_id: str) -> bool:
+    """Sort and wait for it. False when this item is already being sorted."""
+    if item_id in _active:
+        return False
+    _active.add(item_id)
+    await _sort_in_own_session(app, item_id)
+    return True
 
 
 async def wait_idle() -> None:

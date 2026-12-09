@@ -364,3 +364,43 @@ async def test_feedback_item_is_visible_immediately(app, monkeypatch):
         assert probed.result == 1
     finally:
         await c.aclose()
+
+
+async def test_feedback_dismiss_is_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import select
+    from test_generate_build import _project
+
+    from zerolag.feedback import store
+    from zerolag.feedback.models import FeedbackItem
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def status(_: bytes) -> str:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(FeedbackItem.status)) or ""
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _project(app, me, status="ready")
+        async with app.state.sessionmaker() as s:
+            item = FeedbackItem(
+                project_id=pid, owner_id=me, source="owner", origin="test", run_id="r1",
+                rating="down",
+                content_ciphertext=store.seal_content({"correction": None}, app.state.settings),
+            )  # fmt: skip
+            s.add(item)
+            await s.commit()
+            iid = item.id
+        url = f"/api/projects/{pid}/feedback/{iid}/dismiss"
+        probed.arm("POST", url, status)
+        r = await c.post(url, json={"reason": "No."})
+        assert r.status_code == 200, r.text
+        assert probed.result == "dismissed"
+    finally:
+        await c.aclose()

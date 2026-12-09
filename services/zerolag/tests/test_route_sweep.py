@@ -375,6 +375,10 @@ def _attempt(method: str, path: str) -> dict:
         return {"files": [("files", ("a.txt", b"x"))]}
     if path.endswith("/feedback"):
         return {"json": {"runId": "run_1", "rating": "down", "from": "test"}}
+    if "/feedback/" in path and path.endswith("/label"):
+        return {"json": {"label": "fix"}}
+    if "/feedback/" in path and path.endswith(("/accept", "/dismiss")):
+        return {"json": {}}
     if path.endswith("/changes/revert"):
         return {"json": {"version": 1}}
     if path.endswith("/cases/runs"):
@@ -420,6 +424,12 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("PUT", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
     ("DELETE", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/feedback"): _create_project,
+    ("GET", "/api/projects/{project_id}/feedback"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/accept"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/dismiss"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/label"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/sort"): _create_project,
+    ("POST", "/api/projects/{project_id}/feedback/{fid}/save-preference"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild-template"): _create_project,
     ("POST", "/api/projects/{project_id}/preview"): _create_project,
