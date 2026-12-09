@@ -1,5 +1,6 @@
 """Feedback sync: read deployed agents' feedback, write statuses back, save a preference."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -44,6 +45,11 @@ class Agent:
         self.fail_put = False
         self.memory_status = 201
         self.reads: list[dict] = []
+        self.put_delay = 0.0
+        self.active = 0
+        self.max_active = 0
+        self.put_log: list[str] = []
+        self.memory_code: int | None = None
 
     def add(self, fid, seconds, rating="up", user="u1", correction=None, run="run_1"):
         item = {
@@ -102,7 +108,14 @@ def fleet(monkeypatch):
         if method == "PUT":
             if fake.fail_put:
                 raise httpx.ConnectError("down")
-            fake.statuses[path.rsplit("/", 2)[-2]] = body
+            fake.active += 1
+            fake.max_active = max(fake.max_active, fake.active)
+            try:
+                await asyncio.sleep(fake.put_delay)
+                fake.put_log.append(body["status"])
+                fake.statuses[path.rsplit("/", 2)[-2]] = body
+            finally:
+                fake.active -= 1
             return httpx.Response(204)
         fake.memories.append((path, body))
         return httpx.Response(fake.memory_status)
@@ -382,3 +395,51 @@ async def test_save_preference_needs_a_user_and_maps_the_agents_refusal(app, fle
     agent2.memory_status = 409
     e = await _refused(app, await _caller_item(app, pid2, oid))
     assert (e.status_code, e.detail) == (409, sync.NO_PREFERENCE)
+
+
+async def test_concurrent_pushes_for_one_item_serialise_and_end_newest(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0)
+    await sync.sync_project(app, pid)
+    item = await _item(app, pid, "fbk_a")
+    agent.put_delay = 0.05
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "case_waiting")
+        await s.commit()
+    first = asyncio.create_task(store.write_back(app, item.id))
+    await asyncio.sleep(0.02)  # the first PUT is in flight
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "dismissed")
+        await s.commit()
+    second = asyncio.create_task(store.write_back(app, item.id))
+    src = activity._Source("deployed", pid, "key-" + pid, [])
+    tick = asyncio.create_task(sync._push_pending(app, src, pid))
+    assert await asyncio.gather(first, second, tick) == [True, True, None]
+    assert agent.max_active == 1  # never two PUTs at once for the item
+    assert agent.put_log[-1] == "dismissed" and agent.statuses["fbk_a"]["status"] == "dismissed"
+    done = await _item(app, pid, "fbk_a")
+    assert done.pushed_status == "dismissed" == done.status
+
+
+async def test_the_cursor_never_moves_backwards(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 50)
+    await sync.sync_project(app, pid)
+    async with app.state.sessionmaker() as s:
+        before = (await s.get(FeedbackSync, pid)).cursor
+    agent.add("fbk_a", 55)
+    agent.add("fbk_b", 52, run="run_2")  # within the overlap, older than the cursor
+    agent.feed = [i for i in agent.feed if i["id"] == "fbk_b"]
+    await sync.sync_project(app, pid)
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(FeedbackSync, pid)).cursor >= before
+
+
+async def test_save_preference_says_when_the_key_was_refused(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet, memory=MEMORY)
+    agent.memory_status = 401
+    e = await _refused(app, await _caller_item(app, pid, oid))
+    assert (e.status_code, e.detail) == (502, sync.KEY_REFUSED)

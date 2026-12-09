@@ -1,6 +1,8 @@
 """Feedback items: sealed contents, the item JSON, the per-agent cap. No commits here."""
 
+import asyncio
 import logging
+import weakref
 from typing import Any
 
 import httpx
@@ -146,47 +148,58 @@ def is_pending(item: FeedbackItem) -> bool:
     return item.source == "caller" and (item.pushed_status or "received") != item.status
 
 
-async def push_status(app: Any, src: Any, item: FeedbackItem) -> bool:
-    """PUT one caller item's status to the agent; True (and `pushed_status` set) when the agent
-    took it, or no longer has the item. Never raises; the caller commits."""
-    if not item.agent_feedback_id:
-        return False
-    body = {"status": item.status, "note": (item.status_note or "")[:NOTE_MAX] or None}
-    try:
-        r = await agents.call_agent(
-            app,
-            src.container,
-            src.key,
-            "PUT",
-            f"/v1/feedback/{item.agent_feedback_id}/status",
-            body,
-        )
-    except (httpx.HTTPError, RuntimeUnavailable) as e:
-        log.warning("couldn't write a feedback status to %s: %r", src.container, e)
-        return False
-    if r.status_code in (204, 404):  # 404: the agent dropped it; nothing to keep in step
-        item.pushed_status = item.status
+_push_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+async def push_item(app: Any, src: Any, item_id: str) -> bool:
+    """Send one caller item's current status to its agent. Pushes for one item run one at a
+    time (a lock per item, in this process), and each reads the status afresh once it holds the
+    lock, so the agent always ends with the newest one and `pushed_status` is what it holds.
+    No connection is held while the agent answers. True when the agent took it, the item needs
+    no push, or the agent no longer has it; False (the next sync retries) otherwise."""
+    lock = _push_locks.get(item_id)
+    if lock is None:
+        lock = _push_locks[item_id] = asyncio.Lock()
+    async with lock:
+        async with app.state.sessionmaker() as db:
+            item = await db.get(FeedbackItem, item_id)
+            if item is None:
+                return True
+            if not item.agent_feedback_id or item.source != "caller":
+                return True
+            if not is_pending(item):
+                return True
+            fid, status, note = item.agent_feedback_id, item.status, item.status_note
+            await db.commit()
+        body = {"status": status, "note": (note or "")[:NOTE_MAX] or None}
+        try:
+            r = await agents.call_agent(
+                app, src.container, src.key, "PUT", f"/v1/feedback/{fid}/status", body
+            )
+        except (httpx.HTTPError, RuntimeUnavailable) as e:
+            log.warning("couldn't write a feedback status to an agent: %s", type(e).__name__)
+            return False
+        if r.status_code not in (204, 404):  # 404: the agent dropped it; nothing to keep in step
+            log.warning("an agent refused a feedback status (%s)", r.status_code)
+            return False
+        async with app.state.sessionmaker() as db:
+            item = await db.get(FeedbackItem, item_id)
+            if item is not None:
+                item.pushed_status = status  # what the agent holds now
+            await db.commit()
         return True
-    log.warning("agent %s refused a feedback status (%s)", src.container, r.status_code)
-    return False
 
 
 async def write_back(app: Any, item_id: str) -> bool:
-    """Write a committed caller item's status to its deployed agent, in its own session. False
-    when it was not sent (no running agent, or the agent failed): the next sync retries."""
+    """Write a committed caller item's status to its deployed agent. False when it was not
+    sent (no running agent, or the agent failed): the next sync retries."""
     async with app.state.sessionmaker() as db:
         item = await db.get(FeedbackItem, item_id)
         if item is None or not is_pending(item):
-            return item is not None
+            return True
         project_id = item.project_id
         await db.commit()  # no connection held while the agent answers
     src = await activity._deployed(app, project_id)
     if src is None:
         return False
-    async with app.state.sessionmaker() as db:
-        item = await db.get(FeedbackItem, item_id)
-        if item is None:
-            return True
-        ok = await push_status(app, src, item)
-        await db.commit()
-        return ok
+    return await push_item(app, src, item_id)

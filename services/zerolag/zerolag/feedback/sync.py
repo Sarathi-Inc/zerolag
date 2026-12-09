@@ -11,7 +11,7 @@ checked and cut, and one that echoes the agent's key is skipped.
   correction updates the item and keeps its case and draft.
 - Zerolag's own status write-backs make an item reappear once in the feed; it is the same rating,
   so nothing changes.
-- Statuses changed since the last successful push are sent again (`store.push_status`).
+- Statuses changed since the last successful push are sent again (`store.push_item`).
 """
 
 import logging
@@ -49,6 +49,7 @@ ID_MAX = 200
 NO_PREFERENCE = "Only a user of a chat agent with memory can have a preference saved."
 NOT_RUNNING = "Deploy the agent to save a preference."
 UNREACHABLE = "The agent couldn't be reached."
+KEY_REFUSED = "The agent refused Zerolag's key, so the preference wasn't saved."
 
 
 def _stamp(moment: datetime) -> str:
@@ -111,7 +112,7 @@ def _clean(raw: Any, src: Any) -> dict[str, Any] | None:
         "userId": user if isinstance(user, str) and 0 < len(user) <= ID_MAX else None,
     }
     if activity._leaks(src, content):
-        log.warning("agent %s echoed its key in feedback; item skipped", src.container)
+        log.warning("an agent echoed its key in feedback; item skipped")
         return None
     return {"id": fid, "runId": run_id, "rating": rating, "content": content}
 
@@ -170,7 +171,7 @@ async def _read_feed(app: Any, src: Any, cursor: str | None) -> list[dict[str, A
         if status == 404:
             return None
         if status != 200 or not isinstance(data, dict) or not isinstance(data.get("items"), list):
-            log.warning("agent %s sent an unreadable feedback page (%s)", src.container, status)
+            log.warning("an agent sent an unreadable feedback page (%s)", status)
             raise activity._Unreadable
         items.extend(data["items"][:PAGE_LIMIT])
         nxt = data.get("next")
@@ -182,20 +183,22 @@ async def _read_feed(app: Any, src: Any, cursor: str | None) -> list[dict[str, A
 
 async def _push_pending(app: Any, src: Any, project_id: str) -> None:
     async with app.state.sessionmaker() as db:
-        rows = await db.scalars(
-            select(FeedbackItem)
-            .where(
-                FeedbackItem.project_id == project_id,
-                FeedbackItem.source == "caller",
-                FeedbackItem.agent_feedback_id.is_not(None),
-                FeedbackItem.status != func.coalesce(FeedbackItem.pushed_status, "received"),
+        ids = list(
+            await db.scalars(
+                select(FeedbackItem.id)
+                .where(
+                    FeedbackItem.project_id == project_id,
+                    FeedbackItem.source == "caller",
+                    FeedbackItem.agent_feedback_id.is_not(None),
+                    FeedbackItem.status != func.coalesce(FeedbackItem.pushed_status, "received"),
+                )
+                .order_by(FeedbackItem.updated_at)
+                .limit(PUSH_BATCH)
             )
-            .order_by(FeedbackItem.updated_at)
-            .limit(PUSH_BATCH)
         )
-        for item in rows:
-            await store.push_status(app, src, item)
-        await db.commit()
+        await db.commit()  # no connection held while the agent answers
+    for item_id in ids:
+        await store.push_item(app, src, item_id)
 
 
 async def sync_project(app: Any, project_id: str) -> int:
@@ -242,6 +245,8 @@ async def sync_project(app: Any, project_id: str) -> int:
         if sync is None:
             sync = FeedbackSync(project_id=project_id)
             db.add(sync)
+        if cursor and (not new_cursor or new_cursor < cursor):
+            new_cursor = cursor  # never backwards
         sync.cursor, sync.synced_at = new_cursor, datetime.now(UTC)
         await db.flush()
         ids = list(
@@ -280,6 +285,8 @@ async def run_sync(app: Any, now: datetime) -> None:
             n = await sync_project(app, pid)
             if n:
                 log.info("feedback sync took %d items from %s", n, pid)
+        except activity._Unreadable:
+            log.warning("feedback of %s couldn't be read; skipped", pid)
         except Exception:
             log.exception("feedback sync failed for %s", pid)
 
@@ -320,6 +327,8 @@ async def save_preference(app: Any, db: AsyncSession, item: FeedbackItem) -> Non
         raise HTTPException(status_code=502, detail=UNREACHABLE) from None
     if r.status_code == 201:
         return
+    if r.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail=KEY_REFUSED)
     if 400 <= r.status_code < 500:
         raise HTTPException(status_code=409, detail=NO_PREFERENCE)
     raise HTTPException(status_code=502, detail=UNREACHABLE)
