@@ -469,3 +469,43 @@ async def test_cursor_survives_the_query_string(app, fleet, monkeypatch):
     assert all(ch.isalnum() or ch in "._-" for ch in cursor)
     second = (await c.get(_url(pid) + "?cursor=" + cursor)).json()  # no encoding help
     assert [i["id"] for i in first["items"] + second["items"]] == ids[::-1]
+
+
+async def test_a_pushed_status_write_during_a_sort_keeps_the_verdict(app, fleet):
+    _c, oid, pid, _agent = await _setup(app, fleet)
+    gate = Gated(FIX)
+    app.state.assistant_model_caller = gate
+    iid = await _add(app, pid, oid, 1, agent_feedback_id="fbk_a")
+    assert sorter.start(app, iid)
+    await asyncio.wait_for(gate.started.wait(), 5)
+    # the model is answering: no database connection is held for it
+    assert app.state.sessionmaker.kw["bind"].pool.checkedout() == 0
+    async with app.state.sessionmaker() as s:  # what the write-back does meanwhile
+        (await s.get(FeedbackItem, iid)).pushed_status = "received"
+        await s.commit()
+    gate.release.set()
+    await sorter.wait_idle()
+    item = await _get(app, iid)
+    assert (item.label, item.status) == ("fix", "case_waiting")
+
+
+async def test_a_dismissed_caller_item_rated_down_again_is_sorted_afresh(app, fleet):
+    from test_feedback_sync import _item
+
+    c, _oid, pid, agent = await _setup(app, fleet)
+    app.state.assistant_model_caller = Judge(FIX)
+    agent.add("fbk_a", 0, rating="up", correction="Ask first.")
+    assert await sync.sync_project(app, pid) == 1
+    await sorter.wait_idle()
+    item = await _item(app, pid, "fbk_a")
+    r = await c.post(_url(pid, item.id, "dismiss"), json={"reason": "Fine."})
+    assert r.json()["status"] == "dismissed"
+    agent.add("fbk_a", 10, rating="down", correction="Ask first.")
+    assert await sync.sync_project(app, pid) == 1
+    await sorter.wait_idle()
+    item = await _item(app, pid, "fbk_a")
+    assert (item.rating, item.label, item.status, item.status_note) == (
+        "down", "fix", "case_waiting", None,
+    )  # fmt: skip
+    assert item.draft_ciphertext is not None
+    assert agent.statuses["fbk_a"]["status"] == "case_waiting"

@@ -176,40 +176,72 @@ async def call_sorter(app: Any, owner_id: str, project_id: str, user_message: st
     )
 
 
-async def sort_item(app: Any, db: AsyncSession, item: FeedbackItem) -> None:
-    """Label one item, draft a case, and apply the status rules. On a cap refusal or an
-    unreachable or unreadable sorter the item stays `unlabelled` / `received`. The caller
-    commits."""
+async def sort_item(app: Any, item_id: str) -> None:
+    """Label one item, draft a case, and apply the status rules, in two short sessions: the
+    first reads and snapshots the item, the model answers with no connection open, and the
+    second locks the row and writes only if nothing that matters changed meanwhile. On a cap
+    refusal or an unreachable or unreadable sorter the item stays `unlabelled` / `received`."""
     settings = app.state.settings
-    project = await db.get(Project, item.project_id)
-    if project is None:
-        return
-    plan = await saved.plan_data(db, project.id)
-    try:
-        content = store.content_of(item, settings)
-        recent = [
-            (r.id, _summary(store.content_of(r, settings)))
-            for r in await store.recent(db, project.id, item.id)
-        ]
-    except ConnectionsError:
-        return  # the key is gone: nothing can be read, so nothing is sorted
-    message = _prompt(plan, content, item.rating, recent)
-    snap = _snapshot(item)  # what the model is about to judge
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None:
+            return
+        project = await db.get(Project, item.project_id)
+        if project is None:
+            return
+        plan = await saved.plan_data(db, project.id)
+        try:
+            content = store.content_of(item, settings)
+            recent = [
+                (r.id, _summary(store.content_of(r, settings)))
+                for r in await store.recent(db, project.id, item.id)
+            ]
+        except ConnectionsError:
+            return  # the key is gone: nothing can be read, so nothing is sorted
+        message = _prompt(plan, content, item.rating, recent)
+        snap = _snapshot(item)  # what the model is about to judge
+        owner_id, project_id = item.owner_id, project.id
     capped: str | None = None
     verdict: dict[str, Any] | None = None
     try:
-        text = await call_sorter(app, item.owner_id, project.id, message)
+        text = await call_sorter(app, owner_id, project_id, message)
         verdict = _parse(text, {i for i, _ in recent}, plan)
     except CapReached as e:
         capped = str(e)
     except Unsorted:
         return
-    if not await _unchanged(db, item, snap):
-        log.info("feedback item %s changed while it was being sorted; verdict dropped", item.id)
-        return
-    if verdict is None:
-        item.status_note = capped
-        return
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id, with_for_update=True)
+        if item is None or item.case_id is not None or _snapshot(item) != snap:
+            log.info("feedback item %s changed while it was being sorted; verdict dropped", item_id)
+            return
+        project = await db.get(Project, project_id)
+        if project is None:
+            return
+        if verdict is None:
+            item.status_note = capped
+        else:
+            await _apply(db, settings, project, item, verdict)
+        await db.commit()
+
+
+def _snapshot(item: FeedbackItem) -> tuple[Any, ...]:
+    """What a sort must find unchanged. Not `pushed_status` or `updated_at`: the write-back
+    to the agent touches those while a sort runs."""
+    return (
+        item.rating,
+        item.content_ciphertext,
+        item.status,
+        item.status_note,
+        item.label,
+        item.duplicate_of,
+        item.case_id,
+    )
+
+
+async def _apply(
+    db: AsyncSession, settings: Any, project: Project, item: FeedbackItem, verdict: dict[str, Any]
+) -> None:
     item.label, item.label_reason = verdict["label"], verdict["reason"]
     item.duplicate_of = verdict["duplicateOf"]
     draft = verdict["draft"]
@@ -229,23 +261,6 @@ async def sort_item(app: Any, db: AsyncSession, item: FeedbackItem) -> None:
             # Callers' items, and runs the owner rated from Activity (content written by
             # outside callers), wait for the owner to accept.
             item.status = "case_waiting"
-
-
-def _snapshot(item: FeedbackItem) -> tuple[Any, ...]:
-    return (
-        item.rating,
-        item.status,
-        item.case_id,
-        item.content_ciphertext,
-        item.updated_at,
-    )
-
-
-async def _unchanged(db: AsyncSession, item: FeedbackItem, snap: tuple[Any, ...]) -> bool:
-    """Lock the row and check nothing moved while the model answered: the rating, contents
-    and status are as the sort read them, and no case was made. The lock holds until commit."""
-    await db.refresh(item, with_for_update=True)
-    return item.case_id is None and _snapshot(item) == snap
 
 
 async def _add_for_owner(
@@ -274,12 +289,8 @@ _active: set[str] = set()  # item ids being sorted now: one sort per item at a t
 
 async def _sort_in_own_session(app: Any, item_id: str) -> None:
     try:
-        async with app.state.sessionmaker() as db:
-            item = await db.get(FeedbackItem, item_id)
-            if item is None:
-                return
-            await sort_item(app, db, item)
-            await db.commit()
+        await sort_item(app, item_id)
+        await store.write_back(app, item_id)  # a caller's agent hears the new status now
     except Exception:
         log.exception("could not sort feedback item %s", item_id)
     finally:

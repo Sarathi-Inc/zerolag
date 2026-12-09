@@ -156,6 +156,8 @@ async def _upsert(
     item.rating, item.content_ciphertext = found["rating"], sealed  # the case and draft stay
     if rating_changed:
         item.pushed_status = None  # the agent reset its status to "received"
+        if found["rating"] == "down" and item.case_id is None:
+            store.reset_unsorted(item)  # up to down: sorted afresh, whatever the owner did before
     await db.flush()
     return True, found["rating"] == "down" and was_up and item.case_id is None
 
