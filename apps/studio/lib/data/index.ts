@@ -13,3 +13,4 @@ export { sampleDelayMs } from "./delay";
 export * from "./capabilities";
 export * from "./preview";
 export * from "./changes";
+export * from "./feedback";

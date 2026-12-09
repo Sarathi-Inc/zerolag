@@ -2,7 +2,7 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 
 const SUPPORT = "/agents/customer-support-agent";
 const LONG = "/agents/long-name-fixture";
-const TABS = ["Overview", "Test", "Knowledge", "Tools", "Browser", "Skills", "Memory", "Schedule", "Activity", "Versions", "Changes", "Deploy"];
+const TABS = ["Overview", "Test", "Knowledge", "Tools", "Browser", "Skills", "Memory", "Schedule", "Activity", "Versions", "Changes", "Feedback", "Deploy"];
 
 const tablist = (page: import("@playwright/test").Page) => page.getByRole("navigation", { name: "Agent sections" });
 

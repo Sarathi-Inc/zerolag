@@ -23,6 +23,7 @@ const TABS = [
   "/activity",
   "/versions",
   "/changes",
+  "/feedback",
   "/deploy",
 ];
 

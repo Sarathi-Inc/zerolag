@@ -27,6 +27,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Composer } from "./composer";
 import { Message } from "./message";
 import { StatusChip } from "./status-chip";
+import { RateRun } from "./rate-run";
 import { TestResults } from "./project-overview";
 import { TaskTest } from "./task-test";
 import { AgentApprovals } from "./approvals/agent-approvals";
@@ -412,6 +413,9 @@ function ChatPlayground({
                 <p className="whitespace-pre-wrap">{t.reply.output}</p>
               )}
               {t.run ? <RunFacts run={t.run} /> : null}
+              {t.reply?.status === "succeeded" ? (
+                <RateRun projectId={projectId} runId={t.reply.run_id} from="test" />
+              ) : null}
             </Message>
           </div>
         ))}
@@ -537,6 +541,9 @@ function IoPlayground({ projectId, onGone }: { projectId: string; onGone: () => 
                 <p className="text-[15px] leading-6 whitespace-pre-wrap text-text">{reply.output}</p>
               ) : null}
               {run ? <RunFacts run={run} /> : null}
+              {reply.status === "succeeded" ? (
+                <RateRun key={reply.run_id} projectId={projectId} runId={reply.run_id} from="test" />
+              ) : null}
             </div>
           )}
         </div>
