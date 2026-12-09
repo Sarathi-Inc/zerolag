@@ -71,7 +71,21 @@ class FeedbackItem(Base):
         ForeignKey("saved_cases.id", ondelete="SET NULL"), default=None
     )
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
+    # The status last written to the agent (None: the agent still has "received").
+    pushed_status: Mapped[str | None] = mapped_column(String, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )
+
+
+class FeedbackSync(Base):
+    """Where the sync left off reading one deployed agent's feedback."""
+
+    __tablename__ = "feedback_sync"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    cursor: Mapped[str | None] = mapped_column(String, default=None)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

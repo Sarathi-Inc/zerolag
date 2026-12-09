@@ -1,0 +1,384 @@
+"""Feedback sync: read deployed agents' feedback, write statuses back, save a preference."""
+
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import HTTPException
+from pydantic import SecretStr
+from sqlalchemy import select
+from test_case_runs import Judge
+from test_generate_build import _login, _project
+
+from zerolag.feedback import sorter, store, sync
+from zerolag.feedback.models import FeedbackItem, FeedbackSync
+from zerolag.runtime import activity, agents
+from zerolag.runtime.models import AgentRuntime
+
+CASE = {
+    "example": 0,
+    "input": "Where is my order?",
+    "checks": [{"kind": "judge", "rubric": "Asks for the order number first."}],
+}
+FIX = {"label": "fix", "reason": "It should ask for the order number.", "case": CASE}
+BASE = datetime(2026, 12, 9, 10, 0, 0, tzinfo=UTC)
+MEMORY = {"remember": ["Preferences"], "retentionDays": 90}
+
+
+@pytest.fixture(autouse=True)
+def _key(app):
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+
+class Agent:
+    """A fake deployed agent: a feed, the statuses it was sent, the memories it was given."""
+
+    def __init__(self) -> None:
+        self.feed: list[dict] = []
+        self.statuses: dict[str, dict] = {}
+        self.memories: list[tuple[str, dict]] = []
+        self.no_feedback = False
+        self.fail_put = False
+        self.memory_status = 201
+        self.reads: list[dict] = []
+
+    def add(self, fid, seconds, rating="up", user="u1", correction=None, run="run_1"):
+        item = {
+            "id": fid,
+            "runId": run,
+            "userId": user,
+            "rating": rating,
+            "correction": correction,
+            "status": "received",
+            "createdAt": (BASE + timedelta(seconds=seconds)).isoformat(),
+            "updatedAt": (BASE + timedelta(seconds=seconds)).isoformat(),
+            "run": {"input": "Where is my order?", "output": "Shipped.", "conversationId": None},
+            "history": [],
+        }
+        self.feed = [i for i in self.feed if i["id"] != fid] + [item]
+        return item
+
+    def page(self, params):
+        self.reads.append(dict(params))
+        since = params.get("since")
+        rows = sorted(self.feed, key=sync._cursor_of)
+        if since:
+            rows = [r for r in rows if sync._cursor_of(r) > since]
+        limit = int(params["limit"])
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return {"items": rows, "next": sync._cursor_of(rows[-1]) if more else None}
+
+
+@pytest.fixture
+def fleet(monkeypatch):
+    """Fake agents by project id; `contacted` lists every container asked anything."""
+
+    class Fleet(dict):
+        contacted: list[str]
+
+    agents_by_pid = Fleet()
+    agents_by_pid.contacted = contacted = []
+
+    async def deployed(app, pid):
+        if pid not in agents_by_pid:
+            return None
+        return activity._Source("deployed", pid, "key-" + pid, ["key-" + pid])
+
+    async def read(app, src, path, params=None):
+        contacted.append(src.container)
+        fake = agents_by_pid[src.container]
+        assert path == "/v1/feedback"
+        if fake.no_feedback:
+            return 404, None
+        return 200, fake.page(params or {})
+
+    async def call(app, name, key, method, path, body=None, headers=None):
+        contacted.append(name)
+        fake = agents_by_pid[name]
+        if method == "PUT":
+            if fake.fail_put:
+                raise httpx.ConnectError("down")
+            fake.statuses[path.rsplit("/", 2)[-2]] = body
+            return httpx.Response(204)
+        fake.memories.append((path, body))
+        return httpx.Response(fake.memory_status)
+
+    monkeypatch.setattr(activity, "_deployed", deployed)
+    monkeypatch.setattr(activity, "_read", read)
+    monkeypatch.setattr(agents, "call_agent", call)
+    return agents_by_pid
+
+
+async def _deployed_project(app, oid, fleet, agent=None, **over):
+    pid = await _project(app, oid, status="ready", **over)
+    async with app.state.sessionmaker() as s:
+        s.add(
+            AgentRuntime(
+                project_id=pid,
+                owner_id=oid,
+                slug="a-" + pid[-8:].lower(),
+                deployed_status="running",
+                agent_key_hash="h",
+            )
+        )
+        await s.commit()
+    agent = agent or Agent()
+    fleet[pid] = agent
+    return pid, agent
+
+
+async def _items(app, pid):
+    async with app.state.sessionmaker() as s:
+        rows = await s.scalars(
+            select(FeedbackItem).where(FeedbackItem.project_id == pid).order_by(FeedbackItem.id)
+        )
+        return list(rows)
+
+
+async def _item(app, pid, fid):
+    return next(i for i in await _items(app, pid) if i.agent_feedback_id == fid)
+
+
+async def test_two_pages_are_read_and_the_cursor_advances(app, fleet, monkeypatch):
+    monkeypatch.setattr(sync, "PAGE_LIMIT", 2)
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    for n in range(3):
+        agent.add(f"fbk_{n}", n, run=f"run_{n}")
+    assert await sync.sync_project(app, pid) == 3
+    assert len(agent.reads) == 2 and agent.reads[1]["since"].endswith("|fbk_1")
+    items = await _items(app, pid)
+    assert {i.agent_feedback_id for i in items} == {"fbk_0", "fbk_1", "fbk_2"}
+    assert {i.source for i in items} == {"caller"}
+    async with app.state.sessionmaker() as s:
+        row = await s.get(FeedbackSync, pid)
+    assert row.cursor == sync._cursor_of(agent.feed[2])
+    out = store.item_json(items[0], app.state.settings)
+    assert out["input"] == "Where is my order?" and out["userId"] == "u1"
+
+
+async def test_a_repeated_sync_makes_no_duplicates(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0)
+    assert await sync.sync_project(app, pid) == 1
+    assert await sync.sync_project(app, pid) == 0  # re-read through the overlap, no change
+    assert len(await _items(app, pid)) == 1
+    assert agent.reads[1]["since"].endswith("|0")  # starts just before the cursor, any id
+
+
+async def test_the_overlap_catches_a_late_commit(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 5)
+    await sync.sync_project(app, pid)
+    agent.add("fbk_late", 3, run="run_2")  # committed after the cursor passed its time
+    assert await sync.sync_project(app, pid) == 1
+    assert len(await _items(app, pid)) == 2
+
+
+async def test_thumbs_down_is_sorted_and_a_rating_change_keeps_the_draft(app, fleet):
+    app.state.assistant_model_caller = Judge(FIX)
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="down", correction="Ask for the number.")
+    agent.add("fbk_b", 1, rating="up", run="run_2")
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    a, b = await _item(app, pid, "fbk_a"), await _item(app, pid, "fbk_b")
+    assert (a.label, a.status) == ("fix", "case_waiting") and a.draft_ciphertext
+    assert (b.label, b.status) == ("unlabelled", "received")  # a thumbs-up isn't sorted
+    agent.add("fbk_a", 10, rating="up", correction=None)
+    assert await sync.sync_project(app, pid) == 1
+    await sorter.wait_idle()
+    a = await _item(app, pid, "fbk_a")
+    assert a.rating == "up" and a.draft_ciphertext and a.status == "case_waiting"
+    assert store.content_of(a, app.state.settings)["correction"] is None
+
+
+async def test_up_to_down_is_sorted(app, fleet):
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="up")
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    assert not judge.calls
+    agent.add("fbk_a", 10, rating="down")
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    assert len(judge.calls) == 1
+    assert (await _item(app, pid, "fbk_a")).label == "fix"
+
+
+async def test_an_agent_without_feedback_is_skipped_while_another_syncs(app, fleet):
+    _c, oid = await _login(app)
+    old, old_agent = await _deployed_project(app, oid, fleet)
+    old_agent.no_feedback = True
+    new, new_agent = await _deployed_project(app, oid, fleet)
+    new_agent.add("fbk_a", 0)
+    assert await sync.sync_project(app, old) == 0
+    await sync.run_sync(app, datetime.now(UTC))
+    assert await _items(app, old) == []
+    assert len(await _items(app, new)) == 1
+
+
+async def test_statuses_are_written_back_and_a_failed_push_is_retried(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0)
+    await sync.sync_project(app, pid)
+    item = await _item(app, pid, "fbk_a")
+    agent.fail_put = True
+    async with app.state.sessionmaker() as s:
+        row = await s.get(FeedbackItem, item.id)
+        store.set_status(row, "dismissed", "Not needed.")
+        await s.commit()
+    assert await store.write_back(app, item.id) is False
+    assert agent.statuses == {} and (await _item(app, pid, "fbk_a")).pushed_status is None
+    agent.fail_put = False
+    await sync.sync_project(app, pid)  # the next sync re-sends it
+    assert agent.statuses == {"fbk_a": {"status": "dismissed", "note": "Not needed."}}
+    assert (await _item(app, pid, "fbk_a")).pushed_status == "dismissed"
+    # the agent's feed now shows the item again (its status write moved it): nothing changes
+    agent.add("fbk_a", 30)
+    agent.feed[0]["status"] = "dismissed"
+    before = await _item(app, pid, "fbk_a")
+    assert await sync.sync_project(app, pid) == 0
+    after = await _item(app, pid, "fbk_a")
+    assert (after.status, after.pushed_status, after.label) == (
+        "dismissed",
+        "dismissed",
+        before.label,
+    )
+    # a successful write-back sends at once
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "duplicate")
+        await s.commit()
+    assert await store.write_back(app, item.id) is True
+    assert agent.statuses["fbk_a"]["status"] == "duplicate"
+
+
+async def test_owner_items_are_never_written_back(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    async with app.state.sessionmaker() as s:
+        owner = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="owner",
+            run_id="r",
+            rating="up",
+            content_ciphertext="x",
+            status="dismissed",
+        )
+        s.add(owner)
+        await s.commit()
+        owner_id = owner.id
+    await sync.sync_project(app, pid)
+    assert await store.write_back(app, owner_id) is True
+    assert agent.statuses == {}
+
+
+async def test_task_agents_and_undeployed_agents_are_never_contacted(app, fleet):
+    _c, oid = await _login(app)
+    task, task_agent = await _deployed_project(
+        app, oid, fleet, template="task", task={"shape": "research"}, tools=["calculator"]
+    )
+    task_agent.add("fbk_a", 0)
+    undeployed = await _project(app, oid, status="ready")  # no runtime at all
+    stopped = await _project(app, oid, status="ready")
+    async with app.state.sessionmaker() as s:
+        s.add(AgentRuntime(project_id=stopped, owner_id=oid, slug="stp", deployed_status="stopped"))
+        await s.commit()
+    await sync.run_sync(app, datetime.now(UTC))
+    assert fleet.contacted == [] and await _items(app, task) == []
+    assert await sync.sync_project(app, undeployed) == 0 and fleet.contacted == []
+
+
+async def _caller_item(app, pid, oid, **content):
+    base = {"correction": "Keep answers short.", "input": "i", "output": "o", "history": [],
+            "userId": "u 1"}  # fmt: skip
+    base.update(content)
+    async with app.state.sessionmaker() as s:
+        item = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="caller",
+            agent_feedback_id="fbk_a",
+            run_id="r",
+            rating="down",
+            content_ciphertext=store.seal_content(base, app.state.settings),
+            label_reason="They like short answers.",
+        )
+        s.add(item)
+        await s.commit()
+        return item.id
+
+
+async def test_save_preference_posts_to_the_user_memory(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet, memory=MEMORY)
+    iid = await _caller_item(app, pid, oid)
+    async with app.state.sessionmaker() as s:
+        await sync.save_preference(app, s, await s.get(FeedbackItem, iid))
+    assert agent.memories == [("/v1/users/u%201/memory", {"text": "Keep answers short."})]
+    iid2 = await _caller_item_no_correction(app, pid, oid)
+    async with app.state.sessionmaker() as s:
+        await sync.save_preference(app, s, await s.get(FeedbackItem, iid2))
+    assert agent.memories[1][1] == {"text": "They like short answers."}
+
+
+async def _caller_item_no_correction(app, pid, oid):
+    async with app.state.sessionmaker() as s:
+        item = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="caller",
+            agent_feedback_id="fbk_b",
+            run_id="r2",
+            rating="down",
+            content_ciphertext=store.seal_content(
+                {"correction": None, "input": "i", "output": "o", "history": [], "userId": "u1"},
+                app.state.settings,
+            ),
+            label_reason="They like short answers.",
+        )
+        s.add(item)
+        await s.commit()
+        return item.id
+
+
+async def _refused(app, iid):
+    async with app.state.sessionmaker() as s:
+        with pytest.raises(HTTPException) as e:
+            await sync.save_preference(app, s, await s.get(FeedbackItem, iid))
+    return e.value
+
+
+async def test_save_preference_is_refused_without_memory_or_for_io(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)  # a chat agent without memory
+    e = await _refused(app, await _caller_item(app, pid, oid))
+    assert (e.status_code, e.detail) == (409, sync.NO_PREFERENCE)
+    io, io_agent = await _deployed_project(app, oid, fleet, template="io", memory=None)
+    e = await _refused(app, await _caller_item(app, io, oid))
+    assert (e.status_code, e.detail) == (409, sync.NO_PREFERENCE)
+    assert agent.memories == [] and io_agent.memories == []
+
+
+async def test_save_preference_needs_a_user_and_maps_the_agents_refusal(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet, memory=MEMORY)
+    e = await _refused(app, await _caller_item(app, pid, oid, userId=None))
+    assert (e.status_code, e.detail) == (409, sync.NO_PREFERENCE)
+    agent.memory_status = 409  # the agent refuses
+    pid2, agent2 = await _deployed_project(app, oid, fleet, memory=MEMORY)
+    agent2.memory_status = 409
+    e = await _refused(app, await _caller_item(app, pid2, oid))
+    assert (e.status_code, e.detail) == (409, sync.NO_PREFERENCE)

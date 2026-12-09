@@ -40,6 +40,7 @@ def upgrade() -> None:
         sa.Column("draft_ciphertext", sa.Text(), nullable=True),
         sa.Column("case_id", sa.String(), nullable=True),
         sa.Column("version_number", sa.Integer(), nullable=True),
+        sa.Column("pushed_status", sa.String(), nullable=True),
         _now_col("created_at"),
         _now_col("updated_at"),
         sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
@@ -63,8 +64,16 @@ def upgrade() -> None:
     )
     op.create_index("ix_feedback_items_project_id", "feedback_items", ["project_id"])
     op.create_index("ix_feedback_items_owner_id", "feedback_items", ["owner_id"])
-    # Task 3 adds the sync-cursor table here.
+    op.create_table(
+        "feedback_sync",
+        sa.Column("project_id", sa.String(), nullable=False),
+        sa.Column("cursor", sa.String(), nullable=True),
+        _now_col("synced_at"),
+        sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("project_id"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("feedback_sync")
     op.drop_table("feedback_items")

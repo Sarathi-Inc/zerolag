@@ -562,10 +562,13 @@ def test_0031_upgrade_downgrade() -> None:
     ):
         with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it
             asyncio.run(run(item("fbi_bad", **bad)))
+    asyncio.run(run("INSERT INTO feedback_sync (project_id, synced_at) VALUES ('p1', now())"))
     asyncio.run(run("DELETE FROM projects WHERE id = 'p1'"))
     (n,) = asyncio.run(run("SELECT count(*) FROM feedback_items"))
     assert n[0] == 0  # deleting the agent deletes its items
+    (m,) = asyncio.run(run("SELECT count(*) FROM feedback_sync"))
+    assert m[0] == 0  # the cursor goes with the agent
     command.downgrade(cfg, "0030")
-    (gone,) = asyncio.run(run("SELECT to_regclass('feedback_items')"))
-    assert gone[0] is None
+    (gone,) = asyncio.run(run("SELECT to_regclass('feedback_items'), to_regclass('feedback_sync')"))
+    assert tuple(gone) == (None, None)
     command.upgrade(cfg, "head")

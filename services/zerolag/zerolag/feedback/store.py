@@ -1,14 +1,20 @@
 """Feedback items: sealed contents, the item JSON, the per-agent cap. No commits here."""
 
+import logging
 from typing import Any
 
+import httpx
 from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback.models import STATUS_TEXT, FeedbackItem
+from zerolag.runtime import activity, agents
+from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.versions import cases as saved
+
+log = logging.getLogger(__name__)
 
 MAX_ITEMS = 1000
 OVER_CAP = f"This agent has {MAX_ITEMS} feedback items waiting. Dismiss some first."
@@ -122,3 +128,65 @@ async def recent(db: AsyncSession, project_id: str, exclude_id: str) -> list[Fee
         .limit(20)
     )
     return list(rows)
+
+
+# --- status changes and the write-back to the agent --------------------------------------------
+
+NOTE_MAX = 500  # the package's cap on a status note
+
+
+def set_status(item: FeedbackItem, status: str, note: str | None = None) -> None:
+    """Change an item's status (the caller commits, then calls `write_back` for a caller item).
+    The change is sent to the agent now, or by the next sync if that fails."""
+    item.status, item.status_note = status, note
+
+
+def is_pending(item: FeedbackItem) -> bool:
+    """A caller item whose status the agent has not been told yet."""
+    return item.source == "caller" and (item.pushed_status or "received") != item.status
+
+
+async def push_status(app: Any, src: Any, item: FeedbackItem) -> bool:
+    """PUT one caller item's status to the agent; True (and `pushed_status` set) when the agent
+    took it, or no longer has the item. Never raises; the caller commits."""
+    if not item.agent_feedback_id:
+        return False
+    body = {"status": item.status, "note": (item.status_note or "")[:NOTE_MAX] or None}
+    try:
+        r = await agents.call_agent(
+            app,
+            src.container,
+            src.key,
+            "PUT",
+            f"/v1/feedback/{item.agent_feedback_id}/status",
+            body,
+        )
+    except (httpx.HTTPError, RuntimeUnavailable) as e:
+        log.warning("couldn't write a feedback status to %s: %r", src.container, e)
+        return False
+    if r.status_code in (204, 404):  # 404: the agent dropped it; nothing to keep in step
+        item.pushed_status = item.status
+        return True
+    log.warning("agent %s refused a feedback status (%s)", src.container, r.status_code)
+    return False
+
+
+async def write_back(app: Any, item_id: str) -> bool:
+    """Write a committed caller item's status to its deployed agent, in its own session. False
+    when it was not sent (no running agent, or the agent failed): the next sync retries."""
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None or not is_pending(item):
+            return item is not None
+        project_id = item.project_id
+        await db.commit()  # no connection held while the agent answers
+    src = await activity._deployed(app, project_id)
+    if src is None:
+        return False
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None:
+            return True
+        ok = await push_status(app, src, item)
+        await db.commit()
+        return ok
