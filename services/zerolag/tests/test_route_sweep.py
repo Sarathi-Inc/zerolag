@@ -373,6 +373,12 @@ def _attempt(method: str, path: str) -> dict:
     """A well-formed body for B's attempt, so a 404 can only come from the ownership check."""
     if (method, path) in MULTIPART:
         return {"files": [("files", ("a.txt", b"x"))]}
+    if path.endswith("/changes/revert"):
+        return {"json": {"version": 1}}
+    if path.endswith("/cases/runs"):
+        return {"json": {"version": 1}}
+    if "/cases" in path and method in {"POST", "PUT"}:
+        return {"json": {"case": {"example": 0, "input": "hi", "checks": []}}}
     if path.endswith("/enabled"):
         return {"json": {"enabled": False}}
     if path.startswith("/api/assistant/") and method == "POST":
@@ -402,6 +408,15 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("GET", "/api/projects/{project_id}/build"): _create_project,
     ("GET", "/api/projects/{project_id}/usage"): _create_project,
     ("GET", "/api/projects/{project_id}/versions"): _create_project,
+    ("GET", "/api/projects/{project_id}/changes"): _create_project,
+    ("POST", "/api/projects/{project_id}/changes/revert"): _create_project,
+    ("GET", "/api/projects/{project_id}/cases"): _create_project,
+    ("POST", "/api/projects/{project_id}/cases"): _create_project,
+    ("POST", "/api/projects/{project_id}/cases/runs"): _create_project,
+    ("GET", "/api/projects/{project_id}/cases/runs/{run_id}"): _create_project,
+    ("GET", "/api/projects/{project_id}/cases/runs/latest"): _create_project,
+    ("PUT", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
+    ("DELETE", "/api/projects/{project_id}/cases/{case_id}"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild"): _create_project,
     ("POST", "/api/projects/{project_id}/rebuild-template"): _create_project,
     ("POST", "/api/projects/{project_id}/preview"): _create_project,

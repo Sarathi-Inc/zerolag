@@ -143,6 +143,29 @@ docker rm -f $(docker ps -aq --filter label=zerolag.managed=true)
 docker volume rm $(docker volume ls -q --filter label=zerolag.managed=true)
 ```
 
+### Versions and saved tests (Level 7)
+
+Every ready build of an agent is saved as a **version** (v1, v2, ...). The agent's **Changes** tab
+lists them newest first with the build's test result ("Tests: 4/5") and a badge: `Live` on the
+version a deployed agent runs, `Current` on the pinned one when it isn't deployed. **Revert to v{n}**
+(after a confirmation) pins that version; a deployed agent is redeployed from that build, with the
+same address and key. History is never rewritten: the revert is added to the list, along with plain
+lines for saved tests that were added, edited or removed. Revert is refused while a build or deploy
+is running.
+
+**Saved tests** (chat and io agents only; other agents show "Saved test sets are for chat and io
+agents.") hold the test cases of each ready build, copied without duplicates (up to 200). You can add,
+edit (as JSON, with the server's validation sentence shown inline) and remove cases, and **Run** the
+set on any version. A run goes on in the background (one at a time per agent); the page checks every
+two seconds and shows each case as pass, fail with its sentences, or flaky. Besides the usual checks, a
+saved case can have a **judge** check with a rubric: a small model, called through Zerolag's gateway at
+temperature 0 and metered against your daily cap like any other call, grades the output and gives a
+reason when it fails. The output is passed to the judge as data to grade, never as instructions. If the
+judge can't be reached, that check fails ("The judge couldn't be reached.") and the run goes on; only
+hitting the daily cap ends the run, as failed, with a plain sentence. A run is cut off, as failed, after
+15 minutes plus five minutes per case (at most 6 hours). Saved cases are
+stored sealed with `ZEROLAG_SECRET_KEY`; without it, saved tests answer with a plain message.
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in

@@ -951,3 +951,58 @@ async def test_a_task_container_lost_gets_a_new_secret(app, fake_target, task_st
     new = again.json()["webhookSecret"]
     assert _secret_ok(new) and new != old
     await c.aclose()
+
+
+async def _two_ready_versions(app, owner: str, pid: str, first: str) -> tuple[str, str]:
+    """Make the project's ready build v1 and a second ready build v2: (v1 build, v2 build)."""
+    from zerolag.versions import store
+
+    files, _ = package()
+    async with app.state.sessionmaker() as s:
+        b1 = await s.get(Build, first)
+        await store.add_version(s, b1, "plan", app.state.settings)
+        b2 = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b2)
+        await s.flush()
+        s.add_all(BuildFile(build_id=b2.id, path=k, content=v) for k, v in files.items())
+        await store.add_version(s, b2, "plan", app.state.settings)
+        await s.commit()
+        return first, b2.id
+
+
+async def test_revert_redeploys_the_chosen_build_end_to_end(
+    app, upstream_mock, fake_target, agents
+):
+    Upstream(upstream_mock)
+    c, owner = await login(app)
+    pid, first = await ready_project(app, owner)
+    v1_build, v2_build = await _two_ready_versions(app, owner, pid, first)
+    _r, shown = await deploy_now(app, c, pid)
+    assert shown["status"] == "running" and shown["version"] == 2
+    assert (await runtime(app, pid)).deployed_build_id == v2_build
+
+    r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
+    assert r.status_code == 200, r.text
+    await settle_all(app)
+    assert (await runtime(app, pid)).deployed_build_id == v1_build
+    assert fake_target.containers["zl-deployed-refund-helper"].image.endswith(v1_build)
+    body = (await c.get(f"/api/projects/{pid}/changes")).json()
+    assert (body["current"], body["live"]) == (1, 1)
+    assert (await c.get(f"/api/projects/{pid}/deployment")).json()["version"] == 1
+    await c.aclose()
+
+
+async def test_build_to_deploy_refuses_a_foreign_or_unready_build(app):
+    c, owner = await login(app)
+    pid, first = await ready_project(app, owner)
+    _other, foreign = await ready_project(app, owner)
+    async with app.state.sessionmaker() as s:
+        failed = Build(project_id=pid, owner_id=owner, prd_version=1, status="build_failed")
+        s.add(failed)
+        await s.commit()
+        project = await s.get(Project, pid)
+        assert (await deploy._build_to_deploy(s, project, False, first)).id == first
+        for bad in (foreign, failed.id, "bld_missing"):
+            with pytest.raises(deploy._NotReady):
+                await deploy._build_to_deploy(s, project, False, bad)
+    await c.aclose()

@@ -22,6 +22,7 @@ const TABS = [
   "/schedule",
   "/activity",
   "/versions",
+  "/changes",
   "/deploy",
 ];
 

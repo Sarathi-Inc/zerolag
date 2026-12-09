@@ -1,0 +1,205 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { CloudOff, History } from "lucide-react";
+import { ApiError, errorMessage } from "@/lib/api";
+import { getChanges, revertToVersion, type Changes, type AgentVersion, type ChangeLine } from "@/lib/data";
+import { relativeTime } from "@/components/studio/agent-row";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { EmptyState } from "@/components/studio/empty-state";
+import { SavedTests } from "@/components/studio/saved-tests";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+
+/** The confirmation text before a revert; a live agent is redeployed with the old build. */
+export function revertQuestion(n: number, live: boolean): string {
+  return `Revert to v${n}?${live ? " Deployed agents are redeployed with it." : ""}`;
+}
+
+export function testsText(v: Pick<AgentVersion, "casesPassed" | "casesTotal">): string {
+  return `Tests: ${v.casesPassed}/${v.casesTotal}`;
+}
+
+function VersionItem({
+  v,
+  current,
+  live,
+  busy,
+  onRevert,
+}: {
+  v: AgentVersion;
+  current: boolean;
+  live: boolean;
+  busy: boolean;
+  onRevert: (n: number) => void;
+}) {
+  return (
+    <li className="flex flex-wrap items-start gap-x-3 gap-y-3 p-4">
+      <span className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-input bg-primary-soft px-2 font-mono text-[13px] font-medium text-text">
+        v{v.number}
+      </span>
+      <div className="min-w-0 flex-1 basis-56">
+        <p className="text-[15px] text-text">{v.summary}</p>
+        <p className="text-[13px] text-muted">
+          {relativeTime(v.createdAt)} · {testsText(v)}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2 self-center">
+        {live ? (
+          <span className="rounded-full bg-primary-soft px-2 py-0.5 text-xs font-medium text-text">Live</span>
+        ) : current ? (
+          <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-medium text-text">Current</span>
+        ) : null}
+        {!current ? (
+          <Button variant="secondary" disabled={busy} onClick={() => onRevert(v.number)}>
+            Revert to v{v.number}
+          </Button>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The agent's history, newest first: versions with their test results and a Revert button,
+ * and the other changes (a revert, a saved test added, edited or removed) as plain lines.
+ * A deployed agent shows `Live` on the version it runs (with Revert too when another version is
+ * the pinned one); the pinned one shows `Current`.
+ */
+export function ChangesList({
+  data,
+  busy,
+  onRevert,
+}: {
+  data: Changes;
+  busy: boolean;
+  onRevert: (n: number) => void;
+}) {
+  type Row = { at: string; node: React.ReactNode };
+  const rows: Row[] = [
+    ...data.versions.map((v) => ({
+      at: v.createdAt,
+      node: (
+        <VersionItem
+          key={`v${v.number}`}
+          v={v}
+          current={v.number === data.current}
+          live={v.number === data.live}
+          busy={busy}
+          onRevert={onRevert}
+        />
+      ),
+    })),
+    ...data.changes
+      .filter((c: ChangeLine) => c.kind !== "version")
+      .map((c) => ({
+        at: c.createdAt,
+        node: (
+          <li key={`c${c.id}`} className="px-4 py-3 text-[13px] text-muted">
+            {c.summary} · {relativeTime(c.createdAt)}
+          </li>
+        ),
+      })),
+  ].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return (
+    <ul aria-label="Changes" className="divide-y divide-border rounded-card border border-border bg-surface">
+      {rows.map((r) => r.node)}
+    </ul>
+  );
+}
+
+/** The Changes tab of an agent Zerolag built: its versions, one-click revert, and saved tests. */
+export function ProjectChanges({ projectId }: { projectId: string }) {
+  const [data, setData] = useState<Changes | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [asking, setAsking] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    getChanges(projectId).then(
+      (d) => live && setData(d),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, attempt]);
+
+  const revert = useCallback(
+    async (n: number) => {
+      setBusy(true);
+      setError(null);
+      try {
+        setData(await revertToVersion(projectId, n));
+        setAsking(null);
+      } catch (e) {
+        setAsking(null);
+        setError(errorMessage(e, "Zerolag couldn't revert — try again."));
+        // a 409/404 means the state moved on: show what is true now
+        if (e instanceof ApiError) getChanges(projectId).then(setData, () => {});
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId],
+  );
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section aria-labelledby="chg-h" className="flex flex-col gap-4">
+        <div>
+          <h2 id="chg-h" className="text-xl font-semibold text-text">
+            Changes
+          </h2>
+          <p className="mt-1 text-[13px] text-muted">
+            Each ready build is saved as a version. Revert switches the agent back to an earlier one.
+          </p>
+        </div>
+        {error ? (
+          <p role="alert" className="text-[13px] text-danger">
+            {error}
+          </p>
+        ) : null}
+        {failed ? (
+          <EmptyState
+            icon={CloudOff}
+            title="Can't load the changes"
+            body="Check your connection and try again."
+            action={
+              <Button
+                onClick={() => {
+                  setFailed(false);
+                  setAttempt((n) => n + 1);
+                }}
+              >
+                Retry
+              </Button>
+            }
+          />
+        ) : !data ? (
+          <div aria-busy="true" className="flex flex-col gap-3">
+            {[0, 1].map((n) => (
+              <Skeleton key={n} className="h-[72px] rounded-card" />
+            ))}
+          </div>
+        ) : data.versions.length === 0 && data.changes.length === 0 ? (
+          <EmptyState icon={History} title="No versions yet" body="Each ready build is saved here as a version." />
+        ) : (
+          <ChangesList data={data} busy={busy} onRevert={setAsking} />
+        )}
+      </section>
+      <SavedTests projectId={projectId} versions={data?.versions ?? []} current={data?.current ?? null} />
+      <ConfirmDialog
+        open={asking !== null}
+        onOpenChange={(o) => !o && setAsking(null)}
+        title={asking !== null ? revertQuestion(asking, data?.live != null) : ""}
+        description="History is kept: the revert is added to the list, and you can switch back."
+        confirmLabel="Revert"
+        onConfirm={() => (asking !== null ? revert(asking) : undefined)}
+      />
+    </div>
+  );
+}

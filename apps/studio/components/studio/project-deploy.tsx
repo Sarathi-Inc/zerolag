@@ -442,6 +442,7 @@ function Running({
                 Your agent is live
               </h2>
               <StatusChip status="active" label="Live" />
+              {d.version ? <span className="text-[13px] text-muted">Live: v{d.version}</span> : null}
             </div>
             <p className="mt-1 text-[13px] text-muted">
               {d.deployedAt ? `Deployed ${relativeTime(d.deployedAt)}` : "Deployed"} · Anyone with its API key can call it.

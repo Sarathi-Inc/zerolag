@@ -55,6 +55,7 @@ from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
+from zerolag.versions.store import add_version, current_build
 
 log = logging.getLogger(__name__)
 
@@ -186,12 +187,14 @@ def _stamp_of(agent_yaml: str | None) -> str | None:
 
 
 async def build_summary(db: AsyncSession, project_id: str) -> dict[str, Any] | None:
-    """`summary` of the latest build, plus the template version it was built on and the
-    latest one (None for a build with no stored package)."""
-    build = await latest_build(db, project_id)
-    out = summary(build)
-    if out is None or build is None:
+    """`summary` of the latest build, plus the template version the CURRENT build (the live
+    version, which a revert may have moved off the latest) was built on and the latest one
+    (None for a build with no stored package)."""
+    latest = await latest_build(db, project_id)
+    out = summary(latest)
+    if out is None or latest is None:
         return out
+    build = await current_build(db, project_id) or latest
     stamp = _stamp_of((await _stored_files(db, build.id, "agent.yaml")).get("agent.yaml"))
     out["templateVersion"] = out["latestTemplateVersion"] = None
     if stamp is not None:
@@ -204,12 +207,13 @@ async def build_summary(db: AsyncSession, project_id: str) -> dict[str, Any] | N
 
 
 async def plan_template_rebuild(
-    db: AsyncSession, project_id: str, prd_data: dict[str, Any]
-) -> tuple[dict[str, str], str | None]:
-    """The stored slots to re-render and the warning to show (or None). Raises
+    db: AsyncSession, project_id: str
+) -> tuple[dict[str, str], str | None, int]:
+    """The stored slots to re-render, the warning to show (or None) and the plan version to
+    build from: all of the CURRENT build (a revert keeps its plan and slots). Raises
     `BuildConflict` when the agent has no stored package or is already on the latest
     template."""
-    build = await latest_build(db, project_id)
+    build = await current_build(db, project_id) or await latest_build(db, project_id)
     if build is None:
         raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
     files = await _stored_files(db, build.id, "agent.yaml", *templates.SLOT_PATHS)
@@ -217,13 +221,20 @@ async def plan_template_rebuild(
     stamp = _stamp_of(files.get("agent.yaml"))
     if stamp is None or len(slots) != len(templates.SLOT_PATHS):
         raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
+    prd_data = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == project_id, PrdVersion.version == build.prd_version
+        )
+    )
+    if not isinstance(prd_data, dict):
+        raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
     name = never_employee(PrdView.model_validate(prd_data).template)
     latest = templates.template_version(name)
     if stamp == f"{name}@{latest}":
         raise BuildConflict(LATEST_TEMPLATE_MESSAGE)
     old = templates.stamp_version(stamp)
     major_changed = stamp.partition("@")[0] != name or _major(old) != _major(latest)
-    return slots, MAJOR_BUMP_WARNING if major_changed else None
+    return slots, MAJOR_BUMP_WARNING if major_changed else None, build.prd_version
 
 
 async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
@@ -289,8 +300,8 @@ async def stop_builds() -> None:
 
 async def recover_interrupted(app: FastAPI) -> None:
     """On startup: builds and projects left `building` by a restart become `build_failed`,
-    and `preview` tokens left live by it are revoked (they are always ephemeral: the case
-    runner issues and revokes them).
+    and `preview` and `judge` tokens left live by it are revoked (they are always ephemeral: the
+    case runner and the judge issue and revoke them).
 
     Assumes a single API process: `_running` only knows this process's builds, so with
     several workers one would fail (and revoke the preview tokens of) builds another is
@@ -312,7 +323,10 @@ async def recover_interrupted(app: FastAPI) -> None:
         if not _running:  # no case run can hold a live preview token
             await s.execute(
                 update(ModelToken)
-                .where(ModelToken.purpose == "preview", ModelToken.revoked_at.is_(None))
+                .where(
+                    ModelToken.purpose.in_(("preview", "judge")),
+                    ModelToken.revoked_at.is_(None),
+                )
                 .values(revoked_at=now)
             )
         await s.commit()
@@ -402,7 +416,7 @@ async def run_build(
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
     try:
-        await _finish(app, project_id, build_id, state, status, error)
+        await _finish(app, project_id, build_id, state, status, error, slots is not None)
     finally:
         _running.discard(project_id)
 
@@ -436,8 +450,10 @@ async def _finish(
     state: _State | None,
     status: str,
     error: str | None,
+    template_rebuild: bool = False,
 ) -> None:
-    """Record the outcome on the build and the project. Never raises."""
+    """Record the outcome on the build and the project. Never raises. A ready build becomes
+    the agent's next version in the same transaction."""
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -474,6 +490,14 @@ async def _finish(
                     s.add_all(
                         BuildFile(build_id=build_id, path=p, content=c)
                         for p, c in sorted(stored.items())
+                    )
+                    await s.flush()
+                if status == "ready":
+                    await add_version(
+                        s,
+                        build,
+                        "template" if template_rebuild else "plan",
+                        app.state.settings,
                     )
             project = await s.get(Project, project_id)
             if project is not None and project.status == "building":

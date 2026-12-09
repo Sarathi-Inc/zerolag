@@ -223,3 +223,99 @@ async def test_employee_new_conversation_is_visible_immediately(app):
         assert probed.result == r.json()["id"]
     finally:
         await c.aclose()
+
+
+async def test_revert_is_visible_immediately(app):
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def current(_: bytes) -> int:
+        async with _as(app, c) as raw:
+            return (await raw.get(f"/api/projects/{pid}/changes")).json()["current"]
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _versions_for(app, me)
+        url = f"/api/projects/{pid}/changes/revert"
+        probed.arm("POST", url, current)
+        assert (await c.post(url, json={"version": 1})).status_code == 200
+        assert probed.result == 1
+    finally:
+        await c.aclose()
+
+
+async def _versions_for(app, owner_id: str) -> str:
+    from test_generate_build import _project
+    from test_versions import _finish_build, _new_build
+
+    pid = await _project(app, owner_id, status="ready")
+    for _ in range(2):
+        await _finish_build(app, pid, await _new_build(app, pid, owner_id, 1), "ready")
+    return pid
+
+
+async def test_saved_case_writes_are_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from test_generate_build import _project
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def listed(_: bytes) -> int:
+        async with _as(app, c) as raw:
+            return len((await raw.get(f"/api/projects/{pid}/cases")).json()["cases"])
+
+    case = {"example": 0, "input": "hi", "checks": [{"kind": "contains", "value": "x"}]}
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _project(app, me, status="ready")
+        url = f"/api/projects/{pid}/cases"
+        probed.arm("POST", url, listed)
+        r = await c.post(url, json={"case": case})
+        assert r.status_code == 201
+        assert probed.result == 1
+        item = f"{url}/{r.json()['id']}"
+        probed.arm("PUT", item, listed)
+        edited = {**case, "input": "hello"}
+        assert (await c.put(item, json={"case": edited})).status_code == 200
+        assert probed.result == 1
+        probed.arm("DELETE", item, listed)
+        assert (await c.delete(item)).status_code == 204
+        assert probed.result == 0
+    finally:
+        await c.aclose()
+
+
+async def test_started_case_run_is_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import func, select
+
+    from zerolag.versions import runs
+    from zerolag.versions.models import CaseRun
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def rows(_: bytes) -> int:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(func.count()).select_from(CaseRun)) or 0
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _versions_for(app, me)
+        url = f"/api/projects/{pid}/cases/runs"
+        probed.arm("POST", url, rows)
+        r = await c.post(url, json={"version": 1})
+        assert r.status_code == 202, r.text
+        assert probed.result == 1
+        await runs.wait_idle()
+    finally:
+        await c.aclose()

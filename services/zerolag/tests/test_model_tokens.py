@@ -154,3 +154,33 @@ async def test_issue_token_rejects_bad_tool_caps(app):
                 await issue_token(s, user.id, "dev", "t", max_tool_calls=bad)
         for ok in (None, 1, 1000):
             await issue_token(s, user.id, "dev", "t", max_tool_calls=ok)
+
+
+async def test_own_end_never_stretches_a_capped_purpose_past_six_hours(app):
+    """A preview token with its own end (a saved test run's) may outlive the 15-minute
+    default, but never more than six hours from when it was made, whatever end it carries."""
+    from datetime import UTC, datetime, timedelta
+
+    from zerolag.accounts.models import User
+
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as s:
+        user = User(email="cap@example.com", password_hash="x")
+        s.add(user)
+        await s.flush()
+        long_run, _ = await tokens.issue_token(
+            s, user.id, "preview", "p", expires_at=now + timedelta(hours=2)
+        )
+        runaway, row = await tokens.issue_token(
+            s, user.id, "preview", "p", expires_at=now + timedelta(days=30)
+        )
+        row.created_at = now - tokens.MAX_OWN_LIFETIME - timedelta(seconds=1)
+        old_dev, dev_row = await tokens.issue_token(
+            s, user.id, "dev", "d", expires_at=now + timedelta(days=30)
+        )
+        dev_row.created_at = now - timedelta(days=7)
+        await s.commit()
+        assert (await tokens.authenticate(s, long_run)) is not None
+        assert (await tokens.authenticate(s, runaway)) is None
+        # a purpose without a default lifetime keeps its own end, as before
+        assert (await tokens.authenticate(s, old_dev)) is not None

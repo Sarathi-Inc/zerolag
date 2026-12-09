@@ -949,6 +949,54 @@ async def test_rebuild_template_old_stamp_rerenders_without_builder(app, upstrea
     await c.aclose()
 
 
+async def test_rebuild_template_follows_the_current_version_after_a_revert(app, upstream_mock):
+    from test_versions import _finish_build
+
+    _up, c, pid = await _ready_agent(app, upstream_mock)
+    assert await _stamp(app, pid, "chat@1") == "chat@1.0"
+    v1 = await _build(app, pid)
+    # Version 2: its own plan version and different slots.
+    async with app.state.sessionmaker() as s:
+        p1 = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        s.add(
+            PrdVersion(
+                project_id=pid,
+                owner_id=p1.owner_id,
+                version=p1.version + 1,
+                data=p1.data,
+                approved_at=p1.approved_at,
+            )
+        )
+        b2 = Build(project_id=pid, owner_id=v1.owner_id, prd_version=p1.version + 1)
+        s.add(b2)
+        await s.flush()
+        for f in await s.scalars(select(BuildFile).where(BuildFile.build_id == v1.id)):
+            body = f.content + "\nVERSION TWO" if f.path == "prompt.md" else f.content
+            s.add(BuildFile(build_id=b2.id, path=f.path, content=body))
+        await s.commit()
+        b2_id = b2.id
+    await _finish_build(app, pid, b2_id, "ready")
+    assert (
+        await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
+    ).status_code == 200
+    d = (await c.get(f"/api/projects/{pid}")).json()["build"]
+    assert d["templateVersion"] == "1.0"  # the banner describes the live version
+
+    r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+    assert r.status_code == 200
+    await settle()
+    new = await _build(app, pid)
+    assert new.id not in (v1.id, b2_id) and new.prd_version == v1.prd_version
+    async with app.state.sessionmaker() as s:
+        prompt = await s.scalar(
+            select(BuildFile.content).where(
+                BuildFile.build_id == new.id, BuildFile.path == "prompt.md"
+            )
+        )
+    assert "VERSION TWO" not in prompt
+    await c.aclose()
+
+
 async def test_rebuild_template_same_version_is_409(app, upstream_mock):
     _, c, pid = await _ready_agent(app, upstream_mock)
     r = await c.post(f"/api/projects/{pid}/rebuild-template", json={})

@@ -63,7 +63,7 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
 async def rebuild_template(
     project_id: str, request: Request, scope: Scope, _json: Json
 ) -> dict[str, Any]:
-    """Re-render the latest build's prompt and test cases on the current template. No
+    """Re-render the current version's prompt and test cases on the current template. No
     builder model call."""
     db = scope.db
     project = await scope.get(Project, project_id)
@@ -76,8 +76,8 @@ async def rebuild_template(
     if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
-        slots, warning = await plan_template_rebuild(db, project.id, latest.data)
-        await start_build(request.app, db, project, latest.version, slots)
+        slots, warning, prd_version = await plan_template_rebuild(db, project.id)
+        await start_build(request.app, db, project, prd_version, slots)
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     out = await draft(db, project)

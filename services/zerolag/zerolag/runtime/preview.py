@@ -157,7 +157,7 @@ async def _start_locked(app: FastAPI, project_id: str) -> PreviewSession:
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
-        build = await agents.latest_ready_build(s, project_id)
+        build = await agents.current_build(s, project_id)
         if project is None or project.status != "ready" or build is None:
             raise _NotReady
         runtime = await agents.runtime_for(s, project)

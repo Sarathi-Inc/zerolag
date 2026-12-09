@@ -239,7 +239,7 @@ class ModelReply:
     cost_usd: Decimal = Decimal(0)
 
 
-# (model, system, messages, tools, max_tokens) -> the reply
+# (model, system, messages, tools, max_tokens[, temperature]) -> the reply
 ModelCall = Callable[[str, str, list[dict], list[dict], int], Awaitable[ModelReply]]
 GATEWAY_URL = "http://zerolag.internal/gateway"
 
@@ -253,8 +253,16 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
     from zerolag.proxy.metered import COST_HEADER
 
     async def call(
-        model: str, system: str, messages: list[dict], tools: list[dict], max_tokens: int
+        model: str,
+        system: str,
+        messages: list[dict],
+        tools: list[dict],
+        max_tokens: int,
+        temperature: float | None = None,
     ) -> ModelReply:
+        extra: dict[str, Any] = (
+            {} if temperature is None else {"extra_body": {"temperature": temperature}}
+        )
         http = httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app), base_url=GATEWAY_URL, timeout=600
         )
@@ -268,6 +276,7 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
                 messages=messages,  # type: ignore[arg-type]
                 tools=tools,  # type: ignore[arg-type]
                 max_tokens=max_tokens,
+                **extra,
             )
             resp = await raw.parse()  # the async client's parse is a coroutine
             cost = raw.headers.get(COST_HEADER)
