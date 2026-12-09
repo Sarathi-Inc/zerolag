@@ -230,10 +230,16 @@ async def list_feedback(
         .group_by(FeedbackItem.status)
     )
     counts.update({k: n for k, n in counted.all()})
-    items = [_out(r, settings) for r in rows]
+    items, unreadable = [], 0
+    for r in rows:
+        try:
+            items.append(store.item_json(r, settings))
+        except ConnectionsError:
+            unreadable += 1  # sealed under another key: skipped, not a failure of the list
     last = rows[-1] if more else None
     return {
         "items": items,
+        "unreadable": unreadable,
         "counts": counts,
         "nextCursor": _cursor_of(last) if last else None,
     }
@@ -313,13 +319,11 @@ async def sort_feedback(
         raise HTTPException(status_code=409, detail=ALREADY_MADE)
     if sorter.is_sorting(fid):
         raise HTTPException(status_code=409, detail=SORTING)
+    before = sorter.previous_of(item)
     store.reset_unsorted(item)
-    caller = item.source == "caller"
     await scope.db.commit()
-    if not await sorter.sort_now(request.app, fid):
+    if not await sorter.sort_now(request.app, fid, before):
         raise HTTPException(status_code=409, detail=SORTING)
-    if caller:
-        await store.write_back(request.app, fid)
     fresh = await scope.db.get(FeedbackItem, fid, populate_existing=True)
     if fresh is None:
         raise HTTPException(status_code=404, detail="Not found")

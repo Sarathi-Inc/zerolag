@@ -176,19 +176,20 @@ async def call_sorter(app: Any, owner_id: str, project_id: str, user_message: st
     )
 
 
-async def sort_item(app: Any, item_id: str) -> None:
+async def sort_item(app: Any, item_id: str) -> bool:
     """Label one item, draft a case, and apply the status rules, in two short sessions: the
     first reads and snapshots the item, the model answers with no connection open, and the
     second locks the row and writes only if nothing that matters changed meanwhile. On a cap
-    refusal or an unreachable or unreadable sorter the item stays `unlabelled` / `received`."""
+    refusal or an unreachable or unreadable sorter the item stays `unlabelled` / `received`.
+    True when a verdict was applied."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         item = await db.get(FeedbackItem, item_id)
         if item is None:
-            return
+            return False
         project = await db.get(Project, item.project_id)
         if project is None:
-            return
+            return False
         plan = await saved.plan_data(db, project.id)
         try:
             content = store.content_of(item, settings)
@@ -197,7 +198,7 @@ async def sort_item(app: Any, item_id: str) -> None:
                 for r in await store.recent(db, project.id, item.id)
             ]
         except ConnectionsError:
-            return  # the key is gone: nothing can be read, so nothing is sorted
+            return False  # the key is gone: nothing can be read, so nothing is sorted
         message = _prompt(plan, content, item.rating, recent)
         snap = _snapshot(item)  # what the model is about to judge
         owner_id, project_id = item.owner_id, project.id
@@ -209,20 +210,21 @@ async def sort_item(app: Any, item_id: str) -> None:
     except CapReached as e:
         capped = str(e)
     except Unsorted:
-        return
+        return False
     async with app.state.sessionmaker() as db:
         item = await db.get(FeedbackItem, item_id, with_for_update=True)
         if item is None or item.case_id is not None or _snapshot(item) != snap:
             log.info("feedback item %s changed while it was being sorted; verdict dropped", item_id)
-            return
+            return False
         project = await db.get(Project, project_id)
         if project is None:
-            return
+            return False
         if verdict is None:
             item.status_note = capped
         else:
             await _apply(db, settings, project, item, verdict)
         await db.commit()
+    return verdict is not None
 
 
 def _snapshot(item: FeedbackItem) -> tuple[Any, ...]:
@@ -287,10 +289,47 @@ _tasks: set["asyncio.Task[None]"] = set()
 _active: set[str] = set()  # item ids being sorted now: one sort per item at a time
 
 
-async def _sort_in_own_session(app: Any, item_id: str) -> None:
+async def _restore(app: Any, item_id: str, before: dict[str, Any]) -> None:
+    """Put back what a sort-again emptied, when the sorter gave nothing and the item is still
+    as it was emptied. A cap message the sorter left as the note stays."""
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id, with_for_update=True)
+        if (
+            item is not None
+            and item.case_id is None
+            and item.label == "unlabelled"
+            and item.status == "received"
+        ):
+            item.label, item.label_reason = before["label"], before["label_reason"]
+            item.duplicate_of, item.status = before["duplicate_of"], before["status"]
+            item.draft_ciphertext = before["draft_ciphertext"]
+            item.status_note = item.status_note or before["status_note"]
+        await db.commit()
+
+
+def previous_of(item: FeedbackItem) -> dict[str, Any]:
+    return {
+        "label": item.label,
+        "label_reason": item.label_reason,
+        "duplicate_of": item.duplicate_of,
+        "status": item.status,
+        "status_note": item.status_note,
+        "draft_ciphertext": item.draft_ciphertext,
+    }
+
+
+async def _sort_in_own_session(
+    app: Any, item_id: str, before: dict[str, Any] | None = None
+) -> None:
     try:
-        await sort_item(app, item_id)
-        await store.write_back(app, item_id)  # a caller's agent hears the new status now
+        sorted_ = False
+        try:
+            sorted_ = await sort_item(app, item_id)
+        finally:
+            if not sorted_ and before is not None:
+                await _restore(app, item_id, before)  # nothing sorted: nothing changes
+        if sorted_ or before is None:
+            await store.write_back(app, item_id)  # a caller's agent hears the new status now
     except Exception:
         log.exception("could not sort feedback item %s", item_id)
     finally:
@@ -312,12 +351,13 @@ def start(app: Any, item_id: str) -> bool:
     return True
 
 
-async def sort_now(app: Any, item_id: str) -> bool:
-    """Sort and wait for it. False when this item is already being sorted."""
+async def sort_now(app: Any, item_id: str, before: dict[str, Any] | None = None) -> bool:
+    """Sort and wait for it. False when this item is already being sorted. `before` is what the
+    item held before it was emptied for this sort: put back if the sorter gives nothing."""
     if item_id in _active:
         return False
     _active.add(item_id)
-    await _sort_in_own_session(app, item_id)
+    await _sort_in_own_session(app, item_id, before)
     return True
 
 

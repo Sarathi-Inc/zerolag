@@ -50,6 +50,7 @@ class Agent:
         self.max_active = 0
         self.put_log: list[str] = []
         self.memory_code: int | None = None
+        self.gone: set[str] = set()  # feedback ids the agent no longer has (a user erased them)
 
     def add(self, fid, seconds, rating="up", user="u1", correction=None, run="run_1"):
         item = {
@@ -106,6 +107,8 @@ def fleet(monkeypatch):
         contacted.append(name)
         fake = agents_by_pid[name]
         if method == "PUT":
+            if path.rsplit("/", 2)[-2] in fake.gone:
+                return httpx.Response(404)
             if fake.fail_put:
                 raise httpx.ConnectError("down")
             fake.active += 1
@@ -171,7 +174,7 @@ async def test_two_pages_are_read_and_the_cursor_advances(app, fleet, monkeypatc
         row = await s.get(FeedbackSync, pid)
     assert row.cursor == sync._cursor_of(agent.feed[2])
     out = store.item_json(items[0], app.state.settings)
-    assert out["input"] == "Where is my order?" and out["userId"] == "u1"
+    assert out["input"] == "Where is my order?" and out["hasUser"] is True
 
 
 async def test_a_repeated_sync_makes_no_duplicates(app, fleet):
@@ -443,3 +446,137 @@ async def test_save_preference_says_when_the_key_was_refused(app, fleet):
     agent.memory_status = 401
     e = await _refused(app, await _caller_item(app, pid, oid))
     assert (e.status_code, e.detail) == (502, sync.KEY_REFUSED)
+
+
+def _reset_by_rerate(agent, fid, seconds, **over):
+    """What the package does when a user rates again: new time, status back to received."""
+    agent.add(fid, seconds, **over)
+
+
+async def test_a_rerate_that_reset_the_agents_status_is_pushed_again(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="up")
+    await sync.sync_project(app, pid)
+    item = await _item(app, pid, "fbk_a")
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "dismissed", "No.")
+        await s.commit()
+    await store.write_back(app, item.id)
+    assert agent.statuses["fbk_a"]["status"] == "dismissed"
+    agent.statuses.clear()
+    # same rating, same correction, but the agent reset its status to received
+    _reset_by_rerate(agent, "fbk_a", 20, rating="up")
+    await sync.sync_project(app, pid)
+    assert agent.statuses == {"fbk_a": {"status": "dismissed", "note": "No."}}
+    assert (await _item(app, pid, "fbk_a")).pushed_status == "dismissed"
+
+
+async def test_down_to_down_with_a_new_correction_is_sorted_again_and_repushed(app, fleet):
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="down", correction="One.")
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    assert (await _item(app, pid, "fbk_a")).status == "case_waiting"
+    assert agent.statuses["fbk_a"]["status"] == "case_waiting"
+    agent.statuses.clear()
+    judge.reply = {"label": "preference", "reason": "taste"}
+    agent.add("fbk_a", 20, rating="down", correction="Two.")  # status reset to received
+    assert await sync.sync_project(app, pid) == 1
+    await sorter.wait_idle()
+    a = await _item(app, pid, "fbk_a")
+    assert (a.label, a.status, a.draft_ciphertext) == ("preference", "preference", None)
+    assert len(judge.calls) == 2
+    assert agent.statuses["fbk_a"]["status"] == "preference"
+    assert a.pushed_status == "preference"
+
+
+async def test_an_agent_404_marks_the_item_gone_and_it_is_never_pushed_again(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0)
+    await sync.sync_project(app, pid)
+    item = await _item(app, pid, "fbk_a")
+    agent.gone.add("fbk_a")
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "dismissed")
+        await s.commit()
+    assert await store.write_back(app, item.id) is True
+    gone = await _item(app, pid, "fbk_a")
+    content = store.content_of(gone, app.state.settings)
+    assert "userId" not in content and content["gone"] is True
+    assert gone.status_note == "Deleted from the agent." and gone.pushed_status == "dismissed"
+    out = store.item_json(gone, app.state.settings)
+    assert "userId" not in out and out["hasUser"] is False
+    assert out["input"] == "Where is my order?"  # Zerolag keeps its sealed copy
+    agent.gone.clear()
+    agent.reads.clear()
+    async with app.state.sessionmaker() as s:
+        store.set_status(await s.get(FeedbackItem, item.id), "duplicate")
+        await s.commit()
+    await sync.sync_project(app, pid)
+    assert agent.statuses == {}  # never pushed again, even after a status change
+
+
+async def test_save_preference_checks_the_agent_still_has_the_item(app, fleet):
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet, memory=MEMORY)
+    iid = await _caller_item(app, pid, oid)
+    agent.gone.add("fbk_a")
+    e = await _refused(app, iid)
+    assert (e.status_code, e.detail) == (409, "This user's feedback was deleted from the agent.")
+    assert agent.memories == []
+    async with app.state.sessionmaker() as s:
+        row = await s.get(FeedbackItem, iid)
+        assert row.status_note == "Deleted from the agent."
+        assert store.content_of(row, app.state.settings).get("userId") is None
+    agent.gone.clear()  # a later try is still refused: the item is marked
+    e = await _refused(app, iid)
+    assert e.status_code == 409 and e.detail == store.GONE and agent.memories == []
+
+
+async def test_unlabelled_thumbs_down_items_are_retried_by_the_tick(app, fleet, monkeypatch):
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="down")
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    async with app.state.sessionmaker() as s:  # the sorter was down: nothing labelled it
+        store.reset_unsorted(await s.get(FeedbackItem, (await _item(app, pid, "fbk_a")).id))
+        await s.commit()
+    calls = len(judge.calls)
+    monkeypatch.setattr(sync, "_cap_message", _async_value("capped"))
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    assert len(judge.calls) == calls and (await _item(app, pid, "fbk_a")).label == "unlabelled"
+    monkeypatch.setattr(sync, "_cap_message", _async_value(None))
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    assert (await _item(app, pid, "fbk_a")).label == "fix"
+    assert len(judge.calls) == calls + 1
+
+
+def _async_value(value):
+    async def f(app, owner_id):
+        return value
+
+    return f
+
+
+async def test_a_new_import_keeps_the_feed_status_and_is_not_sorted(app, fleet):
+    judge = Judge(FIX)
+    app.state.assistant_model_caller = judge
+    _c, oid = await _login(app)
+    pid, agent = await _deployed_project(app, oid, fleet)
+    agent.add("fbk_a", 0, rating="down")
+    agent.feed[0]["status"] = "dismissed"
+    await sync.sync_project(app, pid)
+    await sorter.wait_idle()
+    a = await _item(app, pid, "fbk_a")
+    assert (a.status, a.pushed_status, a.label) == ("dismissed", "dismissed", "unlabelled")
+    assert judge.calls == [] and agent.statuses == {}

@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 MAX_ITEMS = 1000
 OVER_CAP = f"This agent has {MAX_ITEMS} feedback items waiting. Dismiss some first."
 # Deleted first when the agent is at the cap, in this order, oldest first within a status.
+GONE = "This user's feedback was deleted from the agent."
+GONE_NOTE = "Deleted from the agent."
 TRIM_ORDER = ("dismissed", "duplicate", "preference")
 
 
@@ -60,6 +62,7 @@ def _iso(value: Any) -> str | None:
 
 
 def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+    """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one."""
     content = content_of(item, settings)
     return {
         "id": item.id,
@@ -70,7 +73,7 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
         "input": content.get("input"),
         "output": content.get("output"),
         "history": content.get("history") or [],
-        "userId": content.get("userId"),
+        "hasUser": bool(content.get("userId")) and not content.get("gone"),
         "label": item.label,
         "labelReason": item.label_reason,
         "duplicateOf": item.duplicate_of,
@@ -176,6 +179,13 @@ async def push_item(app: Any, src: Any, item_id: str) -> bool:
                 return True
             if not is_pending(item):
                 return True
+            try:
+                if content_of(item, app.state.settings).get("gone"):
+                    item.pushed_status = item.status  # erased: never pushed again
+                    await db.commit()
+                    return True
+            except ConnectionsError:
+                pass
             fid, status, note = item.agent_feedback_id, item.status, item.status_note
             await db.commit()
         body = {"status": status, "note": (note or "")[:NOTE_MAX] or None}
@@ -186,7 +196,10 @@ async def push_item(app: Any, src: Any, item_id: str) -> bool:
         except (httpx.HTTPError, RuntimeUnavailable) as e:
             log.warning("couldn't write a feedback status to an agent: %s", type(e).__name__)
             return False
-        if r.status_code not in (204, 404):  # 404: the agent dropped it; nothing to keep in step
+        if r.status_code == 404:  # the agent no longer has it: its user deleted it
+            await mark_gone(app, item_id)
+            return True
+        if r.status_code != 204:
             log.warning("an agent refused a feedback status (%s)", r.status_code)
             return False
         async with app.state.sessionmaker() as db:
@@ -195,6 +208,26 @@ async def push_item(app: Any, src: Any, item_id: str) -> bool:
                 item.pushed_status = status  # what the agent holds now
             await db.commit()
         return True
+
+
+async def mark_gone(app: Any, item_id: str) -> None:
+    """The agent no longer has this item (its user deleted their data): drop the user id from
+    the sealed copy, note it, and never push it again. Zerolag keeps the rest of the sealed copy."""
+    settings = app.state.settings
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None:
+            return
+        try:
+            content = content_of(item, settings)
+            content.pop("userId", None)
+            content["gone"] = True
+            item.content_ciphertext = seal_content(content, settings)
+        except ConnectionsError:
+            pass  # unreadable anyway; nothing to strip
+        item.status_note = GONE_NOTE
+        item.pushed_status = item.status
+        await db.commit()
 
 
 async def write_back(app: Any, item_id: str) -> bool:

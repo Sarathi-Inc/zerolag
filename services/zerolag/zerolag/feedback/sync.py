@@ -28,7 +28,8 @@ from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import sorter, store
-from zerolag.feedback.models import FeedbackItem, FeedbackSync
+from zerolag.feedback.models import STATUSES, FeedbackItem, FeedbackSync
+from zerolag.generate.runner import _cap_message
 from zerolag.runtime import activity, agents
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
@@ -50,6 +51,7 @@ NO_PREFERENCE = "Only a user of a chat agent with memory can have a preference s
 NOT_RUNNING = "Deploy the agent to save a preference."
 UNREACHABLE = "The agent couldn't be reached."
 KEY_REFUSED = "The agent refused Zerolag's key, so the preference wasn't saved."
+RETRY_SORTS = 10  # unlabelled thumbs-down items re-sorted per project per tick
 
 
 def _stamp(moment: datetime) -> str:
@@ -114,7 +116,14 @@ def _clean(raw: Any, src: Any) -> dict[str, Any] | None:
     if activity._leaks(src, content):
         log.warning("an agent echoed its key in feedback; item skipped")
         return None
-    return {"id": fid, "runId": run_id, "rating": rating, "content": content}
+    status = raw.get("status")
+    return {
+        "id": fid,
+        "runId": run_id,
+        "rating": rating,
+        "content": content,
+        "status": status if status in STATUSES else "received",
+    }
 
 
 async def _upsert(
@@ -128,7 +137,9 @@ async def _upsert(
         )
     )
     sealed = store.seal_content(found["content"], settings)
+    feed_status = found["status"]
     if item is None:
+        await db.refresh(project, with_for_update=True)  # one writer at a time: the cap holds
         if not await store.make_room(db, project.id):
             log.info("project %s is full of feedback; item %s skipped", project.id, found["id"])
             return False, False
@@ -141,25 +152,33 @@ async def _upsert(
                 run_id=found["runId"],
                 rating=found["rating"],
                 content_ciphertext=sealed,
+                # Re-imported after a cap trim: it keeps the status the agent holds, unsorted.
+                status=feed_status,
+                pushed_status=None if feed_status == "received" else feed_status,
             )
         )
         await db.flush()
-        return True, found["rating"] == "down"
+        return True, found["rating"] == "down" and feed_status == "received"
     try:
         old = store.content_of(item, settings)
     except ConnectionsError:
         old = {}
-    if item.rating == found["rating"] and old.get("correction") == found["content"]["correction"]:
-        return False, False  # a re-read, or our own status write coming back
+    # What the agent holds now, so the next push re-sends a status it reset by a re-rating.
+    item.pushed_status = None if feed_status == "received" else feed_status
     rating_changed = item.rating != found["rating"]
+    correction_changed = old.get("correction") != found["content"]["correction"]
+    if not rating_changed and not correction_changed:
+        await db.flush()
+        return False, False  # a re-read, or our own status write coming back
     was_up = item.rating == "up"
     item.rating, item.content_ciphertext = found["rating"], sealed  # the case and draft stay
-    if rating_changed:
-        item.pushed_status = None  # the agent reset its status to "received"
-        if found["rating"] == "down" and item.case_id is None:
-            store.reset_unsorted(item)  # up to down: sorted afresh, whatever the owner did before
+    resort = found["rating"] == "down" and item.case_id is None
+    if resort and (was_up or correction_changed):
+        store.reset_unsorted(item)  # sorted afresh, whatever the owner did before
+    else:
+        resort = False
     await db.flush()
-    return True, found["rating"] == "down" and was_up and item.case_id is None
+    return True, resort
 
 
 async def _read_feed(app: Any, src: Any, cursor: str | None) -> list[dict[str, Any]] | None:
@@ -262,8 +281,36 @@ async def sync_project(app: Any, project_id: str) -> int:
         await db.commit()
     for item_id in ids:
         sorter.start(app, item_id)
+    await _retry_unsorted(app, project_id, set(ids))
     await _push_pending(app, src, project_id)
     return changed
+
+
+async def _retry_unsorted(app: Any, project_id: str, started: set[str]) -> None:
+    """Sort again up to `RETRY_SORTS` thumbs-down items the sorter never labelled (it was
+    unreachable or the owner was at the cap), unless the owner is at the daily cap now."""
+    async with app.state.sessionmaker() as db:
+        owner_id = await db.scalar(select(Project.owner_id).where(Project.id == project_id))
+        ids = list(
+            await db.scalars(
+                select(FeedbackItem.id)
+                .where(
+                    FeedbackItem.project_id == project_id,
+                    FeedbackItem.rating == "down",
+                    FeedbackItem.label == "unlabelled",
+                    FeedbackItem.status == "received",
+                    FeedbackItem.case_id.is_(None),
+                )
+                .order_by(FeedbackItem.created_at, FeedbackItem.id)
+                .limit(RETRY_SORTS)
+            )
+        )
+        await db.commit()
+    ids = [i for i in ids if i not in started and not sorter.is_sorting(i)]
+    if not ids or owner_id is None or await _cap_message(app, owner_id) is not None:
+        return
+    for item_id in ids:
+        sorter.start(app, item_id)
 
 
 async def run_sync(app: Any, now: datetime) -> None:
@@ -307,15 +354,37 @@ async def save_preference(app: Any, db: AsyncSession, item: FeedbackItem) -> Non
         content = store.content_of(item, settings)
     except ConnectionsError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
+    if content.get("gone"):
+        raise HTTPException(status_code=409, detail=store.GONE)
     user = content.get("userId")
     text = (content.get("correction") or item.label_reason or "").strip()
     if not isinstance(user, str) or not user or not text:
         raise HTTPException(status_code=409, detail=NO_PREFERENCE)
-    project_id = item.project_id
+    project_id, item_id = item.project_id, item.id
+    fid, status, note = item.agent_feedback_id, item.status, item.status_note
     await db.commit()  # no connection held while the agent answers
     src = await activity._deployed(app, project_id)
     if src is None:
         raise HTTPException(status_code=409, detail=NOT_RUNNING)
+    try:
+        # The user may have deleted their data since the item was read: ask the agent first.
+        held = await agents.call_agent(
+            app,
+            src.container,
+            src.key,
+            "PUT",
+            f"/v1/feedback/{fid}/status",
+            {"status": status, "note": (note or "")[: store.NOTE_MAX] or None},
+        )
+    except (httpx.HTTPError, RuntimeUnavailable):
+        raise HTTPException(status_code=502, detail=UNREACHABLE) from None
+    if held.status_code == 404:
+        await store.mark_gone(app, item_id)
+        raise HTTPException(status_code=409, detail=store.GONE)
+    if held.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail=KEY_REFUSED)
+    if held.status_code != 204:
+        raise HTTPException(status_code=502, detail=UNREACHABLE)
     try:
         r = await agents.call_agent(
             app,

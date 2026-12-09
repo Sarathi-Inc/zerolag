@@ -102,7 +102,7 @@ async def test_thumbs_down_fix_adds_a_saved_case(app, agent_runs):
     body = r.json()
     assert body["id"].startswith("fbi_") and body["status"] == "received"
     assert set(body) == {
-        "id", "source", "runId", "rating", "correction", "input", "output", "history", "userId",
+        "id", "source", "runId", "rating", "correction", "input", "output", "history", "hasUser",
         "label", "labelReason", "duplicateOf", "status", "statusText", "statusNote", "draft",
         "caseId", "createdAt", "updatedAt",
     }  # fmt: skip
@@ -215,7 +215,7 @@ async def test_run_without_a_user_is_read_with_all_users(app, agent_runs):
     c, _oid, pid = await _setup(app, agent_runs)
     r = await _rate(c, pid, rating="up")
     assert r.status_code == 201
-    assert r.json()["input"] == "Where is my order?" and r.json()["userId"] is None
+    assert r.json()["input"] == "Where is my order?" and r.json()["hasUser"] is False
     seen = agent_runs.seen
     assert ("/v1/runs/run_1", {"allUsers": "true"}) in seen
 

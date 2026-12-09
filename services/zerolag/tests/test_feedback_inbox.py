@@ -509,3 +509,27 @@ async def test_a_dismissed_caller_item_rated_down_again_is_sorted_afresh(app, fl
     )  # fmt: skip
     assert item.draft_ciphertext is not None
     assert agent.statuses["fbk_a"]["status"] == "case_waiting"
+
+
+async def test_item_json_has_no_raw_user_id_and_list_skips_unreadable(app, fleet):
+    c, oid, pid, _agent = await _setup(app, fleet)
+    ok = await _add(app, pid, oid, 1)
+    await _add(app, pid, oid, 2, content_ciphertext="not sealed at all")
+    body = (await c.get(_url(pid))).json()
+    assert [i["id"] for i in body["items"]] == [ok] and body["unreadable"] == 1
+    assert "userId" not in body["items"][0] and body["items"][0]["hasUser"] is True
+
+
+async def test_a_sort_again_the_sorter_cannot_answer_restores_the_item(app, fleet):
+    c, oid, pid, agent = await _setup(app, fleet)
+    app.state.assistant_model_caller = Judge(error=RuntimeError("down"))
+    iid = await _add(
+        app, pid, oid, 1, agent_feedback_id="fbk_a", label="preference", label_reason="taste",
+        status="dismissed", status_note="Not now.", draft=CASE,
+    )  # fmt: skip
+    r = await c.post(_url(pid, iid, "sort"), json={})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["label"], out["labelReason"], out["status"]) == ("preference", "taste", "dismissed")
+    assert out["statusNote"] == "Not now." and out["draft"] == CASE
+    assert agent.statuses == {}  # nothing was written back
