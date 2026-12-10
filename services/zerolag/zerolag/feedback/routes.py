@@ -1,6 +1,7 @@
-"""/api/projects/{id}/feedback: the owner's own ratings from the Test and Activity tabs.
+"""/api/projects/{id}/feedback: the owner's own ratings from the Test and Activity tabs (chat
+and io agents), and from an AI employee's chat and routine runs.
 
-Owner-scoped through `OwnerScope`: another person's project is a 404. Chat and io agents only.
+Owner-scoped through `OwnerScope`: another person's project is a 404.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from sqlalchemy import func, or_, select
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees import feedback as employee_feedback
 from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
 from zerolag.runtime import activity
@@ -31,7 +33,10 @@ class FeedbackBody(BaseModel):
     run_id: str = Field(alias="runId", pattern=r"^[A-Za-z0-9_-]{1,128}$")
     rating: Literal["up", "down"]
     correction: str | None = Field(default=None, max_length=CORRECTION_MAX)
-    origin: Literal["test", "activity"] = Field(alias="from")
+    origin: Literal["test", "activity", "chat", "routine"] = Field(alias="from")
+
+
+EMPLOYEE_ORIGINS = ("chat", "routine")  # an AI employee's; "test" and "activity" are agents'
 
 
 @router.post("/{project_id}/feedback", status_code=201)
@@ -41,27 +46,39 @@ async def rate_run(
     app, db, settings = request.app, scope.db, request.app.state.settings
     project = await scope.get(Project, project_id)
     plan = await saved.plan_data(db, project.id)
-    if plan.get("template") not in saved.SAVED_TEMPLATES:
+    template = plan.get("template")
+    if template not in saved.SAVED_TEMPLATES or (
+        (template == "employee") != (body.origin in EMPLOYEE_ORIGINS)
+    ):
         raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
     owner_id, pid = project.owner_id, project.id
     await db.commit()  # hold no connection while the agent answers
-    try:
-        read = await activity.read_run(app, pid, body.run_id, body.origin)
-    except activity.NoSource:
-        raise HTTPException(status_code=409, detail=activity.NO_SOURCE_MESSAGE) from None
-    except activity._Unreadable:
-        raise HTTPException(status_code=502, detail=activity.UNREADABLE_MESSAGE) from None
-    if read is None:
-        raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
-    run, history = read
     correction = (body.correction or "").strip() or None
-    content = {
-        "correction": correction,
-        "input": run["input"],
-        "output": run["output"],
-        "history": history,
-        "userId": None,  # the owner's own rating; the run's user is never sent anywhere
-    }
+    if template == "employee":
+        try:
+            job = await employee_feedback.read_job(app, pid, owner_id, body.run_id)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+        if job is None:
+            raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
+        content = {"correction": correction, **job, "userId": None}
+    else:
+        try:
+            read = await activity.read_run(app, pid, body.run_id, body.origin)
+        except activity.NoSource:
+            raise HTTPException(status_code=409, detail=activity.NO_SOURCE_MESSAGE) from None
+        except activity._Unreadable:
+            raise HTTPException(status_code=502, detail=activity.UNREADABLE_MESSAGE) from None
+        if read is None:
+            raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
+        run, history = read
+        content = {
+            "correction": correction,
+            "input": run["input"],
+            "output": run["output"],
+            "history": history,
+            "userId": None,  # the owner's own rating; the run's user is never sent anywhere
+        }
     try:
         sealed = store.seal_content(content, settings)
     except ConnectionsError as e:
@@ -111,6 +128,7 @@ UP_NOT_SORTED = "Only thumbs-down feedback is sorted."
 BAD_CURSOR = "That page marker isn't valid."
 ADDED_SUMMARY = "Added a saved test case from feedback."
 SAVED_NOTE = "Saved to their memory."
+EMPLOYEE_NO_PREFERENCE = "An AI employee's feedback can't be saved as a preference."
 
 IN_A_VERSION = "This feedback is part of a version, so it can't be dismissed."
 VERSION_STATUSES = ("proposed", "live", "reverted")
@@ -270,9 +288,7 @@ async def accept_feedback(
     try:
         if body.case is not None:
             try:
-                draft = saved.validate_case(
-                    body.case, saved.plan_tools(plan), str(plan.get("template") or "") or None
-                )
+                draft = saved.check_case(body.case, plan)
             except ValueError as e:
                 raise HTTPException(status_code=422, detail=str(e)) from None
             item.draft_ciphertext = store.seal_content(draft, settings)
@@ -349,7 +365,9 @@ async def sort_feedback(
 async def save_preference(
     project_id: str, fid: str, request: Request, scope: Scope, _json: Json
 ) -> dict[str, Any]:
-    project, _plan = await _inbox_project(scope, project_id)
+    project, plan = await _inbox_project(scope, project_id)
+    if plan.get("template") == "employee":
+        raise HTTPException(status_code=409, detail=EMPLOYEE_NO_PREFERENCE)
     item = await _item(scope, project, fid)
     await sync.save_preference(request.app, scope.db, item)  # commits first; raises 409 or 502
     item = await _item(scope, project, fid)

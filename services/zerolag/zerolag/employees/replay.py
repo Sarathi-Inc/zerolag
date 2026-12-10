@@ -5,7 +5,9 @@ Nothing real ever runs here. No tool's `run` and no tool gateway call is ever ma
 model's tool calls are answered from this module alone. `share_plan` and `progress` get their
 acknowledgement, `final_answer` ends the case, and every other name, including tools added
 after this was written and names the model made up, gets a recorded result or `STAND_IN`.
-Results reach the model through `brain.wrap_result`, as untrusted data, as in a real job.
+Every recorded or stand-in result reaches the model as untrusted data (`jobs.wrap_untrusted`),
+whatever its name, even one of Zerolag's own tools; only the two acknowledgements above use
+`brain.wrap_result`.
 
 Model turns go through the model gateway under one `preview` token per run, metered to the
 owner like a Test run."""
@@ -136,16 +138,12 @@ async def _loop(
                 text = data.get("text")
                 return (text.strip() if isinstance(text, str) else "") or "Done.", None
             if name in (brain.SHARE_PLAN, brain.PROGRESS):
-                result = _acknowledge(name, data)
-            else:  # any other name, known or not: never run, always faked
+                content = brain.wrap_result(name, _acknowledge(name, data))
+            else:  # any other name, known or not: never run, always faked, always untrusted
                 called.append(name)
-                result = recordings.take(name, data)
+                content = jobs.wrap_untrusted(name, recordings.take(name, data))
             results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": str(use.get("id", "")),
-                    "content": brain.wrap_result(name, result),
-                }
+                {"type": "tool_result", "tool_use_id": str(use.get("id", "")), "content": content}
             )
         messages.append({"role": "user", "content": results})
     return "", TOO_MANY_TURNS

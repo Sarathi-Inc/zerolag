@@ -231,7 +231,7 @@ async def sync_project(app: Any, project_id: str) -> int:
         project = await db.get(Project, project_id)
         if project is None:
             return 0
-        if (await saved.plan_data(db, project_id)).get("template") not in saved.SAVED_TEMPLATES:
+        if (await saved.plan_data(db, project_id)).get("template") not in saved.AGENT_TEMPLATES:
             return 0
         row = await db.get(FeedbackSync, project_id)
         cursor = row.cursor if row else None

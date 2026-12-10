@@ -1,4 +1,5 @@
-"""An agent's saved test set: sealed cases kept per agent (chat and io agents only).
+"""An agent's saved test set: sealed cases kept per agent (chat and io agents, and AI
+employees, whose cases are `employees/cases.EmployeeCase` dicts).
 
 Reads and writes on the caller's session; the caller commits."""
 
@@ -13,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.assistant.runtime import seal, unseal
 from zerolag.builder.models import PrdVersion
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.cases import EmployeeCase, validate_employee_case
 from zerolag.generate.cases import Case, parse_cases
 from zerolag.generate.models import Build
 from zerolag.runtime import images
@@ -21,8 +23,9 @@ from zerolag.versions.models import SavedCase
 log = logging.getLogger(__name__)
 
 MAX_SAVED_CASES = 200
-SAVED_TEMPLATES = ("chat", "io")
-WRONG_TEMPLATE = "Saved test sets are for chat and io agents."
+SAVED_TEMPLATES = ("chat", "io", "employee")
+AGENT_TEMPLATES = ("chat", "io")  # built and deployed: their cases run on a build
+WRONG_TEMPLATE = "Saved test sets are for chat and io agents and AI employees."
 OVER_CAP = f"This agent has {MAX_SAVED_CASES} saved test cases. Remove one first."
 NO_KEY = "Saved test cases need ZEROLAG_SECRET_KEY set."
 UNREADABLE = "A saved test case can't be read; check ZEROLAG_SECRET_KEY."
@@ -48,6 +51,14 @@ def validate_case(raw: dict[str, Any], tools: list[str], template: str | None) -
     """The plain dict of one valid case (judge checks allowed); ValueError with a sentence."""
     (case,) = parse_cases(json.dumps([raw], ensure_ascii=False), tools, template, allow_judge=True)
     return case_dict(case)
+
+
+def check_case(raw: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    """`raw` as a valid case for this agent's plan (an AI employee's or an agent's); ValueError
+    with a sentence."""
+    if plan.get("template") == "employee":
+        return validate_employee_case(raw)
+    return validate_case(raw, plan_tools(plan), str(plan.get("template") or "") or None)
 
 
 async def plan_data(db: AsyncSession, project_id: str) -> dict[str, Any]:
@@ -100,11 +111,27 @@ async def list_rows(db: AsyncSession, project_id: str) -> list[SavedCase]:
     return list(rows)
 
 
-async def load_cases(db: AsyncSession, app: Any, project_id: str) -> list[tuple[str, Case]]:
-    """The saved cases, unsealed and parsed, in creation order, as (case id, case)."""
+async def load_cases(
+    db: AsyncSession, app: Any, project_id: str
+) -> list[tuple[str, Case]] | list[tuple[str, dict[str, Any]]]:
+    """The saved cases, unsealed and parsed, in creation order, as (case id, case): a `Case`
+    for a chat or io agent, a validated dict for an AI employee (`load_employee_cases`)."""
+    if (await plan_data(db, project_id)).get("template") == "employee":
+        return await load_employee_cases(db, app, project_id)
     out = []
     for r in await list_rows(db, project_id):
         out.append((r.id, Case.model_validate(open_case(r, app.state.settings))))
+    return out
+
+
+async def load_employee_cases(
+    db: AsyncSession, app: Any, project_id: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """An AI employee's saved cases, unsealed and validated, in creation order."""
+    out = []
+    for r in await list_rows(db, project_id):
+        case = EmployeeCase.model_validate(open_case(r, app.state.settings))
+        out.append((r.id, case.model_dump(mode="json", by_alias=True)))
     return out
 
 
@@ -141,7 +168,7 @@ async def copy_build_cases(db: AsyncSession, settings: Any, build: Build) -> int
 async def _copy(db: AsyncSession, settings: Any, build: Build) -> int:
     plan = await plan_data(db, build.project_id)
     template = str(plan.get("template", ""))
-    if template not in SAVED_TEMPLATES:
+    if template not in AGENT_TEMPLATES:
         return 0
     text = (await images.package_files(db, build.id)).get(CASES_PATH)
     if not text:

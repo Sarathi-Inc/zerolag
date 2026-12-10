@@ -253,7 +253,7 @@ async def test_task_agent_is_refused(app, agent_runs):
     r = await _rate(c, pid)
     assert (r.status_code, r.json()["detail"]) == (
         409,
-        "Saved test sets are for chat and io agents.",
+        "Saved test sets are for chat and io agents and AI employees.",
     )
 
 

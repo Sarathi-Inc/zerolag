@@ -10,7 +10,20 @@ from typing import Annotated, Any
 from pydantic import Field, ValidationError, model_validator
 
 from zerolag.assistant.tools import FINAL_ANSWER, PROGRESS, SHARE_PLAN
-from zerolag.generate.cases import MAX_CHECKS, Check, Message, _Strict
+from zerolag.generate.cases import (
+    MAX_CHECKS,
+    Contains,
+    DidNotUseTool,
+    Judge,
+    MaxChars,
+    MaxToolCalls,
+    MaxWords,
+    Message,
+    NotContains,
+    Regex,
+    UsedTool,
+    _Strict,
+)
 
 MAX_INPUT_CHARS = 20_000
 MAX_HISTORY = 20
@@ -33,6 +46,34 @@ ALLOWED_KINDS = (
 REFUSED_KIND = "That check can't be used in an AI employee's test."
 TOO_BIG_RESULT = "A recorded app result is too long."
 TOO_MUCH_RECORDED = "The recorded app results are too long."
+BAD_HISTORY = (
+    "The conversation before the input must alternate and end with the AI employee's reply."
+)
+ToolNameAny = Annotated[str, Field(min_length=1, max_length=64)]  # as `Recorded.tool`
+
+
+class AnyUsedTool(UsedTool):
+    """`used_tool` naming any tool: an employee's tools aren't the builder's list."""
+
+    tool: ToolNameAny  # type: ignore[assignment]
+
+
+class AnyDidNotUseTool(DidNotUseTool):
+    tool: ToolNameAny  # type: ignore[assignment]
+
+
+EmployeeCheck = Annotated[
+    Contains
+    | NotContains
+    | Regex
+    | MaxWords
+    | MaxChars
+    | AnyUsedTool
+    | AnyDidNotUseTool
+    | MaxToolCalls
+    | Judge,
+    Field(discriminator="kind"),
+]
 
 
 def _json_len(data: Any) -> int:
@@ -68,12 +109,20 @@ class EmployeeCase(_Strict):
     recorded: Annotated[list[Recorded], Field(max_length=MAX_RECORDED)] = Field(
         default_factory=list
     )
-    checks: Annotated[list[Check], Field(min_length=1, max_length=MAX_CHECKS)]
+    checks: Annotated[list[EmployeeCheck], Field(min_length=1, max_length=MAX_CHECKS)]
 
     @model_validator(mode="after")
     def _shape(self) -> "EmployeeCase":
         if any(c.kind not in ALLOWED_KINDS for c in self.checks):
             raise ValueError(REFUSED_KIND)
+        # history + input must be a valid conversation: user first, alternating, and the
+        # employee's reply last (the input is the next user turn)
+        roles = [m.role for m in self.history]
+        if roles and (
+            roles[-1] != "assistant"
+            or any(r != ("user" if i % 2 == 0 else "assistant") for i, r in enumerate(roles))
+        ):
+            raise ValueError(BAD_HISTORY)
         if sum(_json_len(r.model_dump(mode="json")) for r in self.recorded) > MAX_RECORDED_CHARS:
             raise ValueError(TOO_MUCH_RECORDED)
         return self

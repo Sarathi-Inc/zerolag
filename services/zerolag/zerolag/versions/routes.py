@@ -86,7 +86,7 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
             "kind": v.kind,
             "summary": v.summary,
             "createdAt": _iso(v.created_at),
-            "planVersion": build.prd_version if build else None,
+            "planVersion": build.prd_version if build else v.prd_version,
             "casesPassed": sum(1 for c in cases if c.get("passed")),
             "casesTotal": len(cases),
         }
@@ -185,7 +185,8 @@ def _case_json(row: SavedCase, settings: Any) -> dict[str, Any]:
 
 
 async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
-    """The owned project and its latest plan; 409 unless it is a chat or io agent."""
+    """The owned project and its latest plan; 409 unless it is a chat or io agent or an AI
+    employee."""
     project = await scope.get(Project, project_id)
     plan = await saved.plan_data(scope.db, project.id)
     if plan.get("template") not in saved.SAVED_TEMPLATES:
@@ -195,9 +196,7 @@ async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, d
 
 def _checked(body: CaseBody, plan: dict[str, Any]) -> dict[str, Any]:
     try:
-        return saved.validate_case(
-            body.case, saved.plan_tools(plan), str(plan.get("template") or "") or None
-        )
+        return saved.check_case(body.case, plan)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
 
@@ -291,14 +290,18 @@ class RunBody(BaseModel):
     version: int = Field(ge=1)
 
 
+NOT_CURRENT = "An AI employee's saved tests run on its current version."
+
+
 # Declared before `/cases/{case_id}` routes, which only take PUT and DELETE.
 @router.post("/{project_id}/cases/runs", status_code=202)
 async def start_run(
     project_id: str, body: RunBody, request: Request, scope: Scope, _json: Json
 ) -> dict[str, str]:
-    """Run the saved set on a version in the background; poll the run for the results."""
+    """Run the saved set on a version in the background; poll the run for the results. An
+    AI employee's run replays its cases on its current version, never a build."""
     app, db = request.app, scope.db
-    project, _plan = await _saved_project(scope, project_id)
+    project, plan = await _saved_project(scope, project_id)
     version = await db.scalar(
         select(AgentVersion).where(
             AgentVersion.project_id == project.id, AgentVersion.number == body.version
@@ -306,6 +309,14 @@ async def start_run(
     )
     if version is None:
         raise HTTPException(status_code=404, detail=f"No version {body.version} for this agent.")
+    build_id = version.build_id
+    if plan.get("template") == "employee":
+        current = await store.current_version(db, project.id)
+        if current is None or current.id != version.id:
+            raise HTTPException(status_code=409, detail=NOT_CURRENT)
+        build_id = None
+    elif build_id is None:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     try:
@@ -321,7 +332,7 @@ async def start_run(
     except BaseException:
         runs.release(project.id)
         raise
-    runs.start(app, run.id, project.id, project.owner_id, version.build_id)
+    runs.start(app, run.id, project.id, project.owner_id, build_id)
     return {"id": run.id}
 
 
