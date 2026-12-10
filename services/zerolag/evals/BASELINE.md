@@ -134,3 +134,22 @@ every employee and decline case plus two Level 1–4 controls (`refund-policy`,
 (base "Suppliers"). The one failure, `daily-schedule-task`, asked for the competitors' names
 instead of planning (stuck, no scripted answer); a re-run passed (2/2 with `supplier-notes`,
 $0.05), so it reads as noise rather than the change.
+
+## Level 7 check (2026-12-10)
+
+After Level 7 (agents learn from feedback: `learn-from-feedback` became a plan case expecting
+anything but an AI employee, the capability list's learning line now says "(chat and io
+agents)", and a new Level 9 decline `learn-new-skills` restores four decline cases), Sonnet
+5.5, plans only, 40 cases, code at `304e2f0` (branch `feat/l7-plan3`): **38/40 (95%), all 4
+declines pass, $1.55.** Level 5 was 37/37 (Level 6 was not recorded here).
+
+- `learn-from-feedback` plans a non-employee agent; `find-new-skills` and `learn-new-skills`
+  (Level 9), `agent-team` (Level 8) and `voice-receptionist` decline.
+- `hr-leave-faq` failed: the plan added `calculator` (expected no tools). It passed in every
+  earlier run; it reads as the same over-tooling habit as the old `datetime_now` failures, but
+  it is one run, so re-run before treating it as a regression.
+- `daily-schedule-task` got stuck (asked a question instead of planning, no scripted answer),
+  as it did once in the Level 5 knowledge-base check, where a re-run passed. Likely noise.
+- The eval database reset now drops and recreates the `public` schema (and the `vector`
+  extension) instead of `drop_all`, which failed on an eval database made before migration
+  0030's `use_alter` foreign key.
