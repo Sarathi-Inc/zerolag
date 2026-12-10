@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { rateRun } from "@/lib/data";
+import { rateRun, type RateFrom } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -68,7 +68,7 @@ export function RateRunView(p: RateRunViewProps) {
 }
 
 /** Thumbs under an answer. A thumbs-down asks what it should have said; after sending it shows what became of it. */
-export function RateRun({ projectId, runId, from }: { projectId: string; runId: string; from: "test" | "activity" }) {
+export function RateRun({ projectId, runId, from }: { projectId: string; runId: string; from: RateFrom }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);

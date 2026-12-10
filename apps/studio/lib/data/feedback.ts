@@ -54,8 +54,11 @@ export interface FeedbackPage {
 
 const base = (id: string) => `/api/projects/${encodeURIComponent(id)}/feedback`;
 
-/** Rate a run from the Test tab or the Activity tab. */
-export const rateRun = (id: string, body: { runId: string; rating: "up" | "down"; correction?: string; from: "test" | "activity" }) =>
+/** Where a rating comes from: an agent's Test or Activity tab, or an AI employee's chat or routine run. */
+export type RateFrom = "test" | "activity" | "chat" | "routine";
+
+/** Rate a run (an agent's run, or an AI employee's job). */
+export const rateRun = (id: string, body: { runId: string; rating: "up" | "down"; correction?: string; from: RateFrom }) =>
   api<FeedbackItem>(base(id), { method: "POST", body });
 
 export function listFeedback(id: string, opts: { status?: string | null; label?: string | null; cursor?: string | null } = {}) {

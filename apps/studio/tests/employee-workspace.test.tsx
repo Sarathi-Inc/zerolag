@@ -323,6 +323,12 @@ describe("the Deploy tab is hidden for an employee", () => {
     expect(out).toContain("Routines");
     expect(out).toContain("Chat");
   });
+
+  it("has Changes and Feedback, before Settings", () => {
+    expect(tabsFor(true).map((t) => t.slug)).toEqual(["overview", "role", "schedule", "permissions", "changes", "feedback", "settings"]);
+    expect(tabPath("changes", true)).toBe("/changes");
+    expect(tabPath("feedback", true)).toBe("/feedback");
+  });
 });
 
 describe("role, permissions and the Agents list badge", () => {

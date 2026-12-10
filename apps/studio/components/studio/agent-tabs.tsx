@@ -22,13 +22,16 @@ export const AGENT_TABS = [
 
 /**
  * An AI employee's workspace: its chat is the default view (the Overview path), and it has no
- * Deploy tab, since an employee has no endpoints in Level 5.
+ * Deploy tab, since an employee has no endpoints. Changes and Feedback work as for agents: rate
+ * its answers, improve its learned rules, revert.
  */
 export const EMPLOYEE_TABS = [
   { slug: "overview", label: "Chat", path: "" },
   { slug: "role", label: "Role", path: "/role" },
   { slug: "schedule", label: "Routines", path: "/schedule" },
   { slug: "permissions", label: "Permissions", path: "/permissions" },
+  { slug: "changes", label: "Changes", path: "/changes" },
+  { slug: "feedback", label: "Feedback", path: "/feedback" },
   { slug: "settings", label: "Settings", path: "/settings" },
 ] as const;
 

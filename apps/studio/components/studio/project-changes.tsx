@@ -35,6 +35,14 @@ export function dayText(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
+/** What the Changes tab says a version is. An AI employee is never built or deployed: its
+ *  versions are its approved plan with its learned rules. */
+export function changesIntro(employee: boolean): string {
+  return employee
+    ? "Each approved plan and each approved improvement is saved as a version. Revert switches the AI employee back to an earlier version's learned rules."
+    : "Each ready build is saved as a version. Revert switches the agent back to an earlier one.";
+}
+
 export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
 
 /** What an approved improvement came from, how it compared, and its instruction change. */
@@ -77,12 +85,14 @@ function VersionItem({
   current,
   live,
   busy,
+  employee,
   onRevert,
 }: {
   v: AgentVersion;
   current: boolean;
   live: boolean;
   busy: boolean;
+  employee: boolean;
   onRevert: (n: number) => void;
 }) {
   return (
@@ -93,7 +103,8 @@ function VersionItem({
       <div className="min-w-0 flex-1 basis-56">
         <p className="text-[15px] text-text">{v.summary}</p>
         <p className="text-[13px] text-muted">
-          {relativeTime(v.createdAt)} · {testsText(v)}
+          {/* an AI employee's version has no build, so no build test results */}
+          {employee ? relativeTime(v.createdAt) : `${relativeTime(v.createdAt)} · ${testsText(v)}`}
         </p>
         {v.improvement ? <ImprovementDetails i={v.improvement} /> : null}
       </div>
@@ -117,15 +128,17 @@ function VersionItem({
  * The agent's history, newest first: versions with their test results and a Revert button,
  * and the other changes (a revert, a saved test added, edited or removed) as plain lines.
  * A deployed agent shows `Live` on the version it runs (with Revert too when another version is
- * the pinned one); the pinned one shows `Current`.
+ * the pinned one); the pinned one shows `Current`. An AI employee's versions show no build test results.
  */
 export function ChangesList({
   data,
   busy,
+  employee = false,
   onRevert,
 }: {
   data: Changes;
   busy: boolean;
+  employee?: boolean;
   onRevert: (n: number) => void;
 }) {
   type Row = { at: string; node: React.ReactNode };
@@ -139,6 +152,7 @@ export function ChangesList({
           current={v.number === data.current}
           live={v.number === data.live}
           busy={busy}
+          employee={employee}
           onRevert={onRevert}
         />
       ),
@@ -161,8 +175,10 @@ export function ChangesList({
   );
 }
 
-/** The Changes tab of an agent Zerolag built: its versions, one-click revert, and saved tests. */
+/** The Changes tab of an agent Zerolag built (or an AI employee): its versions, one-click revert,
+ *  and saved tests. */
 export function ProjectChanges({ projectId, template = "chat" }: { projectId: string; template?: string }) {
+  const employee = template === "employee";
   const [data, setData] = useState<Changes | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -207,11 +223,9 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
           <h2 id="chg-h" className="text-xl font-semibold text-text">
             Changes
           </h2>
-          <p className="mt-1 text-[13px] text-muted">
-            Each ready build is saved as a version. Revert switches the agent back to an earlier one.
-          </p>
+          <p className="mt-1 text-[13px] text-muted">{changesIntro(employee)}</p>
         </div>
-        {canImprove(template) ? <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} /> : null}
+        {canImprove(template) ? <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} employee={employee} /> : null}
         {error ? (
           <p role="alert" className="text-[13px] text-danger">
             {error}
@@ -240,12 +254,22 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
             ))}
           </div>
         ) : data.versions.length === 0 && data.changes.length === 0 ? (
-          <EmptyState icon={History} title="No versions yet" body="Each ready build is saved here as a version." />
+          <EmptyState
+            icon={History}
+            title="No versions yet"
+            body={employee ? "Each approved plan is saved here as a version." : "Each ready build is saved here as a version."}
+          />
         ) : (
-          <ChangesList data={data} busy={busy} onRevert={setAsking} />
+          <ChangesList data={data} busy={busy} employee={employee} onRevert={setAsking} />
         )}
       </section>
-      <SavedTests projectId={projectId} versions={data?.versions ?? []} current={data?.current ?? null} />
+      <SavedTests
+        projectId={projectId}
+        // an AI employee's saved tests run on its current version only
+        versions={(data?.versions ?? []).filter((v) => !employee || v.number === data?.current)}
+        current={data?.current ?? null}
+        employee={employee}
+      />
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(o) => !o && setAsking(null)}

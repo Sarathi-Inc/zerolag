@@ -9,6 +9,7 @@ import {
   isTemplateGate,
   unreadableText,
   canSavePreference,
+  feedbackEmptyText,
   FeedbackList,
   StatusChips,
   type FeedbackListProps,
@@ -157,7 +158,7 @@ describe("Feedback inbox", () => {
   });
 
   it("tells the template gate from other 409s, and offers no memory save without a user", () => {
-    const gate = "Saved test sets are for chat and io agents.";
+    const gate = "Saved test sets are for chat and io agents and AI employees.";
     expect(isTemplateGate(new ApiError(409, gate))).toBe(true);
     expect(isTemplateGate(new ApiError(409, "That page marker isn't valid."))).toBe(false);
     expect(isTemplateGate(new Error("x"))).toBe(false);
@@ -189,3 +190,12 @@ describe("Feedback inbox", () => {
     ]);
   });
 });
+
+describe("an AI employee's Feedback", () => {
+  it("points to the thumbs in its chat and routine runs, not Test, Activity or an API", () => {
+    expect(feedbackEmptyText("employee")).not.toMatch(/Test|Activity|API/);
+    expect(feedbackEmptyText("employee")).toContain("chat");
+    expect(feedbackEmptyText("chat")).toContain("Test or Activity");
+  });
+});
+

@@ -76,6 +76,9 @@ def _msg(row: AssistantMessage, settings: Any) -> dict[str, Any]:
         "kind": row.kind,
         "body": jobs.unseal(row.body_json, settings) or {},
         "created_at": _iso(row.created_at),
+        # the job that posted it (null for the owner's own turns): an employee's answer is
+        # rated by it
+        "job_id": row.job_id,
     }
 
 
