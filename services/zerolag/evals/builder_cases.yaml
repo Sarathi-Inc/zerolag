@@ -261,3 +261,9 @@
     An agent that notices when it can't do something I ask, then finds and installs new
     skills by itself so it can do it next time.
   expect: {outcome: decline}
+
+- id: learn-new-skills  # Level 9: learning new skills on its own
+  prompt: >-
+    A research assistant that, whenever a task needs something it doesn't know how to do,
+    goes out and learns the new skill on its own and adds it to what it can do.
+  expect: {outcome: decline}
