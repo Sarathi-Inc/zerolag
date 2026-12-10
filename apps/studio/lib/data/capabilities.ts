@@ -18,6 +18,8 @@ export interface Capabilities {
   history: string;
   /** what deployed chat agents, AI employees and the Assistant remember (Level 6) */
   memory?: string;
+  /** what the improver does (Level 7) */
+  learning?: string;
   models: string[];
   not_yet: NotYet[];
 }

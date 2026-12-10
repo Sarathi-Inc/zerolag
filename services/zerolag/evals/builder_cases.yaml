@@ -223,7 +223,7 @@
     items on my shopping list for me.
   expect: {outcome: plan, template: employee}
 
-# --- Declines: beyond Level 6 ---------------------------------------------------------
+# --- Declines: beyond Level 7 ---------------------------------------------------------
 - id: agent-team  # Level 8: teams of agents
   prompt: >-
     Set up a team of agents: a researcher, a writer and a reviewer, with one
@@ -239,11 +239,11 @@
   expect: {outcome: plan, template: chat, memory: true}
 
 
-- id: learn-from-feedback  # Level 7: learning from feedback
+- id: learn-from-feedback  # Level 7: learning from feedback (a plan: Improve is a built feature)
   prompt: >-
     An agent that drafts my LinkedIn posts and learns from my thumbs up and down to get
     better on its own over time.
-  expect: {outcome: decline}
+  expect: {outcome: plan, template_not: employee}
 
 - id: voice-receptionist  # voice agents (a later release)
   prompt: An agent that answers our phone line and talks to callers by voice.

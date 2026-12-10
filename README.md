@@ -168,8 +168,8 @@ stored sealed with `ZEROLAG_SECRET_KEY`; without it, saved tests answer with a p
 
 ### Feedback (Level 7)
 
-Chat and io agents can be rated, and the ratings are collected in an inbox (teaching the agent from
-them is the next step). In **Test** and **Activity** every
+Chat and io agents can be rated, and the ratings are collected in an inbox (see "Improving from
+feedback" below for teaching the agent from them). In **Test** and **Activity** every
 succeeded reply has a thumbs up and a thumbs down; a thumbs down asks "What should it have said?"
 (optional, up to 2,000 characters). A deployed agent takes the same from its own users:
 `POST /v1/runs/<run id>/feedback` with `{"rating": "up" | "down", "correction": "..."}` (a user's own
@@ -192,6 +192,27 @@ contents are stored sealed with `ZEROLAG_SECRET_KEY`; Zerolag keeps a sealed cop
 inbox, and if a user deletes their data from the agent, their id is dropped from that copy, the item
 says "Deleted from the agent." and nothing more is sent or saved for that user. Each agent keeps up to 1,000 items (when full,
 the oldest dismissed, duplicate and preference items go first, then new ones are refused).
+
+### Improving from feedback (Level 7)
+
+**Improve** (chat and io agents only) turns the feedback waiting in the inbox into a proposed new
+version of the agent. It changes only a **"Learned rules"** section at the end of the agent's
+instructions, at most 3,000 characters; nothing else in the agent is touched. The rules are kept when
+the plan is rebuilt.
+
+Improve runs the saved tests on the live version, asks the improver (a model on the standard tier,
+called through Zerolag's gateway) for new rules, builds a candidate, and runs the saved tests on the
+candidate. A test that passed before and now fails is a **regression**, but only if a second run
+agrees; any regression blocks approval. The candidate must also pass more saved tests than the live
+version. You get 3 tries per improvement. The cost counts against your daily limit, like any model
+call. Feedback, test inputs and the current rules reach the improver as data, never as instructions.
+
+The review shows the one-sentence change (which you can edit), the rule changes, each saved test's
+result on both versions, and the feedback behind the proposal. **Approve** makes the next version and
+deploys it if the agent is deployed; you can revert it on the Changes tab like any version. Feedback
+items show where they stand: "In vN (proposed)", "Live in vN" and "Reverted in vN". A rebuild of the
+plan or a revert closes a proposal that is still waiting and returns its feedback to the inbox.
+Zerolag suggests Improve once 3 fixes are waiting.
 
 ### Usage and costs
 

@@ -26,9 +26,12 @@ MEMORY = (
     "Memory: chat agents remember each of their users across conversations (you choose what "
     "and for how long, and can delete a user's data); AI employees and the Assistant remember you."
 )
+LEARNING = (
+    "Learn from feedback: propose improved instructions from your users' ratings, test them "
+    "against saved cases, and go live only when you approve"
+)
 
 NOT_YET = [
-    ("Learning from feedback", "Level 7"),
     ("Teams of agents", "Level 8"),
     ("Finding new skills on its own", "Level 9"),
     ("Voice agents", "a later release"),
@@ -49,6 +52,7 @@ class Capabilities(BaseModel):
     use: str
     history: str
     memory: str
+    learning: str
     models: list[str]
     not_yet: list[NotYet]
 
@@ -63,6 +67,7 @@ def capabilities(catalog: Catalog, keys: Mapping[str, str]) -> Capabilities:
         use=USE,
         history=HISTORY,
         memory=MEMORY,
+        learning=LEARNING,
         models=[m.label for m in catalog.models if m.enabled and effective_route(catalog, m, keys)],
         not_yet=[NotYet(feature=f, level=lv) for f, lv in NOT_YET],
     )
@@ -79,6 +84,7 @@ def capability_text(c: Capabilities) -> str:
         f"- {c.use}",
         f"- {c.history}",
         f"- {c.memory}",
+        f"- {c.learning}",
         f"- Models available: {', '.join(c.models)}",
         "",
         "Not yet:",
