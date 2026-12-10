@@ -92,6 +92,22 @@ def test_refuses_dev_database_url() -> None:
         check_eval_url(f"{base}/zerolag?ssl=disable")
 
 
+def test_eval_url_must_name_an_eval_database() -> None:
+    base = "postgresql+asyncpg://zerolag:zerolag@localhost:5432"
+    check_eval_url(f"{base}/zerolag_eval_reset_test")
+    for url in (base, f"{base}/", f"{base}/postgres", f"{base}/zerolag_test", f"{base}/my_eval"):
+        with pytest.raises(ValueError, match="refusing to run evals on the dev database"):
+            check_eval_url(url)
+
+
+async def test_prepare_database_refuses_a_non_eval_database() -> None:
+    from zerolag.evals.run import prepare_database
+
+    # port 1: nothing listens there, so even a broken guard can't reach a real database
+    with pytest.raises(ValueError, match="refusing"):
+        await prepare_database("postgresql+asyncpg://zerolag:zerolag@127.0.0.1:1")
+
+
 def test_case_file_loads() -> None:
     cases = load_cases(CASE_FILE)
     assert len(cases) >= 20

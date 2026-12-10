@@ -67,9 +67,18 @@ def next_reply(case: EvalCase, question: dict, used: int) -> str:
     return question["options"][0]["label"]
 
 
+EVAL_DATABASE_PREFIX = "zerolag_eval"
+
+
 def check_eval_url(url: str) -> None:
-    if make_url(url).database == DEV_DATABASE:
-        raise ValueError("refusing to run evals on the dev database")
+    """Allow only databases named `zerolag_eval…`: the eval run wipes the one it's given, and a
+    URL with no database name would otherwise connect to the dev one."""
+    name = make_url(url).database or ""
+    if name == DEV_DATABASE or not name.startswith(EVAL_DATABASE_PREFIX):
+        raise ValueError(
+            "refusing to run evals on the dev database: "
+            f"the eval database's name must start with {EVAL_DATABASE_PREFIX}"
+        )
 
 
 def builder_failure(project: dict) -> str | None:

@@ -84,7 +84,8 @@ def select_cases(cases: list[EvalCase], only: str) -> list[EvalCase]:
 async def prepare_database(url: str) -> None:
     """Create the eval database if it's missing, then a clean schema. The schemas are dropped
     whole, not table by table: `drop_all` drops constraints by name, and an eval database made
-    before a migration may not have them. The caller has refused the dev database."""
+    before a migration may not have them. Refuses any database not named `zerolag_eval…`."""
+    check_eval_url(url)
     parsed = make_url(url)
     name = parsed.database
     admin = create_async_engine(parsed.set(database="postgres"), isolation_level="AUTOCOMMIT")
