@@ -112,7 +112,20 @@ BAD_CURSOR = "That page marker isn't valid."
 ADDED_SUMMARY = "Added a saved test case from feedback."
 SAVED_NOTE = "Saved to their memory."
 
-Status = Literal["received", "case_waiting", "case_added", "preference", "duplicate", "dismissed"]
+IN_A_VERSION = "This feedback is part of a version, so it can't be dismissed."
+VERSION_STATUSES = ("proposed", "live", "reverted")
+
+Status = Literal[
+    "received",
+    "case_waiting",
+    "case_added",
+    "preference",
+    "duplicate",
+    "dismissed",
+    "proposed",
+    "live",
+    "reverted",
+]
 Label = Literal["fix", "preference", "duplicate", "suspicious", "unlabelled"]
 SETTABLE = Literal["fix", "preference", "duplicate", "suspicious"]
 
@@ -286,6 +299,8 @@ async def dismiss_feedback(
 ) -> dict[str, Any]:
     project, _plan = await _inbox_project(scope, project_id)
     item = await _item(scope, project, fid)
+    if item.status in VERSION_STATUSES:  # undone by discarding the proposal or reverting
+        raise HTTPException(status_code=409, detail=IN_A_VERSION)
     store.set_status(item, "dismissed", (body.reason or "").strip() or None)
     return await _finish(request, scope, item)
 

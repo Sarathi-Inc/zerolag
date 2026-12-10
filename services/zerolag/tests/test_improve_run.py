@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+import yaml
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -134,6 +135,18 @@ async def _items(app, pid, oid, ids, spec) -> dict[str, str]:
             out[name] = item.id
         await s.commit()
     return out
+
+
+async def _old_stamp(app, build_id: str) -> None:
+    """The build reads as made on an older version of its template."""
+    async with app.state.sessionmaker() as s:
+        f = await s.scalar(
+            select(BuildFile).where(BuildFile.build_id == build_id, BuildFile.path == "agent.yaml")
+        )
+        data = yaml.safe_load(f.content)
+        data["template"] = data["template"].partition("@")[0] + "@0.1"
+        f.content = yaml.safe_dump(data)
+        await s.commit()
 
 
 async def _start(app, pid, oid, version, **fields) -> str:
@@ -432,3 +445,59 @@ async def test_cancelled_run_is_marked_interrupted(app, monkeypatch, how):
     assert (row.status, row.error) == ("failed", improve_run.INTERRUPTED)
     assert runs.reserve(pid)
     runs.release(pid)
+
+
+async def test_run_fails_when_the_template_moved_before_the_candidate(app, monkeypatch):
+    gate = asyncio.Event()
+    fr = FakeRuns({"a": True, "b": False, "c": True}, {"a": True, "b": True, "c": True}, gate=gate)
+    _c, oid, pid, v2, fb, _j = await _setup(app, monkeypatch, fr)
+    iid = await _start(app, pid, oid, v2)  # started on the latest template
+    for _ in range(100):
+        if fr.calls:
+            break
+        await asyncio.sleep(0.01)
+    await _old_stamp(app, v2.build_id)  # the template moved on meanwhile
+    gate.set()
+    row = await _done(app, iid)
+    assert (row.status, row.error) == (
+        "failed",
+        "Rebuild the agent on the latest template first, then improve it.",
+    )
+    assert fb.calls == [] and row.candidate_build_id is None
+
+
+async def test_retry_runs_the_live_build_on_cases_added_since(app, monkeypatch):
+    # the live build runs only on the new case (a call with case ids)
+    fr = FakeRuns({}, {"a": True, "b": True, "c": True, "d": True}, live_rerun={"d": False})
+    c, oid, pid, v2, _fb, judge = await _setup(app, monkeypatch, fr)
+    ids = fr.ids
+    before = [
+        {"caseId": ids["a"], "input": INPUTS["a"], "live": True, "candidate": False,
+         "regression": True, "failures": ["reply doesn't contain 'order'"]},
+        {"caseId": ids["b"], "input": INPUTS["b"], "live": False, "candidate": True,
+         "regression": False, "failures": ["Judge: secret rubric b"]},
+        {"caseId": ids["c"], "input": INPUTS["c"], "live": False, "candidate": True,
+         "regression": False, "failures": ["reply is empty"]},
+    ]  # fmt: skip
+    # a case added after attempt 1
+    monkeypatch.setitem(INPUTS, "d", "Do you ship to Mars?")
+    case = {"example": 0, "input": INPUTS["d"], "checks": [{"kind": "contains", "value": "x"}]}
+    r = await c.post(f"/api/projects/{pid}/cases", json={"case": case})
+    assert r.status_code == 201, r.text
+    ids["d"] = r.json()["id"]
+    iid = await _start(
+        app, pid, oid, v2,
+        attempt=2, new_rules="- old try", sentence="Old.", regressions=1,
+        results_ciphertext=seal(before, app.state.settings),
+        live_passed=1, live_total=3, candidate_passed=2, candidate_total=3,
+    )  # fmt: skip
+    row = await _done(app, iid)
+    assert row.status == "review", row.error
+    assert (fr.base, [ids["d"]]) in fr.calls  # only the new case on the live build
+    assert (fr.base, None) not in fr.calls
+    assert INPUTS["d"] in judge.calls[0]["messages"][0]["content"]  # failing: the improver sees it
+    results = {r["caseId"]: r for r in _results(app, row)}
+    assert set(results) == set(ids.values())
+    assert (results[ids["d"]]["live"], results[ids["d"]]["candidate"]) == (False, True)
+    assert (row.live_passed, row.live_total) == (1, 4)
+    assert (row.candidate_passed, row.candidate_total, row.regressions) == (4, 4, 0)

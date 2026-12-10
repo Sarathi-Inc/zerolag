@@ -71,6 +71,10 @@ STAGE_NAMES = (
 WRITE_PROMPT, WRITE_CASES, CHECK, START, RUN, READY = range(6)
 
 BUILDING_MESSAGE = "Zerolag is already building this agent."
+CANDIDATE_MESSAGE = (
+    "An improvement is being tested for this agent. Wait for it to finish or discard it."
+)
+TEMPLATE_FIRST_MESSAGE = "Rebuild the agent on the latest template first, then improve it."
 NOT_REBUILDABLE_MESSAGE = "This agent can't be rebuilt until its plan is approved."
 INTERRUPTED_MESSAGE = "The build was interrupted — try again."
 TIMEOUT_MESSAGE = "The build took too long — try again."
@@ -129,6 +133,7 @@ GENERATION_TOOLS: list[dict[str, Any]] = [
 # projects with a build running in this process.
 _tasks: set[asyncio.Task[None]] = set()
 _running: set[str] = set()
+_candidates: set[str] = set()  # the projects in `_running` whose build is a candidate
 
 
 def build_timeout(template: str) -> float:
@@ -146,6 +151,12 @@ class _Stop(Exception):
 
 def build_running(project_id: str) -> bool:
     return project_id in _running
+
+
+def busy_message(project_id: str) -> str:
+    """What to answer when the project's build slot is taken: a hidden improvement candidate
+    shows nowhere as building, so it gets its own sentence."""
+    return CANDIDATE_MESSAGE if project_id in _candidates else BUILDING_MESSAGE
 
 
 def initial_stages() -> list[dict[str, str]]:
@@ -207,6 +218,24 @@ async def build_summary(db: AsyncSession, project_id: str) -> dict[str, Any] | N
     return out
 
 
+async def on_latest_template(db: AsyncSession, build: Build) -> bool:
+    """Whether `build` was made on the latest version of its plan's template. False when its
+    stamp or plan can't be read: re-rendering it could change its template."""
+    stamp = _stamp_of((await _stored_files(db, build.id, "agent.yaml")).get("agent.yaml"))
+    prd_data = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == build.project_id, PrdVersion.version == build.prd_version
+        )
+    )
+    if stamp is None or not isinstance(prd_data, dict):
+        return False
+    name = never_employee(PrdView.model_validate(prd_data).template)
+    try:
+        return stamp == f"{name}@{templates.template_version(name)}"
+    except OSError:
+        return False
+
+
 async def plan_template_rebuild(
     db: AsyncSession, project_id: str
 ) -> tuple[dict[str, str], str | None, int]:
@@ -265,7 +294,7 @@ async def start_build(
     )
     never_employee((plan or {}).get("template", ""))  # an employee is activated, never built
     if build_running(project.id):
-        raise BuildConflict(BUILDING_MESSAGE)
+        raise BuildConflict(busy_message(project.id))
     _running.add(project.id)
     try:
         build = Build(
@@ -297,8 +326,9 @@ async def build_candidate(
     the live one, and never changes the project's status. Raises `BuildConflict` when a build
     of the project is running. Returns the finished build (`ready` or `build_failed`)."""
     if build_running(project_id):
-        raise BuildConflict(BUILDING_MESSAGE)
+        raise BuildConflict(busy_message(project_id))
     _running.add(project_id)
+    _candidates.add(project_id)
     try:
         async with app.state.sessionmaker() as s:
             project = await s.get(Project, project_id)
@@ -319,6 +349,7 @@ async def build_candidate(
         await run_build(app, project_id, build_id, slots, candidate=True)
     finally:
         _running.discard(project_id)
+        _candidates.discard(project_id)
     async with app.state.sessionmaker() as s:
         done = await s.get(Build, build_id)
         assert done is not None

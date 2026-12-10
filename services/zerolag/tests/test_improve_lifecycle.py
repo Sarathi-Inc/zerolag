@@ -416,6 +416,67 @@ async def test_acceptance_three_cases_to_live_and_back(app, monkeypatch):
         ) is not None
 
 
+async def test_reverting_forward_brings_items_back_live(app, monkeypatch):
+    c, _oid, pid, v2, iid, ids, _fr = await _reviewed(app, monkeypatch)
+    await _make_caller(app, ids["b1"])
+    assert (await c.post(_url(pid, f"/{iid}/approve"), json={})).status_code == 200
+    n = v2.number + 1
+    r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": v2.number})
+    assert r.status_code == 200, r.text
+    assert {inbox["statusText"] for inbox in (await _inbox(c, pid)).values()} == {
+        f"Reverted in v{n}"
+    }
+    pushed: list[str] = []
+
+    async def fake_write_back(_app, item_id):
+        pushed.append(item_id)
+
+    monkeypatch.setattr(fb_store, "write_back", fake_write_back)
+    r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": n})
+    assert r.status_code == 200, r.text
+    assert r.json()["current"] == n
+    items = await _rows(app, ids.values())
+    assert {(i.status, i.version_number) for i in items} == {("live", n)}
+    inbox = await _inbox(c, pid)
+    assert {inbox[i]["statusText"] for i in ids.values()} == {f"Live in v{n}"}
+    assert set(pushed) >= set(ids.values())
+
+
+async def test_feedback_count_counts_only_items_made_live(app, monkeypatch):
+    c, _oid, pid, _v2, iid, ids, _fr = await _reviewed(app, monkeypatch)
+    async with app.state.sessionmaker() as s:  # left `proposed` before the approval
+        fb_store.set_status(await s.get(FeedbackItem, ids["b1"]), "dismissed", "No.")
+        await s.commit()
+    r = await c.post(_url(pid, f"/{iid}/approve"), json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["versions"][0]["improvement"]["feedbackCount"] == 1
+    got = (await c.get(f"/api/projects/{pid}/changes")).json()
+    assert got["versions"][0]["improvement"]["feedbackCount"] == 1
+
+
+async def test_a_running_candidate_refuses_others_with_its_own_sentence(app, monkeypatch):
+    from zerolag.generate import build as build_mod
+
+    fr = FakeRuns(*FIXED)
+    c, _oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    seen: dict[str, httpx.Response] = {}
+
+    async def fake_run_build(app_, project_id, build_id, slots=None, candidate=False):
+        assert candidate is True
+        seen["revert"] = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
+        seen["rebuild"] = await c.post(f"/api/projects/{pid}/rebuild", json={})
+        seen["template"] = await c.post(f"/api/projects/{pid}/rebuild-template", json={})
+
+    monkeypatch.setattr(build_mod, "run_build", fake_run_build)
+    await build_mod.build_candidate(app, pid, 1, {})
+    sentence = "An improvement is being tested for this agent. Wait for it to finish or discard it."
+    for name, r in seen.items():
+        assert (name, r.status_code, r.json()["detail"]) == (name, 409, sentence)
+    assert not build_mod.build_running(pid)
+    assert build_mod.busy_message(pid) == build_mod.BUILDING_MESSAGE
+    assert (await c.get(f"/api/projects/{pid}/changes")).json()["current"] == v2.number
+
+
 @pytest.fixture(autouse=True)
 def _key(app):
     app.state.settings = app.state.settings.model_copy(

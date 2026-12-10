@@ -63,12 +63,19 @@ async def add_saved_case(
 
 
 async def add_version(
-    db: AsyncSession, build: Build, kind: str, settings: Any, summary: str | None = None
+    db: AsyncSession,
+    build: Build,
+    kind: str,
+    settings: Any,
+    summary: str | None = None,
+    copy_cases: bool = True,
 ) -> AgentVersion:
     """Make a ready build the project's next version, note it in the Changes list, clear the
     pin and copy the build's own test cases into the saved set. The caller holds the
     transaction that marks the build ready, with the build's files already added. `summary`
-    replaces the kind's default text (an `improve` version always passes one)."""
+    replaces the kind's default text (an `improve` version always passes one). An improvement
+    passes `copy_cases=False`: its candidate carries the base build's cases, and a case the
+    owner removed or edited in the saved set must not come back."""
     number = (
         await db.scalar(
             select(func.coalesce(func.max(AgentVersion.number), 0)).where(
@@ -94,7 +101,8 @@ async def add_version(
     project = await db.get(Project, build.project_id)
     if project is not None:
         project.current_version_id = None
-    await copy_build_cases(db, settings, build)
+    if copy_cases:
+        await copy_build_cases(db, settings, build)
     return version
 
 

@@ -21,10 +21,10 @@ from zerolag.builder.tools import latest_version
 from zerolag.employees.identity import activate
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
-    BUILDING_MESSAGE,
     BuildConflict,
     build_running,
     build_summary,
+    busy_message,
     start_build,
 )
 from zerolag.generate.models import Build
@@ -261,7 +261,7 @@ async def approve_project(
     if turn_running(project.id):  # a running turn could still submit a new version
         raise HTTPException(status_code=409, detail=BusyError.message)
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
     if (
         project.status == "ready"

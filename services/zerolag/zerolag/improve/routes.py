@@ -21,7 +21,12 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.plan import EmployeeNotBuilt, never_employee
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
-from zerolag.generate.build import BUILDING_MESSAGE, build_running
+from zerolag.generate.build import (
+    TEMPLATE_FIRST_MESSAGE,
+    build_running,
+    busy_message,
+    on_latest_template,
+)
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.rules import split_rules
 from zerolag.improve import improver, store
@@ -152,6 +157,8 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
             (i.version_number for i in items if i.status == "proposed" and i.version_number),
             None,
         )
+        if proposed is None and row.status == "review":  # a proposal with no linked feedback
+            proposed = await store.next_version_number(db, row.project_id)
     blocked = await _approve_blocked(db, row)
     return {
         "id": row.id,
@@ -275,8 +282,10 @@ async def start_improvement(
         raise HTTPException(status_code=409, detail=WRONG_TEMPLATE)
     if version is None or build is None:
         raise HTTPException(status_code=409, detail=NO_VERSION)
+    if not await on_latest_template(db, build):  # the candidate is built on the latest one
+        raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     if runs.busy(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     rows = list(
@@ -389,8 +398,23 @@ async def retry_improvement(
     if row.attempt >= MAX_ATTEMPTS:
         raise HTTPException(status_code=409, detail=OUT_OF_TRIES)
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     if runs.busy(project.id):
+        raise HTTPException(status_code=409, detail=runs.BUSY)
+    others = list(
+        await db.scalars(
+            select(Improvement).where(
+                Improvement.project_id == project.id,
+                Improvement.id != row.id,
+                Improvement.status.in_(("running", "review")),
+            )
+        )
+    )
+    for other in others:
+        improve_run.end_if_interrupted(other)  # cut off by a restart: no run here owns it
+    if any(o.status == "review" for o in others):
+        raise HTTPException(status_code=409, detail=REVIEW_WAITING)
+    if any(o.status == "running" for o in others):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     await _refuse_stale(request, scope, project, row)
     capped = await _cap_reached(scope, request, project.owner_id)
@@ -431,7 +455,7 @@ async def approve_improvement(
     if row.candidate_passed <= row.live_passed:
         raise HTTPException(status_code=409, detail=NO_GAIN)
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     if project.id in app.state.deploys:
         raise HTTPException(status_code=409, detail=deploy.BUSY_MESSAGE)
     await _refuse_stale(request, scope, project, row)
@@ -441,13 +465,14 @@ async def approve_improvement(
     sentence = (body.sentence.strip() if body and body.sentence else None) or row.sentence
     build.candidate = False
     version = await versions_store.add_version(
-        db, build, "improve", app.state.settings, summary=sentence
+        db, build, "improve", app.state.settings, summary=sentence, copy_cases=False
     )
     row.status, row.version_number, row.approved_at = "approved", version.number, _now()
     if sentence != row.sentence:
         row.sentence = sentence
-    ids = [str(i) for i in row.feedback_ids or []]
-    await store.mark_live(db, ids, version.number)
+    # Only the items still proposed go live: they are the ones this version carries.
+    ids = await store.mark_live(db, [str(i) for i in row.feedback_ids or []], version.number)
+    row.feedback_ids = ids
     runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
     deployed = runtime is not None and runtime.deployed_status == "running"
     build_id = build.id

@@ -4,7 +4,8 @@ cases it seems to break, and store the proposal for the owner's review.
 
 It holds the agent's one run slot (shared with saved test runs, `versions.runs`). Each step sets
 `stage` and commits in a short session; no session is held across a model call, a build or a
-case run. A pass on a retry (attempt > 1) reuses the stored live results."""
+case run. A pass on a retry (attempt > 1) reuses the stored live results, and runs the live
+version only on cases saved since."""
 
 import asyncio
 import logging
@@ -17,7 +18,12 @@ from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
-from zerolag.generate.build import BuildConflict, build_candidate
+from zerolag.generate.build import (
+    TEMPLATE_FIRST_MESSAGE,
+    BuildConflict,
+    build_candidate,
+    on_latest_template,
+)
 from zerolag.generate.models import Build
 from zerolag.generate.rules import join_rules, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
@@ -26,6 +32,7 @@ from zerolag.improve import store
 from zerolag.improve.improver import CannotImprove, FailingCase, propose, shown_failures
 from zerolag.improve.models import Improvement
 from zerolag.runtime import images
+from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import AgentVersion
 from zerolag.versions.runs import run_saved
@@ -267,6 +274,24 @@ async def _improve(app: Any, improvement_id: str) -> None:
             for r in stored
         ]
         regressed_before = [r for r in stored if r.get("regression")]
+        # A case saved since the stored run has no live result yet: run just those.
+        async with app.state.sessionmaker() as db:
+            saved_ids = [r.id for r in await saved.list_rows(db, project_id)]
+        known = {e["caseId"] for e in live}
+        missing = [cid for cid in saved_ids if cid not in known]
+        if missing:
+            await _update(app, improvement_id, stage=STAGE_LIVE.format(n=number))
+            added = _live_entries(
+                await run_saved(app, project_id, owner_id, base_build_id, missing)
+            )
+            live += added
+            await _update(
+                app,
+                improvement_id,
+                results_ciphertext=seal(stored + _comparison(added, None), app.state.settings),
+                live_passed=sum(1 for e in live if e["passed"]),
+                live_total=len(live),
+            )
     else:
         await _update(app, improvement_id, stage=STAGE_LIVE.format(n=number), old_rules=rules)
         live = _live_entries(await run_saved(app, project_id, owner_id, base_build_id))
@@ -321,7 +346,13 @@ async def _improve(app: Any, improvement_id: str) -> None:
         stage=STAGE_BUILD,
     )
 
-    # 4. The hidden candidate: the base build's slots with the new rules.
+    # 4. The hidden candidate: the base build's slots with the new rules. It renders on the
+    # latest template, so the base build must still be on it (the template may have moved).
+    async with app.state.sessionmaker() as db:
+        built_on = await db.get(Build, base_build_id)
+        current = built_on is not None and await on_latest_template(db, built_on)
+    if not current:
+        raise _Fail(TEMPLATE_FIRST_MESSAGE)
     cand = await build_candidate(
         app,
         project_id,

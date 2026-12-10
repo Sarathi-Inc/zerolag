@@ -5,7 +5,7 @@ import difflib
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.feedback import store as feedback_store
@@ -71,16 +71,20 @@ async def return_to_inbox(
     return moved
 
 
-async def mark_live(db: AsyncSession, item_ids: list[str], number: int) -> None:
+async def mark_live(db: AsyncSession, item_ids: list[str], number: int) -> list[str]:
     """The proposed items are live in version `number` (the caller commits; the sync pushes the
-    status to the agent). An item that left `proposed` meanwhile keeps its status."""
+    status to the agent). An item that left `proposed` meanwhile keeps its status. Returns the
+    ids moved."""
     if not item_ids:
-        return
+        return []
+    moved = []
     for item in await db.scalars(
         select(FeedbackItem).where(FeedbackItem.id.in_(item_ids), FeedbackItem.status == "proposed")
     ):
         feedback_store.set_status(item, "live")
         item.version_number = number
+        moved.append(item.id)
+    return moved
 
 
 async def close(db: AsyncSession, row: Improvement, reason: str) -> list[str]:
@@ -163,15 +167,18 @@ async def approved_details(db: AsyncSession, project_id: str) -> dict[int, dict[
 
 async def mark_reverted(db: AsyncSession, project_id: str, target: int) -> list[str]:
     """Reverting to version `target` undoes the later versions: their live items read
-    "Reverted in vN", keeping their number (the caller commits). Returns the ids moved."""
+    "Reverted in vN", keeping their number. The items reverted in `target` itself are live
+    again, since its build holds their rules (the caller commits). Returns the ids moved."""
     moved = []
     for item in await db.scalars(
         select(FeedbackItem).where(
             FeedbackItem.project_id == project_id,
-            FeedbackItem.status == "live",
-            FeedbackItem.version_number > target,
+            or_(
+                (FeedbackItem.status == "live") & (FeedbackItem.version_number > target),
+                (FeedbackItem.status == "reverted") & (FeedbackItem.version_number == target),
+            ),
         )
     ):
-        feedback_store.set_status(item, "reverted")
+        feedback_store.set_status(item, "reverted" if item.status == "live" else "live")
         moved.append(item.id)
     return moved

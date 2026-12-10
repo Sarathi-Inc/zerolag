@@ -10,13 +10,13 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from test_commit_before_response import ProbeOnResponse
 from test_generate_build import _login
-from test_improve_run import GOOD, FakeBuild, FakeRuns, _items, _setup
+from test_improve_run import GOOD, FakeBuild, FakeRuns, _items, _old_stamp, _setup
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate import build as build_mod
-from zerolag.generate.models import Build
+from zerolag.generate.models import Build, BuildFile
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import Improvement
 from zerolag.runtime import deploy
@@ -421,6 +421,7 @@ async def test_unreadable_results_are_a_sentence(app, monkeypatch):
 
 async def test_writes_committed_before_response(app, monkeypatch):
     c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    probed_iid = iid
     probed = ProbeOnResponse(app)
     raw = httpx.AsyncClient(transport=httpx.ASGITransport(app=probed), base_url="http://test")
     raw.cookies.update(dict(c.cookies))
@@ -454,7 +455,14 @@ async def test_writes_committed_before_response(app, monkeypatch):
     assert (await raw.post(path, json={})).status_code == 200
     assert probed.result == "discarded"
 
-    # a start: the row exists by the time the response goes out
+    # a start: the row exists by the time the response goes out (from the approved candidate,
+    # which carries a package as a real one does)
+    async with app.state.sessionmaker() as s:
+        cand = (await s.get(Improvement, probed_iid)).candidate_build_id
+        files = list(await s.scalars(select(BuildFile).where(BuildFile.build_id == _v2.build_id)))
+        s.add_all(BuildFile(build_id=cand, path=f.path, content=f.content) for f in files)
+        await s.commit()
+
     async def started(body: bytes) -> str | None:
         import json
 
@@ -479,3 +487,79 @@ async def test_fake_build_used(app, monkeypatch):
     assert (await c.post(_url(pid), json={})).status_code == 202
     await _idle()
     assert len(fb.calls) == 1
+
+
+class FilesBuild(FakeBuild):
+    """A candidate that carries a source build's files, its tests/cases.yaml among them (as a
+    real candidate does: the base build's slots with new rules)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.source = ""
+
+    async def __call__(self, app, project_id, prd_version, slots):
+        b = await super().__call__(app, project_id, prd_version, slots)
+        async with app.state.sessionmaker() as s:
+            files = list(
+                await s.scalars(select(BuildFile).where(BuildFile.build_id == self.source))
+            )
+            s.add_all(BuildFile(build_id=b.id, path=f.path, content=f.content) for f in files)
+            await s.commit()
+        return b
+
+
+async def test_approve_keeps_build_cases_the_owner_removed_out(app, monkeypatch):
+    fr, fb = FakeRuns(*FIXED), FilesBuild()
+    c, _oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr, fb)
+    fb.source = v2.build_id
+    # _setup removed the build's own cases from the saved set and kept three owner cases
+    before = sorted(x["id"] for x in (await c.get(f"/api/projects/{pid}/cases")).json()["cases"])
+    assert len(before) == 3
+    r = await c.post(_url(pid), json={})
+    assert r.status_code == 202, r.text
+    iid = r.json()["id"]
+    await _idle()
+    r = await c.post(_url(pid, f"/{iid}/approve"), json={})
+    assert r.status_code == 200, r.text
+    after = sorted(x["id"] for x in (await c.get(f"/api/projects/{pid}/cases")).json()["cases"])
+    assert after == before
+
+
+async def test_start_refused_on_an_older_template(app, monkeypatch):
+    fr = FakeRuns(*FIXED)
+    c, _oid, pid, v2, fb, _judge = await _setup(app, monkeypatch, fr)
+    await _old_stamp(app, v2.build_id)
+    r = await c.post(_url(pid), json={})
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "Rebuild the agent on the latest template first, then improve it.",
+    )
+    async with app.state.sessionmaker() as s:
+        assert not list(await s.scalars(select(Improvement).where(Improvement.project_id == pid)))
+    assert not runs.busy(pid) and fb.calls == []
+
+
+async def test_retry_refused_while_another_proposal_waits(app, monkeypatch):
+    c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, REGRESSED)
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Improvement, iid)
+        row.status, row.error = "failed", "The candidate didn't build."
+        s.add(Improvement(project_id=pid, owner_id=oid, base_version_id=v2.id, status="review"))
+        await s.commit()
+    assert (await c.get(_url(pid, f"/{iid}"))).json()["canRetry"] is True
+    r = await c.post(_url(pid, f"/{iid}/retry"), json={})
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "Approve or discard the proposal that's waiting first.",
+    )
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(Improvement, iid)).attempt == 1
+    assert not runs.busy(pid)
+
+
+async def test_review_header_has_the_next_number_without_feedback(app, monkeypatch):
+    c, _oid, pid, v2, iid, ids, _fr = await _reviewed(app, monkeypatch, items=False)
+    assert ids == {}
+    got = (await c.get(_url(pid, f"/{iid}"))).json()
+    assert (got["status"], got["feedback"]) == ("review", [])
+    assert got["proposedVersion"] == v2.number + 1

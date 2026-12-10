@@ -169,6 +169,30 @@ async def test_dismiss_with_a_reason_writes_back(app, fleet):
     assert (bare.json()["status"], bare.json()["statusNote"]) == ("dismissed", None)
 
 
+@pytest.mark.parametrize("status", ["proposed", "live", "reverted"])
+async def test_dismiss_refused_for_feedback_in_a_version(app, fleet, status):
+    c, oid, pid, _agent = await _setup(app, fleet)
+    iid = await _add(app, pid, oid, 1, status=status, version_number=3)
+    r = await c.post(_url(pid, iid, "dismiss"), json={})
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "This feedback is part of a version, so it can't be dismissed.",
+    )
+    assert (await _get(app, iid)).status == status
+
+
+async def test_list_filters_by_the_version_statuses(app, fleet):
+    c, oid, pid, _agent = await _setup(app, fleet)
+    made = {
+        status: await _add(app, pid, oid, n, status=status, version_number=3)
+        for n, status in enumerate(("proposed", "live", "reverted"), start=1)
+    }
+    for status, iid in made.items():
+        r = await c.get(_url(pid) + f"?status={status}")
+        assert r.status_code == 200, r.text
+        assert [i["id"] for i in r.json()["items"]] == [iid]
+
+
 async def test_relabel_to_fix_with_a_draft_waits_and_never_adds(app, fleet):
     c, oid, pid, agent = await _setup(app, fleet)
     iid = await _add(app, pid, oid, 1, label="preference", status="preference", draft=CASE,

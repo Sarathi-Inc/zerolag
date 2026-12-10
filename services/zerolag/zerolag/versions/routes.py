@@ -15,7 +15,7 @@ from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
-from zerolag.generate.build import BUILDING_MESSAGE, build_running
+from zerolag.generate.build import build_running, busy_message
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
 from zerolag.runtime import deploy, preview
@@ -125,7 +125,7 @@ async def revert(
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a build starting now waits, then is seen
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     if project.id in app.state.deploys:
         raise HTTPException(status_code=409, detail=deploy.BUSY_MESSAGE)
     version = await db.scalar(
