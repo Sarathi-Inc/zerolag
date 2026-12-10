@@ -114,7 +114,10 @@ For each level:
 
 ---
 
-## Level 7 — Learning agent
+## Level 7 — Learning agent (built for chat and io agents)
+
+> **Built (2026-12-10) for chat and io agents:** saved tests, versions with revert, the feedback
+> inbox and the improver (plans 1–3). AI employees learning from feedback is pending (plan 4).
 
 **Agent can**
 - Get better from feedback.

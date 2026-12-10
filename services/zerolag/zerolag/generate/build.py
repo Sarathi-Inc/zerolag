@@ -41,6 +41,7 @@ from zerolag.generate.cases import (
     parse_cases,
 )
 from zerolag.generate.models import Build, BuildFile
+from zerolag.generate.rules import join_rules, rules_block, split_rules
 
 STANDALONE_PREFIX = ".standalone/"  # see runtime/images.py
 from zerolag.generate.runner import (
@@ -55,7 +56,7 @@ from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
-from zerolag.versions.store import add_version, current_build
+from zerolag.versions.store import add_version, current_build, plan_summary
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,10 @@ STAGE_NAMES = (
 WRITE_PROMPT, WRITE_CASES, CHECK, START, RUN, READY = range(6)
 
 BUILDING_MESSAGE = "Zerolag is already building this agent."
+CANDIDATE_MESSAGE = (
+    "An improvement is being tested for this agent. Wait for it to finish or discard it."
+)
+TEMPLATE_FIRST_MESSAGE = "Rebuild the agent on the latest template first, then improve it."
 NOT_REBUILDABLE_MESSAGE = "This agent can't be rebuilt until its plan is approved."
 INTERRUPTED_MESSAGE = "The build was interrupted — try again."
 TIMEOUT_MESSAGE = "The build took too long — try again."
@@ -128,6 +133,7 @@ GENERATION_TOOLS: list[dict[str, Any]] = [
 # projects with a build running in this process.
 _tasks: set[asyncio.Task[None]] = set()
 _running: set[str] = set()
+_candidates: set[str] = set()  # the projects in `_running` whose build is a candidate
 
 
 def build_timeout(template: str) -> float:
@@ -145,6 +151,12 @@ class _Stop(Exception):
 
 def build_running(project_id: str) -> bool:
     return project_id in _running
+
+
+def busy_message(project_id: str) -> str:
+    """What to answer when the project's build slot is taken: a hidden improvement candidate
+    shows nowhere as building, so it gets its own sentence."""
+    return CANDIDATE_MESSAGE if project_id in _candidates else BUILDING_MESSAGE
 
 
 def initial_stages() -> list[dict[str, str]]:
@@ -206,6 +218,24 @@ async def build_summary(db: AsyncSession, project_id: str) -> dict[str, Any] | N
     return out
 
 
+async def on_latest_template(db: AsyncSession, build: Build) -> bool:
+    """Whether `build` was made on the latest version of its plan's template. False when its
+    stamp or plan can't be read: re-rendering it could change its template."""
+    stamp = _stamp_of((await _stored_files(db, build.id, "agent.yaml")).get("agent.yaml"))
+    prd_data = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == build.project_id, PrdVersion.version == build.prd_version
+        )
+    )
+    if stamp is None or not isinstance(prd_data, dict):
+        return False
+    name = never_employee(PrdView.model_validate(prd_data).template)
+    try:
+        return stamp == f"{name}@{templates.template_version(name)}"
+    except OSError:
+        return False
+
+
 async def plan_template_rebuild(
     db: AsyncSession, project_id: str
 ) -> tuple[dict[str, str], str | None, int]:
@@ -240,7 +270,7 @@ async def plan_template_rebuild(
 async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
     return await db.scalar(
         select(Build)
-        .where(Build.project_id == project_id)
+        .where(Build.project_id == project_id, Build.candidate.is_(False))
         .order_by(Build.created_at.desc(), Build.id.desc())
         .limit(1)
     )
@@ -264,7 +294,7 @@ async def start_build(
     )
     never_employee((plan or {}).get("template", ""))  # an employee is activated, never built
     if build_running(project.id):
-        raise BuildConflict(BUILDING_MESSAGE)
+        raise BuildConflict(busy_message(project.id))
     _running.add(project.id)
     try:
         build = Build(
@@ -288,6 +318,44 @@ async def start_build(
     return build
 
 
+async def build_candidate(
+    app: FastAPI, project_id: str, prd_version: int, slots: dict[str, str]
+) -> Build:
+    """Build `slots` (prompt.md as given) as a candidate and wait for it: checks and test
+    cases run as for any build, but a candidate never becomes a version, the latest build or
+    the live one, and never changes the project's status. Raises `BuildConflict` when a build
+    of the project is running. Returns the finished build (`ready` or `build_failed`)."""
+    if build_running(project_id):
+        raise BuildConflict(busy_message(project_id))
+    _running.add(project_id)
+    _candidates.add(project_id)
+    try:
+        async with app.state.sessionmaker() as s:
+            project = await s.get(Project, project_id)
+            if project is None:
+                raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
+            build = Build(
+                project_id=project_id,
+                owner_id=project.owner_id,
+                prd_version=prd_version,
+                candidate=True,
+                stages=initial_stages(),
+                cases=[],
+                checks=[],
+            )
+            s.add(build)
+            await s.commit()
+            build_id = build.id
+        await run_build(app, project_id, build_id, slots, candidate=True)
+    finally:
+        _running.discard(project_id)
+        _candidates.discard(project_id)
+    async with app.state.sessionmaker() as s:
+        done = await s.get(Build, build_id)
+        assert done is not None
+        return done
+
+
 async def stop_builds() -> None:
     """Cancel running builds and wait for them (app shutdown, tests). Each one records
     itself as interrupted."""
@@ -300,8 +368,8 @@ async def stop_builds() -> None:
 
 async def recover_interrupted(app: FastAPI) -> None:
     """On startup: builds and projects left `building` by a restart become `build_failed`,
-    and `preview` and `judge` tokens left live by it are revoked (they are always ephemeral: the
-    case runner and the judge issue and revoke them).
+    and `preview`, `judge` and `improver` tokens left live by it are revoked (they are always
+    ephemeral: the case runner, the judge and the improver issue and revoke them).
 
     Assumes a single API process: `_running` only knows this process's builds, so with
     several workers one would fail (and revoke the preview tokens of) builds another is
@@ -324,7 +392,7 @@ async def recover_interrupted(app: FastAPI) -> None:
             await s.execute(
                 update(ModelToken)
                 .where(
-                    ModelToken.purpose.in_(("preview", "judge")),
+                    ModelToken.purpose.in_(("preview", "judge", "improver")),
                     ModelToken.revoked_at.is_(None),
                 )
                 .values(revoked_at=now)
@@ -362,6 +430,7 @@ class _State:
     reports: int = 0
     last_failure: str | None = None  # the message if the build ends on the last report
     documents: bool | None = None  # whether the agent has ready documents (checked once)
+    learned_rules: str = ""  # the live version's learned rules, kept by a plan build
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -382,9 +451,14 @@ async def _save(app: FastAPI, state: _State) -> None:
 
 
 async def run_build(
-    app: FastAPI, project_id: str, build_id: str, slots: dict[str, str] | None = None
+    app: FastAPI,
+    project_id: str,
+    build_id: str,
+    slots: dict[str, str] | None = None,
+    candidate: bool = False,
 ) -> None:
-    """The background build. Never raises (except cancellation, after recording it)."""
+    """The background build. Never raises (except cancellation, after recording it). A
+    candidate stores its files and outcome only: no version, no project status."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
     deadline: asyncio.Timeout | None = None
@@ -408,7 +482,15 @@ async def run_build(
     except asyncio.CancelledError:
         try:  # a second cancel can interrupt the wait, never the lock release
             await asyncio.shield(
-                _finish(app, project_id, build_id, state, "build_failed", INTERRUPTED_MESSAGE)
+                _finish(
+                    app,
+                    project_id,
+                    build_id,
+                    state,
+                    "build_failed",
+                    INTERRUPTED_MESSAGE,
+                    candidate=candidate,
+                )
             )
         finally:
             _running.discard(project_id)
@@ -416,7 +498,9 @@ async def run_build(
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
     try:
-        await _finish(app, project_id, build_id, state, status, error, slots is not None)
+        await _finish(
+            app, project_id, build_id, state, status, error, slots is not None, candidate=candidate
+        )
     finally:
         _running.discard(project_id)
 
@@ -434,13 +518,22 @@ async def _load(app: FastAPI, project_id: str, build_id: str) -> _State:
         )
         if version is None:
             raise _Stop(ERROR_MESSAGE)
+        live = await current_build(s, project_id)
+        rules = ""
+        if live is not None:
+            prompt = (await _stored_files(s, live.id, "prompt.md")).get("prompt.md", "")
+            rules = split_rules(prompt)[1]
         return _State(
             build_id=build_id,
             project_id=project_id,
             owner_id=project.owner_id,
             prd=PrdView.model_validate(version.data),
             stages=copy.deepcopy(build.stages) or initial_stages(),
+            learned_rules=rules,
         )
+
+
+REBUILT_REASON = "The agent was rebuilt."
 
 
 async def _finish(
@@ -451,9 +544,12 @@ async def _finish(
     status: str,
     error: str | None,
     template_rebuild: bool = False,
+    candidate: bool = False,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
-    the agent's next version in the same transaction."""
+    the agent's next version in the same transaction, then any improvement proposal made on
+    the old version closes; a candidate records its own outcome only."""
+    new_version = False
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -492,19 +588,37 @@ async def _finish(
                         for p, c in sorted(stored.items())
                     )
                     await s.flush()
-                if status == "ready":
-                    await add_version(
-                        s,
-                        build,
-                        "template" if template_rebuild else "plan",
-                        app.state.settings,
-                    )
+                if status == "ready" and not candidate:
+                    kind = "template" if template_rebuild else "plan"
+                    summary = None
+                    prompt = (state.files or {}).get("prompt.md", "") if state else ""
+                    if kind == "plan" and split_rules(prompt)[1]:
+                        summary = plan_summary(build.prd_version, rules_kept=True)
+                    await add_version(s, build, kind, app.state.settings, summary)
+                    new_version = True
             project = await s.get(Project, project_id)
-            if project is not None and project.status == "building":
+            if not candidate and project is not None and project.status == "building":
                 project.status = status
             await s.commit()
     except Exception:
         log.exception("could not record the outcome of build %s", build_id)
+        return
+    if new_version:
+        await _close_proposals(app, project_id)
+
+
+async def _close_proposals(app: FastAPI, project_id: str) -> None:
+    """The agent was rebuilt: improvement proposals made on the old version close. Its own
+    transaction, after the version's: a failure here never loses the build (and an approval
+    still refuses a stale proposal). Never raises."""
+    from zerolag.improve import store as improve_store  # the improver imports the build
+
+    try:
+        async with app.state.sessionmaker() as s:
+            await improve_store.close_stale(s, project_id, REBUILT_REASON)
+            await s.commit()
+    except Exception:
+        log.exception("could not close the improvement proposals of project %s", project_id)
 
 
 async def _rebuild(app: FastAPI, state: _State, slots: dict[str, str]) -> None:
@@ -611,12 +725,17 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
     if slot.path == "prompt.md":
         if not slot.content.strip():
             return "prompt.md can't be empty.", True
-        if len(slot.content) > checks.PROMPT_MAX:
+        # A rules section the model wrote is dropped; the live version's rules are kept.
+        base = join_rules(slot.content, "")
+        if not base.strip():
+            return "prompt.md can't be empty.", True
+        limit = checks.PROMPT_MAX - len(rules_block(state.learned_rules))
+        if len(base) > limit:
             return (
-                f"prompt.md is {len(slot.content)} characters; the limit is "
-                f"{checks.PROMPT_MAX}. Shorten it and write it again."
+                f"prompt.md is {len(base)} characters; the limit is "
+                f"{limit}. Shorten it and write it again."
             ), True
-        state.slots["prompt.md"] = slot.content
+        state.slots["prompt.md"] = join_rules(base, state.learned_rules)
         state.set(WRITE_PROMPT, "completed")
         if state.stages[WRITE_CASES]["status"] != "completed":
             state.set(WRITE_CASES, "in_progress")

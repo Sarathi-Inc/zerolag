@@ -417,8 +417,9 @@ async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftover
         assert tok.agent_id == pid  # its spend counts toward the agent
         oid = tok.owner_id
         plain, left = await issue_token(s, oid, "judge", "left over")
+        _p, imp = await issue_token(s, oid, "improver", "left over")
         await s.commit()
-        left_id = left.id
+        left_id, imp_id = left.id, imp.id
         tok.created_at = datetime.now(UTC) - timedelta(minutes=11)
         left.created_at = datetime.now(UTC) - timedelta(minutes=11)
         await s.commit()
@@ -429,6 +430,7 @@ async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftover
     await recover_interrupted(app)
     async with app.state.sessionmaker() as s:
         assert (await s.get(ModelToken, left_id)).revoked_at is not None
+        assert (await s.get(ModelToken, imp_id)).revoked_at is not None
 
 
 async def test_latest_run(app, upstream_mock):
@@ -441,3 +443,22 @@ async def test_latest_run(app, upstream_mock):
     assert r.status_code == 200
     assert r.json() == second and r.json()["id"] != first["id"]
     assert set(r.json()) == {"id", "version", "status", "passed", "total", "results", "error"}
+
+
+async def test_run_saved_runs_only_the_given_cases(app, upstream_mock):
+    from zerolag.builder.models import Project
+    from zerolag.versions.models import AgentVersion
+
+    c, pid = await _setup(app, upstream_mock, Judge())
+    ids = [x["id"] for x in (await c.get(f"/api/projects/{pid}/cases")).json()["cases"]]
+    async with app.state.sessionmaker() as s:
+        owner = (await s.get(Project, pid)).owner_id
+        build_id = await s.scalar(
+            select(AgentVersion.build_id).where(
+                AgentVersion.project_id == pid, AgentVersion.number == 1
+            )
+        )
+    results = await runs.run_saved(app, pid, owner, build_id, [ids[1]])
+    assert [r["caseId"] for r in results] == [ids[1]]
+    assert results[0]["passed"] and results[0]["input"] == JUDGE["input"]
+    assert len(await runs.run_saved(app, pid, owner, build_id)) == 2

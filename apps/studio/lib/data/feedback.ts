@@ -1,7 +1,16 @@
 import { api } from "../api";
 
 export type FeedbackLabel = "unlabelled" | "fix" | "preference" | "duplicate" | "suspicious";
-export type FeedbackStatus = "received" | "case_waiting" | "case_added" | "preference" | "duplicate" | "dismissed";
+export type FeedbackStatus =
+  | "received"
+  | "case_waiting"
+  | "case_added"
+  | "preference"
+  | "duplicate"
+  | "dismissed"
+  | "proposed"
+  | "live"
+  | "reverted";
 
 export interface FeedbackTurn {
   role: string;
@@ -24,6 +33,7 @@ export interface FeedbackItem {
   labelReason: string | null;
   duplicateOf: string | null;
   status: FeedbackStatus;
+  /** the status as people read it, from the server ("Live in v6") */
   statusText: string;
   statusNote: string | null;
   draft: Record<string, unknown> | null;

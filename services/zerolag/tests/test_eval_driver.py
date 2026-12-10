@@ -92,6 +92,22 @@ def test_refuses_dev_database_url() -> None:
         check_eval_url(f"{base}/zerolag?ssl=disable")
 
 
+def test_eval_url_must_name_an_eval_database() -> None:
+    base = "postgresql+asyncpg://zerolag:zerolag@localhost:5432"
+    check_eval_url(f"{base}/zerolag_eval_reset_test")
+    for url in (base, f"{base}/", f"{base}/postgres", f"{base}/zerolag_test", f"{base}/my_eval"):
+        with pytest.raises(ValueError, match="refusing to run evals on the dev database"):
+            check_eval_url(url)
+
+
+async def test_prepare_database_refuses_a_non_eval_database() -> None:
+    from zerolag.evals.run import prepare_database
+
+    # port 1: nothing listens there, so even a broken guard can't reach a real database
+    with pytest.raises(ValueError, match="refusing"):
+        await prepare_database("postgresql+asyncpg://zerolag:zerolag@127.0.0.1:1")
+
+
 def test_case_file_loads() -> None:
     cases = load_cases(CASE_FILE)
     assert len(cases) >= 20
@@ -169,3 +185,55 @@ async def test_a_case_connects_its_apps_before_the_conversation(app) -> None:
         "weekly-gmail-summary",
         "employee-no-connected-app",
     }
+
+
+async def test_prepare_database_resets_an_older_schema() -> None:
+    """An eval database made before a migration (here: without the `use_alter` foreign key
+    that `drop_all` drops by name) still resets cleanly."""
+    from conftest import TEST_DB_URL
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from zerolag.evals.run import prepare_database
+
+    url = make_url(TEST_DB_URL).set(database="zerolag_eval_reset_test")
+    raw = url.render_as_string(hide_password=False)
+    admin = create_async_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        await prepare_database(raw)
+        engine = create_async_engine(raw)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text("ALTER TABLE projects DROP CONSTRAINT fk_projects_current_version")
+                )
+                await conn.execute(text("CREATE TABLE leftover_from_an_old_run (id int)"))
+        finally:
+            await engine.dispose()
+        await prepare_database(raw)  # the older schema resets
+        engine = create_async_engine(raw)
+        try:
+            async with engine.connect() as conn:
+                tables = set(
+                    await conn.scalars(
+                        text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+                    )
+                )
+                assert {"projects", "improvements", "memories"} <= tables
+                assert "leftover_from_an_old_run" not in tables
+                fk = await conn.scalar(
+                    text(
+                        "SELECT 1 FROM pg_constraint WHERE conname = 'fk_projects_current_version'"
+                    )
+                )
+                assert fk == 1
+                assert await conn.scalar(text("SELECT 1 FROM pg_extension WHERE extname='vector'"))
+        finally:
+            await engine.dispose()
+    finally:
+        async with admin.connect() as conn:
+            await conn.execute(
+                text('DROP DATABASE IF EXISTS "zerolag_eval_reset_test" WITH (FORCE)')
+            )
+        await admin.dispose()

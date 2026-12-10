@@ -12,12 +12,12 @@ from zerolag.builder.routes import Json, draft
 from zerolag.builder.tools import latest_version
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
-    BUILDING_MESSAGE,
     NOT_REBUILDABLE_MESSAGE,
     REBUILD_STATES,
     BuildConflict,
     build_running,
     build_summary,
+    busy_message,
     latest_build,
     plan_template_rebuild,
     start_build,
@@ -46,7 +46,7 @@ async def rebuild(project_id: str, request: Request, scope: Scope, _json: Json) 
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a second rebuild waits, then sees building
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
     if latest is not None and latest.data.get("template") == EMPLOYEE:
         raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)
@@ -69,7 +69,7 @@ async def rebuild_template(
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
     if latest is not None and latest.data.get("template") == EMPLOYEE:
         raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)

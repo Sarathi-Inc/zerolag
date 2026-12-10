@@ -101,11 +101,27 @@ describe("Feedback inbox", () => {
   });
 
   it("shows status chips with counts", () => {
-    const counts = { received: 1, case_waiting: 2, case_added: 3, preference: 0, duplicate: 0, dismissed: 4 };
+    const counts = { received: 1, case_waiting: 2, case_added: 3, preference: 0, duplicate: 0, dismissed: 4, proposed: 0, live: 0, reverted: 0 };
     const h = renderToStaticMarkup(createElement(StatusChips, { counts, active: null, onPick: noop }));
     expect(h).toContain("Waiting for you 2");
     expect(h).toContain("Dismissed 4");
     expect(h).toContain("All 10");
+  });
+
+  it("has chips for the version statuses", () => {
+    const counts = { received: 0, case_waiting: 0, case_added: 0, preference: 0, duplicate: 0, dismissed: 0, proposed: 1, live: 2, reverted: 3 };
+    const h = renderToStaticMarkup(createElement(StatusChips, { counts, active: null, onPick: noop }));
+    expect(h).toContain("Proposed 1");
+    expect(h).toContain("Live 2");
+    expect(h).toContain("Reverted 3");
+  });
+
+  it("offers Dismiss only on items not part of a version", () => {
+    for (const status of ["proposed", "live", "reverted"] as const) {
+      expect(html([item({ status, statusText: "In a version", draft: null, caseId: "k1" })])).not.toContain(">Dismiss<");
+    }
+    expect(html([item()])).toContain(">Dismiss<");
+    expect(html([item({ status: "case_added", draft: null, caseId: "k1" })])).toContain(">Dismiss<");
   });
 
   it("shows server errors inline in the case editor", () => {

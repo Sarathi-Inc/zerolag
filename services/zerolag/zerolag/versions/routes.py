@@ -3,6 +3,7 @@
 Owner-scoped through `OwnerScope`: another person's project is a 404.
 """
 
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -13,8 +14,10 @@ from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.generate.build import BUILDING_MESSAGE, build_running
+from zerolag.feedback import store as feedback_store
+from zerolag.generate.build import build_running, busy_message
 from zerolag.generate.models import Build
+from zerolag.improve import store as improve_store
 from zerolag.runtime import deploy, preview
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
@@ -23,6 +26,8 @@ from zerolag.versions import cases as saved
 from zerolag.versions import runs, store
 from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 
+log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/projects", tags=["versions"])
 
 Scope = Annotated[OwnerScope, Depends(owner_scope)]
@@ -30,6 +35,18 @@ Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
 def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+REVERTED_REASON = "The agent was reverted."
+
+
+async def _write_back(app: Any, item_ids: list[str]) -> None:
+    """Tell callers' agents the new statuses now (the sync does it otherwise)."""
+    for item_id in item_ids:
+        try:
+            await feedback_store.write_back(app, item_id)
+        except Exception:
+            log.warning("couldn't write a feedback status back to an agent", exc_info=True)
 
 
 class RevertBody(BaseModel):
@@ -55,21 +72,27 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
     live = None
     if runtime is not None and runtime.deployed_status == "running":
         live = next((v.number for v in versions if v.build_id == runtime.deployed_build_id), None)
+    improvements = (
+        await improve_store.approved_details(db, project.id)
+        if any(v.kind == "improve" for v in versions)
+        else {}
+    )
     out_versions = []
     for v in versions:
         build = builds.get(v.build_id)
         cases = [c for c in (build.cases if build else None) or [] if isinstance(c, dict)]
-        out_versions.append(
-            {
-                "number": v.number,
-                "kind": v.kind,
-                "summary": v.summary,
-                "createdAt": _iso(v.created_at),
-                "planVersion": build.prd_version if build else None,
-                "casesPassed": sum(1 for c in cases if c.get("passed")),
-                "casesTotal": len(cases),
-            }
-        )
+        entry: dict[str, Any] = {
+            "number": v.number,
+            "kind": v.kind,
+            "summary": v.summary,
+            "createdAt": _iso(v.created_at),
+            "planVersion": build.prd_version if build else None,
+            "casesPassed": sum(1 for c in cases if c.get("passed")),
+            "casesTotal": len(cases),
+        }
+        if v.kind == "improve":
+            entry["improvement"] = improvements.get(v.number)
+        out_versions.append(entry)
     return {
         "current": current.number if current else None,
         "live": live,
@@ -102,7 +125,7 @@ async def revert(
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a build starting now waits, then is seen
     if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=BUILDING_MESSAGE)
+        raise HTTPException(status_code=409, detail=busy_message(project.id))
     if project.id in app.state.deploys:
         raise HTTPException(status_code=409, detail=deploy.BUSY_MESSAGE)
     version = await db.scalar(
@@ -117,10 +140,20 @@ async def revert(
         raise HTTPException(
             status_code=409, detail=f"v{body.version} is already the current version."
         )
+    # Pinned, noted and the undone feedback moved in this locked transaction, before the
+    # redeploy: a failed redeploy leaves this version current, as an approval does.
+    moved = await improve_store.close_stale(db, project.id, REVERTED_REASON)
+    moved += await improve_store.mark_reverted(db, project.id, body.version)
+    project.current_version_id = version.id
+    await store.record_change(
+        db, project.id, project.owner_id, "revert", f"Reverted to v{body.version}.", body.version
+    )
     runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
     deployed = runtime is not None and runtime.deployed_status == "running"
-    owner_id, build_id = project.owner_id, version.build_id
+    build_id = version.build_id
     await db.commit()  # hold no lock or connection while the agent redeploys
+    await _write_back(app, moved)
+    await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     if deployed:
         try:
             await deploy._start_deploy(app, project.id, False, build_id=build_id)
@@ -129,12 +162,6 @@ async def revert(
         except RuntimeUnavailable as e:
             raise HTTPException(status_code=503, detail=str(e)) from None
     project = await scope.get(Project, project_id)
-    project.current_version_id = version.id
-    await store.record_change(
-        db, project.id, owner_id, "revert", f"Reverted to v{body.version}.", body.version
-    )
-    await db.commit()
-    await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     return await _changes(scope, project)
 
 

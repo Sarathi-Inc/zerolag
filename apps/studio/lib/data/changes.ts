@@ -1,4 +1,17 @@
 import { api } from "../api";
+import type { DiffLine } from "./improvements";
+
+/** The approved improvement behind an `improve` version. */
+export interface VersionImprovement {
+  id: string;
+  feedbackCount: number;
+  livePassed: number;
+  liveTotal: number;
+  candidatePassed: number;
+  candidateTotal: number;
+  approvedAt: string | null;
+  diff: DiffLine[];
+}
 
 /** One saved build of an agent. */
 export interface AgentVersion {
@@ -9,6 +22,8 @@ export interface AgentVersion {
   planVersion: number | null;
   casesPassed: number;
   casesTotal: number;
+  /** on `improve` versions: what it came from and how it compared */
+  improvement?: VersionImprovement | null;
 }
 
 /** A line of the agent's history that is not a version (a revert, a saved test changed). */

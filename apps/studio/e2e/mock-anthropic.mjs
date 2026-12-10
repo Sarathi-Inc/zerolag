@@ -69,8 +69,8 @@ function supportPrd(tone, mark = "") {
 /** `decline_out_of_scope` input (builder/tools.py); the server renders the reply with the capability list. */
 const DECLINE = {
   explanation:
-    "I can't build that yet. Learning from your feedback over time isn't something Zerolag can do yet.",
-  not_yet: ["Learning from feedback"],
+    "I can't build that yet. A team of agents with one coordinating isn't something Zerolag can do yet.",
+  not_yet: ["Teams of agents"],
   closest_version: "I can build a writing agent that follows the rules you give it. Want that?",
 };
 
@@ -474,7 +474,7 @@ export const SCRIPTS = [
     status: 429,
     error: { type: "rate_limit_error", message: "Rate limited" },
   },
-  { name: "decline-feedback", when: (last) => /learns from my thumbs up/i.test(last), reply: () => [tool("decline_out_of_scope", DECLINE)] },
+  { name: "decline-team", when: (last) => /team of agents: a researcher/i.test(last), reply: () => [tool("decline_out_of_scope", DECLINE)] },
   {
     name: "more-formal",
     when: (last) => /more formal/i.test(last),

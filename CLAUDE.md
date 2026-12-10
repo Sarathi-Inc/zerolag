@@ -17,10 +17,12 @@ only the rules and the map.
 
 ## Levels
 
-- Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–6 are built
+- Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–7 are built
   (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
   remember each of their users).
+  Level 7: agents learn from feedback — saved tests, versions with one-click revert, the feedback
+  inbox, and the improver; AI employees join in a later step.
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from
   `GET /api/capabilities`, `services/zerolag/zerolag/builder/capabilities.py`). Never

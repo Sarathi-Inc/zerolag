@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { CloudOff, MessageSquareText } from "lucide-react";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
+  getLatestImprovement,
+  type LatestImprovement,
   acceptFeedback,
   dismissFeedback,
   listFeedback,
@@ -17,6 +19,7 @@ import {
 } from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { SuggestBanner } from "@/components/studio/improve-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -30,6 +33,9 @@ export const STATUS_FILTERS: { slug: FeedbackStatus | null; label: string }[] = 
   { slug: "preference", label: "Preference" },
   { slug: "duplicate", label: "Duplicate" },
   { slug: "dismissed", label: "Dismissed" },
+  { slug: "proposed", label: "Proposed" },
+  { slug: "live", label: "Live" },
+  { slug: "reverted", label: "Reverted" },
 ];
 
 export const LABELS: { slug: FeedbackLabel; label: string }[] = [
@@ -54,6 +60,9 @@ export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Ra
 
 /** Add as test case is offered while a draft exists and no case was made. */
 export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status !== "dismissed";
+
+/** Dismiss is offered unless the item is dismissed or part of a version (proposed, live or reverted). */
+export const canDismiss = (i: FeedbackItem) => !["dismissed", "proposed", "live", "reverted"].includes(i.status);
 
 /** Save to their memory: a user's preference, on a chat agent that has memory. */
 export const SAVED_NOTE = "Saved to their memory.";
@@ -243,7 +252,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
               </option>
             ))}
           </select>
-          {i.status !== "dismissed" ? <DismissBox disabled={busy} onDismiss={(r) => p.onDismiss(i, r)} /> : null}
+          {canDismiss(i) ? <DismissBox disabled={busy} onDismiss={(r) => p.onDismiss(i, r)} /> : null}
         </div>
       )}
     </li>
@@ -301,6 +310,19 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
   const [error, setError] = useState<string | null>(null);
   const [askUp, setAskUp] = useState<FeedbackItem | null>(null);
   const [unreadable, setUnreadable] = useState(0);
+  const [latest, setLatest] = useState<LatestImprovement | null>(null);
+
+  // Zerolag's suggestion to improve; the tab works the same without it
+  useEffect(() => {
+    let live = true;
+    getLatestImprovement(projectId).then(
+      (l) => live && setLatest(l),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, attempt]);
 
   useEffect(() => {
     let live = true;
@@ -407,6 +429,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         />
       ) : (
         <>
+          <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} />
           <StatusChips counts={counts} active={filter} onPick={(s) => { setItems(null); setFilter(s); }} />
           {error ? (
             <p role="alert" className="text-[13px] text-danger">

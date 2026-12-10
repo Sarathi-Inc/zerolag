@@ -82,7 +82,10 @@ def select_cases(cases: list[EvalCase], only: str) -> list[EvalCase]:
 
 
 async def prepare_database(url: str) -> None:
-    """Create the eval database if it's missing, then a clean schema (as tests/conftest.py)."""
+    """Create the eval database if it's missing, then a clean schema. The schemas are dropped
+    whole, not table by table: `drop_all` drops constraints by name, and an eval database made
+    before a migration may not have them. Refuses any database not named `zerolag_eval…`."""
+    check_eval_url(url)
     parsed = make_url(url)
     name = parsed.database
     admin = create_async_engine(parsed.set(database="postgres"), isolation_level="AUTOCOMMIT")
@@ -99,10 +102,12 @@ async def prepare_database(url: str) -> None:
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-            await conn.run_sync(Base.metadata.create_all)
-            # the knowledge tables, empty (the builder's list_knowledge reads them)
             await conn.execute(text("DROP SCHEMA IF EXISTS knowledge CASCADE"))
+            await conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+            await conn.execute(text("CREATE SCHEMA public"))
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))  # memory columns
+            await conn.run_sync(Base.metadata.create_all)
+        # the knowledge tables, empty (the builder's list_knowledge reads them)
         await create_schema(engine)
         async with engine.begin() as conn:
             await conn.run_sync(KnowledgeServiceBase.metadata.create_all)

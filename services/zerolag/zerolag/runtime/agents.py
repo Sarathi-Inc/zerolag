@@ -38,7 +38,11 @@ class AgentDidNotStart(Exception):
 async def latest_ready_build(db: AsyncSession, project_id: str) -> Build | None:
     return await db.scalar(
         select(Build)
-        .where(Build.project_id == project_id, Build.status == "ready")
+        .where(
+            Build.project_id == project_id,
+            Build.status == "ready",
+            Build.candidate.is_(False),
+        )
         .order_by(Build.created_at.desc(), Build.id.desc())
         .limit(1)
     )
