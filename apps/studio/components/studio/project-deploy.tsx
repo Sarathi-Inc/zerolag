@@ -572,6 +572,11 @@ function Running({
           <TabsContent value="rest" className="flex flex-col gap-3">
             <p className="text-[13px] text-muted">Send one input and get the agent&apos;s reply.</p>
             <CodeSnippet code={s.rest} language="bash" label="curl" />
+            <p className="text-[13px] text-muted">
+              To rate a reply, send <code className="font-mono">POST /v1/runs/&lt;run id&gt;/feedback</code> with{" "}
+              <code className="font-mono">{`{"rating": "up" | "down", "correction": "…"}`}</code> to the same address.
+              It shows up in your Feedback tab.
+            </p>
             {hasMemory ? (
               <p className="text-[13px] text-muted">
                 Send each of your users&apos; ids in X-User-Id. Anyone with the key can act as any user, so keep the key

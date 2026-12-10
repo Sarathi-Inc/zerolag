@@ -166,6 +166,33 @@ hitting the daily cap ends the run, as failed, with a plain sentence. A run is c
 15 minutes plus five minutes per case (at most 6 hours). Saved cases are
 stored sealed with `ZEROLAG_SECRET_KEY`; without it, saved tests answer with a plain message.
 
+### Feedback (Level 7)
+
+Chat and io agents can be rated, and the ratings are collected in an inbox (teaching the agent from
+them is the next step). In **Test** and **Activity** every
+succeeded reply has a thumbs up and a thumbs down; a thumbs down asks "What should it have said?"
+(optional, up to 2,000 characters). A deployed agent takes the same from its own users:
+`POST /v1/runs/<run id>/feedback` with `{"rating": "up" | "down", "correction": "..."}` (a user's own
+runs only, by `X-User-Id` for io agents and for chat agents with memory); the agent's key can list everything with
+`GET /v1/feedback`. Other agents show "Saved test sets are for chat and io agents." in place of the tab.
+
+The **Feedback** tab is the inbox: newest first, with status chips and counts (waiting for you,
+received, test case added, preference, duplicate, dismissed). Each item shows who ("You" or "A user"),
+the rating, the correction, the rated answer, the conversation and a label with its reason. A small
+model sorts every thumbs down into a label: **fix**, **preference**, **duplicate** or **suspicious**.
+You can **Relabel**, **Sort again**, **Dismiss** (with a reason) or **Add as test case**, which opens
+the drafted case as JSON (the server's sentence shows inline) and saves it to the agent's saved tests.
+The rating is shown on every item, and adding a thumbs-up item asks for a confirmation.
+
+Your own thumbs down from the Test tab is added as a test case at once only when the sorter labels it
+**fix** with a valid draft. From the Activity tab, and from your users, it waits for you to accept. Zerolag reads each running agent's feedback every 5 minutes and
+writes each item's status back to the agent, so the person who rated can see what became of it. For a
+chat agent with memory, a user's preference can be **saved to their memory** from the inbox. Feedback
+contents are stored sealed with `ZEROLAG_SECRET_KEY`; Zerolag keeps a sealed copy of feedback in its
+inbox, and if a user deletes their data from the agent, their id is dropped from that copy, the item
+says "Deleted from the agent." and nothing more is sent or saved for that user. Each agent keeps up to 1,000 items (when full,
+the oldest dismissed, duplicate and preference items go first, then new ones are refused).
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in

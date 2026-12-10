@@ -1,0 +1,342 @@
+"""/api/projects/{id}/feedback: the owner's own ratings from the Test and Activity tabs.
+
+Owner-scoped through `OwnerScope`: another person's project is a 404. Chat and io agents only.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, or_, select
+
+from zerolag.builder.models import Project
+from zerolag.builder.routes import Json
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.feedback import sorter, store, sync
+from zerolag.feedback.models import STATUSES, FeedbackItem
+from zerolag.runtime import activity
+from zerolag.scoped import OwnerScope, owner_scope
+from zerolag.versions import cases as saved
+from zerolag.versions import store as versions_store
+
+router = APIRouter(prefix="/api/projects", tags=["feedback"])
+
+Scope = Annotated[OwnerScope, Depends(owner_scope)]
+CORRECTION_MAX = 2000
+
+
+class FeedbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(alias="runId", pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    rating: Literal["up", "down"]
+    correction: str | None = Field(default=None, max_length=CORRECTION_MAX)
+    origin: Literal["test", "activity"] = Field(alias="from")
+
+
+@router.post("/{project_id}/feedback", status_code=201)
+async def rate_run(
+    project_id: str, body: FeedbackBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    app, db, settings = request.app, scope.db, request.app.state.settings
+    project = await scope.get(Project, project_id)
+    plan = await saved.plan_data(db, project.id)
+    if plan.get("template") not in saved.SAVED_TEMPLATES:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
+    owner_id, pid = project.owner_id, project.id
+    await db.commit()  # hold no connection while the agent answers
+    try:
+        read = await activity.read_run(app, pid, body.run_id, body.origin)
+    except activity.NoSource:
+        raise HTTPException(status_code=409, detail=activity.NO_SOURCE_MESSAGE) from None
+    except activity._Unreadable:
+        raise HTTPException(status_code=502, detail=activity.UNREADABLE_MESSAGE) from None
+    if read is None:
+        raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
+    run, history = read
+    correction = (body.correction or "").strip() or None
+    content = {
+        "correction": correction,
+        "input": run["input"],
+        "output": run["output"],
+        "history": history,
+        "userId": None,  # the owner's own rating; the run's user is never sent anywhere
+    }
+    try:
+        sealed = store.seal_content(content, settings)
+    except ConnectionsError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    project = await scope.get(Project, project_id)
+    await db.refresh(project, with_for_update=True)  # one writer at a time: the cap holds
+    item = await store.owner_item(db, pid, body.run_id)
+    resort = False
+    if item is None:
+        if not await store.make_room(db, pid):
+            raise HTTPException(status_code=409, detail=store.OVER_CAP)
+        item = FeedbackItem(
+            project_id=pid,
+            owner_id=owner_id,
+            source="owner",
+            origin=body.origin,
+            run_id=body.run_id,
+            rating=body.rating,
+            content_ciphertext=sealed,
+        )
+        db.add(item)
+        resort = body.rating == "down"
+    else:
+        # A second rating on the same run replaces the first. A case already made from it stays.
+        item.rating, item.content_ciphertext = body.rating, sealed
+        if item.case_id is None:
+            item.origin = body.origin
+            store.reset_unsorted(item)  # up or down, the old label no longer fits
+        resort = body.rating == "down" and item.case_id is None
+    await db.flush()
+    await db.refresh(item)
+    out = store.item_json(item, settings)
+    await db.commit()
+    if resort:
+        sorter.start(app, item.id)
+    return out
+
+
+# --- the inbox ----------------------------------------------------------------------------------
+
+PAGE_MAX = 200
+REASON_MAX = 300
+NO_DRAFT = "This feedback has no test case to add."
+ALREADY_MADE = "A test case was already made from this feedback."
+SORTING = "This feedback is already being sorted."
+UP_NOT_SORTED = "Only thumbs-down feedback is sorted."
+BAD_CURSOR = "That page marker isn't valid."
+ADDED_SUMMARY = "Added a saved test case from feedback."
+SAVED_NOTE = "Saved to their memory."
+
+Status = Literal["received", "case_waiting", "case_added", "preference", "duplicate", "dismissed"]
+Label = Literal["fix", "preference", "duplicate", "suspicious", "unlabelled"]
+SETTABLE = Literal["fix", "preference", "duplicate", "suspicious"]
+
+
+class AcceptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    case: dict[str, Any] | None = None
+
+
+class DismissBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=REASON_MAX)
+
+
+class LabelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: SETTABLE
+
+
+async def _inbox_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
+    project = await scope.get(Project, project_id)
+    plan = await saved.plan_data(scope.db, project.id)
+    if plan.get("template") not in saved.SAVED_TEMPLATES:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
+    return project, plan
+
+
+async def _item(scope: OwnerScope, project: Project, fid: str) -> FeedbackItem:
+    item = await scope.get(FeedbackItem, fid)
+    if item.project_id != project.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    return item
+
+
+def _plain(e: ConnectionsError) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(e))
+
+
+def _out(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+    try:
+        return store.item_json(item, settings)
+    except ConnectionsError as e:
+        raise _plain(e) from None
+
+
+async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> dict[str, Any]:
+    """Commit, tell a caller's agent the new status, and answer with the item as it now is."""
+    app, db = request.app, scope.db
+    iid, caller = item.id, item.source == "caller"
+    await db.commit()
+    if caller:
+        await store.write_back(app, iid)
+    fresh = await db.get(FeedbackItem, iid, populate_existing=True)
+    if fresh is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    out = _out(fresh, app.state.settings)
+    await db.commit()
+    return out
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _cursor_of(item: FeedbackItem) -> str:
+    """URL-safe page marker: microseconds since the epoch, a dot, the item id."""
+    return f"{(item.created_at - _EPOCH) // timedelta(microseconds=1)}.{item.id}"
+
+
+def _cursor(value: str) -> tuple[datetime, str]:
+    micros, _, iid = value.partition(".")
+    try:
+        return _EPOCH + timedelta(microseconds=int(micros)), iid
+    except (ValueError, OverflowError):
+        raise HTTPException(status_code=422, detail=BAD_CURSOR) from None
+
+
+@router.get("/{project_id}/feedback")
+async def list_feedback(
+    project_id: str,
+    request: Request,
+    scope: Scope,
+    status: Status | None = None,
+    label: Label | None = None,
+    cursor: Annotated[str | None, Query(max_length=100)] = None,
+) -> dict[str, Any]:
+    project, _plan = await _inbox_project(scope, project_id)
+    db, settings = scope.db, request.app.state.settings
+    where = [FeedbackItem.project_id == project.id]
+    if status is not None:
+        where.append(FeedbackItem.status == status)
+    if label is not None:
+        where.append(FeedbackItem.label == label)
+    if cursor is not None:
+        at, iid = _cursor(cursor)
+        where.append(
+            or_(
+                FeedbackItem.created_at < at,
+                (FeedbackItem.created_at == at) & (FeedbackItem.id < iid),
+            )
+        )
+    rows = list(
+        await db.scalars(
+            select(FeedbackItem)
+            .where(*where)
+            .order_by(FeedbackItem.created_at.desc(), FeedbackItem.id.desc())
+            .limit(PAGE_MAX + 1)
+        )
+    )
+    more = len(rows) > PAGE_MAX
+    rows = rows[:PAGE_MAX]
+    counts = dict.fromkeys(STATUSES, 0)
+    counted = await db.execute(
+        select(FeedbackItem.status, func.count())
+        .where(FeedbackItem.project_id == project.id)
+        .group_by(FeedbackItem.status)
+    )
+    counts.update({k: n for k, n in counted.all()})
+    items, unreadable = [], 0
+    for r in rows:
+        try:
+            items.append(store.item_json(r, settings))
+        except ConnectionsError:
+            unreadable += 1  # sealed under another key: skipped, not a failure of the list
+    last = rows[-1] if more else None
+    return {
+        "items": items,
+        "unreadable": unreadable,
+        "counts": counts,
+        "nextCursor": _cursor_of(last) if last else None,
+    }
+
+
+@router.post("/{project_id}/feedback/{fid}/accept")
+async def accept_feedback(
+    project_id: str, fid: str, body: AcceptBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    project, plan = await _inbox_project(scope, project_id)
+    item = await _item(scope, project, fid)
+    db, settings = scope.db, request.app.state.settings
+    if item.case_id is not None:
+        raise HTTPException(status_code=409, detail=ALREADY_MADE)
+    try:
+        if body.case is not None:
+            try:
+                draft = saved.validate_case(
+                    body.case, saved.plan_tools(plan), str(plan.get("template") or "") or None
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e)) from None
+            item.draft_ciphertext = store.seal_content(draft, settings)
+        else:
+            draft = store.draft_of(item, settings)
+        if draft is None:
+            raise HTTPException(status_code=409, detail=NO_DRAFT)
+        try:
+            row = await versions_store.add_saved_case(
+                db, settings, project, project.owner_id, "feedback", draft, ADDED_SUMMARY
+            )
+        except saved.CaseRefused as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+    except ConnectionsError as e:
+        raise _plain(e) from None
+    item.case_id = row.id
+    store.set_status(item, "case_added")
+    return await _finish(request, scope, item)
+
+
+@router.post("/{project_id}/feedback/{fid}/dismiss")
+async def dismiss_feedback(
+    project_id: str, fid: str, body: DismissBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    project, _plan = await _inbox_project(scope, project_id)
+    item = await _item(scope, project, fid)
+    store.set_status(item, "dismissed", (body.reason or "").strip() or None)
+    return await _finish(request, scope, item)
+
+
+@router.post("/{project_id}/feedback/{fid}/label")
+async def relabel_feedback(
+    project_id: str, fid: str, body: LabelBody, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    project, _plan = await _inbox_project(scope, project_id)
+    item = await _item(scope, project, fid)
+    item.label, item.label_reason, item.duplicate_of = body.label, None, None
+    if item.case_id is None:  # a case already added stays added; nothing is ever auto-added here
+        status = {
+            "preference": "preference",
+            "duplicate": "duplicate",
+            "fix": "case_waiting" if item.draft_ciphertext is not None else "received",
+        }.get(body.label, "received")
+        store.set_status(item, status)
+    return await _finish(request, scope, item)
+
+
+@router.post("/{project_id}/feedback/{fid}/sort")
+async def sort_feedback(
+    project_id: str, fid: str, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    project, _plan = await _inbox_project(scope, project_id)
+    item = await _item(scope, project, fid)
+    if item.rating != "down":
+        raise HTTPException(status_code=409, detail=UP_NOT_SORTED)
+    if item.case_id is not None:
+        raise HTTPException(status_code=409, detail=ALREADY_MADE)
+    if sorter.is_sorting(fid):
+        raise HTTPException(status_code=409, detail=SORTING)
+    before = sorter.previous_of(item)
+    store.reset_unsorted(item)
+    await scope.db.commit()
+    if not await sorter.sort_now(request.app, fid, before):
+        raise HTTPException(status_code=409, detail=SORTING)
+    fresh = await scope.db.get(FeedbackItem, fid, populate_existing=True)
+    if fresh is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _out(fresh, request.app.state.settings)
+
+
+@router.post("/{project_id}/feedback/{fid}/save-preference")
+async def save_preference(
+    project_id: str, fid: str, request: Request, scope: Scope, _json: Json
+) -> dict[str, Any]:
+    project, _plan = await _inbox_project(scope, project_id)
+    item = await _item(scope, project, fid)
+    await sync.save_preference(request.app, scope.db, item)  # commits first; raises 409 or 502
+    item = await _item(scope, project, fid)
+    item.status_note = SAVED_NOTE
+    return await _finish(request, scope, item)

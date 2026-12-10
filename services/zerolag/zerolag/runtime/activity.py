@@ -358,6 +358,83 @@ async def get_run(run_id: RunId, request: Request, project: Owned) -> dict[str, 
     return run
 
 
+# --- one run with its conversation, for feedback ----------------------------------------------
+
+HISTORY_TURNS = 20  # the most earlier turns kept before a rated run
+HISTORY_PAGES = 5  # pages of 100 runs read to find them
+
+
+class NoSource(Exception):
+    """Neither the wanted deployed agent nor a test session is running."""
+
+
+async def read_run(
+    app: FastAPI, project_id: str, run_id: str, origin: str
+) -> tuple[dict[str, Any], list[dict[str, str]]] | None:
+    """One run (any user) and the conversation before it, or None when the agent has no such
+    run. `origin` "test" reads the test session; "activity" the deployed agent, else the test
+    session. Raises `NoSource` and `_Unreadable`.
+
+    The history is the same conversation's earlier succeeded runs, oldest first, at most
+    `HISTORY_TURNS` of them as user and assistant messages. The agent's run list has no
+    conversation filter, so up to `HISTORY_PAGES` pages of 100 newest-first runs are read and
+    filtered by conversation id and time; nothing about the run is trusted beyond `clean_run`."""
+    if origin == "test":
+        src = await _test_session(app, project_id)
+    else:
+        src = await _deployed(app, project_id) or await _test_session(app, project_id)
+    if src is None:
+        raise NoSource
+    status, data = await _read(app, src, f"/v1/runs/{run_id}", {"allUsers": "true"})
+    if status == 404:
+        return None
+    run = clean_run(data, DETAIL_FIELD_MAX, detail=True) if status == 200 else None
+    if run is None or run["id"] != run_id or _leaks(src, run):
+        raise _Unreadable
+    return run, await _history(app, src, run)
+
+
+async def _history(app: FastAPI, src: _Source, run: dict[str, Any]) -> list[dict[str, str]]:
+    conversation, created = run["conversationId"], run["createdAt"]
+    if not conversation or not created:
+        return []
+    earlier: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for _ in range(HISTORY_PAGES):
+        params = {
+            "limit": str(PAGE_MAX),
+            "allUsers": "true",
+            **({"cursor": cursor} if cursor else {}),
+        }
+        status, data = await _read(app, src, "/v1/runs", params)
+        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("runs"), list):
+            break
+        for raw in data["runs"][:PAGE_MAX]:
+            r = clean_run(raw, LIST_FIELD_MAX)
+            if (
+                r is not None
+                and r["id"] != run["id"]
+                and r["conversationId"] == conversation
+                and r["status"] == "succeeded"
+                and r["createdAt"] is not None
+                and r["createdAt"] < created
+            ):
+                earlier.append(r)
+        cursor = _cursor(data.get("next_cursor"))
+        if cursor is None or len(earlier) >= HISTORY_TURNS:
+            break
+    earlier.sort(key=lambda r: r["createdAt"])
+    messages: list[dict[str, str]] = []
+    for r in earlier[-HISTORY_TURNS:]:
+        if r["input"] is not None:
+            messages.append({"role": "user", "content": r["input"]})
+        if r["output"] is not None:
+            messages.append({"role": "assistant", "content": r["output"]})
+    if _leaks(src, messages):
+        return []
+    return messages
+
+
 # --- tasks (long-running agents) ------------------------------------------------------------
 
 _TASK_USAGE = {

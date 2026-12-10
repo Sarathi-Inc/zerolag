@@ -9,6 +9,9 @@ import logging
 import re
 import time
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from . import feedback
 from .caller import current_user
 from .model import Model, ModelError
 from .schema import check as check_schema
@@ -38,6 +41,9 @@ class Runner(Store):
         json_part = self._json_instruction() if self.output_format == "json" else ""
         tools_part = SYSTEM_SUFFIX if self.tools.specs else ""
         self.system = settings.prompt + tools_part + json_part
+
+    async def _delete_user_extra(self, session: AsyncSession, user_id: str) -> int:
+        return await feedback.delete_user(session, user_id)
 
     async def run(self, input: str, conversation_id: str | None = None) -> Run:
         """`io` has no conversations; `conversation_id` is only recorded, for callers that

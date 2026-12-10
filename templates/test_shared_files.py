@@ -19,6 +19,7 @@ SHARED_ALL = [
 # The same in chat and io only (task has its own).
 SHARED_CHAT_IO = [
     "app/a2a.py",
+    "app/feedback.py",
     "app/main.py",
     "app/store.py",
     "app/settings.py",

@@ -5,11 +5,13 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import feedback
 from .caller import INVALID_USER, current_user, valid_user_id
 from .runs import Run, Runner
 from .store import ALL_USERS, InvalidInput
 
 router = APIRouter()
+router.include_router(feedback.router)
 
 
 class RunIn(BaseModel):

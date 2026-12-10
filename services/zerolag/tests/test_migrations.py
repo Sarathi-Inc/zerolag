@@ -508,3 +508,67 @@ def test_0030_upgrade_downgrade() -> None:
     (gone,) = asyncio.run(run("SELECT to_regclass('agent_versions')"))
     assert gone[0] is None
     command.upgrade(cfg, "head")
+
+
+def test_0031_upgrade_downgrade() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0030")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    command.upgrade(cfg, "0031")
+
+    def item(iid: str, **over: str) -> str:
+        v = {"source": "owner", "rating": "down", "label": "unlabelled", "status": "received"}
+        v.update(over)
+        return (
+            "INSERT INTO feedback_items (id, project_id, owner_id, source, origin, run_id, rating, "
+            "content_ciphertext, label, status, created_at, updated_at) VALUES "
+            f"('{iid}', 'p1', 'u1', '{v['source']}', 'test', 'r1', '{v['rating']}', 'x', "
+            f"'{v['label']}', '{v['status']}', now(), now())"
+        )
+
+    asyncio.run(run(item("fbi_1")))
+    for bad in (
+        {"source": "other"},
+        {"rating": "meh"},
+        {"label": "nope"},
+        {"status": "live"},
+    ):
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it
+            asyncio.run(run(item("fbi_bad", **bad)))
+    asyncio.run(run("INSERT INTO feedback_sync (project_id, synced_at) VALUES ('p1', now())"))
+    asyncio.run(run("DELETE FROM projects WHERE id = 'p1'"))
+    (n,) = asyncio.run(run("SELECT count(*) FROM feedback_items"))
+    assert n[0] == 0  # deleting the agent deletes its items
+    (m,) = asyncio.run(run("SELECT count(*) FROM feedback_sync"))
+    assert m[0] == 0  # the cursor goes with the agent
+    command.downgrade(cfg, "0030")
+    (gone,) = asyncio.run(run("SELECT to_regclass('feedback_items'), to_regclass('feedback_sync')"))
+    assert tuple(gone) == (None, None)
+    command.upgrade(cfg, "head")

@@ -8,6 +8,7 @@ import { getProjectRun, listProjectRuns, type ProjectRun, type RunSource } from 
 import { relativeTime } from "@/components/studio/agent-row";
 import { EmptyState } from "@/components/studio/empty-state";
 import { formatDuration } from "@/components/studio/run-row";
+import { RateRun } from "@/components/studio/rate-run";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -140,6 +141,7 @@ function RunDetail({ projectId, run, onClose }: { projectId: string; run: Projec
               ) : null}
               {shown.error ? <Field label="Error">{shown.error}</Field> : null}
             </dl>
+            {shown.status === "succeeded" ? <RateRun key={shown.id} projectId={projectId} runId={shown.id} from="activity" /> : null}
             <dl className="grid grid-cols-2 gap-5">
               {shown.model ? <Field label="Model">{shown.model}</Field> : null}
               {shown.latencyMs != null ? <Field label="Time">{formatDuration(shown.latencyMs)}</Field> : null}

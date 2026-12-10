@@ -319,3 +319,88 @@ async def test_started_case_run_is_visible_immediately(app):
         await runs.wait_idle()
     finally:
         await c.aclose()
+
+
+async def test_feedback_item_is_visible_immediately(app, monkeypatch):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import func, select
+    from test_generate_build import _project
+
+    from zerolag.feedback.models import FeedbackItem
+    from zerolag.runtime import activity
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+
+    async def session(app, project_id):
+        return activity._Source("test", "c", "k", [])
+
+    async def none(app, project_id):
+        return None
+
+    async def read(app, src, path, params=None):
+        run = {"id": "run_1", "created_at": "2026-12-01T10:00:00+00:00", "status": "succeeded"}
+        return 200, run
+
+    monkeypatch.setattr(activity, "_test_session", session)
+    monkeypatch.setattr(activity, "_deployed", none)
+    monkeypatch.setattr(activity, "_read", read)
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def rows(_: bytes) -> int:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(func.count()).select_from(FeedbackItem)) or 0
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _project(app, me, status="ready")
+        url = f"/api/projects/{pid}/feedback"
+        probed.arm("POST", url, rows)
+        r = await c.post(url, json={"runId": "run_1", "rating": "up", "from": "test"})
+        assert r.status_code == 201, r.text
+        assert probed.result == 1
+    finally:
+        await c.aclose()
+
+
+async def test_feedback_dismiss_is_visible_immediately(app):
+    from cryptography.fernet import Fernet
+    from pydantic import SecretStr
+    from sqlalchemy import select
+    from test_generate_build import _project
+
+    from zerolag.feedback import store
+    from zerolag.feedback.models import FeedbackItem
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    probed = ProbeOnResponse(app)
+    c = await _signed_up(probed)
+
+    async def status(_: bytes) -> str:
+        async with app.state.sessionmaker() as s:
+            return await s.scalar(select(FeedbackItem.status)) or ""
+
+    try:
+        me = (await c.get("/api/auth/me")).json()["id"]
+        pid = await _project(app, me, status="ready")
+        async with app.state.sessionmaker() as s:
+            item = FeedbackItem(
+                project_id=pid, owner_id=me, source="owner", origin="test", run_id="r1",
+                rating="down",
+                content_ciphertext=store.seal_content({"correction": None}, app.state.settings),
+            )  # fmt: skip
+            s.add(item)
+            await s.commit()
+            iid = item.id
+        url = f"/api/projects/{pid}/feedback/{iid}/dismiss"
+        probed.arm("POST", url, status)
+        r = await c.post(url, json={"reason": "No."})
+        assert r.status_code == 200, r.text
+        assert probed.result == "dismissed"
+    finally:
+        await c.aclose()

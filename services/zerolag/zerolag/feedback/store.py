@@ -1,0 +1,245 @@
+"""Feedback items: sealed contents, the item JSON, the per-agent cap. No commits here."""
+
+import asyncio
+import logging
+import weakref
+from typing import Any
+
+import httpx
+from sqlalchemy import case, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from zerolag.assistant.runtime import seal, unseal
+from zerolag.connections.crypto import ConnectionsError
+from zerolag.feedback.models import STATUS_TEXT, FeedbackItem
+from zerolag.runtime import activity, agents
+from zerolag.runtime.target import RuntimeUnavailable
+from zerolag.versions import cases as saved
+
+log = logging.getLogger(__name__)
+
+MAX_ITEMS = 1000
+OVER_CAP = f"This agent has {MAX_ITEMS} feedback items waiting. Dismiss some first."
+# Deleted first when the agent is at the cap, in this order, oldest first within a status.
+GONE = "This user's feedback was deleted from the agent."
+GONE_NOTE = "Deleted from the agent."
+TRIM_ORDER = ("dismissed", "duplicate", "preference")
+
+
+def seal_content(content: dict[str, Any], settings: Any) -> str:
+    """Seal an item's contents (or a draft case); ConnectionsError with a plain sentence."""
+    try:
+        return seal(content, settings)
+    except ConnectionsError:
+        raise ConnectionsError(saved.NO_KEY) from None
+
+
+def open_sealed(text: str, settings: Any) -> Any:
+    try:
+        return unseal(text, settings)
+    except ConnectionsError as e:
+        raise ConnectionsError(
+            saved.NO_KEY if "SECRET_KEY" in str(e) else saved.UNREADABLE
+        ) from None
+    except ValueError:
+        raise ConnectionsError(saved.UNREADABLE) from None
+
+
+def content_of(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+    data = open_sealed(item.content_ciphertext, settings)
+    return data if isinstance(data, dict) else {}
+
+
+def draft_of(item: FeedbackItem, settings: Any) -> dict[str, Any] | None:
+    if item.draft_ciphertext is None:
+        return None
+    data = open_sealed(item.draft_ciphertext, settings)
+    return data if isinstance(data, dict) else None
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+    """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one."""
+    content = content_of(item, settings)
+    return {
+        "id": item.id,
+        "source": item.source,
+        "runId": item.run_id,
+        "rating": item.rating,
+        "correction": content.get("correction"),
+        "input": content.get("input"),
+        "output": content.get("output"),
+        "history": content.get("history") or [],
+        "hasUser": bool(content.get("userId")) and not content.get("gone"),
+        "label": item.label,
+        "labelReason": item.label_reason,
+        "duplicateOf": item.duplicate_of,
+        "status": item.status,
+        "statusText": STATUS_TEXT[item.status],
+        "statusNote": item.status_note,
+        "draft": draft_of(item, settings),
+        "caseId": item.case_id,
+        "createdAt": _iso(item.created_at),
+        "updatedAt": _iso(item.updated_at),
+    }
+
+
+async def count(db: AsyncSession, project_id: str) -> int:
+    return (await db.scalar(select(func.count()).where(FeedbackItem.project_id == project_id))) or 0
+
+
+async def make_room(db: AsyncSession, project_id: str) -> bool:
+    """Delete the oldest dismissed, then duplicate, then preference items until one more fits.
+    False (nothing deleted beyond what helped) when none are left and the agent is still full."""
+    over = await count(db, project_id) - (MAX_ITEMS - 1)
+    if over <= 0:
+        return True
+    rank = case(*[(FeedbackItem.status == s, i) for i, s in enumerate(TRIM_ORDER)], else_=99)
+    ids = list(
+        await db.scalars(
+            select(FeedbackItem.id)
+            .where(FeedbackItem.project_id == project_id, FeedbackItem.status.in_(TRIM_ORDER))
+            .order_by(rank, FeedbackItem.created_at, FeedbackItem.id)
+            .limit(over)
+        )
+    )
+    if ids:
+        await db.execute(delete(FeedbackItem).where(FeedbackItem.id.in_(ids)))
+        await db.flush()
+    return len(ids) >= over
+
+
+async def owner_item(db: AsyncSession, project_id: str, run_id: str) -> FeedbackItem | None:
+    return await db.scalar(
+        select(FeedbackItem)
+        .where(
+            FeedbackItem.project_id == project_id,
+            FeedbackItem.source == "owner",
+            FeedbackItem.run_id == run_id,
+        )
+        .order_by(FeedbackItem.created_at, FeedbackItem.id)
+        .limit(1)
+    )
+
+
+async def recent(db: AsyncSession, project_id: str, exclude_id: str) -> list[FeedbackItem]:
+    rows = await db.scalars(
+        select(FeedbackItem)
+        .where(FeedbackItem.project_id == project_id, FeedbackItem.id != exclude_id)
+        .order_by(FeedbackItem.created_at.desc(), FeedbackItem.id.desc())
+        .limit(20)
+    )
+    return list(rows)
+
+
+# --- status changes and the write-back to the agent --------------------------------------------
+
+NOTE_MAX = 500  # the package's cap on a status note
+
+
+def set_status(item: FeedbackItem, status: str, note: str | None = None) -> None:
+    """Change an item's status (the caller commits, then calls `write_back` for a caller item).
+    The change is sent to the agent now, or by the next sync if that fails."""
+    item.status, item.status_note = status, note
+
+
+def reset_unsorted(item: FeedbackItem) -> None:
+    """Back to unlabelled and received, as a rating that changed no longer fits its label.
+    The caller only does this when no case was made from the item."""
+    item.label, item.label_reason, item.duplicate_of = "unlabelled", None, None
+    item.status, item.status_note, item.draft_ciphertext = "received", None, None
+
+
+def is_pending(item: FeedbackItem) -> bool:
+    """A caller item whose status the agent has not been told yet."""
+    return item.source == "caller" and (item.pushed_status or "received") != item.status
+
+
+_push_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+async def push_item(app: Any, src: Any, item_id: str) -> bool:
+    """Send one caller item's current status to its agent. Pushes for one item run one at a
+    time (a lock per item, in this process), and each reads the status afresh once it holds the
+    lock, so the agent always ends with the newest one and `pushed_status` is what it holds.
+    No connection is held while the agent answers. True when the agent took it, the item needs
+    no push, or the agent no longer has it; False (the next sync retries) otherwise."""
+    lock = _push_locks.get(item_id)
+    if lock is None:
+        lock = _push_locks[item_id] = asyncio.Lock()
+    async with lock:
+        async with app.state.sessionmaker() as db:
+            item = await db.get(FeedbackItem, item_id)
+            if item is None:
+                return True
+            if not item.agent_feedback_id or item.source != "caller":
+                return True
+            if not is_pending(item):
+                return True
+            try:
+                if content_of(item, app.state.settings).get("gone"):
+                    item.pushed_status = item.status  # erased: never pushed again
+                    await db.commit()
+                    return True
+            except ConnectionsError:
+                pass
+            fid, status, note = item.agent_feedback_id, item.status, item.status_note
+            await db.commit()
+        body = {"status": status, "note": (note or "")[:NOTE_MAX] or None}
+        try:
+            r = await agents.call_agent(
+                app, src.container, src.key, "PUT", f"/v1/feedback/{fid}/status", body
+            )
+        except (httpx.HTTPError, RuntimeUnavailable) as e:
+            log.warning("couldn't write a feedback status to an agent: %s", type(e).__name__)
+            return False
+        if r.status_code == 404:  # the agent no longer has it: its user deleted it
+            await mark_gone(app, item_id)
+            return True
+        if r.status_code != 204:
+            log.warning("an agent refused a feedback status (%s)", r.status_code)
+            return False
+        async with app.state.sessionmaker() as db:
+            item = await db.get(FeedbackItem, item_id)
+            if item is not None:
+                item.pushed_status = status  # what the agent holds now
+            await db.commit()
+        return True
+
+
+async def mark_gone(app: Any, item_id: str) -> None:
+    """The agent no longer has this item (its user deleted their data): drop the user id from
+    the sealed copy, note it, and never push it again. Zerolag keeps the rest of the sealed copy."""
+    settings = app.state.settings
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None:
+            return
+        try:
+            content = content_of(item, settings)
+            content.pop("userId", None)
+            content["gone"] = True
+            item.content_ciphertext = seal_content(content, settings)
+        except ConnectionsError:
+            pass  # unreadable anyway; nothing to strip
+        item.status_note = GONE_NOTE
+        item.pushed_status = item.status
+        await db.commit()
+
+
+async def write_back(app: Any, item_id: str) -> bool:
+    """Write a committed caller item's status to its deployed agent. False when it was not
+    sent (no running agent, or the agent failed): the next sync retries."""
+    async with app.state.sessionmaker() as db:
+        item = await db.get(FeedbackItem, item_id)
+        if item is None or not is_pending(item):
+            return True
+        project_id = item.project_id
+        await db.commit()  # no connection held while the agent answers
+    src = await activity._deployed(app, project_id)
+    if src is None:
+        return False
+    return await push_item(app, src, item_id)
