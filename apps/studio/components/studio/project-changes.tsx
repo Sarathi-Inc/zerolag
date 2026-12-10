@@ -211,7 +211,7 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
             Each ready build is saved as a version. Revert switches the agent back to an earlier one.
           </p>
         </div>
-        {canImprove(template) ? <ImprovePanel projectId={projectId} onChanges={setData} /> : null}
+        {canImprove(template) ? <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} /> : null}
         {error ? (
           <p role="alert" className="text-[13px] text-danger">
             {error}

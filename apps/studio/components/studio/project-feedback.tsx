@@ -33,6 +33,9 @@ export const STATUS_FILTERS: { slug: FeedbackStatus | null; label: string }[] = 
   { slug: "preference", label: "Preference" },
   { slug: "duplicate", label: "Duplicate" },
   { slug: "dismissed", label: "Dismissed" },
+  { slug: "proposed", label: "Proposed" },
+  { slug: "live", label: "Live" },
+  { slug: "reverted", label: "Reverted" },
 ];
 
 export const LABELS: { slug: FeedbackLabel; label: string }[] = [
@@ -57,6 +60,9 @@ export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Ra
 
 /** Add as test case is offered while a draft exists and no case was made. */
 export const canAccept = (i: FeedbackItem) => !!i.draft && !i.caseId && i.status !== "dismissed";
+
+/** Dismiss is offered unless the item is dismissed or part of a version (proposed, live or reverted). */
+export const canDismiss = (i: FeedbackItem) => !["dismissed", "proposed", "live", "reverted"].includes(i.status);
 
 /** Save to their memory: a user's preference, on a chat agent that has memory. */
 export const SAVED_NOTE = "Saved to their memory.";
@@ -246,7 +252,7 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
               </option>
             ))}
           </select>
-          {i.status !== "dismissed" ? <DismissBox disabled={busy} onDismiss={(r) => p.onDismiss(i, r)} /> : null}
+          {canDismiss(i) ? <DismissBox disabled={busy} onDismiss={(r) => p.onDismiss(i, r)} /> : null}
         </div>
       )}
     </li>

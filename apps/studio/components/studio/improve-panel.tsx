@@ -6,6 +6,7 @@ import { ApiError, errorMessage } from "@/lib/api";
 import {
   approveImprovement,
   discardImprovement,
+  getChanges,
   getLatestImprovement,
   retryImprovement,
   startImprovement,
@@ -78,6 +79,66 @@ export async function followImprovement(opts: {
       if (++failures >= MAX_POLL_FAILURES) return opts.onError("Zerolag lost track of the improvement. Reload the page to see where it is.");
     }
   }
+}
+
+/**
+ * Run one panel action: busy until it ends, including the reload that follows it, so Approve
+ * can't be pressed again on the old state. An action answers with the improvement as it now is,
+ * or null to reload; a refusal shows its sentence and reloads the state as it now is.
+ */
+export async function runAction(opts: {
+  call: () => Promise<Improvement | null>;
+  fallback: string;
+  setBusy: (busy: boolean) => void;
+  setError: (error: string | null) => void;
+  onImprovement: (i: Improvement) => void;
+  reload: () => Promise<void>;
+}): Promise<void> {
+  opts.setBusy(true);
+  opts.setError(null);
+  try {
+    const next = await opts.call();
+    if (next) opts.onImprovement(next);
+    else await opts.reload();
+  } catch (e) {
+    opts.setError(errorMessage(e, opts.fallback));
+    if (e instanceof ApiError) await opts.reload();
+  } finally {
+    opts.setBusy(false);
+  }
+}
+
+/**
+ * Approve and pass the new Changes on. A refusal or a failed redeploy (the version may already be
+ * made) reloads the Changes too, so the list shows what is true now; the error still surfaces.
+ */
+export async function approveAndRefresh(
+  approve: () => Promise<Changes>,
+  getChanges: () => Promise<Changes>,
+  onChanges: (c: Changes) => void,
+): Promise<null> {
+  try {
+    onChanges(await approve());
+    return null;
+  } catch (e) {
+    if (e instanceof ApiError) await getChanges().then(onChanges, () => {});
+    throw e;
+  }
+}
+
+/**
+ * Watches the agent's current version: true when it changed since the last value seen (never
+ * for the first one, nor while unknown). A revert or an approval closes or ends the proposal on
+ * show, so the panel reloads it then, keeping any error it shows.
+ */
+export function versionWatcher(): (current: number | null | undefined) => boolean {
+  let last: number | null | undefined;
+  return (current) => {
+    if (current === undefined) return false;
+    const changed = last !== undefined && current !== last;
+    last = current;
+    return changed;
+  };
 }
 
 /** Zerolag's suggestion to improve; on the Feedback tab it links to the Changes tab. */
@@ -311,7 +372,16 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
 }
 
 /** Improve for one agent: start, follow, review, approve, retry or discard. */
-export function ImprovePanel({ projectId, onChanges }: { projectId: string; onChanges: (c: Changes) => void }) {
+export function ImprovePanel({
+  projectId,
+  current,
+  onChanges,
+}: {
+  projectId: string;
+  /** the agent's current version from the Changes list; undefined while it loads */
+  current?: number | null;
+  onChanges: (c: Changes) => void;
+}) {
   const [latest, setLatest] = useState<LatestImprovement | null>(null);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -322,9 +392,12 @@ export function ImprovePanel({ projectId, onChanges }: { projectId: string; onCh
   const sentence = edit?.key === key ? edit.text : (imp?.sentence ?? "");
   const running = imp?.status === "running";
 
-  const reload = useCallback(() => {
-    getLatestImprovement(projectId).then(setLatest, () => {});
-  }, [projectId]);
+  const reload = useCallback(() => getLatestImprovement(projectId).then(setLatest, () => {}), [projectId]);
+  const [versionChanged] = useState(versionWatcher);
+
+  useEffect(() => {
+    if (versionChanged(current)) void reload();
+  }, [current, versionChanged, reload]);
 
   useEffect(() => {
     let on = true;
@@ -356,21 +429,16 @@ export function ImprovePanel({ projectId, onChanges }: { projectId: string; onCh
     };
   }, [running, projectId]);
 
-  // an action answers with the improvement as it now is; a refusal shows its sentence and the
-  // state as it now is (a stale proposal is closed by the server)
-  async function act(call: () => Promise<Improvement | null>, fallback: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await call();
-      if (next) setLatest((l) => ({ improvement: next, waitingFixes: l?.waitingFixes ?? 0, suggest: false }));
-      else reload();
-    } catch (e) {
-      setError(errorMessage(e, fallback));
-      if (e instanceof ApiError) reload();
-    } finally {
-      setBusy(false);
-    }
+  // a refusal shows the state as it now is (a stale proposal is closed by the server)
+  function act(call: () => Promise<Improvement | null>, fallback: string) {
+    return runAction({
+      call,
+      fallback,
+      setBusy,
+      setError,
+      onImprovement: (next) => setLatest((l) => ({ improvement: next, waitingFixes: l?.waitingFixes ?? 0, suggest: false })),
+      reload,
+    });
   }
 
   return (
@@ -385,10 +453,15 @@ export function ImprovePanel({ projectId, onChanges }: { projectId: string; onCh
       onDiscard={(reason) => imp && void act(() => discardImprovement(projectId, imp.id, reason || undefined), "Zerolag couldn't discard it — try again.")}
       onApprove={() =>
         imp &&
-        void act(async () => {
-          onChanges(await approveWith(approveImprovement, projectId, imp, sentence));
-          return null;
-        }, "Zerolag couldn't approve it — try again.")
+        void act(
+          () =>
+            approveAndRefresh(
+              () => approveWith(approveImprovement, projectId, imp, sentence),
+              () => getChanges(projectId),
+              onChanges,
+            ),
+          "Zerolag couldn't approve it — try again.",
+        )
       }
     />
   );

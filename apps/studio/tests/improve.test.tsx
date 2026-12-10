@@ -5,7 +5,10 @@ import { ApiError } from "@/lib/api";
 import {
   ImprovePanelView,
   SuggestBanner,
+  approveAndRefresh,
   approveWith,
+  runAction,
+  versionWatcher,
   compareText,
   followImprovement,
   suggestText,
@@ -387,5 +390,85 @@ describe("Feedback statuses", () => {
     expect(h).toContain("In v6 (proposed)");
     expect(h).toContain("Live in v6");
     expect(h).toContain("Reverted in v6");
+  });
+});
+
+describe("Improve panel actions", () => {
+  it("stays busy until the reload after an action has finished", async () => {
+    const busy: boolean[] = [];
+    let finish!: () => void;
+    const reloaded = new Promise<void>((r) => (finish = r));
+    const done = runAction({
+      call: async () => null,
+      fallback: "x",
+      setBusy: (b) => busy.push(b),
+      setError: () => {},
+      onImprovement: () => {},
+      reload: () => reloaded,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(busy).toEqual([true]); // Approve stays off while the reload is in flight
+    finish();
+    await done;
+    expect(busy).toEqual([true, false]);
+  });
+
+  it("reloads after a refusal, still busy, and shows its sentence", async () => {
+    const busy: boolean[] = [];
+    const errors: (string | null)[] = [];
+    let reloads = 0;
+    await runAction({
+      call: async () => {
+        throw new ApiError(409, "Approve or discard the proposal that's waiting first.");
+      },
+      fallback: "x",
+      setBusy: (b) => busy.push(b),
+      setError: (e) => errors.push(e),
+      onImprovement: () => {},
+      reload: async () => {
+        expect(busy).toEqual([true]);
+        reloads++;
+      },
+    });
+    expect(reloads).toBe(1);
+    expect(busy).toEqual([true, false]);
+    expect(errors).toEqual([null, "Approve or discard the proposal that's waiting first."]);
+  });
+
+  it("reloads the Changes list when approving fails after the version was made", async () => {
+    const shown: Changes[] = [];
+    const fresh = { current: 6, live: null, versions: [], changes: [] } as Changes;
+    const err = new ApiError(503, "The agent runtime isn't available right now.");
+    await expect(
+      approveAndRefresh(
+        async () => {
+          throw err;
+        },
+        async () => fresh,
+        (c) => shown.push(c),
+      ),
+    ).rejects.toBe(err);
+    expect(shown).toEqual([fresh]);
+  });
+
+  it("passes the Changes on when approving succeeds", async () => {
+    const shown: Changes[] = [];
+    const next = { current: 6, live: null, versions: [], changes: [] } as Changes;
+    const reload = vi.fn();
+    await approveAndRefresh(async () => next, reload, (c) => shown.push(c));
+    expect(shown).toEqual([next]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads the panel when the current version changes (a revert closes its proposal)", () => {
+    const changed = versionWatcher();
+    expect(changed(undefined)).toBe(false); // the Changes list is still loading
+    expect(changed(5)).toBe(false); // the first version seen: the panel loaded on mount
+    expect(changed(5)).toBe(false);
+    expect(changed(4)).toBe(true); // reverted
+    expect(changed(4)).toBe(false);
+    expect(changed(6)).toBe(true); // approved
+    expect(changed(undefined)).toBe(false);
+    expect(changed(6)).toBe(false);
   });
 });
