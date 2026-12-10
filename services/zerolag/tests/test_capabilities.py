@@ -103,7 +103,7 @@ async def test_memory_moved_from_not_yet_to_can_build(app, client):
 
 
 LEARNING_LINE = (
-    "Learn from feedback (chat and io agents): propose improved instructions from your users' "
+    "Learn from feedback (chat agents, io agents and AI employees): propose improved instructions from your users' "
     "ratings, test them against saved cases, and go live only when you approve"
 )
 

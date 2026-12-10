@@ -348,7 +348,7 @@ async def test_start_refusals(app, monkeypatch):
     r = await c.post(_url(pid), json={})
     assert (r.status_code, r.json()["detail"]) == (
         409,
-        "Only chat and io agents can learn from feedback for now.",
+        "Only chat and io agents and AI employees can learn from feedback for now.",
     )
     async with app.state.sessionmaker() as s:
         assert not list(await s.scalars(select(Improvement).where(Improvement.project_id == pid)))

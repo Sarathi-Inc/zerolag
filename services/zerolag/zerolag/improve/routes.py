@@ -53,7 +53,7 @@ MAX_ATTEMPTS = 3
 SUGGEST_AT = 3  # waiting fixes before Studio suggests an improvement
 IMPROVE_TEMPLATES = ("chat", "io", "employee")
 
-WRONG_TEMPLATE = "Only chat and io agents can learn from feedback for now."
+WRONG_TEMPLATE = "Only chat and io agents and AI employees can learn from feedback for now."
 NO_VERSION = "Build the agent before improving it."
 REVIEW_WAITING = "Approve or discard the proposal that's waiting first."
 NO_CASES = "Add saved test cases first: Improve needs them to measure the change."

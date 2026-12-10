@@ -195,7 +195,7 @@ the oldest dismissed, duplicate and preference items go first, then new ones are
 
 ### Improving from feedback (Level 7)
 
-**Improve** (chat and io agents only) turns the feedback waiting in the inbox into a proposed new
+**Improve** (chat and io agents, and AI employees) turns the feedback waiting in the inbox into a proposed new
 version of the agent. It changes only a **"Learned rules"** section at the end of the agent's
 instructions, at most 3,000 characters; nothing else in the agent is touched. The rules are kept when
 the plan is rebuilt.
@@ -213,6 +213,19 @@ deploys it if the agent is deployed; you can revert it on the Changes tab like a
 items show where they stand: "In vN (proposed)", "Live in vN" and "Reverted in vN". A rebuild of the
 plan or a revert closes a proposal that is still waiting and returns its feedback to the inbox.
 Zerolag suggests Improve once 3 fixes are waiting.
+
+**AI employees** learn the same way. Rate an employee's finished answers with thumbs, in its chat
+and under its routine runs (a job that is still running, waiting, stopped or failed can't be
+rated). Feedback becomes saved tests that replay the employee with the app results recorded from
+the rated job. Every tool is faked during a replay: recorded results are served (as untrusted
+data, like in a real job) and anything else gets a stand-in result, so a comparison never sends
+email, changes real data or touches apps, knowledge, the browser or memory. Approving an
+improvement makes a new employee version carrying the learned rules; nothing is deployed. A job
+that is running keeps its rules until it ends, and new jobs use the newest approved or reverted-to
+version. The employee's **Changes** and **Feedback** tabs show versions and the inbox. Revert goes
+to any version on the same plan; to go back past a plan change, change the plan in the builder
+(each new plan keeps the learned rules). Personal-preference feedback isn't saved to memory: the
+employee already remembers its owner through Level 6 memory.
 
 ### Usage and costs
 
