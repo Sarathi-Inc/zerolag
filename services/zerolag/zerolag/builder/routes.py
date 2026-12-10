@@ -25,6 +25,7 @@ from zerolag.generate.build import (
     build_running,
     build_summary,
     busy_message,
+    close_proposals,
     start_build,
 )
 from zerolag.generate.models import Build
@@ -34,6 +35,7 @@ from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.usage.summary import usage_summary
+from zerolag.versions.store import current_version
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -278,9 +280,14 @@ async def approve_project(
         # An AI employee is activated, never built: no code, no container, no deploy.
         latest.approved_at = datetime.now(UTC)
         await _retitle(db, project)
+        before = await current_version(db, project.id)
         await activate(db, project, latest.version)
+        after = await current_version(db, project.id)
         project.status = "ready"
         await db.commit()
+        if before is not None and after is not None and after.id != before.id:
+            # A new plan version made a new version: a waiting improvement is stale.
+            await close_proposals(request.app, project.id)
         return await _draft(db, project)
 
     override = body.model_tier if body else None

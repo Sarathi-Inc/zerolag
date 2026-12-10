@@ -391,3 +391,25 @@ async def test_thread_and_job_are_stored_before_the_reply(app, rt):
         assert probed.result == (1, 1)
     finally:
         await c.aclose()
+
+
+async def test_each_message_names_the_job_that_posted_it(app, rt):
+    """An AI employee's answer is rated by its job id, so a message carries it (null for none)."""
+    c = await _user(app)
+    try:
+        r = (await c.post("/api/assistant/threads", json={"message": "go"})).json()
+        tid, jid = r["thread_id"], r["job_id"]
+        async with app.state.sessionmaker() as db:
+            await jobs.post_message(
+                db, app.state.settings, tid, "result", {"text": "done"}, job_id=jid
+            )
+            await db.commit()
+        d = (await c.get(f"/api/assistant/threads/{tid}")).json()
+        assert [(m["kind"], m["job_id"]) for m in d["messages"]] == [
+            ("text", None),
+            ("result", jid),
+        ]
+        ev = (await c.get(f"/api/assistant/threads/{tid}/events")).json()
+        assert ev["messages"][-1]["job_id"] == jid
+    finally:
+        await c.aclose()

@@ -74,7 +74,14 @@ export function canSavePreference(i: FeedbackItem, hasMemory: boolean, template:
 export const ACCEPT_UP_QUESTION = "This answer was rated thumbs up. Add it as a test case anyway?";
 export const ACCEPT_SUSPICIOUS_QUESTION = "This feedback was labelled suspicious. Add it as a test case anyway?";
 /** The one 409 that means the agent can't have feedback; any other 409 is an error to show inline. */
-export const TEMPLATE_GATE = "Saved test sets are for chat and io agents.";
+export const TEMPLATE_GATE = "Saved test sets are for chat and io agents and AI employees.";
+
+/** Where the empty inbox says ratings come from: an AI employee's own chat and routine runs, or
+ *  an agent's Test and Activity tabs and its API. */
+export const feedbackEmptyText = (template: string) =>
+  template === "employee"
+    ? "Rate an answer with the thumbs under it in this AI employee's chat or routine runs."
+    : "Rate an answer with the thumbs in Test or Activity, or from your agent's API.";
 
 /** The question to ask before adding an item as a test case; null when it can just open. */
 export function acceptQuestion(i: Pick<FeedbackItem, "rating" | "label">): string | null {
@@ -415,7 +422,9 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
           Feedback
         </h2>
         <p className="mt-1 text-[13px] text-muted">
-          Thumbs from you and your users. Corrections can become saved tests, so the agent keeps what you taught it.
+          {template === "employee"
+            ? "Your thumbs on its answers. Corrections can become saved tests, so the AI employee keeps what you taught it."
+            : "Thumbs from you and your users. Corrections can become saved tests, so the agent keeps what you taught it."}
         </p>
       </div>
       {gate ? (
@@ -429,7 +438,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         />
       ) : (
         <>
-          <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} />
+          <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} employee={template === "employee"} />
           <StatusChips counts={counts} active={filter} onPick={(s) => { setItems(null); setFilter(s); }} />
           {error ? (
             <p role="alert" className="text-[13px] text-danger">
@@ -447,7 +456,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
             <EmptyState
               icon={MessageSquareText}
               title="No feedback yet"
-              body="Rate an answer with the thumbs in Test or Activity, or from your agent's API."
+              body={feedbackEmptyText(template)}
             />
           ) : (
             <>

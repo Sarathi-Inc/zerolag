@@ -3,7 +3,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AGENT_TABS } from "@/components/studio/agent-tabs";
-import { ChangesList, revertQuestion, testsText } from "@/components/studio/project-changes";
+import { ChangesList, changesIntro, revertQuestion, testsText } from "@/components/studio/project-changes";
+import { canImprove } from "@/components/studio/improve-panel";
 import { revertToVersion, type Changes } from "@/lib/data";
 
 const data: Changes = {
@@ -66,3 +67,63 @@ describe("Changes list", () => {
     expect(AGENT_TABS.find((t) => t.slug === "changes")).toEqual({ slug: "changes", label: "Changes", path: "/changes" });
   });
 });
+
+describe("an AI employee's Changes", () => {
+  const emp: Changes = {
+    current: 2,
+    live: null,
+    versions: [
+      {
+        number: 2,
+        kind: "improve",
+        summary: "Lists the senders",
+        createdAt: "2026-12-10T10:00:00Z",
+        planVersion: 1,
+        casesPassed: 0,
+        casesTotal: 0,
+        improvement: { id: "i1", feedbackCount: 1, livePassed: 1, liveTotal: 2, candidatePassed: 2, candidateTotal: 2, approvedAt: null, diff: [] },
+      },
+      { number: 1, kind: "plan", summary: "First plan", createdAt: "2026-12-09T10:00:00Z", planVersion: 1, casesPassed: 0, casesTotal: 0 },
+    ],
+    changes: [],
+  };
+
+  it("has no deploy or build wording, and no empty test counts", () => {
+    const h = renderToStaticMarkup(createElement(ChangesList, { data: emp, busy: false, onRevert: () => {}, employee: true }));
+    expect(h).not.toMatch(/deploy/i);
+    expect(h).not.toContain("Tests: 0/0");
+    expect(h).toContain("Revert to v1");
+    expect(changesIntro(true)).not.toMatch(/deploy|build/i);
+    expect(changesIntro(false)).toContain("ready build");
+  });
+
+  it("offers no Revert to a version on an older plan (the server refuses it)", () => {
+    const older: Changes = {
+      ...emp,
+      current: 3,
+      versions: [
+        { number: 3, kind: "plan", summary: "New plan", createdAt: "2026-12-11T10:00:00Z", planVersion: 2, casesPassed: 0, casesTotal: 0 },
+        ...emp.versions,
+      ],
+    };
+    const h = renderToStaticMarkup(createElement(ChangesList, { data: older, busy: false, onRevert: () => {}, employee: true }));
+    expect(h).not.toContain("Revert to v2");
+    expect(h).not.toContain("Revert to v1");
+    // a built agent's versions on older plans can still be reverted to
+    expect(html(data)).toContain("Revert to v1");
+  });
+
+  it("can improve an AI employee", () => {
+    expect(canImprove("employee")).toBe(true);
+    expect(canImprove("task")).toBe(false);
+  });
+
+  it("shows the API's sentence when a revert is refused", async () => {
+    const refusal = "That version used an older plan. Change the plan in the builder instead.";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: refusal }), { status: 409 })));
+    const { errorMessage } = await import("@/lib/api");
+    const e = await revertToVersion("p", 1).catch((x: unknown) => x);
+    expect(errorMessage(e, "Zerolag couldn't revert — try again.")).toBe(refusal);
+  });
+});
+

@@ -11,6 +11,8 @@ export interface Msg {
   kind: MsgKind;
   body: Record<string, unknown>;
   created_at: string;
+  /** the job that posted it; null for the owner's own turns (absent on a message added locally) */
+  job_id?: string | null;
 }
 export interface Job {
   id: string;
@@ -108,3 +110,18 @@ export function employeeButton(body: EmployeeBody, creating: boolean): { label: 
 /** Where a created AI employee opens. */
 export const projectHref = (projectId: string) => `/agents/${projectId}`;
 export const threadHref = (id: string) => `/assistant/${id}`;
+
+/**
+ * The job whose final answer `msg` is, when it can be rated: an assistant `result` that is the
+ * last result its job posted, and the job isn't the thread's current one unless that has
+ * finished (`done`). Null otherwise: a running or waiting job, one that failed or was stopped,
+ * a message with no job.
+ */
+export function finalAnswerJob(msg: Msg, all: Msg[], job: Job | null): string | null {
+  const id = msg.job_id;
+  if (msg.role !== "assistant" || msg.kind !== "result" || !id) return null;
+  if (job?.id === id && job.status !== "done") return null;
+  const last = all.filter((m) => m.kind === "result" && m.job_id === id).at(-1);
+  return last?.id === msg.id ? id : null;
+}
+

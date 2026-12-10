@@ -120,6 +120,8 @@ export interface SavedTestsViewProps {
   onCancel: () => void;
   onRunVersion: (n: number) => void;
   onRun: () => void;
+  /** an AI employee: its saved tests come from feedback, not builds */
+  employee?: boolean;
 }
 
 function RunResults({ run }: { run: CaseRun }) {
@@ -183,7 +185,11 @@ export function SavedTestsView(p: SavedTestsViewProps) {
             </p>
           ) : null}
           {p.cases.length === 0 ? (
-            <p className="text-[15px] text-muted">No saved tests yet. They are copied from each ready build, or add your own.</p>
+            <p className="text-[15px] text-muted">
+              {p.employee
+                ? "No saved tests yet. They come from your feedback on its answers, or add your own."
+                : "No saved tests yet. They are copied from each ready build, or add your own."}
+            </p>
           ) : (
             <ul aria-label="Saved tests" className="divide-y divide-border rounded-card border border-border bg-surface">
               {p.cases.map((c) => (
@@ -277,10 +283,12 @@ export function SavedTests({
   projectId,
   versions,
   current,
+  employee = false,
 }: {
   projectId: string;
   versions: AgentVersion[];
   current: number | null;
+  employee?: boolean;
 }) {
   const [cases, setCases] = useState<SavedCase[] | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -388,6 +396,7 @@ export function SavedTests({
   return (
     <>
       <SavedTestsView
+        employee={employee}
         cases={cases}
         unavailable={unavailable}
         editor={editor}

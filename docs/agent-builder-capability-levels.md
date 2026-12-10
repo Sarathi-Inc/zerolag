@@ -114,10 +114,15 @@ For each level:
 
 ---
 
-## Level 7 — Learning agent (built for chat and io agents)
+## Level 7 — Learning agent (built for chat and io agents and AI employees)
 
-> **Built (2026-12-10) for chat and io agents:** saved tests, versions with revert, the feedback
-> inbox and the improver (plans 1–3). AI employees learning from feedback is pending (plan 4).
+> **Built (2026-12-10) for chat and io agents and AI employees:** saved tests, versions with
+> revert, the feedback inbox and the improver (plans 1–4). An AI employee gets thumbs under its
+> finished answers (chat and routine runs); feedback becomes saved tests that replay the employee
+> with the app results recorded from the rated job, every tool faked, so nothing real ever runs.
+> Approving an improvement makes a new employee version with learned rules (no deploy); a running
+> job finishes on its old rules, and new jobs use the newest approved version. Revert works to a
+> version on the same plan; an older plan is changed in the builder instead.
 
 **Agent can**
 - Get better from feedback.

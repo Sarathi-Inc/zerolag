@@ -669,3 +669,86 @@ def test_0032_upgrade_downgrade() -> None:
     (t,) = asyncio.run(run("SELECT to_regclass('improvements')"))
     assert t[0] is None
     command.upgrade(cfg, "head")
+
+
+def test_0033_backfills_employee_versions() -> None:
+    """An AI employee made before 0033 gets v1 (its plan version, no learned rules) and its
+    Changes entry; one that already has a version is left alone. The downgrade removes both."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0032")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    for pid in ("p1", "p2"):
+        asyncio.run(
+            run(
+                "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+                f"transcript, created_at, updated_at) VALUES ('{pid}', 'u1', 't', 'p', "
+                "'ready', '[]', '[]', now(), now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO employees (id, project_id, owner_id, prd_version, status, created_at, "
+            "updated_at) VALUES ('e1', 'p1', 'u1', 3, 'active', now(), now()), "
+            "('e2', 'p2', 'u1', 1, 'paused', now(), now())"
+        )
+    )
+    # p2 somehow already has a version: it is left alone
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, stages, "
+            "cases, checks, created_at) VALUES ('b1', 'p2', 'u1', 1, 'ready', 0, '[]', '[]', "
+            "'[]', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_versions (id, project_id, owner_id, number, build_id, kind, "
+            "summary, created_at) VALUES ('v1', 'p2', 'u1', 1, 'b1', 'plan', 's', now())"
+        )
+    )
+
+    command.upgrade(cfg, "0033")
+    rows = asyncio.run(
+        run(
+            "SELECT project_id, owner_id, number, build_id, prd_version, rules, kind, summary, "
+            "id FROM agent_versions ORDER BY project_id"
+        )
+    )
+    assert [tuple(r[:8]) for r in rows] == [
+        ("p1", "u1", 1, None, 3, "", "plan", "Built from plan version 3."),
+        ("p2", "u1", 1, "b1", None, None, "plan", "s"),
+    ]
+    vid = rows[0][8]
+    assert vid.startswith("ver_") and len(vid) == 36 and "-" not in vid
+    changes = asyncio.run(
+        run("SELECT project_id, owner_id, kind, version_number, summary, id FROM agent_changes")
+    )
+    assert [tuple(r[:5]) for r in changes] == [
+        ("p1", "u1", "version", 1, "Built from plan version 3.")
+    ]
+    assert changes[0][5].startswith("chg_")
+
+    command.downgrade(cfg, "0032")
+    assert asyncio.run(run("SELECT project_id FROM agent_versions")) == [("p2",)]
+    assert asyncio.run(run("SELECT id FROM agent_changes")) == []
+    command.upgrade(cfg, "head")

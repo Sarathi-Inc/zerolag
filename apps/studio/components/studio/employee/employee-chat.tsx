@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
-import { MessageView } from "@/components/studio/assistant/message-view";
+import { MessageView, type RateTarget } from "@/components/studio/assistant/message-view";
 
 /** How often a quiet thread is checked for a new routine run or reply. */
 const IDLE_POLL_MS = 15_000;
@@ -105,8 +105,12 @@ export function RoutineDivider({ name, at }: { name: string; at: string }) {
   );
 }
 
-/** A thread's messages: each routine run under its divider, then its plan, progress, approvals and result. */
-export function EmployeeMessages({ messages, highlight }: { messages: Msg[]; highlight?: string | null }) {
+/** Where a thread's answers are rated from: the employee's chat, or a routine's thread. */
+export const threadOrigin = (isChat: boolean): RateTarget["from"] => (isChat ? "chat" : "routine");
+
+/** A thread's messages: each routine run under its divider, then its plan, progress, approvals and
+ *  result, with thumbs under each finished job's final answer. */
+export function EmployeeMessages({ messages, highlight, rate }: { messages: Msg[]; highlight?: string | null; rate?: RateTarget }) {
   return (
     <>
       {messages.map((m) => {
@@ -117,7 +121,7 @@ export function EmployeeMessages({ messages, highlight }: { messages: Msg[]; hig
             data-msg={m.id}
             className={cn(highlight === m.id && "rounded-card ring-2 ring-primary/40 ring-offset-4 ring-offset-background")}
           >
-            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} />}
+            {name !== null ? <RoutineDivider name={name} at={m.created_at} /> : <MessageView msg={m} all={messages} rate={rate} />}
           </div>
         );
       })}
@@ -196,7 +200,7 @@ export function EmployeeChat({
           </div>
         ) : null}
         {current ? (
-          <ThreadView key={current} threadId={current} isChat={isChat} at={at} />
+          <ThreadView key={current} projectId={projectId} threadId={current} isChat={isChat} at={at} />
         ) : (
           <p className="text-[15px] text-muted">{CHAT_EMPTY}</p>
         )}
@@ -239,7 +243,7 @@ export function EmployeeChat({
   );
 }
 
-function ThreadView({ threadId, isChat, at }: { threadId: string; isChat: boolean; at: string | null }) {
+function ThreadView({ projectId, threadId, isChat, at }: { projectId: string; threadId: string; isChat: boolean; at: string | null }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -349,7 +353,7 @@ function ThreadView({ threadId, isChat, at }: { threadId: string; isChat: boolea
             {isChat ? CHAT_EMPTY : "This routine hasn't run yet. Use Run now on the Routines tab to try it."}
           </p>
         ) : null}
-        <EmployeeMessages messages={messages} highlight={highlight} />
+        <EmployeeMessages messages={messages} highlight={highlight} rate={{ projectId, from: threadOrigin(isChat), job }} />
         {job?.status === "error" ? (
           <p role="alert" className="text-[15px] text-danger">
             {job.error || "That didn't work."}

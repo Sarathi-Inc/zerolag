@@ -100,7 +100,7 @@ async def test_task_agent_is_refused(app):
         await c.post(f"/api/projects/{pid}/cases", json={"case": OTHER}),
     ):
         assert r.status_code == 409
-        assert r.json()["detail"] == "Saved test sets are for chat and io agents."
+        assert r.json()["detail"] == "Saved test sets are for chat and io agents and AI employees."
 
 
 async def test_cap_and_duplicate(app):

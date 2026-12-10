@@ -14,6 +14,7 @@ from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.models import Employee
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.build import build_running, busy_message
 from zerolag.generate.models import Build
@@ -38,6 +39,7 @@ def _iso(value: Any) -> str | None:
 
 
 REVERTED_REASON = "The agent was reverted."
+OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:
@@ -86,7 +88,7 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
             "kind": v.kind,
             "summary": v.summary,
             "createdAt": _iso(v.created_at),
-            "planVersion": build.prd_version if build else None,
+            "planVersion": build.prd_version if build else v.prd_version,
             "casesPassed": sum(1 for c in cases if c.get("passed")),
             "casesTotal": len(cases),
         }
@@ -120,7 +122,9 @@ async def revert(
     project_id: str, body: RevertBody, request: Request, scope: Scope, _json: Json
 ) -> dict[str, Any]:
     """Make an earlier version the current one: pin it, redeploy it when the agent is
-    deployed, and note it in the Changes list."""
+    deployed, and note it in the Changes list. An AI employee reverts only to a version on
+    the plan version it runs (its learned rules); it is never deployed, and its jobs read the
+    pinned rules."""
     app, db = request.app, scope.db
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a build starting now waits, then is seen
@@ -140,6 +144,13 @@ async def revert(
         raise HTTPException(
             status_code=409, detail=f"v{body.version} is already the current version."
         )
+    employee = version.build_id is None
+    if employee:
+        runs_on = await db.scalar(
+            select(Employee.prd_version).where(Employee.project_id == project.id)
+        )
+        if version.prd_version != runs_on:
+            raise HTTPException(status_code=409, detail=OLDER_PLAN)
     # Pinned, noted and the undone feedback moved in this locked transaction, before the
     # redeploy: a failed redeploy leaves this version current, as an approval does.
     moved = await improve_store.close_stale(db, project.id, REVERTED_REASON)
@@ -153,6 +164,9 @@ async def revert(
     build_id = version.build_id
     await db.commit()  # hold no lock or connection while the agent redeploys
     await _write_back(app, moved)
+    if employee:
+        project = await scope.get(Project, project_id)
+        return await _changes(scope, project)
     await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     if deployed:
         try:
@@ -185,7 +199,8 @@ def _case_json(row: SavedCase, settings: Any) -> dict[str, Any]:
 
 
 async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, dict[str, Any]]:
-    """The owned project and its latest plan; 409 unless it is a chat or io agent."""
+    """The owned project and its latest plan; 409 unless it is a chat or io agent or an AI
+    employee."""
     project = await scope.get(Project, project_id)
     plan = await saved.plan_data(scope.db, project.id)
     if plan.get("template") not in saved.SAVED_TEMPLATES:
@@ -195,9 +210,7 @@ async def _saved_project(scope: OwnerScope, project_id: str) -> tuple[Project, d
 
 def _checked(body: CaseBody, plan: dict[str, Any]) -> dict[str, Any]:
     try:
-        return saved.validate_case(
-            body.case, saved.plan_tools(plan), str(plan.get("template") or "") or None
-        )
+        return saved.check_case(body.case, plan)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
 
@@ -291,21 +304,36 @@ class RunBody(BaseModel):
     version: int = Field(ge=1)
 
 
+NOT_CURRENT = "An AI employee's saved tests run on its current version."
+
+
 # Declared before `/cases/{case_id}` routes, which only take PUT and DELETE.
 @router.post("/{project_id}/cases/runs", status_code=202)
 async def start_run(
     project_id: str, body: RunBody, request: Request, scope: Scope, _json: Json
 ) -> dict[str, str]:
-    """Run the saved set on a version in the background; poll the run for the results."""
+    """Run the saved set on a version in the background; poll the run for the results. An
+    AI employee's run replays its cases on its current version, never a build."""
     app, db = request.app, scope.db
-    project, _plan = await _saved_project(scope, project_id)
+    project, plan = await _saved_project(scope, project_id)
     version = await db.scalar(
         select(AgentVersion).where(
             AgentVersion.project_id == project.id, AgentVersion.number == body.version
         )
     )
+    employee = plan.get("template") == "employee"
+    if version is None and employee and await store.current_version(db, project.id) is None:
+        raise HTTPException(status_code=409, detail=runs.NO_VERSION)
     if version is None:
         raise HTTPException(status_code=404, detail=f"No version {body.version} for this agent.")
+    build_id = version.build_id
+    if employee:
+        current = await store.current_version(db, project.id)
+        if current is None or current.id != version.id:
+            raise HTTPException(status_code=409, detail=NOT_CURRENT)
+        build_id = None
+    elif build_id is None:
+        raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     try:
@@ -321,7 +349,7 @@ async def start_run(
     except BaseException:
         runs.release(project.id)
         raise
-    runs.start(app, run.id, project.id, project.owner_id, version.build_id)
+    runs.start(app, run.id, project.id, project.owner_id, build_id)
     return {"id": run.id}
 
 

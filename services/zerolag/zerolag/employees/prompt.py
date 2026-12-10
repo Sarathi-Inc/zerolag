@@ -4,6 +4,7 @@ watching."""
 
 from zerolag.assistant.prompt import MAX_PLAN_STEPS
 from zerolag.employees.plan import EmployeePlan
+from zerolag.generate.rules import rules_block
 
 UNATTENDED = (
     "Nobody is watching this run. When you need something risky, propose it and wait; "
@@ -68,17 +69,22 @@ def knowledge_section(names: list[str]) -> str:
     )
 
 
-def system_prompt(plan: EmployeePlan, *, routine_name: str | None = None, memory: str = "") -> str:
+def system_prompt(
+    plan: EmployeePlan, *, routine_name: str | None = None, memory: str = "", rules: str = ""
+) -> str:
     """`routine_name`: a routine's run (unattended); None: a chat with the person. `memory`:
-    memory's section (`memory/tools.py` `prompt_additions`), or "" when memory is off."""
+    memory's section (`memory/tools.py` `prompt_additions`), or "" when memory is off.
+    `rules`: the current version's learned rules, right after the instructions ("" for none)."""
     role = plan.role
     goals = "\n".join(f"- {g.strip()}" for g in role.goals)
     head = (
         f"You are {role.name}, an AI employee in Zerolag. You work for this person on your "
         "own, using the apps, knowledge and tools your plan gives you, through tools.\n\n"
         f"# Your goals\n{goals}\n\n"
-        f"# Your instructions\n{role.instructions.strip()}\n\n"
-        f"# What needs approval\n{plan.approvals.strip()}\n\n"
+        f"# Your instructions\n{role.instructions.strip()}"
+        + rules_block(rules).rstrip()
+        + "\n\n"
+        + f"# What needs approval\n{plan.approvals.strip()}\n\n"
         + knowledge_section(plan.knowledge_bases)
     )
     if routine_name is not None:

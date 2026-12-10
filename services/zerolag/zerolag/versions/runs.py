@@ -1,4 +1,6 @@
-"""Running an agent's saved test set on one of its versions, in the background.
+"""Running an agent's saved test set on one of its versions, in the background. An AI
+employee's cases replay (`employees/replay.py`) on its current version: its plan version and
+learned rules.
 
 One run per agent at a time (in this process). The results are sealed in the run's row."""
 
@@ -13,6 +15,8 @@ from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees import replay
+from zerolag.employees.identity import load_plan
 from zerolag.generate.models import Build
 from zerolag.generate.runner import (
     ATTEMPT_TIMEOUT_S,
@@ -23,6 +27,7 @@ from zerolag.generate.runner import (
 )
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
+from zerolag.versions import store as versions_store
 from zerolag.versions.judge import judge_check
 from zerolag.versions.models import CaseRun
 
@@ -63,7 +68,7 @@ def busy(project_id: str) -> bool:
     return project_id in _active
 
 
-def start(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
+def start(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:
     """Run in the background; the caller holds the slot, which the run releases."""
     task = asyncio.create_task(_run(app, run_id, project_id, owner_id, build_id))
     _tasks.add(task)  # a strong reference while it runs
@@ -108,13 +113,18 @@ async def run_saved(
     app: Any,
     project_id: str,
     owner_id: str,
-    build_id: str,
+    build_id: str | None,
     case_ids: list[str] | None = None,
+    rules: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
-    results carry their `caseId`. Short DB session only before the cases run. Raises
-    ConnectionsError, CapReached, StartFailed, SearchUnavailable, or TimeoutError with the
-    plain sentence when the run's own deadline passes."""
+    results carry their `caseId`. With no build (an AI employee), replay them on the current
+    version's plan with `rules` (default: that version's learned rules). Short DB session
+    only before the cases run. Raises ConnectionsError, CapReached, StartFailed,
+    SearchUnavailable, or TimeoutError with the plain sentence when the run's own deadline
+    passes."""
+    if build_id is None:
+        return await _replay_saved(app, project_id, owner_id, case_ids, rules)
     async with app.state.sessionmaker() as db:
         loaded = await saved.load_cases(db, app, project_id)
         build = await db.get(Build, build_id)
@@ -144,7 +154,45 @@ async def run_saved(
     return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
 
 
-async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
+NO_VERSION = "This AI employee has no version yet. Approve its plan first."
+
+
+class NoVersion(Exception):
+    """An AI employee with no version (or one without a plan version). The message is plain."""
+
+
+async def _replay_saved(
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    case_ids: list[str] | None,
+    rules: str | None,
+) -> list[dict[str, Any]]:
+    async with app.state.sessionmaker() as db:
+        version = await versions_store.current_version(db, project_id)
+        if version is None or version.prd_version is None:
+            raise NoVersion(NO_VERSION)
+        plan = await load_plan(db, project_id, version.prd_version)
+        if rules is None:
+            rules = version.rules or ""
+        loaded = await saved.load_employee_cases(db, app, project_id)
+    if case_ids is not None:
+        wanted = set(case_ids)
+        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
+    ids = [cid for cid, _ in loaded]
+    lifetime = run_lifetime(len(loaded))
+    try:
+        async with asyncio.timeout(lifetime.total_seconds()):
+            results = await replay.replay_cases(
+                app, owner_id, project_id, plan, rules, [c for _, c in loaded], lifetime
+            )
+    except TimeoutError:
+        minutes = math.ceil(lifetime.total_seconds() / 60)
+        raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
+    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+
+
+async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:
     try:
         shown = await run_saved(app, project_id, owner_id, build_id)
         await _finish(
@@ -157,7 +205,7 @@ async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: 
         )
     except ConnectionsError as e:
         await _finish(app, run_id, "failed", error=str(e))
-    except (CapReached, StartFailed, SearchUnavailable) as e:
+    except (CapReached, StartFailed, SearchUnavailable, NoVersion) as e:
         await _finish(app, run_id, "failed", error=str(e) or FAILED)
     except TimeoutError as e:
         await _finish(app, run_id, "failed", error=str(e) or FAILED)

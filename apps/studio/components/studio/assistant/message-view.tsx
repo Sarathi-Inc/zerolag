@@ -10,16 +10,19 @@ import {
   createEmployee,
   currentStep,
   employeeButton,
+  finalAnswerJob,
   planSteps,
   projectHref,
   str,
   type EmployeeBody,
+  type Job,
   type Msg,
 } from "@/lib/assistant";
 import { Button } from "@/components/ui/button";
 import { ApprovalCard } from "@/components/studio/approvals/approval-card";
 import { MemoryMessage } from "@/components/studio/memory/memory-message";
 import { RunDetail } from "@/components/studio/browser/run-detail";
+import { RateRun } from "@/components/studio/rate-run";
 import { cn } from "@/lib/utils";
 
 export function PlanCard({ steps, current }: { steps: string[]; current: number }) {
@@ -113,8 +116,19 @@ function EmployeeCard({ msg }: { msg: Msg }) {
   return <EmployeeCardView body={body} creating={creating} dismissed={dismissed} onCreate={() => void create()} onDismiss={() => setDismissed(true)} />;
 }
 
-/** One chat message, by kind. Ids and addresses are never shown: cards load by id themselves. */
-export function MessageView({ msg, all }: { msg: Msg; all: Msg[] }) {
+/** Where an AI employee's answers are rated: set only in an employee's threads, never the Assistant's. */
+export interface RateTarget {
+  /** the employee's project (agent) id */
+  projectId: string;
+  /** the employee's chat, or a routine's thread */
+  from: "chat" | "routine";
+  /** the thread's current job: its answer gets thumbs once it is done */
+  job: Job | null;
+}
+
+/** One chat message, by kind. Ids and addresses are never shown: cards load by id themselves.
+ *  With `rate` (an AI employee's thread), a finished job's final answer gets the thumbs. */
+export function MessageView({ msg, all, rate }: { msg: Msg; all: Msg[]; rate?: RateTarget }) {
   switch (msg.kind) {
     case "plan":
       return <PlanCard steps={planSteps(msg)} current={currentStep(all, msg)} />;
@@ -134,8 +148,17 @@ export function MessageView({ msg, all }: { msg: Msg; all: Msg[] }) {
           {str(msg.body.text)}
         </p>
       );
-    case "result":
-      return <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+    case "result": {
+      const runId = rate ? finalAnswerJob(msg, all, rate.job) : null;
+      const text = <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+      if (!rate || !runId) return text;
+      return (
+        <div className="flex flex-col gap-1">
+          {text}
+          <RateRun key={runId} projectId={rate.projectId} runId={runId} from={rate.from} />
+        </div>
+      );
+    }
     default:
       if (msg.role === "user")
         return (

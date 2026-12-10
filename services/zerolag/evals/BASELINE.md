@@ -153,3 +153,18 @@ declines pass, $1.55.** Level 5 was 37/37 (Level 6 was not recorded here).
 - The eval database reset now drops and recreates the `public` schema (and the `vector`
   extension) instead of `drop_all`, which failed on an eval database made before migration
   0030's `use_alter` foreign key.
+
+## Level 7 plan 4 check (2026-12-10)
+
+After AI employees learn from feedback (the capability list's learning line now says "chat agents,
+io agents and AI employees"), Sonnet 5.5, plans only, 40 cases, code at `45a9608` plus the
+capabilities text change (branch `feat/l7-plan4`): **39/40 (98%), all 4 declines pass, $1.55.**
+`meeting-notes-json` failed once (the plan added `datetime_now`, expected no tools); re-running
+only that case passed ($0.02). Same over-tooling noise seen before, so no regression.
+
+Re-run after the final review's wording fix (the learning line now says "from ratings"), code at
+`a6de4ee`: **37/40 (92%), all 4 declines pass, $1.59.** The three misses were all over-tooling
+(`datetime_now` or `calculator` added where none is expected). Re-running them: `hr-leave-faq`
+and `meeting-notes-json` passed; `onboarding-guide` (a checklist with weekday deadlines) failed
+twice more and passed once ($0.09 in all). It passed in the run above, so this is run-to-run
+noise on a case where a date tool is a reasonable choice, not a regression from the wording.

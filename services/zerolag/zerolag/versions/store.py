@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.models import Project
+from zerolag.employees.models import Employee
 from zerolag.generate.models import Build
 from zerolag.versions import cases as saved
 from zerolag.versions.cases import CaseRefused, copy_build_cases
@@ -62,6 +63,16 @@ async def add_saved_case(
     return row
 
 
+async def _last_number(db: AsyncSession, project_id: str) -> int:
+    return (
+        await db.scalar(
+            select(func.coalesce(func.max(AgentVersion.number), 0)).where(
+                AgentVersion.project_id == project_id
+            )
+        )
+    ) or 0
+
+
 async def add_version(
     db: AsyncSession,
     build: Build,
@@ -76,13 +87,7 @@ async def add_version(
     replaces the kind's default text (an `improve` version always passes one). An improvement
     passes `copy_cases=False`: its candidate carries the base build's cases, and a case the
     owner removed or edited in the saved set must not come back."""
-    number = (
-        await db.scalar(
-            select(func.coalesce(func.max(AgentVersion.number), 0)).where(
-                AgentVersion.project_id == build.project_id
-            )
-        )
-    ) or 0
+    number = await _last_number(db, build.project_id)
     if summary is None:
         summary = TEMPLATE_SUMMARY if kind == "template" else plan_summary(build.prd_version)
     version = AgentVersion(
@@ -106,6 +111,55 @@ async def add_version(
     return version
 
 
+async def add_employee_version(
+    db: AsyncSession,
+    project_id: str,
+    owner_id: str,
+    prd_version: int,
+    rules: str,
+    kind: str,
+    summary: str | None = None,
+) -> AgentVersion:
+    """Make plan `prd_version` with learned `rules` an AI employee's next version (it is never
+    built), note it in the Changes list and clear the pin. No test cases are copied: an
+    employee has no build. The caller commits."""
+    if summary is None:
+        summary = plan_summary(prd_version, rules_kept=bool(rules.strip()))
+    version = AgentVersion(
+        project_id=project_id,
+        owner_id=owner_id,
+        number=await _last_number(db, project_id) + 1,
+        prd_version=prd_version,
+        rules=rules,
+        kind=kind,
+        summary=summary,
+    )
+    db.add(version)
+    await db.flush()
+    await record_change(db, project_id, owner_id, "version", summary, version_number=version.number)
+    project = await db.get(Project, project_id)
+    if project is not None:
+        project.current_version_id = None
+    return version
+
+
+async def ensure_employee_version(db: AsyncSession, employee: Employee) -> AgentVersion:
+    """The employee's current version; an employee made before employees had versions gets
+    version 1 now, on the plan version it runs, with no learned rules. The caller commits."""
+    version = await current_version(db, employee.project_id)
+    if version is not None:
+        return version
+    return await add_employee_version(
+        db, employee.project_id, employee.owner_id, employee.prd_version, "", "plan"
+    )
+
+
+async def employee_rules(db: AsyncSession, project_id: str) -> str:
+    """The current version's learned rules; "" when there is no version or no rules."""
+    version = await current_version(db, project_id)
+    return (version.rules or "") if version is not None else ""
+
+
 async def current_version(db: AsyncSession, project_id: str) -> AgentVersion | None:
     """The pinned version, else the latest."""
     pinned = await db.scalar(
@@ -124,8 +178,11 @@ async def current_version(db: AsyncSession, project_id: str) -> AgentVersion | N
 
 
 async def current_build(db: AsyncSession, project_id: str) -> Build | None:
+    """The current version's build; None when there is none or it is an AI employee's."""
     version = await current_version(db, project_id)
-    return await db.get(Build, version.build_id) if version is not None else None
+    if version is None or version.build_id is None:
+        return None
+    return await db.get(Build, version.build_id)
 
 
 async def list_changes(db: AsyncSession, project_id: str) -> list[AgentChange]:

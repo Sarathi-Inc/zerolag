@@ -24,11 +24,14 @@ export const MAX_POLL_FAILURES = 30;
 export const MAX_SENTENCE = 200;
 export const MAX_REASON = 300;
 
-/** Only chat and io agents learn from feedback. */
-export const canImprove = (template: string) => template === "chat" || template === "io";
+/** Chat and io agents and AI employees learn from feedback. */
+export const canImprove = (template: string) => template === "chat" || template === "io" || template === "employee";
+
+/** What the panel calls what it improves, inside the workspace. */
+const subject = (employee: boolean) => (employee ? "AI employee" : "agent");
 
 /** The banner shown when Zerolag suggests improving. */
-export const suggestText = (n: number) => `${n} fixes from feedback are waiting. Improve the agent?`;
+export const suggestText = (n: number, employee = false) => `${n} fixes from feedback are waiting. Improve the ${subject(employee)}?`;
 
 /** "v5: 14/17 → v6: 16/17", the live version against the candidate. */
 export function compareText(i: Pick<Improvement, "baseVersion" | "proposedVersion" | "livePassed" | "liveTotal" | "candidatePassed" | "candidateTotal">): string {
@@ -142,11 +145,11 @@ export function versionWatcher(): (current: number | null | undefined) => boolea
 }
 
 /** Zerolag's suggestion to improve; on the Feedback tab it links to the Changes tab. */
-export function SuggestBanner({ latest, href }: { latest: LatestImprovement | null; href?: string }) {
+export function SuggestBanner({ latest, href, employee = false }: { latest: LatestImprovement | null; href?: string; employee?: boolean }) {
   if (!latest?.suggest) return null;
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card border border-border bg-primary-soft px-4 py-3">
-      <p className="text-[15px] text-text">{suggestText(latest.waitingFixes)}</p>
+      <p className="text-[15px] text-text">{suggestText(latest.waitingFixes, employee)}</p>
       {href ? (
         <Link href={href} className="text-[13px] font-medium text-primary-ink underline-offset-2 hover:underline">
           Go to Changes
@@ -278,6 +281,8 @@ export interface ImprovePanelViewProps {
   onApprove: () => void;
   onRetry: () => void;
   onDiscard: (reason: string) => void;
+  /** an AI employee: the copy names it (it is never built or deployed) */
+  employee?: boolean;
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
@@ -289,7 +294,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="imp-sentence" className="text-[13px] text-muted">
-          What changes in the agent&apos;s behaviour
+          {`What changes in the ${subject(!!p.employee)}'s behaviour`}
         </label>
         <input
           id="imp-sentence"
@@ -334,10 +339,10 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
               Improve
             </Button>
             <p className="min-w-0 flex-1 basis-56 text-[13px] text-muted">
-              Zerolag rewrites the agent&apos;s learned rules from the fixes in your feedback and checks them on your saved tests. Nothing changes until you approve.
+              {`Zerolag rewrites the ${subject(!!p.employee)}'s learned rules from the fixes in your feedback and checks them on your saved tests. Nothing changes until you approve.`}
             </p>
           </div>
-          <SuggestBanner latest={p.latest} />
+          <SuggestBanner latest={p.latest} employee={p.employee} />
         </>
       ) : null}
       {p.error ? (
@@ -376,11 +381,14 @@ export function ImprovePanel({
   projectId,
   current,
   onChanges,
+  employee = false,
 }: {
   projectId: string;
   /** the agent's current version from the Changes list; undefined while it loads */
   current?: number | null;
   onChanges: (c: Changes) => void;
+  /** an AI employee: approve never deploys, and the copy names it */
+  employee?: boolean;
 }) {
   const [latest, setLatest] = useState<LatestImprovement | null>(null);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
@@ -443,6 +451,7 @@ export function ImprovePanel({
 
   return (
     <ImprovePanelView
+      employee={employee}
       latest={latest}
       sentence={sentence}
       busy={busy}

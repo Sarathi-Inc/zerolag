@@ -169,6 +169,7 @@ describe("Improve review", () => {
     expect(h).toContain("4 fixes from feedback are waiting. Improve the agent?");
     expect(html({ latest: { improvement: null, waitingFixes: 4, suggest: false } })).not.toContain("are waiting");
     expect(suggestText(3)).toBe("3 fixes from feedback are waiting. Improve the agent?");
+    expect(suggestText(3, true)).toBe("3 fixes from feedback are waiting. Improve the AI employee?");
   });
 
   it("the Feedback tab's banner links to the Changes tab", () => {
