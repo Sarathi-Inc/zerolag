@@ -19,6 +19,7 @@ from zerolag.connections.models import AgentAppPermission, StandingPermission
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.plan import EmployeePlan, Routine
 from zerolag.ids import new_id
+from zerolag.versions import store as versions
 
 ROUTINE_TITLE = "Routine: {name}"
 
@@ -50,7 +51,9 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
     Routines are matched by `key`: an unchanged key keeps its state (cursor, next run, last
     run); a changed schedule is rescheduled (next run cleared for the tick to compute); a
     changed kind also starts its cursor afresh. Dropped routines are deleted (their threads
-    and runs stay). The chat thread is created once and each routine gets its own thread."""
+    and runs stay). The chat thread is created once and each routine gets its own thread.
+    The employee's versions follow (`_sync_version`); closing an improvement made stale by a
+    new plan version is the caller's job, after commit."""
     plan = await load_plan(db, project.id, prd_version)
     owner_id, agent_id = project.owner_id, project.id
     await db.execute(
@@ -72,7 +75,9 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
         .execution_options(populate_existing=True)
     )
     assert employee is not None and employee.owner_id == owner_id
+    previous = employee.prd_version
     employee.prd_version = prd_version
+    await _sync_version(db, employee, previous)
 
     if employee.chat_thread_id is None:
         thread = AssistantThread(owner_id=owner_id, title=plan.role.name, agent_id=agent_id)
@@ -90,6 +95,23 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
         await attach_knowledge(db, owner_id, agent_id, plan.knowledge_bases)
     await db.flush()
     return employee
+
+
+async def _sync_version(db: AsyncSession, employee: Employee, previous: int) -> None:
+    """A new employee gets version 1; a new plan version makes the next version, keeping the
+    current version's learned rules. Re-activating the same plan version adds none."""
+    current = await versions.current_version(db, employee.project_id)
+    if current is None:
+        await versions.ensure_employee_version(db, employee)
+    elif previous != employee.prd_version:
+        await versions.add_employee_version(
+            db,
+            employee.project_id,
+            employee.owner_id,
+            employee.prd_version,
+            current.rules or "",
+            "plan",
+        )
 
 
 def _limits(routine: Routine) -> dict[str, Any] | None:

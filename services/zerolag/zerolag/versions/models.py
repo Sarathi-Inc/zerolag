@@ -1,4 +1,5 @@
-"""Versions: every ready build is a numbered version; the Changes list; saved test cases."""
+"""Versions: every ready build (or an AI employee's plan + learned rules) is a numbered
+version; the Changes list; saved test cases."""
 
 from datetime import UTC, datetime
 
@@ -35,6 +36,12 @@ class AgentVersion(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "number", name="uq_agent_versions_project_number"),
         CheckConstraint(_in("kind", VERSION_KINDS), name="ck_agent_versions_kind"),
+        # A build version has a build (and no rules); an AI employee's version is never built:
+        # it is a plan version plus the learned rules.
+        CheckConstraint(
+            "(build_id IS NOT NULL) OR (rules IS NOT NULL AND prd_version IS NOT NULL)",
+            name="ck_agent_versions_build_or_rules",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ver"))
@@ -43,7 +50,12 @@ class AgentVersion(Base):
     )
     owner_id: Mapped[str] = mapped_column(String, index=True)
     number: Mapped[int] = mapped_column(Integer)
-    build_id: Mapped[str] = mapped_column(ForeignKey("builds.id", ondelete="CASCADE"), unique=True)
+    build_id: Mapped[str | None] = mapped_column(
+        ForeignKey("builds.id", ondelete="CASCADE"), unique=True, default=None
+    )
+    # An AI employee's version: the plan version it runs and its learned rules ("" for none).
+    prd_version: Mapped[int | None] = mapped_column(Integer, default=None)
+    rules: Mapped[str | None] = mapped_column(Text, default=None)
     kind: Mapped[str] = mapped_column(String)
     summary: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

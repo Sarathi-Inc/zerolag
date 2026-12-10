@@ -2,8 +2,9 @@
 
 A job of this kind runs as the employee's own identity (its project id), on its chat thread
 or one of its routines' threads. Its spec:
-- the system prompt from `employees/prompt.py` (role, goals, instructions, approvals, the
-  untrusted-data rules, plan first; a routine's run adds that nobody is watching);
+- the system prompt from `employees/prompt.py` (role, goals, instructions and the current
+  version's learned rules, approvals, the untrusted-data rules, plan first; a routine's run
+  adds that nobody is watching);
 - the Assistant's tools but `propose_employee`, plus the employee-only tools registered with
   `add_tool` (Task 2), and memory's tools and prompt section when memory is on. App access is
   limited by the employee's own permissions (the plan's apps), enforced by the tool gateway;
@@ -24,6 +25,7 @@ from zerolag.employees.identity import load_plan
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.plan import DEFAULT_RUN_USD, MAX_RUN_MINUTES, MAX_RUN_STEPS, RunLimits
 from zerolag.employees.prompt import system_prompt
+from zerolag.versions.store import employee_rules
 
 KIND = "employee"
 NOT_OFFERED = (brain.PROPOSE_EMPLOYEE,)
@@ -72,6 +74,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
         if employee is None:
             raise LookupError("no such employee")
         plan = await load_plan(db, employee.project_id, employee.prd_version)
+        rules = await employee_rules(db, employee.project_id)
         routine_id = await db.scalar(
             select(AssistantThread.routine_id).where(AssistantThread.id == ctx.thread_id)
         )
@@ -86,7 +89,7 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
     tools += [t for name, t in _EXTRA.items() if name not in names]
     tools, memory = await brain.with_memory(ctx, tools)
     return jobs.JobSpec(
-        system_prompt=system_prompt(plan, routine_name=routine_name, memory=memory),
+        system_prompt=system_prompt(plan, routine_name=routine_name, memory=memory, rules=rules),
         tools=tools,
         wrap_result=brain.wrap_result,
         around_tool=brain.around_tool,
