@@ -27,8 +27,8 @@ MEMORY = (
     "and for how long, and can delete a user's data); AI employees and the Assistant remember you."
 )
 LEARNING = (
-    "Learn from feedback: propose improved instructions from your users' ratings, test them "
-    "against saved cases, and go live only when you approve"
+    "Learn from feedback (chat and io agents): propose improved instructions from your users' "
+    "ratings, test them against saved cases, and go live only when you approve"
 )
 
 NOT_YET = [
