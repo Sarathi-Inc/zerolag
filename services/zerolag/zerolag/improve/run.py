@@ -11,9 +11,12 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
+
 from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
+from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.build import BuildConflict, build_candidate
 from zerolag.generate.models import Build
 from zerolag.generate.rules import join_rules, split_rules
@@ -231,6 +234,22 @@ async def _improve(app: Any, improvement_id: str) -> None:
         number, base_build_id, prd_version = version.number, base_build.id, base_build.prd_version
         previous = row.new_rules
         stored = _stored(app, row) if attempt > 1 else None
+        returned: list[str] = []
+        if attempt > 1 and row.feedback_ids:
+            # A retry from review: the items the last attempt proposed are back in play, so the
+            # improver sees their corrections and this attempt re-decides which it carries.
+            returned = list(
+                await db.scalars(
+                    select(FeedbackItem.id).where(
+                        FeedbackItem.id.in_([str(i) for i in row.feedback_ids]),
+                        FeedbackItem.status == "proposed",
+                    )
+                )
+            )
+            await store.return_to_inbox(db, returned)
+            row.feedback_ids = []
+            await db.commit()
+    await _write_back(app, returned)
 
     base, rules = split_rules(files.get("prompt.md", ""))
     slots = {p: files[p] for p in SLOT_PATHS if p in files}
@@ -367,8 +386,12 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.status, row.stage, row.error = "review", None, None
         row.finished_at = datetime.now(UTC)
         await db.commit()
-    for item_id in item_ids:  # callers see "In a proposed version" now, or after the next sync
+    await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+
+
+async def _write_back(app: Any, item_ids: list[str]) -> None:
+    for item_id in item_ids:
         try:
             await feedback_store.write_back(app, item_id)
         except Exception:
-            log.warning("couldn't write a proposed status back to an agent", exc_info=True)
+            log.warning("couldn't write a feedback status back to an agent", exc_info=True)

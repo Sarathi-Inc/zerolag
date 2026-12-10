@@ -313,27 +313,40 @@ async def test_unexpected_error_is_a_plain_sentence(app, monkeypatch):
 
 
 async def test_retry_reuses_live_results_and_sends_regressions(app, monkeypatch):
-    fr = FakeRuns({}, {"a": True, "b": True, "c": True})
+    fr = FakeRuns({}, {"a": True, "b": True, "c": False})
     _c, oid, pid, v2, _fb, judge = await _setup(app, monkeypatch, fr)
     ids = fr.ids
+    # attempt 1 reached review: the items of the cases it fixed are `proposed` in v3
+    items = await _items(
+        app, pid, oid, ids,
+        [
+            ("b1", "b", "proposed", "Say sorry and look it up."),
+            ("c1", "c", "proposed", "Never give legal advice."),
+        ],
+    )  # fmt: skip
+    async with app.state.sessionmaker() as s:
+        for it in await s.scalars(select(FeedbackItem).where(FeedbackItem.project_id == pid)):
+            it.version_number = 3
+        await s.commit()
     before = [
         {"caseId": ids["a"], "input": INPUTS["a"], "live": True, "candidate": False,
          "regression": True, "failures": ["reply doesn't contain 'order'"]},
         {"caseId": ids["b"], "input": INPUTS["b"], "live": False, "candidate": True,
          "regression": False, "failures": ["Judge: secret rubric b"]},
-        {"caseId": ids["c"], "input": INPUTS["c"], "live": True, "candidate": True,
-         "regression": False, "failures": []},
+        {"caseId": ids["c"], "input": INPUTS["c"], "live": False, "candidate": True,
+         "regression": False, "failures": ["reply is empty"]},
     ]  # fmt: skip
     iid = await _start(
         app, pid, oid, v2,
         attempt=2, new_rules="- old try", sentence="Old.", regressions=1,
         results_ciphertext=seal(before, app.state.settings),
-        live_passed=2, live_total=3, candidate_passed=2, candidate_total=3,
+        live_passed=1, live_total=3, candidate_passed=2, candidate_total=3,
+        feedback_ids=[items["b1"], items["c1"]],
     )  # fmt: skip
     row = await _done(app, iid)
     assert row.status == "review" and row.attempt == 2
     assert all(build != fr.base for build, _ in fr.calls)  # live not run again
-    assert (row.live_passed, row.live_total, row.candidate_passed) == (2, 3, 3)
+    assert (row.live_passed, row.live_total, row.candidate_passed) == (1, 3, 2)
     assert row.regressions == 0 and row.new_rules == GOOD["rules"]
     user = judge.calls[0]["messages"][0]["content"]
     assert "<previous>\n- old try\n</previous>" in user
@@ -341,7 +354,16 @@ async def test_retry_reuses_live_results_and_sends_regressions(app, monkeypatch)
     assert INPUTS["a"] in regressed and "reply doesn't contain 'order'" in regressed
     failing = user.split("<previous>", 1)[0]
     assert INPUTS["b"] in failing and INPUTS["a"] not in failing
+    # attempt 1's proposed items are back in play: their corrections reach the improver
+    assert "Say sorry and look it up." in failing and "Never give legal advice." in failing
     assert "secret rubric" not in user
+    # b passes on the new candidate: proposed again; c doesn't: back to case_added
+    assert row.feedback_ids == [items["b1"]]
+    async with app.state.sessionmaker() as s:
+        b1 = await s.get(FeedbackItem, items["b1"])
+        c1 = await s.get(FeedbackItem, items["c1"])
+    assert (b1.status, b1.version_number) == ("proposed", 3)
+    assert (c1.status, c1.version_number, c1.status_note) == ("case_added", None, None)
 
 
 async def test_run_holds_the_agents_run_slot(app, monkeypatch):

@@ -45,3 +45,13 @@ async def mark_proposed(db: AsyncSession, item_ids: list[str], number: int) -> N
     for item in await db.scalars(select(FeedbackItem).where(FeedbackItem.id.in_(item_ids))):
         feedback_store.set_status(item, "proposed")
         item.version_number = number
+
+
+async def return_to_inbox(db: AsyncSession, item_ids: list[str], note: str | None = None) -> None:
+    """The items go back to `case_added` with no version, with `note` (the caller commits; the
+    sync pushes the status to the agent)."""
+    if not item_ids:
+        return
+    for item in await db.scalars(select(FeedbackItem).where(FeedbackItem.id.in_(item_ids))):
+        feedback_store.set_status(item, "case_added", note)
+        item.version_number = None
