@@ -145,3 +145,22 @@ async def test_uses_the_standard_tier_builder_model(app):
     await _propose(app, judge)
     assert judge.calls[0]["model"] == app.state.settings.builder_model
     assert judge.calls[0]["temperature"] is None
+
+
+async def test_case_block_hides_judge_text_even_unfiltered(app):
+    judge = Judge(GOOD)
+    case = _case(failures=["Judge: secret rubric words", "reply is empty"])
+    await _propose(app, judge, failing=[case], regressed=[case])
+    user = judge.calls[0]["messages"][0]["content"]
+    assert "secret rubric" not in user
+    assert "It didn't meet the owner's criteria for this case." in user
+
+
+@pytest.mark.parametrize("reason", ["It needs a refund tool", "It needs a refund tool."])
+async def test_cannot_reason_ends_with_a_full_stop(app, reason):
+    with pytest.raises(CannotImprove) as e:
+        await _propose(app, Judge({"cannot": reason}))
+    assert str(e.value) == (
+        "The improver couldn't fix this with rules alone: It needs a refund tool. "
+        "Change the plan in the builder instead."
+    )

@@ -58,6 +58,11 @@ def release(project_id: str) -> None:
     _active.discard(project_id)
 
 
+def busy(project_id: str) -> bool:
+    """Whether a run in this process (a saved test run or an improvement) holds the slot."""
+    return project_id in _active
+
+
 def start(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
     """Run in the background; the caller holds the slot, which the run releases."""
     task = asyncio.create_task(_run(app, run_id, project_id, owner_id, build_id))
@@ -99,16 +104,28 @@ async def _finish(
         log.exception("could not store the result of saved test run %s", run_id)
 
 
-async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
-    loaded: list[Any] = []
+async def run_saved(
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    build_id: str,
+    case_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
+    results carry their `caseId`. Short DB session only before the cases run. Raises
+    ConnectionsError, CapReached, StartFailed, SearchUnavailable, or TimeoutError with the
+    plain sentence when the run's own deadline passes."""
+    async with app.state.sessionmaker() as db:
+        loaded = await saved.load_cases(db, app, project_id)
+        build = await db.get(Build, build_id)
+        files = await images.package_files(db, build_id)
+        tools = await agents.tools_of(db, build) if build is not None else []
+    if case_ids is not None:
+        wanted = set(case_ids)
+        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
+    ids = [cid for cid, _ in loaded]
+    lifetime = run_lifetime(len(loaded))
     try:
-        async with app.state.sessionmaker() as db:
-            loaded = await saved.load_cases(db, app, project_id)
-            build = await db.get(Build, build_id)
-            files = await images.package_files(db, build_id)
-            tools = await agents.tools_of(db, build) if build is not None else []
-        ids = [cid for cid, _ in loaded]
-        lifetime = run_lifetime(len(loaded))
         async with asyncio.timeout(lifetime.total_seconds()):
             results = await run_cases(
                 app,
@@ -121,24 +138,29 @@ async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: 
                 judge=partial(judge_check, app, owner_id, project_id=project_id),
                 token_lifetime=lifetime,
             )
-        shown = [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+    except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
+        minutes = math.ceil(lifetime.total_seconds() / 60)
+        raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
+    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+
+
+async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str) -> None:
+    try:
+        shown = await run_saved(app, project_id, owner_id, build_id)
         await _finish(
             app,
             run_id,
             "done",
             results=shown,
             total=len(shown),
-            passed=sum(1 for r in results if r.passed),
+            passed=sum(1 for r in shown if r["passed"]),
         )
     except ConnectionsError as e:
         await _finish(app, run_id, "failed", error=str(e))
     except (CapReached, StartFailed, SearchUnavailable) as e:
         await _finish(app, run_id, "failed", error=str(e) or FAILED)
-    except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
-        minutes = math.ceil(run_lifetime(len(loaded)).total_seconds() / 60)
-        await _finish(
-            app, run_id, "failed", error=f"The test run took longer than {minutes} minutes."
-        )
+    except TimeoutError as e:
+        await _finish(app, run_id, "failed", error=str(e) or FAILED)
     except asyncio.CancelledError:  # a shutdown: end the row, then let the cancel go on
         await asyncio.shield(_finish(app, run_id, "failed", error=INTERRUPTED))
         raise

@@ -26,6 +26,7 @@ from zerolag.feedback import sync as _feedback_sync  # noqa: F401  (registers th
 from zerolag.feedback.routes import router as feedback_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
+from zerolag.improve import run as improve_run
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
 from zerolag.knowledge.jobs import models as knowledge_models
 from zerolag.knowledge.jobs import recover_jobs, stop_jobs
@@ -100,6 +101,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await deploy.shutdown(app)
         finally:
             try:
+                await improve_run.stop_all()  # before builds: a run awaits its candidate build
                 await stop_builds()
                 await stop_jobs(app)
             finally:

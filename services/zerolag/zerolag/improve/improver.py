@@ -95,7 +95,7 @@ def _cut(text: str) -> str:
 def _case_block(tag: str, c: FailingCase) -> str:
     shown = c.input if isinstance(c.input, str) else json.dumps(c.input, ensure_ascii=False)
     parts = [f"<{tag}>", f"Input: {_cut(shown)}"]
-    parts += [f"Failed: {_cut(f)}" for f in c.failures]
+    parts += [f"Failed: {_cut(f)}" for f in shown_failures(c.failures)]  # never a rubric
     parts += [f"<feedback>\n{_cut(f)}\n</feedback>" for f in c.feedback]
     parts.append(f"</{tag}>")
     return "\n".join(parts)
@@ -139,6 +139,8 @@ def _parse(text: str, current: str) -> Proposal:
         reason = reason.strip()[:MAX_REASON] if isinstance(reason, str) else ""
         if not reason:
             raise CannotImprove(UNREAD)
+        if not reason.endswith((".", "!", "?")):
+            reason += "."
         raise CannotImprove(
             f"The improver couldn't fix this with rules alone: {reason} "
             "Change the plan in the builder instead."
