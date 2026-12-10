@@ -337,8 +337,8 @@ async def stop_builds() -> None:
 
 async def recover_interrupted(app: FastAPI) -> None:
     """On startup: builds and projects left `building` by a restart become `build_failed`,
-    and `preview` and `judge` tokens left live by it are revoked (they are always ephemeral: the
-    case runner and the judge issue and revoke them).
+    and `preview`, `judge` and `improver` tokens left live by it are revoked (they are always
+    ephemeral: the case runner, the judge and the improver issue and revoke them).
 
     Assumes a single API process: `_running` only knows this process's builds, so with
     several workers one would fail (and revoke the preview tokens of) builds another is
@@ -361,7 +361,7 @@ async def recover_interrupted(app: FastAPI) -> None:
             await s.execute(
                 update(ModelToken)
                 .where(
-                    ModelToken.purpose.in_(("preview", "judge")),
+                    ModelToken.purpose.in_(("preview", "judge", "improver")),
                     ModelToken.revoked_at.is_(None),
                 )
                 .values(revoked_at=now)

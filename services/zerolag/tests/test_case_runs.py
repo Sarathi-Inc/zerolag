@@ -417,8 +417,9 @@ async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftover
         assert tok.agent_id == pid  # its spend counts toward the agent
         oid = tok.owner_id
         plain, left = await issue_token(s, oid, "judge", "left over")
+        _p, imp = await issue_token(s, oid, "improver", "left over")
         await s.commit()
-        left_id = left.id
+        left_id, imp_id = left.id, imp.id
         tok.created_at = datetime.now(UTC) - timedelta(minutes=11)
         left.created_at = datetime.now(UTC) - timedelta(minutes=11)
         await s.commit()
@@ -429,6 +430,7 @@ async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftover
     await recover_interrupted(app)
     async with app.state.sessionmaker() as s:
         assert (await s.get(ModelToken, left_id)).revoked_at is not None
+        assert (await s.get(ModelToken, imp_id)).revoked_at is not None
 
 
 async def test_latest_run(app, upstream_mock):
