@@ -18,7 +18,7 @@ from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.employees.plan import EmployeeNotBuilt, never_employee
+from zerolag.employees.plan import EMPLOYEE
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.build import (
@@ -51,7 +51,7 @@ Scope = Annotated[OwnerScope, Depends(owner_scope)]
 
 MAX_ATTEMPTS = 3
 SUGGEST_AT = 3  # waiting fixes before Studio suggests an improvement
-IMPROVE_TEMPLATES = ("chat", "io")
+IMPROVE_TEMPLATES = ("chat", "io", "employee")
 
 WRONG_TEMPLATE = "Only chat and io agents can learn from feedback for now."
 NO_VERSION = "Build the agent before improving it."
@@ -116,10 +116,18 @@ async def _approve_blocked(db: Any, row: Improvement) -> str | None:
         return HAS_REGRESSIONS
     if row.candidate_passed <= row.live_passed:
         return NO_GAIN
+    if await _employee_base(db, row) is not None:  # no candidate build: its rules are the change
+        return None if row.new_rules is not None else NO_CANDIDATE
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
     if build is None or build.status != "ready":
         return NO_CANDIDATE
     return None
+
+
+async def _employee_base(db: Any, row: Improvement) -> AgentVersion | None:
+    """The proposal's base version when it is an AI employee's (no build); else None."""
+    base = await db.get(AgentVersion, row.base_version_id)
+    return base if base is not None and base.build_id is None else None
 
 
 async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[str, Any]:
@@ -273,16 +281,19 @@ async def start_improvement(
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)
     version = await versions_store.current_version(db, project.id)
-    build = await db.get(Build, version.build_id) if version is not None else None
-    try:
-        template = never_employee(await _template(scope, project.id, build))
-    except EmployeeNotBuilt:
-        template = ""
+    build = (
+        await db.get(Build, version.build_id)
+        if version is not None and version.build_id is not None
+        else None
+    )
+    template = await _template(scope, project.id, build)
     if template not in IMPROVE_TEMPLATES:
         raise HTTPException(status_code=409, detail=WRONG_TEMPLATE)
-    if version is None or build is None:
+    # An AI employee's version is its plan and learned rules: no build, no template to be on.
+    employee = template == EMPLOYEE
+    if version is None or (version.build_id is not None if employee else build is None):
         raise HTTPException(status_code=409, detail=NO_VERSION)
-    if not await on_latest_template(db, build):  # the candidate is built on the latest one
+    if build is not None and not await on_latest_template(db, build):
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
@@ -305,11 +316,15 @@ async def start_improvement(
     capped = await _cap_reached(scope, request, project.owner_id)
     if capped:
         raise HTTPException(status_code=429, detail=capped)
-    prompt = await db.scalar(
-        select(BuildFile.content).where(
-            BuildFile.build_id == build.id, BuildFile.path == "prompt.md"
+    if build is None:
+        old_rules = version.rules or ""
+    else:
+        prompt = await db.scalar(
+            select(BuildFile.content).where(
+                BuildFile.build_id == build.id, BuildFile.path == "prompt.md"
+            )
         )
-    )
+        old_rules = split_rules(prompt or "")[1]
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     try:
@@ -319,7 +334,7 @@ async def start_improvement(
             status="running",
             attempt=1,
             base_version_id=version.id,
-            old_rules=split_rules(prompt or "")[1],
+            old_rules=old_rules,
         )
         db.add(row)
         await db.commit()
@@ -435,6 +450,17 @@ async def retry_improvement(
     return out
 
 
+async def _approved(db: Any, row: Improvement, number: int, sentence: str | None) -> list[str]:
+    """The proposal is approved as version `number`; the items still proposed go live (they
+    are the ones this version carries). Returns their ids (the caller commits)."""
+    row.status, row.version_number, row.approved_at = "approved", number, _now()
+    if sentence != row.sentence:
+        row.sentence = sentence
+    ids = await store.mark_live(db, [str(i) for i in row.feedback_ids or []], number)
+    row.feedback_ids = ids
+    return ids
+
+
 @router.post("/{project_id}/improvements/{iid}/approve")
 async def approve_improvement(
     project_id: str,
@@ -445,7 +471,8 @@ async def approve_improvement(
     body: ApproveBody | None = None,
 ) -> dict[str, Any]:
     """Make the candidate the agent's next version, redeploy it when the agent is deployed,
-    and move the feedback it fixes to live."""
+    and move the feedback it fixes to live. An AI employee's next version is its base plan
+    version with the new rules; it is never deployed."""
     app, db = request.app, scope.db
     project, row = await _locked(scope, project_id, iid)
     if row.status != "review":
@@ -459,20 +486,35 @@ async def approve_improvement(
     if project.id in app.state.deploys:
         raise HTTPException(status_code=409, detail=deploy.BUSY_MESSAGE)
     await _refuse_stale(request, scope, project, row)
+    sentence = (body.sentence.strip() if body and body.sentence else None) or row.sentence
+    base = await _employee_base(db, row)
+    if base is not None:
+        if row.new_rules is None or base.prd_version is None:
+            await _refuse_closed(request, scope, row, NO_CANDIDATE, NO_CANDIDATE)
+        version = await versions_store.add_employee_version(
+            db,
+            project.id,
+            project.owner_id,
+            base.prd_version,
+            row.new_rules,
+            "improve",
+            summary=sentence,
+        )
+        ids = await _approved(db, row, version.number, sentence)
+        await db.commit()
+        await _write_back(request, ids)
+        project = await scope.get(Project, project_id)
+        out = await _changes(scope, project)
+        await db.commit()
+        return out
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
     if build is None or build.status != "ready":
         await _refuse_closed(request, scope, row, NO_CANDIDATE, NO_CANDIDATE)
-    sentence = (body.sentence.strip() if body and body.sentence else None) or row.sentence
     build.candidate = False
     version = await versions_store.add_version(
         db, build, "improve", app.state.settings, summary=sentence, copy_cases=False
     )
-    row.status, row.version_number, row.approved_at = "approved", version.number, _now()
-    if sentence != row.sentence:
-        row.sentence = sentence
-    # Only the items still proposed go live: they are the ones this version carries.
-    ids = await store.mark_live(db, [str(i) for i in row.feedback_ids or []], version.number)
-    row.feedback_ids = ids
+    ids = await _approved(db, row, version.number, sentence)
     runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
     deployed = runtime is not None and runtime.deployed_status == "running"
     build_id = build.id

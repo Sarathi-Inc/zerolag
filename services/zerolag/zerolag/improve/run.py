@@ -1,6 +1,8 @@
 """An improvement run, in the background: measure the live version on the saved tests, ask the
 improver for new learned rules, build a hidden candidate with them, measure it, re-check the
-cases it seems to break, and store the proposal for the owner's review.
+cases it seems to break, and store the proposal for the owner's review. An AI employee has no
+build: its live version and its candidate are its plan replayed with the current and the new
+rules (`versions.runs.run_saved` with no build).
 
 It holds the agent's one run slot (shared with saved test runs, `versions.runs`). Each step sets
 `stage` and commits in a short session; no session is held across a model call, a build or a
@@ -16,6 +18,8 @@ from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.identity import NotAnEmployee, load_plan
+from zerolag.employees.prompt import system_prompt
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.build import (
@@ -233,12 +237,27 @@ async def _improve(app: Any, improvement_id: str) -> None:
         if row is None or row.status != "running":
             raise _Gone()
         version = await db.get(AgentVersion, row.base_version_id)
-        base_build = await db.get(Build, version.build_id) if version is not None else None
-        if version is None or base_build is None:
+        if version is None:
             raise _Gone()
-        files = await images.package_files(db, base_build.id)
         project_id, owner_id, attempt = row.project_id, row.owner_id, row.attempt
-        number, base_build_id, prd_version = version.number, base_build.id, base_build.prd_version
+        employee = version.build_id is None  # an AI employee: plan version + learned rules
+        if employee:
+            try:
+                plan = await load_plan(db, project_id, version.prd_version or 0)
+            except NotAnEmployee:
+                raise _Gone() from None
+            base, rules = system_prompt(plan), version.rules or ""
+            slots: dict[str, str] = {}
+            number, base_build_id, prd_version = version.number, None, version.prd_version
+        else:
+            base_build = await db.get(Build, version.build_id)
+            if base_build is None:
+                raise _Gone()
+            files = await images.package_files(db, base_build.id)
+            base, rules = split_rules(files.get("prompt.md", ""))
+            slots = {p: files[p] for p in SLOT_PATHS if p in files}
+            number, base_build_id = version.number, base_build.id
+            prd_version = base_build.prd_version
         previous = row.new_rules
         stored = _stored(app, row) if attempt > 1 else None
         returned: list[str] = []
@@ -258,8 +277,11 @@ async def _improve(app: Any, improvement_id: str) -> None:
             await db.commit()
     await _write_back(app, returned)
 
-    base, rules = split_rules(files.get("prompt.md", ""))
-    slots = {p: files[p] for p in SLOT_PATHS if p in files}
+    async def on_live(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        """The live version on the saved tests (an employee: replayed with its rules)."""
+        if employee:
+            return await run_saved(app, project_id, owner_id, None, case_ids, rules=rules)
+        return await run_saved(app, project_id, owner_id, base_build_id, case_ids)
 
     # 1. The live version on the saved tests (a retry reuses the stored results).
     regressed_before: list[dict[str, Any]] = []
@@ -281,9 +303,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         missing = [cid for cid in saved_ids if cid not in known]
         if missing:
             await _update(app, improvement_id, stage=STAGE_LIVE.format(n=number))
-            added = _live_entries(
-                await run_saved(app, project_id, owner_id, base_build_id, missing)
-            )
+            added = _live_entries(await on_live(missing))
             live += added
             await _update(
                 app,
@@ -294,7 +314,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
             )
     else:
         await _update(app, improvement_id, stage=STAGE_LIVE.format(n=number), old_rules=rules)
-        live = _live_entries(await run_saved(app, project_id, owner_id, base_build_id))
+        live = _live_entries(await on_live())
         await _update(
             app,
             improvement_id,
@@ -343,35 +363,44 @@ async def _improve(app: Any, improvement_id: str) -> None:
         improvement_id,
         new_rules=proposal.rules,
         sentence=proposal.sentence,
-        stage=STAGE_BUILD,
+        stage=STAGE_CANDIDATE if employee else STAGE_BUILD,
     )
 
     # 4. The hidden candidate: the base build's slots with the new rules. It renders on the
     # latest template, so the base build must still be on it (the template may have moved).
-    async with app.state.sessionmaker() as db:
-        built_on = await db.get(Build, base_build_id)
-        current = built_on is not None and await on_latest_template(db, built_on)
-    if not current:
-        raise _Fail(TEMPLATE_FIRST_MESSAGE)
-    cand = await build_candidate(
-        app,
-        project_id,
-        prd_version,
-        {**slots, "prompt.md": join_rules(base, proposal.rules)},
-    )
-    await _update(app, improvement_id, candidate_build_id=cand.id)
-    if cand.status != "ready":
-        raise _Fail(
-            f"The candidate didn't build: {cand.error}"
-            if cand.error
-            else "The candidate didn't build."
+    # An employee has no build: its candidate is the same plan replayed with the new rules.
+    cand_build_id: str | None = None
+    if not employee:
+        async with app.state.sessionmaker() as db:
+            built_on = await db.get(Build, base_build_id)
+            current = built_on is not None and await on_latest_template(db, built_on)
+        if not current:
+            raise _Fail(TEMPLATE_FIRST_MESSAGE)
+        assert prd_version is not None
+        cand = await build_candidate(
+            app,
+            project_id,
+            prd_version,
+            {**slots, "prompt.md": join_rules(base, proposal.rules)},
         )
+        await _update(app, improvement_id, candidate_build_id=cand.id)
+        if cand.status != "ready":
+            raise _Fail(
+                f"The candidate didn't build: {cand.error}"
+                if cand.error
+                else "The candidate didn't build."
+            )
+        cand_build_id = cand.id
+        await _update(app, improvement_id, stage=STAGE_CANDIDATE)
+
+    async def on_candidate(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        if employee:
+            return await run_saved(app, project_id, owner_id, None, case_ids, rules=proposal.rules)
+        return await run_saved(app, project_id, owner_id, cand_build_id, case_ids)
 
     # 5. The candidate on the saved tests.
-    await _update(app, improvement_id, stage=STAGE_CANDIDATE)
     candidate = {
-        r["caseId"]: {**r, "regression": False}
-        for r in _live_entries(await run_saved(app, project_id, owner_id, cand.id))
+        r["caseId"]: {**r, "regression": False} for r in _live_entries(await on_candidate())
     }
     live = [e for e in live if e["caseId"] in candidate]  # a case removed meanwhile drops out
 
@@ -380,16 +409,8 @@ async def _improve(app: Any, improvement_id: str) -> None:
     differ = [e["caseId"] for e in live if e["passed"] and not candidate[e["caseId"]]["passed"]]
     if differ:
         await _update(app, improvement_id, stage=STAGE_RECHECK)
-        live_again = {
-            r["caseId"]: r
-            for r in _live_entries(
-                await run_saved(app, project_id, owner_id, base_build_id, differ)
-            )
-        }
-        cand_again = {
-            r["caseId"]: r
-            for r in _live_entries(await run_saved(app, project_id, owner_id, cand.id, differ))
-        }
+        live_again = {r["caseId"]: r for r in _live_entries(await on_live(differ))}
+        cand_again = {r["caseId"]: r for r in _live_entries(await on_candidate(differ))}
         for cid in differ:
             again = cand_again.get(cid)
             if again is None:

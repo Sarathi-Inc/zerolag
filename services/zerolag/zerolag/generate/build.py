@@ -604,11 +604,12 @@ async def _finish(
         log.exception("could not record the outcome of build %s", build_id)
         return
     if new_version:
-        await _close_proposals(app, project_id)
+        await close_proposals(app, project_id)
 
 
-async def _close_proposals(app: FastAPI, project_id: str) -> None:
-    """The agent was rebuilt: improvement proposals made on the old version close. Its own
+async def close_proposals(app: FastAPI, project_id: str) -> None:
+    """The agent was rebuilt (or an AI employee got a new plan version): improvement proposals
+    made on the old version close. Its own
     transaction, after the version's: a failure here never loses the build (and an approval
     still refuses a stale proposal). Never raises."""
     from zerolag.improve import store as improve_store  # the improver imports the build

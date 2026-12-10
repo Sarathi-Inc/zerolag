@@ -14,6 +14,7 @@ from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.models import Employee
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.build import build_running, busy_message
 from zerolag.generate.models import Build
@@ -38,6 +39,7 @@ def _iso(value: Any) -> str | None:
 
 
 REVERTED_REASON = "The agent was reverted."
+OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:
@@ -120,7 +122,9 @@ async def revert(
     project_id: str, body: RevertBody, request: Request, scope: Scope, _json: Json
 ) -> dict[str, Any]:
     """Make an earlier version the current one: pin it, redeploy it when the agent is
-    deployed, and note it in the Changes list."""
+    deployed, and note it in the Changes list. An AI employee reverts only to a version on
+    the plan version it runs (its learned rules); it is never deployed, and its jobs read the
+    pinned rules."""
     app, db = request.app, scope.db
     project = await scope.get(Project, project_id)
     await db.refresh(project, with_for_update=True)  # a build starting now waits, then is seen
@@ -140,6 +144,13 @@ async def revert(
         raise HTTPException(
             status_code=409, detail=f"v{body.version} is already the current version."
         )
+    employee = version.build_id is None
+    if employee:
+        runs_on = await db.scalar(
+            select(Employee.prd_version).where(Employee.project_id == project.id)
+        )
+        if version.prd_version != runs_on:
+            raise HTTPException(status_code=409, detail=OLDER_PLAN)
     # Pinned, noted and the undone feedback moved in this locked transaction, before the
     # redeploy: a failed redeploy leaves this version current, as an approval does.
     moved = await improve_store.close_stale(db, project.id, REVERTED_REASON)
@@ -153,6 +164,9 @@ async def revert(
     build_id = version.build_id
     await db.commit()  # hold no lock or connection while the agent redeploys
     await _write_back(app, moved)
+    if employee:
+        project = await scope.get(Project, project_id)
+        return await _changes(scope, project)
     await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     if deployed:
         try:
