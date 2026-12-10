@@ -15,6 +15,10 @@ HISTORY_MAX = 10
 ROUTINE_FALLBACK = "Routine"  # a routine dropped from the plan since the run
 
 
+class NotFinished(Exception):
+    """The job isn't done yet; str(e) is FINISHED_ONLY."""
+
+
 def _text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
@@ -51,7 +55,8 @@ def conversation(turns: list[dict]) -> list[dict]:
 
 async def read_job(app: Any, project_id: str, owner_id: str, job_id: str) -> dict | None:
     """The job's rating content, or None when it isn't this owner's employee's job. Raises
-    ValueError(FINISHED_ONLY) unless the job is done.
+    NotFinished(FINISHED_ONLY) unless the job is done; ConnectionsError (a plain sentence) when
+    its sealed rows can't be opened, ValueError when they don't hold JSON.
 
     `input` is the job's request: the last user turn of the messages it started with (its
     earlier turns are the chat it was given, kept as `history`). `output` is the answer it
@@ -68,7 +73,7 @@ async def read_job(app: Any, project_id: str, owner_id: str, job_id: str) -> dic
         if job is None:
             return None
         if job.status != "done":
-            raise ValueError(FINISHED_ONLY)
+            raise NotFinished(FINISHED_ONLY)
         routine: str | None = None
         routine_id = await db.scalar(
             select(AssistantThread.routine_id).where(AssistantThread.id == job.thread_id)

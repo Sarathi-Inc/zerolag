@@ -154,7 +154,7 @@ async def run_saved(
     return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
 
 
-NO_VERSION = "This AI employee has no version to test."
+NO_VERSION = "This AI employee has no version yet. Approve its plan first."
 
 
 class NoVersion(Exception):

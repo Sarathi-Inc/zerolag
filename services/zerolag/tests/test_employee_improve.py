@@ -13,12 +13,14 @@ from test_generate_build import _login
 
 from zerolag.assistant import runtime as jobs
 from zerolag.builder.models import PrdVersion, Project
+from zerolag.employees import replay
 from zerolag.employees import spec as employee_spec
-from zerolag.employees.models import Employee
+from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.feedback import store as fb_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.build import REBUILT_REASON
 from zerolag.improve import run as improve_run
+from zerolag.improve.improver import Proposal
 from zerolag.improve.models import Improvement
 from zerolag.runtime import deploy
 from zerolag.versions import store as versions_store
@@ -26,6 +28,7 @@ from zerolag.versions.models import AgentVersion
 
 GOOD = {"rules": "- Name every email you skipped.", "sentence": "Names the skipped emails."}
 INPUTS = {"a": "Summarise my unread email.", "b": "What did the newsletter say?"}
+EMPLOYEE_NO_VERSION = "This AI employee has no version yet. Approve its plan first."
 OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
 
 
@@ -160,6 +163,23 @@ async def _prompt(app, employee: Employee) -> str:
     return (await employee_spec.build(ctx)).system_prompt
 
 
+async def _employee_state(app, employee_id: str) -> tuple:
+    """The employee's plan version and its routines, as comparable values."""
+    async with app.state.sessionmaker() as s:
+        emp = await s.get(Employee, employee_id)
+        routines = await s.scalars(
+            select(EmployeeRoutine)
+            .where(EmployeeRoutine.employee_id == employee_id)
+            .order_by(EmployeeRoutine.key)
+        )
+        shown = [
+            (r.id, r.key, r.name, r.kind, r.cron, r.timezone, r.instructions, r.limits_json,
+             r.cursor_json, r.next_run_at)
+            for r in routines
+        ]  # fmt: skip
+        return emp.prd_version, shown
+
+
 async def _status(app, item_id) -> FeedbackItem:
     async with app.state.sessionmaker() as s:
         return await s.get(FeedbackItem, item_id)
@@ -198,9 +218,13 @@ async def test_employee_approve_makes_version(app, monkeypatch, _no_deploy):
     body = await _improve(c, pid)
     assert body["status"] == "review" and body["proposedVersion"] == 2
     assert (await _status(app, item)).status == "proposed"
+    before = await _employee_state(app, employee.id)
+    assert before[1], "the test employee has routines"
 
     r = await c.post(f"/api/projects/{pid}/improvements/{body['id']}/approve", json={})
     assert r.status_code == 200, r.text
+    # approving changes only the rules: the plan version it runs and its routines stay
+    assert await _employee_state(app, employee.id) == before
     changes = r.json()
     assert changes["current"] == 2 and changes["live"] is None
     top = changes["versions"][0]
@@ -331,3 +355,59 @@ async def test_plan_change_closes_waiting_improvement(app):
         assert (row.status, row.discard_reason) == ("discarded", REBUILT_REASON)
     got = await _status(app, item)
     assert (got.status, got.version_number) == ("case_added", None)
+
+
+async def test_employee_improve_real_replay_path(app, monkeypatch):
+    """The real `run_saved` -> `replay_cases` path (no stand-in for `run_saved`): only the model
+    (via `replay.model_caller`) and the improver's `propose` are scripted."""
+    c, _oid = await _login(app)
+    employee = await _employee(app, _oid)
+    pid = employee.project_id
+    for text_ in INPUTS.values():
+        case = {"input": text_, "checks": [{"kind": "contains", "value": "skipped"}]}
+        r = await c.post(f"/api/projects/{pid}/cases", json={"case": case})
+        assert r.status_code == 201, r.text
+
+    def caller(app_, plaintext):
+        async def call(model, system, messages, tools, max_tokens, temperature=None):
+            asked = messages[-1]["content"]
+            # the live rules pass case a only; the candidate's rules pass both
+            ok = GOOD["rules"] in system or asked == INPUTS["a"]
+            return jobs.ModelReply([{"type": "text", "text": "skipped two" if ok else "done"}])
+
+        return call
+
+    seen: list[list[str]] = []
+
+    async def fake_propose(app_, owner_id, project_id, *, failing, **_kw):
+        seen.append([f.input for f in failing])
+        return Proposal(GOOD["rules"], GOOD["sentence"])
+
+    async def no_build(*_a, **_k):
+        raise AssertionError("an AI employee has no candidate build")
+
+    monkeypatch.setattr(replay, "model_caller", caller)
+    monkeypatch.setattr(improve_run, "propose", fake_propose)
+    monkeypatch.setattr(improve_run, "build_candidate", no_build)
+    body = await _improve(c, pid)
+    assert body["status"] == "review", body
+    assert (body["livePassed"], body["liveTotal"]) == (1, 2)
+    assert (body["candidatePassed"], body["candidateTotal"]) == (2, 2)
+    assert seen == [[INPUTS["b"]]]
+    assert {r["input"] for r in body["results"]} == set(INPUTS.values())
+
+
+async def test_employee_without_version_refused_plainly(app):
+    """An AI employee with no version (none was backfilled) gets its own sentence, never one
+    about builds, from Improve and from a saved test run."""
+    c, oid = await _login(app)
+    employee = await _employee(app, oid)
+    pid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        for v in await _versions(app, pid):
+            await s.delete(await s.get(AgentVersion, v.id))
+        await s.commit()
+    r = await c.post(f"/api/projects/{pid}/improvements", json={})
+    assert (r.status_code, r.json()["detail"]) == (409, EMPLOYEE_NO_VERSION)
+    r = await c.post(f"/api/projects/{pid}/cases/runs", json={"version": 1})
+    assert (r.status_code, r.json()["detail"]) == (409, EMPLOYEE_NO_VERSION)

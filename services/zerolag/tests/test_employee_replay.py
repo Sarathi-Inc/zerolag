@@ -165,7 +165,10 @@ async def test_replay_uses_recorded_results(app):
     assert json.dumps(replay.STAND_IN, ensure_ascii=False) in shown[2]  # none left
     assert result.to_dict() == {
         "index": 0,
+        "input": "Summarise my unread email.",
         "passed": True,
+        "flaky": False,
+        "needs_documents": False,
         "failures": [],
         "output": "The invoice is due.",
         "toolsCalled": ["app_run", "app_run", "app_run"],

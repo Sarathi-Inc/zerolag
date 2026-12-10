@@ -321,10 +321,13 @@ async def start_run(
             AgentVersion.project_id == project.id, AgentVersion.number == body.version
         )
     )
+    employee = plan.get("template") == "employee"
+    if version is None and employee and await store.current_version(db, project.id) is None:
+        raise HTTPException(status_code=409, detail=runs.NO_VERSION)
     if version is None:
         raise HTTPException(status_code=404, detail=f"No version {body.version} for this agent.")
     build_id = version.build_id
-    if plan.get("template") == "employee":
+    if employee:
         current = await store.current_version(db, project.id)
         if current is None or current.id != version.id:
             raise HTTPException(status_code=409, detail=NOT_CURRENT)

@@ -291,7 +291,9 @@ async def start_improvement(
         raise HTTPException(status_code=409, detail=WRONG_TEMPLATE)
     # An AI employee's version is its plan and learned rules: no build, no template to be on.
     employee = template == EMPLOYEE
-    if version is None or (version.build_id is not None if employee else build is None):
+    if employee and (version is None or version.build_id is not None):
+        raise HTTPException(status_code=409, detail=runs.NO_VERSION)
+    if not employee and (version is None or build is None):
         raise HTTPException(status_code=409, detail=NO_VERSION)
     if build is not None and not await on_latest_template(db, build):
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)

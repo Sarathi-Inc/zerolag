@@ -58,6 +58,24 @@ async def test_activate_creates_v1_then_plan_change_keeps_rules(app):
         assert await store.employee_rules(db, employee.project_id) == RULE
 
 
+async def test_plan_change_while_pinned_keeps_pinned_rules(app):
+    """A plan change while an older version is pinned carries the pinned version's rules (not
+    the latest's) into the new version, and clears the pin."""
+    owner = await _owner(app)
+    employee = await _employee(app, owner)
+    pinned = await _add(app, employee, RULE)
+    await _add(app, employee, "- A later rule.")
+    async with app.state.sessionmaker() as db:
+        (await db.get(Project, employee.project_id)).current_version_id = pinned.id
+        await db.commit()
+    employee = await _reactivate(app, employee, _plan())
+    newest = (await _versions(app, employee.project_id))[-1]
+    assert (newest.number, newest.kind, newest.prd_version, newest.rules) == (4, "plan", 2, RULE)
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Project, employee.project_id)).current_version_id is None
+        assert await store.employee_rules(db, employee.project_id) == RULE
+
+
 def test_employee_prompt_has_learned_rules():
     plan = EmployeePlan.model_validate(_plan())
     text = system_prompt(plan, rules="- Be brief.")

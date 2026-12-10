@@ -57,8 +57,12 @@ async def rate_run(
     if template == "employee":
         try:
             job = await employee_feedback.read_job(app, pid, owner_id, body.run_id)
-        except ValueError as e:
+        except employee_feedback.NotFinished:
+            raise HTTPException(status_code=409, detail=employee_feedback.FINISHED_ONLY) from None
+        except ConnectionsError as e:  # its plain sentence
             raise HTTPException(status_code=409, detail=str(e)) from None
+        except ValueError:  # a sealed row that doesn't hold JSON: never the decoder's text
+            raise HTTPException(status_code=502, detail=activity.UNREADABLE_MESSAGE) from None
         if job is None:
             raise HTTPException(status_code=404, detail=activity.NO_RUN_MESSAGE)
         content = {"correction": correction, **job, "userId": None}

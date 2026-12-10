@@ -56,12 +56,18 @@ class ReplayResult:
     failures: list[str] = field(default_factory=list)
     output: str = ""
     tools_called: list[str] = field(default_factory=list)
+    input: str = ""  # the case's input text
 
     def to_dict(self) -> dict[str, Any]:
+        """The keys a built agent's `CaseResult` gives (improve and the Studio read either
+        alike; a replay is never flaky nor waits for documents), plus its output and tools."""
         return {
             "index": self.index,
+            "input": self.input,
             "passed": self.passed,
+            "flaky": False,
             "failures": list(self.failures),
+            "needs_documents": False,
             "output": self.output,
             "toolsCalled": list(self.tools_called),
         }
@@ -174,7 +180,7 @@ async def replay_case(
     except jobs.ModelError as e:
         output, failure = "", e.sentence
     if failure is not None:
-        return ReplayResult(index, False, [failure], output, called)
+        return ReplayResult(index, False, [failure], output, called, parsed.input)
     trace = [{"name": n, "called": True} for n in called]
     failures = evaluate(parsed, output, trace)  # type: ignore[arg-type]  # reads .checks only
     for check in parsed.checks:
@@ -182,7 +188,7 @@ async def replay_case(
             verdict := await judge(check.rubric, parsed.input, output)
         ):
             failures.append(verdict)
-    return ReplayResult(index, not failures, failures, output, called)
+    return ReplayResult(index, not failures, failures, output, called, parsed.input)
 
 
 def _capped(app: Any, owner_id: str, call: jobs.ModelCall) -> jobs.ModelCall:

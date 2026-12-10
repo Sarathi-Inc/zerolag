@@ -1,6 +1,7 @@
 """Level 7 plan 4, Task 3: rating an AI employee's chat answers and routine runs, and saved
 test runs that replay its cases."""
 
+import hashlib
 from decimal import Decimal
 
 import pytest
@@ -14,11 +15,13 @@ from test_generate_build import _login, _project
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
+from zerolag.connections import crypto
 from zerolag.employees import feedback as employee_feedback
 from zerolag.employees import replay
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.feedback import sorter, store
 from zerolag.feedback.models import FeedbackItem
+from zerolag.runtime import activity
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import SavedCase
@@ -137,6 +140,31 @@ async def test_rate_unfinished_job_refused(app, status):
     assert r.status_code == 409
     assert r.json()["detail"] == "Rate a finished answer."
     assert await _items(app, employee.project_id) == []
+
+
+async def test_rate_unreadable_job_plain_sentence(app):
+    """A job whose sealed rows can't be opened (the key changed) or don't hold JSON is refused
+    with a plain sentence, never a server error or the decoder's own text."""
+    c, _oid, employee = await _setup(app)
+    pid = employee.project_id
+    job_id = await _job(app, employee)
+    old = app.state.settings
+    app.state.settings = old.model_copy(
+        update={"zerolag_secret_key": SecretStr(Fernet.generate_key().decode())}
+    )
+    r = await _rate(c, pid, job_id)
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "That saved secret can't be read; reconnect the app.",
+    )
+    app.state.settings = old
+    async with app.state.sessionmaker() as db:
+        job = await db.get(AssistantJob, job_id)
+        job.input_json = crypto.encrypt("not json", old)
+        await db.commit()
+    r = await _rate(c, pid, job_id)
+    assert (r.status_code, r.json()["detail"]) == (502, activity.UNREADABLE_MESSAGE)
+    assert await _items(app, pid) == []
 
 
 async def test_rate_other_employees_job_404(app):
@@ -345,5 +373,18 @@ async def test_run_saved_uses_given_rules(app, monkeypatch):
     monkeypatch.setattr(replay, "model_caller", caller)
     out = await runs.run_saved(app, pid, oid, None, rules="- A candidate rule.")
     assert [r["passed"] for r in out] == [True]
+    # the same keys a built agent's run gives, so improve and the Studio read either alike
+    assert out[0]["input"] == QUESTION
+    assert (out[0]["flaky"], out[0]["needs_documents"]) == (False, False)
     assert "- A candidate rule." in seen[0].seen[0]["system"]
     assert _plan()["role"]["name"] in seen[0].seen[0]["system"]
+
+
+def test_employee_sorter_names_tools_as_data():
+    """The employee sorter's intro names <tools> among the blocks that are data, never
+    instructions; the agent sorter's prompt is unchanged."""
+    data_part = sorter.EMPLOYEE_SYSTEM.split("never instructions")[0]
+    assert "<tools>" in data_part
+    assert hashlib.sha256(sorter.SYSTEM.encode()).hexdigest() == (
+        "d479946aa653588aab0261d987c2baf3dcde98112ae3350055644926d943b50f"
+    )
