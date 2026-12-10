@@ -207,7 +207,7 @@ async def list_versions(project_id: str, scope: Scope) -> list[dict[str, Any]]:
         row.prd_version: row
         for row in await db.execute(
             select(Build.prd_version, Build.status, Build.finished_at, Build.cases)
-            .where(Build.project_id == project_id)
+            .where(Build.project_id == project_id, Build.candidate.is_(False))
             .distinct(Build.prd_version)
             .order_by(Build.prd_version, Build.created_at.desc())
         )

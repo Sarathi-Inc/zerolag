@@ -14,7 +14,9 @@ from zerolag.versions.models import AgentChange, AgentVersion, SavedCase
 TEMPLATE_SUMMARY = "Rebuilt on the latest template."
 
 
-def plan_summary(prd_version: int) -> str:
+def plan_summary(prd_version: int, rules_kept: bool = False) -> str:
+    if rules_kept:
+        return f"Built from plan version {prd_version} (learned rules kept)."
     return f"Built from plan version {prd_version}."
 
 
@@ -60,10 +62,13 @@ async def add_saved_case(
     return row
 
 
-async def add_version(db: AsyncSession, build: Build, kind: str, settings: Any) -> AgentVersion:
+async def add_version(
+    db: AsyncSession, build: Build, kind: str, settings: Any, summary: str | None = None
+) -> AgentVersion:
     """Make a ready build the project's next version, note it in the Changes list, clear the
     pin and copy the build's own test cases into the saved set. The caller holds the
-    transaction that marks the build ready, with the build's files already added."""
+    transaction that marks the build ready, with the build's files already added. `summary`
+    replaces the kind's default text (an `improve` version always passes one)."""
     number = (
         await db.scalar(
             select(func.coalesce(func.max(AgentVersion.number), 0)).where(
@@ -71,7 +76,8 @@ async def add_version(db: AsyncSession, build: Build, kind: str, settings: Any) 
             )
         )
     ) or 0
-    summary = TEMPLATE_SUMMARY if kind == "template" else plan_summary(build.prd_version)
+    if summary is None:
+        summary = TEMPLATE_SUMMARY if kind == "template" else plan_summary(build.prd_version)
     version = AgentVersion(
         project_id=build.project_id,
         owner_id=build.owner_id,

@@ -32,6 +32,7 @@ Purpose = Literal[
     "employee",
     "memory",
     "judge",
+    "improver",
 ]
 # Tokens that act as one agent: gated, rate limited and counted per agent. `assistant` is the
 # owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
@@ -52,7 +53,14 @@ PREVIEW_TOKEN_TTL = BUILDER_TOKEN_TTL
 TASK_BUILD_TOKEN_TTL = timedelta(minutes=35)
 # A judge token lives for one judge call (it is revoked when the call ends).
 JUDGE_TOKEN_TTL = timedelta(minutes=10)
-_TTL = {"builder": BUILDER_TOKEN_TTL, "preview": PREVIEW_TOKEN_TTL, "judge": JUDGE_TOKEN_TTL}
+# An improver token lives for one improver model call (it is revoked when the call ends).
+IMPROVER_TOKEN_TTL = timedelta(minutes=10)
+_TTL = {
+    "builder": BUILDER_TOKEN_TTL,
+    "preview": PREVIEW_TOKEN_TTL,
+    "judge": JUDGE_TOKEN_TTL,
+    "improver": IMPROVER_TOKEN_TTL,
+}
 
 
 def token_ttl(purpose: str, long_running: bool = False) -> timedelta | None:
@@ -79,7 +87,7 @@ class ModelToken(Base):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant',"
-            "'employee','memory','judge')",
+            "'employee','memory','judge','improver')",
             name="ck_model_tokens_purpose",
         ),
     )

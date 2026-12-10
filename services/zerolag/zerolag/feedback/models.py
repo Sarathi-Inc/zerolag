@@ -6,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -19,7 +20,17 @@ from zerolag.ids import new_id
 SOURCES = ("owner", "caller")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
-STATUSES = ("received", "case_waiting", "case_added", "preference", "duplicate", "dismissed")
+STATUSES = (
+    "received",
+    "case_waiting",
+    "case_added",
+    "preference",
+    "duplicate",
+    "dismissed",
+    "proposed",
+    "live",
+    "reverted",
+)
 STATUS_TEXT = {
     "received": "Received",
     "case_waiting": "Turned into a test case, waiting for the owner",
@@ -27,6 +38,9 @@ STATUS_TEXT = {
     "preference": "Not used: personal preference",
     "duplicate": "Not used: duplicate",
     "dismissed": "Not used: dismissed",
+    "proposed": "In a proposed version",
+    "live": "Live",
+    "reverted": "Reverted",
 }
 
 
@@ -46,6 +60,7 @@ class FeedbackItem(Base):
         CheckConstraint(_in("rating", RATINGS), name="ck_feedback_items_rating"),
         CheckConstraint(_in("label", LABELS), name="ck_feedback_items_label"),
         CheckConstraint(_in("status", STATUSES), name="ck_feedback_items_status"),
+        Index("ix_feedback_items_project_status", "project_id", "status"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("fbi"))

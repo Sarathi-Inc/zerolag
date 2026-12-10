@@ -572,3 +572,100 @@ def test_0031_upgrade_downgrade() -> None:
     (gone,) = asyncio.run(run("SELECT to_regclass('feedback_items'), to_regclass('feedback_sync')"))
     assert tuple(gone) == (None, None)
     command.upgrade(cfg, "head")
+
+
+def test_0032_upgrade_downgrade() -> None:
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0031")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, stages, "
+            "cases, checks, created_at) VALUES ('b1', 'p1', 'u1', 1, 'ready', 0, '[]', '[]', "
+            "'[]', now())"
+        )
+    )
+    command.upgrade(cfg, "0032")
+    (cand,) = asyncio.run(run("SELECT candidate FROM builds WHERE id = 'b1'"))
+    assert cand[0] is False  # existing builds are not candidates
+    asyncio.run(
+        run(
+            "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, stages, "
+            "cases, checks, created_at, candidate) VALUES ('b2', 'p1', 'u1', 1, 'ready', 0, "
+            "'[]', '[]', '[]', now(), true)"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_versions (id, project_id, owner_id, number, build_id, kind, "
+            "summary, created_at) VALUES ('v1', 'p1', 'u1', 1, 'b1', 'plan', 's', now())"
+        )
+    )
+
+    def imp(iid: str, status: str = "running", attempt: int = 1) -> str:
+        return (
+            "INSERT INTO improvements (id, project_id, owner_id, status, attempt, "
+            "base_version_id, candidate_build_id, old_rules, live_passed, live_total, "
+            "candidate_passed, candidate_total, regressions, feedback_ids, created_at) VALUES "
+            f"('{iid}', 'p1', 'u1', '{status}', {attempt}, 'v1', 'b2', '', 0, 0, 0, 0, 0, "
+            "'[]', now())"
+        )
+
+    asyncio.run(run(imp("imp_1")))
+    for bad in ({"status": "nope"}, {"attempt": 4}):
+        with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it
+            asyncio.run(run(imp("imp_bad", **bad)))
+    asyncio.run(
+        run(
+            "INSERT INTO feedback_items (id, project_id, owner_id, source, origin, run_id, "
+            "rating, content_ciphertext, label, status, created_at, updated_at) VALUES "
+            "('fbi_1', 'p1', 'u1', 'owner', 'test', 'r1', 'down', 'x', 'fix', 'live', now(), "
+            "now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO model_tokens (id, owner_id, purpose, name, token_hash, prefix, "
+            "created_at, long_running) VALUES ('m1', 'u1', 'improver', 'i', 'h1', 'p', now(), "
+            "false)"
+        )
+    )
+    asyncio.run(run("DELETE FROM builds WHERE id = 'b2'"))
+    (gone,) = asyncio.run(run("SELECT candidate_build_id FROM improvements"))
+    assert gone[0] is None  # a deleted candidate leaves the improvement
+
+    command.downgrade(cfg, "0031")
+    (row,) = asyncio.run(run("SELECT purpose, revoked_at IS NOT NULL FROM model_tokens"))
+    assert tuple(row) == ("dev", True)
+    (fb,) = asyncio.run(run("SELECT status FROM feedback_items"))
+    assert fb[0] == "case_added"
+    (t,) = asyncio.run(run("SELECT to_regclass('improvements')"))
+    assert t[0] is None
+    command.upgrade(cfg, "head")

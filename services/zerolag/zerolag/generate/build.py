@@ -41,6 +41,7 @@ from zerolag.generate.cases import (
     parse_cases,
 )
 from zerolag.generate.models import Build, BuildFile
+from zerolag.generate.rules import join_rules, rules_block, split_rules
 
 STANDALONE_PREFIX = ".standalone/"  # see runtime/images.py
 from zerolag.generate.runner import (
@@ -55,7 +56,7 @@ from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
-from zerolag.versions.store import add_version, current_build
+from zerolag.versions.store import add_version, current_build, plan_summary
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +241,7 @@ async def plan_template_rebuild(
 async def latest_build(db: AsyncSession, project_id: str) -> Build | None:
     return await db.scalar(
         select(Build)
-        .where(Build.project_id == project_id)
+        .where(Build.project_id == project_id, Build.candidate.is_(False))
         .order_by(Build.created_at.desc(), Build.id.desc())
         .limit(1)
     )
@@ -286,6 +287,42 @@ async def start_build(
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return build
+
+
+async def build_candidate(
+    app: FastAPI, project_id: str, prd_version: int, slots: dict[str, str]
+) -> Build:
+    """Build `slots` (prompt.md as given) as a candidate and wait for it: checks and test
+    cases run as for any build, but a candidate never becomes a version, the latest build or
+    the live one, and never changes the project's status. Raises `BuildConflict` when a build
+    of the project is running. Returns the finished build (`ready` or `build_failed`)."""
+    if build_running(project_id):
+        raise BuildConflict(BUILDING_MESSAGE)
+    _running.add(project_id)
+    try:
+        async with app.state.sessionmaker() as s:
+            project = await s.get(Project, project_id)
+            if project is None:
+                raise BuildConflict(NOT_REBUILDABLE_MESSAGE)
+            build = Build(
+                project_id=project_id,
+                owner_id=project.owner_id,
+                prd_version=prd_version,
+                candidate=True,
+                stages=initial_stages(),
+                cases=[],
+                checks=[],
+            )
+            s.add(build)
+            await s.commit()
+            build_id = build.id
+        await run_build(app, project_id, build_id, slots, candidate=True)
+    finally:
+        _running.discard(project_id)
+    async with app.state.sessionmaker() as s:
+        done = await s.get(Build, build_id)
+        assert done is not None
+        return done
 
 
 async def stop_builds() -> None:
@@ -362,6 +399,7 @@ class _State:
     reports: int = 0
     last_failure: str | None = None  # the message if the build ends on the last report
     documents: bool | None = None  # whether the agent has ready documents (checked once)
+    learned_rules: str = ""  # the live version's learned rules, kept by a plan build
 
     def set(self, index: int, status: str) -> None:
         self.stages = copy.deepcopy(self.stages)
@@ -382,9 +420,14 @@ async def _save(app: FastAPI, state: _State) -> None:
 
 
 async def run_build(
-    app: FastAPI, project_id: str, build_id: str, slots: dict[str, str] | None = None
+    app: FastAPI,
+    project_id: str,
+    build_id: str,
+    slots: dict[str, str] | None = None,
+    candidate: bool = False,
 ) -> None:
-    """The background build. Never raises (except cancellation, after recording it)."""
+    """The background build. Never raises (except cancellation, after recording it). A
+    candidate stores its files and outcome only: no version, no project status."""
     state: _State | None = None
     status, error = "build_failed", ERROR_MESSAGE
     deadline: asyncio.Timeout | None = None
@@ -408,7 +451,15 @@ async def run_build(
     except asyncio.CancelledError:
         try:  # a second cancel can interrupt the wait, never the lock release
             await asyncio.shield(
-                _finish(app, project_id, build_id, state, "build_failed", INTERRUPTED_MESSAGE)
+                _finish(
+                    app,
+                    project_id,
+                    build_id,
+                    state,
+                    "build_failed",
+                    INTERRUPTED_MESSAGE,
+                    candidate=candidate,
+                )
             )
         finally:
             _running.discard(project_id)
@@ -416,7 +467,9 @@ async def run_build(
     except Exception:
         log.exception("build %s failed for project %s", build_id, project_id)
     try:
-        await _finish(app, project_id, build_id, state, status, error, slots is not None)
+        await _finish(
+            app, project_id, build_id, state, status, error, slots is not None, candidate=candidate
+        )
     finally:
         _running.discard(project_id)
 
@@ -434,12 +487,18 @@ async def _load(app: FastAPI, project_id: str, build_id: str) -> _State:
         )
         if version is None:
             raise _Stop(ERROR_MESSAGE)
+        live = await current_build(s, project_id)
+        rules = ""
+        if live is not None:
+            prompt = (await _stored_files(s, live.id, "prompt.md")).get("prompt.md", "")
+            rules = split_rules(prompt)[1]
         return _State(
             build_id=build_id,
             project_id=project_id,
             owner_id=project.owner_id,
             prd=PrdView.model_validate(version.data),
             stages=copy.deepcopy(build.stages) or initial_stages(),
+            learned_rules=rules,
         )
 
 
@@ -451,9 +510,11 @@ async def _finish(
     status: str,
     error: str | None,
     template_rebuild: bool = False,
+    candidate: bool = False,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
-    the agent's next version in the same transaction."""
+    the agent's next version in the same transaction; a candidate records its own outcome
+    only."""
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -492,15 +553,15 @@ async def _finish(
                         for p, c in sorted(stored.items())
                     )
                     await s.flush()
-                if status == "ready":
-                    await add_version(
-                        s,
-                        build,
-                        "template" if template_rebuild else "plan",
-                        app.state.settings,
-                    )
+                if status == "ready" and not candidate:
+                    kind = "template" if template_rebuild else "plan"
+                    summary = None
+                    prompt = (state.files or {}).get("prompt.md", "") if state else ""
+                    if kind == "plan" and split_rules(prompt)[1]:
+                        summary = plan_summary(build.prd_version, rules_kept=True)
+                    await add_version(s, build, kind, app.state.settings, summary)
             project = await s.get(Project, project_id)
-            if project is not None and project.status == "building":
+            if not candidate and project is not None and project.status == "building":
                 project.status = status
             await s.commit()
     except Exception:
@@ -611,12 +672,17 @@ async def _dispatch(app: FastAPI, state: _State, name: str, data: Any) -> tuple[
     if slot.path == "prompt.md":
         if not slot.content.strip():
             return "prompt.md can't be empty.", True
-        if len(slot.content) > checks.PROMPT_MAX:
+        # A rules section the model wrote is dropped; the live version's rules are kept.
+        base = join_rules(slot.content, "")
+        if not base.strip():
+            return "prompt.md can't be empty.", True
+        limit = checks.PROMPT_MAX - len(rules_block(state.learned_rules))
+        if len(base) > limit:
             return (
-                f"prompt.md is {len(slot.content)} characters; the limit is "
-                f"{checks.PROMPT_MAX}. Shorten it and write it again."
+                f"prompt.md is {len(base)} characters; the limit is "
+                f"{limit}. Shorten it and write it again."
             ), True
-        state.slots["prompt.md"] = slot.content
+        state.slots["prompt.md"] = join_rules(base, state.learned_rules)
         state.set(WRITE_PROMPT, "completed")
         if state.stages[WRITE_CASES]["status"] != "completed":
             state.set(WRITE_CASES, "in_progress")

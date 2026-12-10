@@ -81,7 +81,7 @@ async def test_list_filters_counts_and_pages(app, fleet, monkeypatch):
     assert [i["id"] for i in body["items"]] == [d, b, a]  # newest first
     assert body["counts"] == {
         "received": 1, "case_waiting": 1, "case_added": 0, "preference": 1, "duplicate": 0,
-        "dismissed": 0,
+        "dismissed": 0, "proposed": 0, "live": 0, "reverted": 0,
     }  # fmt: skip
     assert body["nextCursor"] is None
     assert body["items"][2]["draft"] == CASE and body["items"][2]["correction"] == "Short please."
