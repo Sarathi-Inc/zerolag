@@ -55,3 +55,15 @@ async def return_to_inbox(db: AsyncSession, item_ids: list[str], note: str | Non
     for item in await db.scalars(select(FeedbackItem).where(FeedbackItem.id.in_(item_ids))):
         feedback_store.set_status(item, "case_added", note)
         item.version_number = None
+
+
+async def mark_live(db: AsyncSession, item_ids: list[str], number: int) -> None:
+    """The proposed items are live in version `number` (the caller commits; the sync pushes the
+    status to the agent). An item that left `proposed` meanwhile keeps its status."""
+    if not item_ids:
+        return
+    for item in await db.scalars(
+        select(FeedbackItem).where(FeedbackItem.id.in_(item_ids), FeedbackItem.status == "proposed")
+    ):
+        feedback_store.set_status(item, "live")
+        item.version_number = number
