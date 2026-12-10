@@ -97,6 +97,22 @@ describe("an AI employee's Changes", () => {
     expect(changesIntro(false)).toContain("ready build");
   });
 
+  it("offers no Revert to a version on an older plan (the server refuses it)", () => {
+    const older: Changes = {
+      ...emp,
+      current: 3,
+      versions: [
+        { number: 3, kind: "plan", summary: "New plan", createdAt: "2026-12-11T10:00:00Z", planVersion: 2, casesPassed: 0, casesTotal: 0 },
+        ...emp.versions,
+      ],
+    };
+    const h = renderToStaticMarkup(createElement(ChangesList, { data: older, busy: false, onRevert: () => {}, employee: true }));
+    expect(h).not.toContain("Revert to v2");
+    expect(h).not.toContain("Revert to v1");
+    // a built agent's versions on older plans can still be reverted to
+    expect(html(data)).toContain("Revert to v1");
+  });
+
   it("can improve an AI employee", () => {
     expect(canImprove("employee")).toBe(true);
     expect(canImprove("task")).toBe(false);

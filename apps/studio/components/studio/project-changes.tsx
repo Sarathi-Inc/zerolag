@@ -86,6 +86,7 @@ function VersionItem({
   live,
   busy,
   employee,
+  canRevert,
   onRevert,
 }: {
   v: AgentVersion;
@@ -93,6 +94,7 @@ function VersionItem({
   live: boolean;
   busy: boolean;
   employee: boolean;
+  canRevert: boolean;
   onRevert: (n: number) => void;
 }) {
   return (
@@ -114,7 +116,7 @@ function VersionItem({
         ) : current ? (
           <span className="rounded-full bg-surface-muted px-2 py-0.5 text-xs font-medium text-text">Current</span>
         ) : null}
-        {!current ? (
+        {!current && canRevert ? (
           <Button variant="secondary" disabled={busy} onClick={() => onRevert(v.number)}>
             Revert to v{v.number}
           </Button>
@@ -128,7 +130,8 @@ function VersionItem({
  * The agent's history, newest first: versions with their test results and a Revert button,
  * and the other changes (a revert, a saved test added, edited or removed) as plain lines.
  * A deployed agent shows `Live` on the version it runs (with Revert too when another version is
- * the pinned one); the pinned one shows `Current`. An AI employee's versions show no build test results.
+ * the pinned one); the pinned one shows `Current`. An AI employee's versions show no build test results,
+ * and no Revert on a version made from another plan than the current version's (the server refuses it).
  */
 export function ChangesList({
   data,
@@ -141,6 +144,7 @@ export function ChangesList({
   employee?: boolean;
   onRevert: (n: number) => void;
 }) {
+  const currentPlan = data.versions.find((v) => v.number === data.current)?.planVersion;
   type Row = { at: string; node: React.ReactNode };
   const rows: Row[] = [
     ...data.versions.map((v) => ({
@@ -153,6 +157,7 @@ export function ChangesList({
           live={v.number === data.live}
           busy={busy}
           employee={employee}
+          canRevert={!employee || v.planVersion === currentPlan}
           onRevert={onRevert}
         />
       ),
