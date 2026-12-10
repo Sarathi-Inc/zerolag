@@ -3,10 +3,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { CloudOff, History } from "lucide-react";
 import { ApiError, errorMessage } from "@/lib/api";
-import { getChanges, revertToVersion, type Changes, type AgentVersion, type ChangeLine } from "@/lib/data";
+import {
+  getChanges,
+  revertToVersion,
+  type Changes,
+  type AgentVersion,
+  type ChangeLine,
+  type VersionImprovement,
+} from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { EmptyState } from "@/components/studio/empty-state";
+import { ImprovePanel, canImprove } from "@/components/studio/improve-panel";
 import { SavedTests } from "@/components/studio/saved-tests";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,6 +26,50 @@ export function revertQuestion(n: number, live: boolean): string {
 
 export function testsText(v: Pick<AgentVersion, "casesPassed" | "casesTotal">): string {
   return `Tests: ${v.casesPassed}/${v.casesTotal}`;
+}
+
+/** "8 Dec 2026", or "" when missing. */
+export function dayText(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
+
+/** What an approved improvement came from, how it compared, and its instruction change. */
+function ImprovementDetails({ i }: { i: VersionImprovement }) {
+  const approved = dayText(i.approvedAt);
+  return (
+    <div className="mt-1 flex flex-col gap-1 text-[13px] text-muted">
+      <p>
+        {[fromFeedbackText(i.feedbackCount), `${i.livePassed}/${i.liveTotal} → ${i.candidatePassed}/${i.candidateTotal}`, approved ? `Approved ${approved}` : null]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+      <details>
+        <summary className="cursor-pointer w-fit">See the instruction change</summary>
+        <div className="mt-2 overflow-x-auto rounded-input border border-border bg-bg py-2 font-mono">
+          {i.diff.length === 0 ? (
+            <p className="px-3">No change to the learned rules.</p>
+          ) : (
+            i.diff.map((l, n) => (
+              <p
+                key={n}
+                data-op={l.op}
+                className={
+                  "px-3 whitespace-pre-wrap " +
+                  (l.op === "+" ? "bg-success/10 text-success" : l.op === "-" ? "bg-danger/10 text-danger" : "text-muted")
+                }
+              >
+                {`${l.op} ${l.text}`}
+              </p>
+            ))
+          )}
+        </div>
+      </details>
+    </div>
+  );
 }
 
 function VersionItem({
@@ -43,6 +95,7 @@ function VersionItem({
         <p className="text-[13px] text-muted">
           {relativeTime(v.createdAt)} · {testsText(v)}
         </p>
+        {v.improvement ? <ImprovementDetails i={v.improvement} /> : null}
       </div>
       <div className="flex shrink-0 items-center gap-2 self-center">
         {live ? (
@@ -109,7 +162,7 @@ export function ChangesList({
 }
 
 /** The Changes tab of an agent Zerolag built: its versions, one-click revert, and saved tests. */
-export function ProjectChanges({ projectId }: { projectId: string }) {
+export function ProjectChanges({ projectId, template = "chat" }: { projectId: string; template?: string }) {
   const [data, setData] = useState<Changes | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -158,6 +211,7 @@ export function ProjectChanges({ projectId }: { projectId: string }) {
             Each ready build is saved as a version. Revert switches the agent back to an earlier one.
           </p>
         </div>
+        {canImprove(template) ? <ImprovePanel projectId={projectId} onChanges={setData} /> : null}
         {error ? (
           <p role="alert" className="text-[13px] text-danger">
             {error}

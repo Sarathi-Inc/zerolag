@@ -101,7 +101,7 @@ describe("Feedback inbox", () => {
   });
 
   it("shows status chips with counts", () => {
-    const counts = { received: 1, case_waiting: 2, case_added: 3, preference: 0, duplicate: 0, dismissed: 4 };
+    const counts = { received: 1, case_waiting: 2, case_added: 3, preference: 0, duplicate: 0, dismissed: 4, proposed: 0, live: 0, reverted: 0 };
     const h = renderToStaticMarkup(createElement(StatusChips, { counts, active: null, onPick: noop }));
     expect(h).toContain("Waiting for you 2");
     expect(h).toContain("Dismissed 4");

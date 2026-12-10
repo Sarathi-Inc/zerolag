@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { CloudOff, MessageSquareText } from "lucide-react";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
+  getLatestImprovement,
+  type LatestImprovement,
   acceptFeedback,
   dismissFeedback,
   listFeedback,
@@ -17,6 +19,7 @@ import {
 } from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { SuggestBanner } from "@/components/studio/improve-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -301,6 +304,19 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
   const [error, setError] = useState<string | null>(null);
   const [askUp, setAskUp] = useState<FeedbackItem | null>(null);
   const [unreadable, setUnreadable] = useState(0);
+  const [latest, setLatest] = useState<LatestImprovement | null>(null);
+
+  // Zerolag's suggestion to improve; the tab works the same without it
+  useEffect(() => {
+    let live = true;
+    getLatestImprovement(projectId).then(
+      (l) => live && setLatest(l),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, attempt]);
 
   useEffect(() => {
     let live = true;
@@ -407,6 +423,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         />
       ) : (
         <>
+          <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} />
           <StatusChips counts={counts} active={filter} onPick={(s) => { setItems(null); setFilter(s); }} />
           {error ? (
             <p role="alert" className="text-[13px] text-danger">

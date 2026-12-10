@@ -56,6 +56,12 @@ export async function loadLatestRun(get: () => Promise<CaseRun>): Promise<CaseRu
 
 export const MAX_POLL_FAILURES = 30;
 
+/** The saved cases the current version is known to fail: those that failed in a finished run on it. */
+export function knownFailing(run: CaseRun | null, current: number | null): Set<string> {
+  if (!run || run.status !== "done" || current === null || run.version !== current) return new Set();
+  return new Set(run.results.filter((r) => !r.passed && r.caseId).map((r) => r.caseId as string));
+}
+
 /**
  * Follow a run until it ends. Stops with a plain message on a 4xx, or after too many failures in a
  * row (5xx or network), so the caller can free the Run button.
@@ -104,6 +110,8 @@ export interface SavedTestsViewProps {
   runVersion: number | null;
   run: CaseRun | null;
   running: boolean;
+  /** ids of the cases the current version fails, tagged `Known failing` */
+  knownFailing?: Set<string>;
   onAdd: () => void;
   onEdit: (c: SavedCase) => void;
   onRemove: (c: SavedCase) => void;
@@ -181,7 +189,12 @@ export function SavedTestsView(p: SavedTestsViewProps) {
               {p.cases.map((c) => (
                 <li key={c.id} className="flex flex-wrap items-start gap-3 p-4">
                   <div className="min-w-0 flex-1 basis-56">
-                    <p className="text-[15px] text-text">{inputPreview(c.case) || "(empty input)"}</p>
+                    <p className="text-[15px] text-text">
+                      {inputPreview(c.case) || "(empty input)"}
+                      {p.knownFailing?.has(c.id) ? (
+                        <span className="ml-2 rounded-full bg-danger/10 px-2 py-0.5 align-middle text-xs font-medium text-danger">Known failing</span>
+                      ) : null}
+                    </p>
                     <p className="text-[13px] text-muted">
                       {checksSummary(c.case)} · {c.source}
                     </p>
@@ -383,6 +396,7 @@ export function SavedTests({
         runVersion={runVersion}
         run={run}
         running={run?.status === "running"}
+        knownFailing={knownFailing(run, current)}
         onAdd={() => setEditor({ caseId: null, text: NEW_CASE, error: null })}
         onEdit={(c) => setEditor({ caseId: c.id, text: JSON.stringify(c.case, null, 2), error: null })}
         onRemove={setRemoving}
