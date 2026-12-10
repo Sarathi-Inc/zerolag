@@ -5,10 +5,9 @@ Owner-scoped through `OwnerScope`: another person's project or improvement is a 
 write is committed before the response is sent.
 """
 
-import difflib
 import logging
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -103,21 +102,19 @@ def _retryable(row: Improvement) -> bool:
     return False
 
 
-def _can_approve(row: Improvement) -> bool:
-    return (
-        row.status == "review" and row.regressions == 0 and row.candidate_passed > row.live_passed
-    )
-
-
-def _diff(old: str, new: str | None) -> list[dict[str, str]]:
-    if new is None:
-        return []
-    out = []
-    for line in difflib.ndiff(old.splitlines(), new.splitlines()):
-        if line.startswith("? "):
-            continue
-        out.append({"op": line[0], "text": line[2:]})
-    return out
+async def _approve_blocked(db: Any, row: Improvement) -> str | None:
+    """Why a proposal in review can't be approved, as the sentence an approval would answer;
+    None when it can (or when it isn't in review)."""
+    if row.status != "review":
+        return None
+    if row.regressions > 0:
+        return HAS_REGRESSIONS
+    if row.candidate_passed <= row.live_passed:
+        return NO_GAIN
+    build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
+    if build is None or build.status != "ready":
+        return NO_CANDIDATE
+    return None
 
 
 async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[str, Any]:
@@ -155,6 +152,7 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
             (i.version_number for i in items if i.status == "proposed" and i.version_number),
             None,
         )
+    blocked = await _approve_blocked(db, row)
     return {
         "id": row.id,
         "status": row.status,
@@ -166,7 +164,7 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "sentence": row.sentence,
         "oldRules": row.old_rules,
         "newRules": row.new_rules,
-        "diff": _diff(row.old_rules or "", row.new_rules),
+        "diff": store.diff(row.old_rules or "", row.new_rules),
         "livePassed": row.live_passed,
         "liveTotal": row.live_total,
         "candidatePassed": row.candidate_passed,
@@ -175,7 +173,8 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "results": results,
         "feedback": feedback,
         "error": error,
-        "canApprove": _can_approve(row),
+        "canApprove": row.status == "review" and blocked is None,
+        "approveBlocked": blocked,
         "canRetry": _retryable(row) and row.attempt < MAX_ATTEMPTS,
         "createdAt": _iso(row.created_at),
         "finishedAt": _iso(row.finished_at),
@@ -209,6 +208,18 @@ async def _write_back(request: Request, item_ids: list[str]) -> None:
             log.warning("couldn't write a feedback status back to an agent", exc_info=True)
 
 
+async def _refuse_closed(
+    request: Request, scope: OwnerScope, row: Improvement, reason: str, detail: str
+) -> NoReturn:
+    """Close this proposal (and any other open one) with `reason`, commit, and refuse."""
+    moved = await store.close_stale(scope.db, row.project_id, reason)
+    if row.status != "discarded":  # a failed proposal being retried
+        moved += await store.close(scope.db, row, reason)
+    await scope.db.commit()
+    await _write_back(request, moved)
+    raise HTTPException(status_code=409, detail=detail)
+
+
 async def _refuse_stale(
     request: Request, scope: OwnerScope, project: Project, row: Improvement
 ) -> None:
@@ -216,13 +227,7 @@ async def _refuse_stale(
     current = await versions_store.current_version(scope.db, project.id)
     if current is not None and current.id == row.base_version_id:
         return
-    ids = [str(i) for i in row.feedback_ids or []]
-    await store.return_to_inbox(scope.db, ids, note=f"Proposal closed: {STALE_REASON}")
-    row.status, row.stage, row.discard_reason = "discarded", None, STALE_REASON
-    row.finished_at = row.finished_at or _now()
-    await scope.db.commit()
-    await _write_back(request, ids)
-    raise HTTPException(status_code=409, detail=STALE)
+    await _refuse_closed(request, scope, row, STALE_REASON, STALE)
 
 
 async def _cap_reached(scope: OwnerScope, request: Request, owner_id: str) -> str | None:
@@ -388,6 +393,9 @@ async def retry_improvement(
     if runs.busy(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     await _refuse_stale(request, scope, project, row)
+    capped = await _cap_reached(scope, request, project.owner_id)
+    if capped:
+        raise HTTPException(status_code=429, detail=capped)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     try:
@@ -429,7 +437,7 @@ async def approve_improvement(
     await _refuse_stale(request, scope, project, row)
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
     if build is None or build.status != "ready":
-        raise HTTPException(status_code=409, detail=NO_CANDIDATE)
+        await _refuse_closed(request, scope, row, NO_CANDIDATE, NO_CANDIDATE)
     sentence = (body.sentence.strip() if body and body.sentence else None) or row.sentence
     build.candidate = False
     version = await versions_store.add_version(
@@ -445,6 +453,7 @@ async def approve_improvement(
     build_id = build.id
     await db.commit()  # hold no lock or connection while the agent redeploys
     await _write_back(request, ids)
+    await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     if deployed:
         try:
             await deploy._start_deploy(app, project.id, False, build_id=build_id)
@@ -452,7 +461,6 @@ async def approve_improvement(
             raise HTTPException(status_code=409, detail=deploy.NOT_READY_MESSAGE) from None
         except RuntimeUnavailable as e:
             raise HTTPException(status_code=503, detail=str(e)) from None
-    await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     project = await scope.get(Project, project_id)
     out = await _changes(scope, project)
     await db.commit()
@@ -476,7 +484,7 @@ async def discard_improvement(
     reason = (body.reason.strip() or None) if body and body.reason else None
     ids = [str(i) for i in row.feedback_ids or []]
     note = f"Proposal discarded: {reason}" if reason else "Proposal discarded."
-    await store.return_to_inbox(db, ids, note=note)
+    moved = await store.return_to_inbox(db, ids, note=note)
     row.status, row.stage, row.discard_reason, row.finished_at = (
         "discarded",
         None,
@@ -484,7 +492,7 @@ async def discard_improvement(
         _now(),
     )
     await db.commit()
-    await _write_back(request, ids)
+    await _write_back(request, moved)
     out = await _json(request, scope, row)
     await db.commit()
     return out

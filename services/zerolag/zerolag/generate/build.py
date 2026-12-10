@@ -502,6 +502,9 @@ async def _load(app: FastAPI, project_id: str, build_id: str) -> _State:
         )
 
 
+REBUILT_REASON = "The agent was rebuilt."
+
+
 async def _finish(
     app: FastAPI,
     project_id: str,
@@ -513,8 +516,9 @@ async def _finish(
     candidate: bool = False,
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
-    the agent's next version in the same transaction; a candidate records its own outcome
-    only."""
+    the agent's next version in the same transaction, then any improvement proposal made on
+    the old version closes; a candidate records its own outcome only."""
+    new_version = False
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -560,12 +564,30 @@ async def _finish(
                     if kind == "plan" and split_rules(prompt)[1]:
                         summary = plan_summary(build.prd_version, rules_kept=True)
                     await add_version(s, build, kind, app.state.settings, summary)
+                    new_version = True
             project = await s.get(Project, project_id)
             if not candidate and project is not None and project.status == "building":
                 project.status = status
             await s.commit()
     except Exception:
         log.exception("could not record the outcome of build %s", build_id)
+        return
+    if new_version:
+        await _close_proposals(app, project_id)
+
+
+async def _close_proposals(app: FastAPI, project_id: str) -> None:
+    """The agent was rebuilt: improvement proposals made on the old version close. Its own
+    transaction, after the version's: a failure here never loses the build (and an approval
+    still refuses a stale proposal). Never raises."""
+    from zerolag.improve import store as improve_store  # the improver imports the build
+
+    try:
+        async with app.state.sessionmaker() as s:
+            await improve_store.close_stale(s, project_id, REBUILT_REASON)
+            await s.commit()
+    except Exception:
+        log.exception("could not close the improvement proposals of project %s", project_id)
 
 
 async def _rebuild(app: FastAPI, state: _State, slots: dict[str, str]) -> None:

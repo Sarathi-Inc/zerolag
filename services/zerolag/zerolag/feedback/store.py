@@ -23,6 +23,7 @@ OVER_CAP = f"This agent has {MAX_ITEMS} feedback items waiting. Dismiss some fir
 # Deleted first when the agent is at the cap, in this order, oldest first within a status.
 GONE = "This user's feedback was deleted from the agent."
 GONE_NOTE = "Deleted from the agent."
+# Proposed, live and reverted items are never deleted.
 TRIM_ORDER = ("dismissed", "duplicate", "preference")
 
 
@@ -61,6 +62,21 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+VERSIONED_TEXT = {
+    "proposed": "In v{n} (proposed)",
+    "live": "Live in v{n}",
+    "reverted": "Reverted in v{n}",
+}
+
+
+def status_text(item: FeedbackItem) -> str:
+    """The status as people read it: with its version when it has one ("Live in v6")."""
+    template = VERSIONED_TEXT.get(item.status)
+    if template is not None and item.version_number is not None:
+        return template.format(n=item.version_number)
+    return STATUS_TEXT[item.status]
+
+
 def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
     """The item for Studio. The user's id never leaves Zerolag; `hasUser` says there is one."""
     content = content_of(item, settings)
@@ -78,7 +94,7 @@ def item_json(item: FeedbackItem, settings: Any) -> dict[str, Any]:
         "labelReason": item.label_reason,
         "duplicateOf": item.duplicate_of,
         "status": item.status,
-        "statusText": STATUS_TEXT[item.status],
+        "statusText": status_text(item),
         "statusNote": item.status_note,
         "draft": draft_of(item, settings),
         "caseId": item.case_id,
@@ -158,6 +174,14 @@ def is_pending(item: FeedbackItem) -> bool:
     return item.source == "caller" and (item.pushed_status or "received") != item.status
 
 
+def _pushed_note(item: FeedbackItem) -> str | None:
+    """The note sent with a status: the version text ("Live in v6") for a status that has a
+    version, otherwise the item's own note."""
+    if item.status in VERSIONED_TEXT and item.version_number is not None:
+        return status_text(item)
+    return item.status_note
+
+
 _push_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 
@@ -186,7 +210,7 @@ async def push_item(app: Any, src: Any, item_id: str) -> bool:
                     return True
             except ConnectionsError:
                 pass
-            fid, status, note = item.agent_feedback_id, item.status, item.status_note
+            fid, status, note = item.agent_feedback_id, item.status, _pushed_note(item)
             await db.commit()
         body = {"status": status, "note": (note or "")[:NOTE_MAX] or None}
         try:

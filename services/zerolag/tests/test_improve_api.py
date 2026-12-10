@@ -155,8 +155,13 @@ async def test_approve_refused_when_not_in_review(app, monkeypatch):
 
 async def test_approve_stale_closes_the_proposal(app, monkeypatch):
     c, _oid, pid, _v2, iid, ids, _fr = await _reviewed(app, monkeypatch)
-    r = await c.post("/api/projects/" + pid + "/changes/revert", json={"version": 1})
-    assert r.status_code == 200, r.text
+    # the agent changed without closing the proposal (a revert or rebuild closes it itself)
+    async with app.state.sessionmaker() as s:
+        v1 = await s.scalar(
+            select(AgentVersion).where(AgentVersion.project_id == pid, AgentVersion.number == 1)
+        )
+        (await s.get(Project, pid)).current_version_id = v1.id
+        await s.commit()
     r = await c.post(_url(pid, f"/{iid}/approve"), json={})
     assert (r.status_code, r.json()["detail"]) == (
         409,
