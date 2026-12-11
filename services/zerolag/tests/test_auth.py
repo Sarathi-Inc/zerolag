@@ -201,3 +201,8 @@ def test_settings_signup_allowed(settings):
     assert limited.signup_allowed("BOB@example.com ")
     assert not limited.signup_allowed("")
     assert not limited.signup_allowed("alice@example.com")
+    for junk in (",", " , "):
+        closed = settings.model_copy(update={"signup_emails": junk})
+        assert not closed.signup_allowed("x@y.com")
+    blank = settings.model_copy(update={"signup_emails": "   "})
+    assert blank.signup_allowed("x@y.com")

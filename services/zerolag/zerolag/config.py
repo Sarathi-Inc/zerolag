@@ -130,6 +130,9 @@ class Settings(BaseSettings):
         return f"{self.public_base_url.rstrip('/')}/agents/{slug}"
 
     def signup_allowed(self, email: str) -> bool:
-        """Whether this email may sign up: always when no list is set, else only listed ones."""
+        """Open when the raw value is blank; otherwise only listed emails (a list that
+        parses to nothing lets nobody in)."""
+        if not self.signup_emails.strip():
+            return True
         listed = {e.strip().lower() for e in self.signup_emails.split(",") if e.strip()}
-        return not listed or email.strip().lower() in listed
+        return email.strip().lower() in listed

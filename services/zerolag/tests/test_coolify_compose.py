@@ -25,6 +25,11 @@ def test_api_hosted_settings():
     assert env["ZEROLAG_RUNTIME"] == "docker"
     assert env["ZEROLAG_DOCKER_NETWORK"] == "zerolag_agents"
     assert env["ZEROLAG_SIGNUP_EMAILS"].startswith("${ZEROLAG_SIGNUP_EMAILS:?")
+    assert env["ZEROLAG_SECRET_KEY"].startswith("${ZEROLAG_SECRET_KEY:?")
+    assert env["ZEROLAG_BUILDER_MODEL"] == "${ZEROLAG_BUILDER_MODEL:-anthropic/claude-sonnet-5-5}"
+    assert "OPENAI_BUILDER_MODEL" not in env
+    assert "TAVILY_API_KEY" in env
+    assert env["ZEROLAG_DEFAULT_DAILY_CAP_USD"] == "${ZEROLAG_DEFAULT_DAILY_CAP_USD:-20.00}"
 
 
 def test_no_default_password():

@@ -66,7 +66,7 @@
 
 **Interfaces:**
 - Consumes: `ZEROLAG_SIGNUP_EMAILS` (Task 1).
-- Produces: compose services `postgres`, `api`, `studio`, `searxng`; network `zerolag_agents`; variables Coolify must supply: `SERVICE_PASSWORD_POSTGRES` (Coolify magic variable, generated), `ZEROLAG_SIGNUP_EMAILS`, `DOCKER_GID`, `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BUILDER_MODEL`, `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`.
+- Produces: compose services `postgres`, `api`, `studio`, `searxng`; network `zerolag_agents`; variables Coolify must supply: `SERVICE_PASSWORD_POSTGRES` (Coolify magic variable, generated), `ZEROLAG_SIGNUP_EMAILS`, `DOCKER_GID`, `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZEROLAG_BUILDER_MODEL`, `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`.
 
 - [ ] **Step 1: Write the failing test** that loads the YAML with `yaml.safe_load` (repo root resolved from the test file) and asserts:
   - `test_no_host_ports`: no service has a `ports` key.
