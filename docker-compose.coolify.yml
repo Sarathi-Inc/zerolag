@@ -29,7 +29,9 @@ services:
       ZEROLAG_DOCKER_NETWORK: zerolag_agents
       ZEROLAG_AGENT_GATEWAY_URL: http://api:8000/gateway
       ZEROLAG_PUBLIC_BASE_URL: https://zerolag-api.apps.chittansh.com
-      ZEROLAG_STUDIO_BASE_URL: https://zerolag.apps.chittansh.com
+      # The Studio's public address (app-connection callbacks return here). The Studio may answer
+      # on several domains in Coolify; this one is where people should sign in.
+      ZEROLAG_STUDIO_BASE_URL: ${ZEROLAG_STUDIO_BASE_URL:-https://zerolag.apps.chittansh.com}
       ZEROLAG_COOKIE_SECURE: "true"
       # Only these emails can sign up. Empty would open sign-up, so it must be set.
       ZEROLAG_SIGNUP_EMAILS: ${ZEROLAG_SIGNUP_EMAILS:?set the comma-separated emails allowed to sign up}
