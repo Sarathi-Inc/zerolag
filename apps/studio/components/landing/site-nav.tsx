@@ -17,7 +17,7 @@ export function SiteNav() {
     <NavHairline>
       <div className="wrap">
         <a className="brand" href="#top" aria-label="Zerolag home">
-          <LogoMark className="size-[26px]" />
+          <LogoMark variant="bare" className="size-[26px]" />
           Zerolag
         </a>
         <nav className="nav-links" aria-label="Sections">

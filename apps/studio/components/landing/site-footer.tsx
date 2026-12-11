@@ -10,7 +10,7 @@ export function SiteFooter() {
         <div>
           {/* Named "Zerolag" (the nav's link is "Zerolag home"); both go back to the top. */}
           <a className="brand" href="#top">
-            <LogoMark className="size-[26px]" />
+            <LogoMark variant="bare" className="size-[26px]" />
             Zerolag
           </a>
           <p className="tagline">Self-evolving AI employees you can depend on.</p>

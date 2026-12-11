@@ -1,19 +1,33 @@
 import { cn } from "@/lib/utils";
 
 /**
- * The Zerolag mark: a slashed zero on a rounded tile. The slash runs past the ring toward the
- * top-right corner, a zero that is already moving. The tile takes `currentColor` (text-primary by
- * default); the glyph uses the primary foreground so it stays legible in both themes.
+ * The Zerolag mark, the "proof ring": the zero of Zerolag closes with a check that breaks out of
+ * the ring, a loop that ends in proof. Chittansh family colours: indigo ring, jade check.
+ *
+ * - `tile` (default): white ring and bright jade check on a deep-ink tile, the same as the favicon
+ *   and app icon (`app/icon.svg`, `app/favicon.ico`, `app/apple-icon.png`). Reads in both themes.
+ * - `bare`: no tile; indigo ring and jade check, lightened in the dark theme. For open layouts such
+ *   as the landing page.
  */
-export function LogoMark({ className }: { className?: string }) {
+export function LogoMark({ className, variant = "tile" }: { className?: string; variant?: "tile" | "bare" }) {
+  const ring = variant === "tile" ? "text-white" : "text-[#3b30e6] dark:text-[#9c96ff]";
+  const check = variant === "tile" ? "text-[#2fd3a2]" : "text-[#0fa37f] dark:text-[#2fd3a2]";
+  const mark = (
+    <g transform="translate(-3 3)" fill="none" strokeLinecap="round" strokeLinejoin="round">
+      <path className={ring} d="M65 24.02A30 30 0 1 0 78.98 57.76" stroke="currentColor" strokeWidth="14" />
+      <path className={check} d="M44 48 56 60 88 22" stroke="currentColor" strokeWidth="12" />
+    </g>
+  );
   return (
-    <svg viewBox="0 0 32 32" aria-hidden="true" className={cn("size-6 shrink-0 text-primary-solid", className)}>
-      <rect width="32" height="32" rx="9" fill="currentColor" />
-      <path d="M0 9a9 9 0 0 1 9-9h14a9 9 0 0 1 9 9v3C22 8 10 8 0 13z" fill="white" opacity="0.14" />
-      <g fill="none" stroke="var(--primary-foreground)" strokeLinecap="round">
-        <ellipse cx="15" cy="17" rx="6" ry="7.75" strokeWidth="2.75" />
-        <path d="M10.25 23.5 23.5 6.75" strokeWidth="2.75" />
-      </g>
+    <svg viewBox="0 0 100 100" aria-hidden="true" className={cn("size-6 shrink-0", className)}>
+      {variant === "tile" ? (
+        <>
+          <rect width="100" height="100" rx="26" fill="#0e1630" />
+          <g transform="translate(50 50) scale(0.66) translate(-50.5 -53)">{mark}</g>
+        </>
+      ) : (
+        mark
+      )}
     </svg>
   );
 }
