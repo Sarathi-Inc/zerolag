@@ -1,8 +1,11 @@
 from datetime import UTC, datetime, timedelta
 
+import httpx
+import pytest_asyncio
 from sqlalchemy import select, update
 
 from zerolag.accounts.models import LoginSession, User
+from zerolag.app import create_app
 
 PW = "correct-horse-battery"
 
@@ -143,3 +146,63 @@ async def test_me_time_zone_needs_a_session_and_json(client):
         "/api/auth/me", json={"timezone": "UTC"}, headers={"Authorization": "Bearer zlm_x"}
     )
     assert r.status_code == 401
+
+
+ALLOWLIST = " Bob@Example.com, ,carol@example.com "
+
+
+@pytest_asyncio.fixture
+async def invite_client(app, settings, upstream_mock, fake_target):
+    """A second app on the same database whose sign-up is limited to ALLOWLIST."""
+    limited = create_app(
+        settings.model_copy(update={"signup_emails": ALLOWLIST}),
+        upstream=upstream_mock.client,
+        target=fake_target,
+        agent_http=fake_target.client(),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=limited), base_url="http://test"
+    ) as c:
+        yield c
+    await limited.state.agent_http.aclose()
+    await limited.state.engine.dispose()
+
+
+async def test_signup_allowlist_lets_listed_email_in(invite_client):
+    r = await _signup(invite_client, "bob@example.com")
+    assert r.status_code == 201
+
+
+async def test_signup_allowlist_refuses_others(invite_client, app):
+    r = await _signup(invite_client, "alice@example.com")
+    assert r.status_code == 403
+    assert r.json() == {"detail": "Sign-up is by invitation only."}
+    async with app.state.sessionmaker() as s:
+        assert (await s.scalar(select(User.id))) is None
+
+
+async def test_signup_allowlist_refuses_existing_unlisted_email_with_403(client, invite_client):
+    assert (await _signup(client)).status_code == 201
+    r = await _signup(invite_client)
+    assert r.status_code == 403
+
+
+async def test_login_not_gated_by_allowlist(client, invite_client):
+    assert (await _signup(client)).status_code == 201
+    r = await invite_client.post(
+        "/api/auth/login", json={"email": "alice@example.com", "password": PW}
+    )
+    assert r.status_code == 200
+
+
+def test_settings_signup_allowed(settings):
+    assert settings.signup_allowed("x@y.com")
+    limited = settings.model_copy(update={"signup_emails": ALLOWLIST})
+    assert limited.signup_allowed("BOB@example.com ")
+    assert not limited.signup_allowed("")
+    assert not limited.signup_allowed("alice@example.com")
+    for junk in (",", " , "):
+        closed = settings.model_copy(update={"signup_emails": junk})
+        assert not closed.signup_allowed("x@y.com")
+    blank = settings.model_copy(update={"signup_emails": "   "})
+    assert blank.signup_allowed("x@y.com")

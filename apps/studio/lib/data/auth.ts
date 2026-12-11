@@ -10,6 +10,7 @@ export interface Me {
 
 export const AUTH_ERRORS = {
   duplicate: "An account with this email already exists",
+  inviteOnly: "Sign-up is by invitation only.",
   badCredentials: "Email or password is incorrect",
 } as const;
 
@@ -17,6 +18,7 @@ export const AUTH_ERRORS = {
 export function authMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return AUTH_ERRORS.duplicate;
+    if (err.status === 403) return AUTH_ERRORS.inviteOnly;
     if (err.status === 401) return AUTH_ERRORS.badCredentials;
   }
   return errorMessage(err, "Couldn't reach Zerolag. Try again.");

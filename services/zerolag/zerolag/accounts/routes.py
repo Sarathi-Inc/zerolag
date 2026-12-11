@@ -45,11 +45,14 @@ def _set_cookie(request: Request, response: Response, token: str) -> None:
 
 @router.post("/signup", status_code=201, dependencies=[Depends(require_json)])
 async def signup(body: Credentials, request: Request, response: Response, db: Db) -> dict:
+    settings = request.app.state.settings
     try:
-        user = await service.signup(db, body.email, body.password)
+        user = await service.signup(db, settings, body.email, body.password)
+    except service.InviteOnly:
+        raise HTTPException(403, "Sign-up is by invitation only.") from None
     except service.EmailTaken:
         raise HTTPException(409, "An account with this email already exists") from None
-    token = await service.create_session(db, request.app.state.settings, user)
+    token = await service.create_session(db, settings, user)
     _set_cookie(request, response, token)
     return {"id": user.id, "email": user.email}
 

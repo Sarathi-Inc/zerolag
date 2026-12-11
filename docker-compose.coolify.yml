@@ -1,0 +1,115 @@
+name: zerolag
+
+# The hosted stack, deployed by Coolify. Coolify supplies the variables (there is no .env
+# file here) and generates SERVICE_PASSWORD_POSTGRES. No service publishes a host port:
+# Coolify's proxy routes the public domains to the studio (3000) and the api (8000).
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: zerolag
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: zerolag
+    volumes:
+      - zerolag-pg:/var/lib/postgresql/data
+      - ./deploy/postgres/init.coolify.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zerolag -d zerolag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: services/zerolag/Dockerfile
+    environment:
+      ZEROLAG_DATABASE_URL: postgresql+asyncpg://zerolag:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/zerolag
+      ZEROLAG_RUNTIME: docker
+      ZEROLAG_DOCKER_NETWORK: zerolag_agents
+      ZEROLAG_AGENT_GATEWAY_URL: http://api:8000/gateway
+      ZEROLAG_PUBLIC_BASE_URL: https://zerolag-api.apps.chittansh.com
+      ZEROLAG_STUDIO_BASE_URL: https://zerolag.apps.chittansh.com
+      ZEROLAG_COOKIE_SECURE: "true"
+      # Only these emails can sign up. Empty would open sign-up, so it must be set.
+      ZEROLAG_SIGNUP_EMAILS: ${ZEROLAG_SIGNUP_EMAILS:?set the comma-separated emails allowed to sign up}
+      ZEROLAG_SECRET_KEY: ${ZEROLAG_SECRET_KEY:?set a Fernet key}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ZEROLAG_BUILDER_MODEL: ${ZEROLAG_BUILDER_MODEL:-anthropic/claude-sonnet-5-5}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      ZEROLAG_DEFAULT_DAILY_CAP_USD: ${ZEROLAG_DEFAULT_DAILY_CAP_USD:-20.00}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
+      BROWSERBASE_API_KEY: ${BROWSERBASE_API_KEY:-}
+      BROWSERBASE_PROJECT_ID: ${BROWSERBASE_PROJECT_ID:-}
+      ZEROLAG_KNOWLEDGE_DIR: /var/lib/zerolag/knowledge
+      ZEROLAG_KNOWLEDGE_WARM_MODELS: "true"
+    # The Docker socket is root-equivalent on the host: whoever controls the API can start
+    # any container. It is mounted on the user's own Coolify host by decision of 2026-12-11,
+    # on condition that sign-up stays invite-only (ZEROLAG_SIGNUP_EMAILS).
+    # The API runs as a non-root user, so it joins the socket's group.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - zerolag_knowledge:/var/lib/zerolag/knowledge
+      - zerolag_models:/home/zerolag/.cache
+    group_add:
+      - "${DOCKER_GID:?set to the docker socket's group id}"
+    networks:
+      - default
+      - agents
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Web search for agents (the web_search tool). Internal only; the API calls it at
+  # http://searxng:8080.
+  searxng:
+    image: searxng/searxng:2026.11.26-b5605b8f2
+    # Fails closed: a random secret is generated at each start when SEARXNG_SECRET is unset.
+    entrypoint:
+      - sh
+      - -c
+      - 'export SEARXNG_SECRET="$${SEARXNG_SECRET:-$$(cat /proc/sys/kernel/random/uuid)$$(cat /proc/sys/kernel/random/uuid)}"; exec /usr/local/searxng/entrypoint.sh'
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+
+  studio:
+    build:
+      context: apps/studio
+      args:
+        # baked into the /api/* rewrite at build time (next.config.ts)
+        API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  # Where agent containers run. Postgres is not attached to it.
+  agents:
+    name: zerolag_agents
+    labels:
+      zerolag.managed: "true"
+
+volumes:
+  zerolag_knowledge:
+  zerolag_models:
+  zerolag-pg:
