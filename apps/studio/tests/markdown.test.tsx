@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Markdown } from "@/components/studio/markdown";
+import { plainText } from "@/components/studio/rich-text";
 
 const render = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
 
@@ -41,7 +42,7 @@ describe("Markdown", () => {
     const out = render("<script>alert(1)</script><img src=x onerror=alert(1)><b>hi</b>");
     expect(out).not.toContain("<script");
     expect(out).not.toContain("<img");
-    expect(out).not.toContain("onerror=");
+    expect(out).not.toMatch(/<[^>]*onerror=/);
     expect(out).not.toContain("<b>");
   });
 
@@ -50,5 +51,34 @@ describe("Markdown", () => {
     expect(out).not.toContain("<img");
     expect(out).toContain("chart");
     expect(out).toContain('href="https://t.example/p.gif"');
+  });
+
+  it("keeps single line breaks", () => {
+    const out = render("Name: Ada\nEmail: a@b.example");
+    expect(out).toMatch(/<p class="[^"]*whitespace-pre-line[^"]*">Name: Ada\nEmail: /);
+  });
+
+  it("shows HTML-like text literally", () => {
+    const out = render("Use Vec<T> and a <b> c");
+    expect(out).toContain("Vec&lt;T&gt;");
+    expect(out).toContain("&lt;b&gt;");
+    expect(out).not.toContain("<b>");
+  });
+
+  it("hides the footnotes label from sight", () => {
+    const out = render("Hi[^1]\n\n[^1]: note");
+    const m = /<h\d[^>]*>Footnotes<\/h\d>/.exec(out);
+    expect(m?.[0]).toContain("sr-only");
+  });
+
+  it("mailto links do not open a new tab", () => {
+    const out = render("[mail](mailto:a@b.example)");
+    expect(out).toContain('href="mailto:a@b.example"');
+    expect(out).not.toContain("target=");
+    expect(out).toContain('rel="noopener noreferrer"');
+  });
+
+  it("plainText strips markdown markers for streaming", () => {
+    expect(plainText("## Title\nsee [site](https://a.example) and `x`")).toBe("Title\nsee site and x");
   });
 });

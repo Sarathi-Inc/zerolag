@@ -7,5 +7,10 @@ export function RichText({ text }: { text: string; links?: boolean }) {
 
 /** The text as it reads once rendered: markdown markers removed (for streaming and announcements). */
 export function plainText(text: string): string {
-  return text.replace(/\*\*/g, "").replace(/^\s*[-*]\s+/gm, "• ");
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/`/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*[-*]\s+/gm, "• ");
 }

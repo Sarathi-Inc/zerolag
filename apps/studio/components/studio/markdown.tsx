@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 
 /**
  * Safe GitHub-flavoured Markdown for answers. Answers are untrusted (they can
- * quote web pages and tool output): raw HTML is skipped, only http, https and
+ * quote web pages and tool output): raw HTML shows as literal text (never as elements), only http, https and
  * mailto links survive, and images never load (they show as a link).
  */
 
@@ -19,14 +19,29 @@ const LINK_CLASS =
 
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
   if (!href) return <span>{children}</span>;
+  const tab = /^mailto:/i.test(href.trim()) ? {} : { target: "_blank" };
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
+    <a href={href} {...tab} rel="noopener noreferrer" className={LINK_CLASS}>
       {children}
     </a>
   );
 }
 
+const cx = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ");
+
+type MdNode = { type: string; value?: string; children?: MdNode[] };
+
+/** Raw HTML is never rendered: html nodes become plain text, which React escapes. */
+function htmlAsText() {
+  const walk = (node: MdNode) => {
+    if (node.type === "html") node.type = "text";
+    node.children?.forEach(walk);
+  };
+  return (tree: MdNode) => walk(tree);
+}
+
 const components: Components = {
+  p: ({ children }) => <p className="whitespace-pre-line">{children}</p>,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => {
     const label = alt || "image";
@@ -45,12 +60,12 @@ const components: Components = {
     </pre>
   ),
   code: ({ children, className }) => <code className={className}>{children}</code>,
-  h1: ({ children }) => <h3 className="mt-2 text-[17px] font-semibold text-text first:mt-0">{children}</h3>,
-  h2: ({ children }) => <h3 className="mt-2 text-[15px] font-semibold text-text first:mt-0">{children}</h3>,
-  h3: ({ children }) => <h4 className="mt-2 text-[15px] font-semibold text-text first:mt-0">{children}</h4>,
-  h4: ({ children }) => <h5 className="mt-2 text-[15px] font-medium text-text first:mt-0">{children}</h5>,
-  h5: ({ children }) => <h5 className="mt-2 text-[15px] font-medium text-text first:mt-0">{children}</h5>,
-  h6: ({ children }) => <h5 className="mt-2 text-[15px] font-medium text-text first:mt-0">{children}</h5>,
+  h1: ({ children, className }) => <h3 className={cx("mt-2 text-[17px] font-semibold text-text first:mt-0", className)}>{children}</h3>,
+  h2: ({ children, className }) => <h3 className={cx("mt-2 text-[15px] font-semibold text-text first:mt-0", className)}>{children}</h3>,
+  h3: ({ children, className }) => <h4 className={cx("mt-2 text-[15px] font-semibold text-text first:mt-0", className)}>{children}</h4>,
+  h4: ({ children, className }) => <h5 className={cx("mt-2 text-[15px] font-medium text-text first:mt-0", className)}>{children}</h5>,
+  h5: ({ children, className }) => <h5 className={cx("mt-2 text-[15px] font-medium text-text first:mt-0", className)}>{children}</h5>,
+  h6: ({ children, className }) => <h5 className={cx("mt-2 text-[15px] font-medium text-text first:mt-0", className)}>{children}</h5>,
   ul: ({ children }) => (
     <ul className="flex list-disc flex-col gap-1 pl-5 marker:text-muted">{children}</ul>
   ),
@@ -66,7 +81,7 @@ const components: Components = {
 export function Markdown({ text }: { text: string }) {
   return (
     <div className="flex flex-col gap-2 text-[15px] break-words text-text [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-surface-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[13px]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={safeUrl} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, htmlAsText]} urlTransform={safeUrl} components={components}>
         {text}
       </ReactMarkdown>
     </div>
