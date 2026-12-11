@@ -90,6 +90,19 @@ The compose file pins `ZEROLAG_RUNTIME=docker`; `inprocess` is for e2e/dev only.
 > `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` before `docker compose up`. Without the
 > socket, Test and Deploy answer "Zerolag can't start agents here".
 
+### Deploy on Coolify
+
+`docker-compose.coolify.yml` is the hosted, invite-only stack: no host ports, no `.env` file,
+a generated Postgres password, secure cookies. Coolify must have these variables:
+
+- `SERVICE_PASSWORD_POSTGRES` (Coolify generates it)
+- `ZEROLAG_SIGNUP_EMAILS` (required: comma-separated emails allowed to sign up)
+- `DOCKER_GID` (required: the Docker socket's group id on the host)
+- `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BUILDER_MODEL`,
+  `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`
+
+To invite someone, add their email to `ZEROLAG_SIGNUP_EMAILS` and restart the API.
+
 Calling a deployed agent (use your slug and key; every call except the A2A card needs the key):
 
 ```bash
