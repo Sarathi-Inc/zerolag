@@ -63,6 +63,8 @@ class Settings(BaseSettings):
     task_tool_rpm_limit: int = 600
     session_days: int = 30
     cookie_secure: bool = False
+    # Comma-separated emails allowed to sign up; empty = anyone (local use). The hosted stack requires it.
+    signup_emails: str = ""
     login_max_failures: int = 10
     login_window_minutes: int = 15
     builder_model: str = "anthropic/claude-sonnet-5-5"
@@ -126,3 +128,8 @@ class Settings(BaseSettings):
 
     def agent_public_url(self, slug: str) -> str:
         return f"{self.public_base_url.rstrip('/')}/agents/{slug}"
+
+    def signup_allowed(self, email: str) -> bool:
+        """Whether this email may sign up: always when no list is set, else only listed ones."""
+        listed = {e.strip().lower() for e in self.signup_emails.split(",") if e.strip()}
+        return not listed or email.strip().lower() in listed

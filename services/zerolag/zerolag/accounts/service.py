@@ -15,6 +15,10 @@ class EmailTaken(Exception):
     pass
 
 
+class InviteOnly(Exception):
+    pass
+
+
 class BadCredentials(Exception):
     pass
 
@@ -34,7 +38,9 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def signup(db: AsyncSession, email: str, password: str) -> User:
+async def signup(db: AsyncSession, settings: Settings, email: str, password: str) -> User:
+    if not settings.signup_allowed(email):
+        raise InviteOnly
     user = User(email=normalize_email(email), password_hash=hash_password(password))
     db.add(user)
     try:
