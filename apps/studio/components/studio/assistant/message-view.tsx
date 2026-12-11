@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
+import { Markdown } from "../markdown";
 import {
   EMPLOYEE_SUGGESTS,
   EMPLOYEE_TITLE,
@@ -150,7 +151,7 @@ export function MessageView({ msg, all, rate }: { msg: Msg; all: Msg[]; rate?: R
       );
     case "result": {
       const runId = rate ? finalAnswerJob(msg, all, rate.job) : null;
-      const text = <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+      const text = <Markdown text={str(msg.body.text)} />;
       if (!rate || !runId) return text;
       return (
         <div className="flex flex-col gap-1">
@@ -166,6 +167,6 @@ export function MessageView({ msg, all, rate }: { msg: Msg; all: Msg[]; rate?: R
             {str(msg.body.text)}
           </div>
         );
-      return <p className="text-[15px] whitespace-pre-wrap text-text">{str(msg.body.text)}</p>;
+      return <Markdown text={str(msg.body.text)} />;
   }
 }

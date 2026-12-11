@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Composer } from "./composer";
+import { Markdown } from "./markdown";
 import { Message } from "./message";
 import { StatusChip } from "./status-chip";
 import { RateRun } from "./rate-run";
@@ -410,7 +411,7 @@ function ChatPlayground({
                   The agent couldn&apos;t answer: {t.reply.error ?? "something went wrong."}
                 </p>
               ) : (
-                <p className="whitespace-pre-wrap">{t.reply.output}</p>
+                <Markdown text={t.reply.output ?? ""} />
               )}
               {t.run ? <RunFacts run={t.run} /> : null}
               {t.reply?.status === "succeeded" ? (
@@ -538,7 +539,7 @@ function IoPlayground({ projectId, onGone }: { projectId: string; onGone: () => 
                   <code>{JSON.stringify(json, null, 2)}</code>
                 </pre>
               ) : reply.output ? (
-                <p className="text-[15px] leading-6 whitespace-pre-wrap text-text">{reply.output}</p>
+                <Markdown text={reply.output} />
               ) : null}
               {run ? <RunFacts run={run} /> : null}
               {reply.status === "succeeded" ? (
