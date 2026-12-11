@@ -49,14 +49,25 @@ def test_agents_network_labelled():
     assert agents["labels"]["zerolag.managed"] == "true"
 
 
-def test_postgres_image_and_init():
-    postgres = compose()["services"]["postgres"]
-    assert postgres["image"] == "pgvector/pgvector:pg17"
-    mount = "./deploy/postgres/init.coolify.sql"
-    assert any(v.startswith(mount + ":") for v in postgres["volumes"])
-    sql = (ROOT / "deploy/postgres/init.coolify.sql").read_text()
-    statements = [s.strip() for s in sql.split(";") if s.strip()]
-    assert statements == ["CREATE DATABASE zerolag_dbos"]
+def test_postgres_image():
+    # No init script: DBOS creates its own `zerolag_dbos` database on first start.
+    assert compose()["services"]["postgres"]["image"] == "pgvector/pgvector:pg17"
+
+
+def test_no_repo_file_bind_mounts():
+    # Coolify turns a bind-mounted repo file into an empty directory, so the hosted stack
+    # bakes files into images instead.
+    for name, service in compose()["services"].items():
+        for volume in service.get("volumes", []):
+            assert not str(volume).startswith("./"), (name, volume)
+
+
+def test_searxng_settings_baked_in():
+    searxng = compose()["services"]["searxng"]
+    assert searxng["build"]["context"] == "deploy/searxng"
+    dockerfile = (ROOT / "deploy/searxng/Dockerfile").read_text()
+    assert "FROM searxng/searxng:2026.11.26-b5605b8f2" in dockerfile
+    assert "COPY settings.yml /etc/searxng/settings.yml" in dockerfile
 
 
 def test_no_env_file():
