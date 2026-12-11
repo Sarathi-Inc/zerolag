@@ -35,8 +35,10 @@ test("nav goes to sign-up, sign-in and the sections", async ({ page }) => {
   await page.goto("/");
   const nav = page.getByRole("banner");
   await expect(nav.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/sign-up");
-  test.skip(!isDesktop(), "section links and Sign in collapse on smaller screens");
+  // Sign in stays reachable at every width (GitHub's button gives way on phones instead).
+  await expect(nav.getByRole("link", { name: "Sign in" })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/sign-in");
+  test.skip(!isDesktop(), "section links collapse on smaller screens");
   await nav.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "How it learns" }).click();
   await expect(page).toHaveURL(/#proof$/);
   await nav.getByRole("link", { name: "Sign in" }).click();
@@ -91,7 +93,7 @@ test("comparison table has a Zerolag column", async ({ page }) => {
   await page.goto("/");
   const table = page.locator("#compare").getByRole("table");
   await expect(table.getByRole("columnheader", { name: /^Zerolag/ })).toBeVisible();
-  await expect(table.getByRole("row")).toHaveCount(7);
+  await expect(table.getByRole("row")).toHaveCount(6);
 });
 
 test("API, MCP and A2A tabs switch panels", async ({ page }) => {

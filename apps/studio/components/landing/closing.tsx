@@ -12,7 +12,7 @@ export function Closing() {
         <h2 id="start-title">
           Hand over the first job <em>this week.</em>
         </h2>
-        <p>Free during the preview. Start with one job you are tired of checking.</p>
+        <p>Free during the invite-only preview. Start with one job you are tired of checking.</p>
         <div className="hero-cta">
           <Link className="rcta sf" href="/sign-up">
             <ChittanshMark />
@@ -24,7 +24,7 @@ export function Closing() {
           </ExternalLink>
         </div>
         <p className="under">
-          Want to talk it through first? <ExternalLink href={BOOK_A_CALL_URL}>Book a call with the founders</ExternalLink>.
+          Need an invite, or want to talk it through first? <ExternalLink href={BOOK_A_CALL_URL}>Book a call with the founders</ExternalLink>.
         </p>
       </div>
     </section>

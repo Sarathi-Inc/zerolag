@@ -4,7 +4,7 @@ import { ClockIcon, CycleIcon, KeyIcon, ShieldIcon } from "./icons";
 const PROMISES: { title: string; text: string; icon: ReactNode; mark: string; receipt: string }[] = [
   {
     title: "Tested",
-    text: "Every employee is tested on real examples of your work before it goes live, and again before any change.",
+    text: "Built agents pass their test cases before they go live. Every correction you make becomes a saved test that each later change must pass.",
     icon: <ShieldIcon />,
     mark: "✓",
     receipt: "24 of 24 saved tests passed · v12",
@@ -25,7 +25,7 @@ const PROMISES: { title: string; text: string; icon: ReactNode; mark: string; re
   },
   {
     title: "Yours",
-    text: "Zerolag is open source and runs on your own servers. The agents you build are real code you can take anywhere.",
+    text: "Zerolag is open source, so you can run it on your own servers. The agents you build are real code you can take anywhere.",
     icon: <KeyIcon />,
     mark: "↗",
     receipt: "API · MCP · A2A · download the package",

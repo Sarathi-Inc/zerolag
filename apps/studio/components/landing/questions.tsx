@@ -15,7 +15,7 @@ const QUESTIONS = [
   },
   {
     q: "What if a better model comes out?",
-    a: "Switch to it. Your employees keep their rules, tests and memory. Only the model underneath changes.",
+    a: "Your employees keep their rules, tests and memory, because those live in Zerolag, not in the model. Whoever runs Zerolag can move to a newer model, and the saved tests show whether the work still holds.",
   },
   {
     q: "Who owns what we build?",

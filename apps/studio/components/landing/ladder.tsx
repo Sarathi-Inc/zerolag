@@ -54,7 +54,7 @@ export function Ladder() {
               <span className="here">Where Zerolag takes you</span>
             </div>
             <h3>Own</h3>
-            <p>Each employee is tested and versioned, improves only with your approval, and runs on a system you own.</p>
+            <p>Each employee is tested and versioned, improves only with your approval, and can run on a system you own.</p>
           </li>
         </LadderRise>
       </div>

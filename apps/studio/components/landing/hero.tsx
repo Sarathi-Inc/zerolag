@@ -53,7 +53,7 @@ export function Hero() {
           </span>
           <span>
             <CheckIcon />
-            Your choice of model
+            Every change versioned
           </span>
         </div>
         <TeamPreview />

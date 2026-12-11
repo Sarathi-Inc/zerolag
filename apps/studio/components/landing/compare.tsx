@@ -1,6 +1,5 @@
 const ROWS = [
-  { label: "Runs on", personal: "The maker's cloud", open: "Your computer or server", zerolag: "Your server, always on" },
-  { label: "AI model", personal: "The maker's", open: "Your choice, or local", zerolag: "Your choice: Claude or GPT today" },
+  { label: "Runs on", personal: "The maker's cloud", open: "Your computer or server", zerolag: "Our hosted preview, or your own server" },
   { label: "Open source", personal: "No", open: "Yes", zerolag: "Yes" },
   { label: "Built for", personal: "One person", open: "One person or a small business", zerolag: "Businesses that need proof" },
   {

@@ -1,5 +1,4 @@
 import { CodeTabs } from "./code-tabs";
-import { ModelName } from "./model-name";
 
 const KEEPS = ["Memory", "Rules they learned", "Approvals", "App connections", "Saved tests", "Versions", "Activity log"];
 
@@ -80,9 +79,9 @@ export function Ownership() {
             <span className="lbl">Rented</span>
             <div>
               <h3>
-                The model: <ModelName />
+                The model: <span className="model-name">Claude</span>
               </h3>
-              <p>Swap it any day. Your saved tests show whether the new one is as good.</p>
+              <p>Rented through Zerolag&apos;s gateway, with a daily spending cap. Your employees&apos; rules, tests and memory live in Zerolag, not in the model.</p>
             </div>
           </div>
         </div>
