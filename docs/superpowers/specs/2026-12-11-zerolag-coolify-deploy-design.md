@@ -108,3 +108,9 @@ Same four services as local (`postgres`, `api`, `studio`, `searxng`) plus the
   check that a redeploy rebuilds a missing image rather than failing, and note it if not.
 - The exact Coolify API calls and magic variables for the generated Postgres password and
   per-service domains in 4.7.10.
+
+## Changed after the first deploy (2026-12-11)
+
+Coolify turns a bind-mounted repo file into an empty directory. SearXNG's settings are now
+baked into a small image (`deploy/searxng/Dockerfile`), and the Postgres init script is gone:
+DBOS creates its own `zerolag_dbos` database on first start (seen in the first deploy's logs).

@@ -13,7 +13,6 @@ services:
       POSTGRES_DB: zerolag
     volumes:
       - zerolag-pg:/var/lib/postgresql/data
-      - ./deploy/postgres/init.coolify.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U zerolag -d zerolag"]
       interval: 5s
@@ -70,7 +69,10 @@ services:
   # Web search for agents (the web_search tool). Internal only; the API calls it at
   # http://searxng:8080.
   searxng:
-    image: searxng/searxng:2026.11.26-b5605b8f2
+    # Settings baked into the image (deploy/searxng/Dockerfile): Coolify turns bind-mounted
+    # repo files into empty directories.
+    build:
+      context: deploy/searxng
     # Fails closed: a random secret is generated at each start when SEARXNG_SECRET is unset.
     entrypoint:
       - sh
@@ -78,8 +80,6 @@ services:
       - 'export SEARXNG_SECRET="$${SEARXNG_SECRET:-$$(cat /proc/sys/kernel/random/uuid)$$(cat /proc/sys/kernel/random/uuid)}"; exec /usr/local/searxng/entrypoint.sh'
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:-}
-    volumes:
-      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
       interval: 10s
