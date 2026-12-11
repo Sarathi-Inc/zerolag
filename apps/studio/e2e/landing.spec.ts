@@ -1,106 +1,173 @@
 import { test, expect, expectNoA11yViolations } from "./fixtures";
 
-const isMobile = () => test.info().project.name === "mobile";
+// The landing is the public page: no account needed.
+test.use({ signedIn: false });
+
 const isDesktop = () => test.info().project.name === "desktop";
 
-test("landing matches the board copy", async ({ page }) => {
+const GITHUB = "https://github.com/Sarathi-Inc/zerolag";
+
+test("hero says what Zerolag promises", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText("Build • Automate • Deploy")).toBeVisible();
-  const h1 = page.getByRole("heading", { level: 1 });
-  await expect(h1).toHaveText("Build, customize and deploy AI employees in minutes");
+  await expect(page).toHaveTitle("Zerolag");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Work you can hand over and stop checking.");
   await expect(
     page.getByText(
-      "A conversational platform to create intelligent employees with knowledge, tools, browser use, memory and scheduling.",
+      "Self-evolving AI employees that prove every change on your own work before it goes live, and get better only with your approval.",
     ),
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: /Get started free/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Watch demo/ })).toContainText("2 min");
-  await expect(page.getByText("Prototype")).toHaveCount(0);
+  await expect(page.locator(".badge > span")).toHaveText(["Tested", "Improving", "Yours"]);
+  const hero = page.locator(".hero");
+  await expect(hero.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/sign-up");
+  await expect(hero.getByRole("link", { name: "See how it learns" })).toHaveAttribute("href", "#proof");
+  await expect(page.getByRole("link", { name: "Zerolag on GitHub" })).toHaveAttribute("href", GITHUB);
+  await expect(hero.getByText("Example workspace")).toBeVisible();
 });
 
-test("navigation", async ({ page }) => {
-  test.skip(!isDesktop(), "nav collapses below 1024px");
+test("Chittansh strip links to chittansh.com", async ({ page }) => {
   await page.goto("/");
-  const nav = page.getByRole("navigation", { name: "Site" });
-  await expect(nav.getByRole("link", { name: "Log in" })).toHaveAttribute("href", "/sign-in");
-  await expect(nav.getByRole("link", { name: /Get started/ })).toHaveAttribute("href", "/sign-up");
-  await expect(page.getByRole("link", { name: /Get started free/ })).toHaveAttribute("href", "/sign-up");
-  await nav.getByRole("link", { name: "Pricing" }).click();
-  await expect(page).toHaveURL(/#pricing$/);
-  await expect(page.getByRole("heading", { name: "Free during the preview" })).toBeInViewport();
-  await nav.getByRole("link", { name: "Log in" }).click();
+  const strip = page.getByRole("link", { name: /Zerolag is a Chittansh AI project/ });
+  await expect(strip).toBeVisible();
+  await expect(strip).toHaveAttribute("href", "https://chittansh.com");
+});
+
+test("nav goes to sign-up, sign-in and the sections", async ({ page }) => {
+  await page.goto("/");
+  const nav = page.getByRole("banner");
+  await expect(nav.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/sign-up");
+  // Sign in stays reachable at every width (GitHub's button gives way on phones instead).
+  await expect(nav.getByRole("link", { name: "Sign in" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/sign-in");
+  test.skip(!isDesktop(), "section links collapse on smaller screens");
+  await nav.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "How it learns" }).click();
+  await expect(page).toHaveURL(/#proof$/);
+  await nav.getByRole("link", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/sign-in$/);
 });
 
-test("product dropdown links to sections", async ({ page }) => {
-  test.skip(!isDesktop(), "desktop menus");
+test("external links open in a new tab", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("navigation", { name: "Site" }).getByRole("button", { name: "Product" }).click();
-  await page.getByRole("menuitem", { name: "Capabilities" }).click();
-  await expect(page).toHaveURL(/#capabilities$/);
-});
-
-test("demo dialog", async ({ page }) => {
-  await page.goto("/");
-  const btn = page.getByRole("button", { name: /Watch demo/ });
-  await btn.click();
-  const dlg = page.getByRole("dialog");
-  await expect(dlg.getByText("Demo video coming soon")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dlg).toHaveCount(0);
-  await expect(btn).toBeFocused();
-});
-
-test("capability strip", async ({ page }) => {
-  await page.goto("/");
-  const items = page.locator("#capabilities li");
-  await expect(items).toHaveCount(6);
-  await expect(items).toHaveText([
-    "KnowledgeUse your data",
-    "ToolsConnect anything",
-    "Browser UseAct on websites",
-    "SkillsReusable capabilities",
-    "MemoryStay in context",
-    "SchedulerRun automatically",
-  ]);
-  const cols = await items.evaluateAll((els) => new Set(els.map((e) => e.getBoundingClientRect().top)).size);
-  expect(cols).toBe(isDesktop() ? 1 : isMobile() ? 3 : 2);
-});
-
-test("how it works and pricing", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator("#how-it-works li")).toHaveCount(3);
-  await expect(page.locator("#pricing").getByRole("link", { name: /Get started/ })).toHaveAttribute("href", "/sign-up");
-  await expect(page.getByRole("contentinfo").getByText("Zerolag", { exact: true })).toBeVisible();
-});
-
-test("preview is decorative", async ({ page }) => {
-  await page.goto("/");
-  const preview = page.getByTestId("app-preview");
-  await expect(preview).toHaveAttribute("aria-hidden", "true");
-  await expect(preview).toHaveAttribute("inert", "");
-  if (isDesktop()) {
-    await expect(preview).toBeVisible();
-    await expect(preview).toContainText("Customer Support Agent");
-    await expect(preview).toContainText("Ready");
-    await expect(preview).toContainText("View agent");
-  } else {
-    await expect(preview).toBeHidden();
+  const external = page.locator('.zl-landing a[href^="http"]');
+  expect(await external.count()).toBeGreaterThanOrEqual(7);
+  for (const link of await external.all()) {
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
   }
 });
 
-test("mobile nav", async ({ page }) => {
-  test.skip(isDesktop(), "nav collapses below 1024px");
+test("ladder climbs from asking to owning", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("dialog").getByRole("link", { name: "Log in" }).click();
-  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.locator("#ladder ol > li")).toHaveCount(4);
+  await expect(page.locator("#ladder").getByRole("heading", { level: 3 })).toHaveText(["Ask", "Know", "Do", "Own"]);
+});
+
+test("learning loop lights the part of the proposal each step makes", async ({ page }) => {
+  await page.goto("/");
+  const steps = page.locator("#proof").getByRole("button");
+  await expect(steps).toHaveCount(5);
+  const tests = page.locator('#proof [data-part="tests"]');
+  await expect(async () => {
+    await steps.nth(3).click();
+    await expect(tests).toHaveClass(/\blit\b/, { timeout: 1000 });
+  }).toPass();
+  await expect(steps.nth(3)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#proof .part.lit")).toHaveCount(1);
+  await expect(page.locator("#proof").getByRole("heading", { level: 3 })).toHaveText([
+    "From your feedback",
+    "Learned rules",
+    "Saved tests",
+  ]);
+});
+
+test("four promises", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#promises").getByRole("heading", { level: 3 })).toHaveText([
+    "Tested",
+    "Improving",
+    "Always on",
+    "Yours",
+  ]);
+});
+
+test("comparison table has a Zerolag column", async ({ page }) => {
+  await page.goto("/");
+  const table = page.locator("#compare").getByRole("table");
+  await expect(table.getByRole("columnheader", { name: /^Zerolag/ })).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(6);
+});
+
+test("API, MCP and A2A tabs switch panels", async ({ page }) => {
+  await page.goto("/");
+  const own = page.locator("#own");
+  await expect(own.getByRole("tab")).toHaveText(["API", "MCP", "A2A"]);
+  await expect(own.getByRole("tabpanel")).toContainText("/v1/runs");
+  const mcp = own.getByRole("tab", { name: "MCP" });
+  await expect(async () => {
+    await mcp.click();
+    await expect(mcp).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
+  }).toPass();
+  await expect(own.getByRole("tabpanel")).toContainText("mcpServers");
+  await page.keyboard.press("ArrowRight");
+  await expect(own.getByRole("tab", { name: "A2A" })).toBeFocused();
+  await expect(own.getByRole("tabpanel")).toContainText("agent-card.json");
+  await page.keyboard.press("ArrowRight");
+  await expect(own.getByRole("tab", { name: "API" })).toBeFocused();
+  await expect(own.getByRole("tabpanel")).toContainText("/v1/runs");
+});
+
+test("questions leaders ask", async ({ page }) => {
+  await page.goto("/");
+  const details = page.locator("#faq details");
+  await expect(details).toHaveCount(5);
+  await expect(details.first()).toHaveAttribute("open", "");
+  await expect(details.nth(1)).not.toHaveAttribute("open", "");
+});
+
+test("closing and footer", async ({ page }) => {
+  await page.goto("/");
+  const closing = page.locator(".closing");
+  await expect(closing.getByRole("link", { name: "Get started" })).toHaveAttribute("href", "/sign-up");
+  await expect(closing.getByRole("link", { name: "View on GitHub" })).toHaveAttribute("href", GITHUB);
+  await expect(page.getByRole("link", { name: "Book a call with the founders" })).toHaveAttribute(
+    "href",
+    "https://cal.com/sirisha-pudota/intro",
+  );
+  const footer = page.getByRole("contentinfo");
+  await expect(footer).toContainText("© 2026 Chittansh AI Solutions Pvt Ltd.");
+  await expect(footer.getByRole("link", { name: /Visit chittansh\.com/ })).toHaveAttribute("href", "https://chittansh.com");
+  await expect(footer.getByRole("img", { name: "Chittansh" })).toBeVisible();
 });
 
 test("no horizontal scroll", async ({ page }) => {
   await page.goto("/");
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("the hero line rotates", async ({ page }) => {
+  await page.goto("/");
+  const rebus = page.locator(".rebus");
+  const first = await rebus.textContent();
+  await expect(rebus).not.toHaveText(first ?? "", { timeout: 8000 });
+});
+
+test("reduced motion keeps the page still", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  // React is attached once the tabs respond.
+  const mcp = page.locator("#own").getByRole("tab", { name: "MCP" });
+  await expect(async () => {
+    await mcp.click();
+    await expect(mcp).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
+  }).toPass();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const rebus = page.locator(".rebus");
+  const typed = page.locator(".ask .typed");
+  const before = { rebus: await rebus.textContent(), typed: await typed.textContent() };
+  await page.waitForTimeout(4000);
+  await expect(rebus).toHaveText(before.rebus ?? "");
+  await expect(typed).toHaveText(before.typed ?? "");
+  await expect(page.locator("#proof").getByRole("button").first()).toHaveAttribute("aria-pressed", "true");
 });
 
 for (const theme of ["light", "dark"]) {

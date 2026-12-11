@@ -1,57 +1,40 @@
-import Link from "next/link";
-import { Logo } from "@/components/studio/logo";
-
-const columns = [
-  {
-    title: "Product",
-    links: [
-      { label: "Capabilities", href: "#capabilities" },
-      { label: "API, MCP and A2A", href: "#own" },
-      { label: "How it works", href: "#how-it-works" },
-      { label: "Pricing", href: "#pricing" },
-    ],
-  },
-  {
-    title: "Account",
-    links: [
-      { label: "Log in", href: "/sign-in" },
-      { label: "Get started", href: "/sign-up" },
-    ],
-  },
-  {
-    title: "Legal",
-    links: [
-      { label: "Terms", href: "#" },
-      { label: "Privacy", href: "#" },
-    ],
-  },
-];
+import { LogoMark } from "@/components/studio/logo";
+import { ChittanshLockup } from "./chittansh-mark";
+import { CHITTANSH_URL, ExternalLink, GITHUB_URL } from "./links";
+import { SECTION_LINKS } from "./site-nav";
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-border">
-      <div className="mx-auto grid w-full max-w-[1200px] gap-10 px-4 pt-14 pb-10 md:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))] md:px-6 lg:px-8">
-        <div className="flex flex-col items-start gap-4">
-          <Logo />
-          <p className="max-w-[280px] text-[14px] text-muted">AI employees you describe, test and deploy in one conversation.</p>
+    <footer>
+      <div className="wrap">
+        <div>
+          {/* Named "Zerolag" (the nav's link is "Zerolag home"); both go back to the top. */}
+          <a className="brand" href="#top">
+            <LogoMark variant="bare" className="size-[26px]" />
+            Zerolag
+          </a>
+          <p className="tagline">Self-evolving AI employees you can depend on.</p>
         </div>
-        {columns.map((c) => (
-          <nav key={c.title} aria-label={c.title}>
-            <p className="text-[13px] font-semibold text-text">{c.title}</p>
-            <ul className="mt-4 flex flex-col gap-2.5">
-              {c.links.map((l) => (
-                <li key={l.label}>
-                  <Link href={l.href} className="rounded-sm text-[14px] text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-primary">
-                    {l.label}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        ))}
-      </div>
-      <div className="mx-auto w-full max-w-[1200px] px-4 pb-10 text-[13px] text-muted md:px-6 lg:px-8">
-        © {new Date().getFullYear()} Zerolag
+        <nav aria-label="Footer">
+          {SECTION_LINKS.map((l) => (
+            <a key={l.href} href={l.href}>
+              {l.label}
+            </a>
+          ))}
+          <ExternalLink href={GITHUB_URL}>GitHub</ExternalLink>
+        </nav>
+        <ExternalLink className="maker" href={CHITTANSH_URL}>
+          <span className="maker-by">A project by</span>
+          <ChittanshLockup />
+          <span className="maker-line">
+            Chittansh AI builds AI systems companies own. Your data, your code, your rules. The model stays swappable.
+          </span>
+          <span className="maker-go">Visit chittansh.com →</span>
+        </ExternalLink>
+        <div className="copy">
+          <span>© 2026 Chittansh AI Solutions Pvt Ltd.</span>
+          <span>Zerolag is open source</span>
+        </div>
       </div>
     </footer>
   );

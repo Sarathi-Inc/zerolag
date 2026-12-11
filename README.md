@@ -100,6 +100,12 @@ a generated Postgres password, secure cookies. Coolify must have these variables
 - `DOCKER_GID` (required: the Docker socket's group id on the host)
 - `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZEROLAG_BUILDER_MODEL`,
   `TAVILY_API_KEY`, `ZEROLAG_DEFAULT_DAILY_CAP_USD`, `COMPOSIO_API_KEY`, `BROWSERBASE_API_KEY`, `BROWSERBASE_PROJECT_ID`, `SEARXNG_SECRET`
+- `ZEROLAG_STUDIO_BASE_URL` (optional: the Studio's public address, where app-connection
+  callbacks return; defaults to `https://zerolag.apps.chittansh.com`)
+
+The Studio can answer on several domains (Coolify's domain field takes a comma-separated list,
+for example `https://zerolag.chittansh.com,https://zerolag.apps.chittansh.com`). Sign-in cookies
+belong to one domain, so set `ZEROLAG_STUDIO_BASE_URL` to the one people use.
 
 To invite someone, add their email to `ZEROLAG_SIGNUP_EMAILS` and restart the API.
 Only the variables listed in docker-compose.coolify.yml reach the API; add a line there to pass another one.
