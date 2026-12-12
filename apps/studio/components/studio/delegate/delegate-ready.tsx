@@ -210,7 +210,7 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
           />
           <div className="flex items-center gap-3">
             <label className="flex flex-1 items-center gap-2 px-1 text-[13px] text-muted">
-              <Switch size="sm" checked={isPrivate} onCheckedChange={onPrivate} aria-label="Private task" />
+              <Switch size="sm" checked={isPrivate} onCheckedChange={onPrivate} />
               Private: nothing from this task is remembered
             </label>
             <span className="hidden text-[12px] text-ink-3 md:inline">
@@ -228,6 +228,7 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
         </form>
         <p className="mt-[18px] flex flex-wrap items-center justify-center gap-2 text-[13px] text-ink-3">
           <span>Uses your connected apps, the web and a browser</span>
+          <span aria-hidden="true">·</span>
           <Link href="/connections" className="font-semibold text-muted underline-offset-[3px] hover:text-text hover:underline">
             Connections
           </Link>

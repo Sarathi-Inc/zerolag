@@ -15,6 +15,9 @@ import { DelegateReadyView, ExampleCards, READY_EXAMPLES } from "@/components/st
 import { DelegateTaskView, type TaskViewProps } from "@/components/studio/delegate/delegate-task";
 import { RunningPill } from "@/components/studio/delegate/running-pill";
 import { TaskResult } from "@/components/studio/delegate/task-result";
+import { FORGET_LABEL, ForgetTaught, ForgetTaughtView } from "@/components/studio/delegate/forget-taught";
+import { TaskRail } from "@/components/studio/delegate/task-rail";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import type { Job, Msg } from "@/lib/assistant";
 
 const msg = (id: string, kind: Msg["kind"], body: Record<string, unknown>, role: Msg["role"] = "assistant"): Msg => ({
@@ -185,6 +188,28 @@ describe("task", () => {
     expect(out).toContain("What it used");
     expect(out).toContain("The web");
     expect(out).toContain("Searched the web for “pricing”");
+  });
+});
+
+describe("forget what this task taught", () => {
+  const rail = (isPrivate: boolean) =>
+    walk(TaskRail({ status: "done", seconds: 1, spent: 0, used: [], isPrivate, threadId: "t1" }));
+  it("shows on a non-private task, not on a private one", () => {
+    const open = rail(false).find((e) => e.type === ForgetTaught);
+    expect((open?.props as { threadId: string }).threadId).toBe("t1");
+    expect(rail(true).some((e) => e.type === ForgetTaught)).toBe(false);
+    expect(task({ isPrivate: true, threadId: "t1" })).not.toContain(FORGET_LABEL);
+    expect(task({ threadId: "t1" })).toContain(FORGET_LABEL);
+  });
+  it("asks before deleting", () => {
+    const onOpenChange = vi.fn();
+    const tree = walk(ForgetTaughtView({ open: false, onOpenChange, onConfirm: async () => {} }));
+    const button = tree.find((e) => (e.props as { children?: unknown }).children === FORGET_LABEL);
+    (button?.props as { onClick: () => void }).onClick();
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    const confirm = tree.find((e) => e.type === ConfirmDialog);
+    expect((confirm?.props as { title: string; destructive: boolean }).title).toBe(FORGET_LABEL);
+    expect((confirm?.props as { destructive: boolean }).destructive).toBe(true);
   });
 });
 

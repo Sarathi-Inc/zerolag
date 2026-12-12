@@ -63,6 +63,8 @@ export interface TaskViewProps {
   elapsed: number;
   /** each job's tool steps, by job id */
   steps: Record<string, StepSummary[]>;
+  /** the task's thread: "Forget what this task taught" needs it */
+  threadId?: string;
   /** the thread's stored title, when no message names the task */
   fallbackTitle?: string;
   onSend: (text: string) => void;
@@ -101,6 +103,7 @@ export function DelegateTaskView({
   elapsed,
   steps,
   fallbackTitle = "",
+  threadId,
   onSend,
   onStop,
   onNew,
@@ -142,7 +145,7 @@ export function DelegateTaskView({
         <div className="flex min-w-0 flex-col gap-[18px]">
           {plan ? <TaskPlan steps={plan.steps} groups={groups} active={active} /> : null}
           {shown.map((m) => (
-            <div key={m.id} className="flex flex-col gap-[18px]">
+            <div key={m.id} id={`dg-msg-${m.id}`} className="flex scroll-mt-6 flex-col gap-[18px]">
               <TaskMessage msg={m} all={messages} isPrivate={isPrivate} />
               {done && m === lastResult ? <TaskReceipt receipt={done} /> : null}
             </div>
@@ -176,7 +179,14 @@ export function DelegateTaskView({
             </p>
           </section>
         </div>
-        <TaskRail status={status} seconds={elapsed} spent={totals.spent} used={used} isPrivate={isPrivate} />
+        <TaskRail
+          status={status}
+          seconds={elapsed}
+          spent={totals.spent}
+          used={used}
+          isPrivate={isPrivate}
+          threadId={threadId}
+        />
       </div>
     </div>
   );
@@ -210,12 +220,16 @@ export function DelegateTask({ threadId }: { threadId: string }) {
   const last = useRef<string | undefined>(undefined);
   const fetched = useRef(new Set<string>());
   const secondsNow = useRef(0);
+  // Messages already on the page: only an approval or result that arrives later scrolls into view.
+  const known = useRef(new Set<string>());
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
     getThread(threadId).then(
       (t) => {
         if (!live) return;
+        known.current = new Set(t.messages.map((m) => m.id));
         setMessages(t.messages);
         setJob(t.job);
         setIsPrivate(!!t.private);
@@ -242,6 +256,11 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       getEvents(threadId, last.current).then(
         (ev) => {
           notifyIfMemoryMessages(ev.messages);
+          const fresh = ev.messages.filter(
+            (m) => !known.current.has(m.id) && (m.kind === "approval" || m.kind === "result"),
+          );
+          for (const m of ev.messages) known.current.add(m.id);
+          if (fresh.length) setScrollTo(fresh[fresh.length - 1].id);
           setMessages((m) => {
             const next = mergeMessages(m, ev.messages);
             last.current = next[next.length - 1]?.id;
@@ -272,6 +291,14 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       );
     }
   }, [jobKey, currentId, currentStatus, progressCount]);
+
+  useEffect(() => {
+    if (!scrollTo) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    document
+      .getElementById(`dg-msg-${scrollTo}`)
+      ?.scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  }, [scrollTo]);
 
   const totals = liveTotals(base, job);
   const running = job?.status === "running";
@@ -341,6 +368,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       elapsed={elapsed}
       steps={steps}
       fallbackTitle={title}
+      threadId={threadId}
       onSend={(t) => void send(t)}
       onStop={() => void stop()}
       onNew={newTask}

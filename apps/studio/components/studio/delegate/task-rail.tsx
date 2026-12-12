@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { formatUsd } from "@/lib/money";
 import { clock, type TaskStatus } from "@/lib/delegate";
 import { cn } from "@/lib/utils";
+import { ForgetTaught } from "./forget-taught";
 
 const CHIP: Record<TaskStatus, { label: string; className: string }> = {
   idle: { label: "Ready", className: "bg-surface-muted text-muted" },
@@ -14,7 +15,7 @@ const CHIP: Record<TaskStatus, { label: string; className: string }> = {
 };
 
 const card = "rounded-card border border-border bg-surface p-5";
-const h3 = "text-[15px] font-bold tracking-[-0.01em] text-text";
+const h2 = "text-[15px] font-bold tracking-[-0.01em] text-text";
 
 /** Beside the task: live time and spend, what it used, and where what it learns is kept. */
 export function TaskRail({
@@ -23,12 +24,15 @@ export function TaskRail({
   spent,
   used,
   isPrivate,
+  threadId,
 }: {
   status: TaskStatus;
   seconds: number;
   spent: number;
   used: string[];
   isPrivate: boolean;
+  /** the task's thread, for "Forget what this task taught" */
+  threadId?: string;
 }) {
   const chip = CHIP[status];
   return (
@@ -38,7 +42,7 @@ export function TaskRail({
     >
       <section className={card}>
         <div className="mb-3.5 flex items-center justify-between gap-2.5">
-          <h3 className={h3}>Live</h3>
+          <h2 className={h2}>Live</h2>
           <span role="status" className={cn("inline-flex h-6 items-center rounded-full px-2.5 text-xs font-semibold", chip.className)}>
             {chip.label}
           </span>
@@ -56,7 +60,7 @@ export function TaskRail({
         <p className="mt-3 text-[12.5px] leading-normal text-ink-3">Counts toward today&apos;s cap.</p>
       </section>
       <section className={card}>
-        <h3 className={h3}>What it used</h3>
+        <h2 className={h2}>What it used</h2>
         {used.length ? (
           <ul className="mt-2">
             {used.map((u) => (
@@ -78,7 +82,7 @@ export function TaskRail({
       </section>
       {!isPrivate ? (
         <section className={card}>
-          <h3 className={h3}>Memory</h3>
+          <h2 className={h2}>Memory</h2>
           <p className="mt-2 text-[13.5px] leading-normal text-muted">
             What it learns about how you like things is kept, so the next task starts with it.
           </p>
@@ -90,10 +94,11 @@ export function TaskRail({
               Open Memory <ArrowRight className="size-3.5" aria-hidden="true" />
             </Link>
           </p>
+          {threadId ? <ForgetTaught threadId={threadId} /> : null}
         </section>
       ) : (
         <section className={card}>
-          <h3 className={h3}>Private</h3>
+          <h2 className={h2}>Private</h2>
           <p className="mt-2 text-[13.5px] leading-normal text-muted">Nothing from this task is remembered.</p>
         </section>
       )}
