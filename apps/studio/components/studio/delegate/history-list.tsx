@@ -196,7 +196,12 @@ export function HistoryList() {
 
   // Typing searches after a pause, from page 1.
   useEffect(() => {
-    if (!typed.current || text.trim() === q) return;
+    if (!typed.current) return;
+    if (text.trim() === q) {
+      // Typed back to the current search: nothing to do, and Back/Forward drive the box again.
+      typed.current = false;
+      return;
+    }
     const t = window.setTimeout(() => {
       typed.current = false;
       router.replace(historyHref(text, 1));
