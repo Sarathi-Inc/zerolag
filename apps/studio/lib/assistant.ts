@@ -99,8 +99,19 @@ export function threadsQuery({ page, per, q }: ThreadQuery = {}): string {
 export const listThreads = (opts: ThreadQuery = {}) => api<ThreadPage>(`${B}/threads${threadsQuery(opts)}`);
 /** The newest 100 tasks: enough for what runs, waits or finished lately (the dot and the pills). */
 export const RECENT_THREADS = 100;
-export const startThread = (message: string, isPrivate = false) =>
-  api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message, private: isPrivate } });
+// Tasks started in this tab and not opened yet: whatever they bring on first load (a question
+// Delegate asked straight away) arrived while the person was there.
+const justStarted = new Set<string>();
+export async function startThread(message: string, isPrivate = false) {
+  const r = await api<{ thread_id: string; job_id: string }>(`${B}/threads`, {
+    method: "POST",
+    body: { message, private: isPrivate },
+  });
+  justStarted.add(r.thread_id);
+  return r;
+}
+/** True once for a task this tab just started (then forgotten). */
+export const takeJustStarted = (id: string) => justStarted.delete(id);
 export const getThread = (id: string) => api<Thread>(`${B}/threads/${id}`);
 export const sendMessage = (id: string, message: string) =>
   api<{ job_id: string }>(`${B}/threads/${id}/messages`, { method: "POST", body: { message } });
