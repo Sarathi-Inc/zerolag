@@ -159,12 +159,13 @@ export interface ReadyViewProps {
   onPrivate: (on: boolean) => void;
   /** active memories; null when memory is off (or not known) */
   memories: number | null;
-  pill: Pill | null;
+  /** the active tasks (waiting first), else the latest finished one not yet opened */
+  pills: Pill[];
   busy: boolean;
 }
 
 /** Delegate with nothing on the page: one box to hand something over. */
-export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, memories, pill, busy }: ReadyViewProps) {
+export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, memories, pills, busy }: ReadyViewProps) {
   const canSend = !!text.trim() && !busy;
   return (
     <div className="relative isolate flex flex-col items-center">
@@ -177,7 +178,16 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
         }}
       />
       <div className="flex w-full max-w-[840px] flex-col items-center pt-2 text-center">
-        {pill ? <RunningPill pill={pill} /> : null}
+        {pills.length === 1 ? <RunningPill pill={pills[0]} /> : null}
+        {pills.length > 1 ? (
+          <ul aria-label="Tasks in progress" className="flex max-w-full flex-col items-center gap-2">
+            {pills.map((p) => (
+              <li key={p.id} className="max-w-full">
+                <RunningPill pill={p} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <p className="mt-7 font-mono text-[12.5px] font-medium text-ink-3 md:mt-10">Delegate</p>
         <h1 className="mt-3 text-[38px] leading-[1.02] font-bold tracking-[-0.05em] text-balance text-text md:text-[52px] lg:text-[64px]">
           Hand it over. <em>Consider it done.</em>
@@ -275,19 +285,26 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The task that is running or waiting, else the latest one that finished and wasn't opened. */
-async function findPill(): Promise<Pill | null> {
+/** Every task that is running or waiting, those waiting for an OK first (so a waiting OK is
+ *  never hidden behind a second task); with none, the latest one that finished and wasn't
+ *  opened. */
+export async function findPills(): Promise<Pill[]> {
   const threads = await listThreads();
-  const active = threads.find((t) => t.active);
-  if (active) {
-    const t = await getThread(active.id);
-    return { id: active.id, title: active.title, state: t.job?.status === "waiting" ? "waiting" : "working" };
+  const active = threads.filter((t) => t.active);
+  if (active.length) {
+    const pills = await Promise.all(
+      active.map(async (a): Promise<Pill> => {
+        const t = await getThread(a.id);
+        return { id: a.id, title: a.title, state: t.job?.status === "waiting" ? "waiting" : "working" };
+      }),
+    );
+    return [...pills.filter((p) => p.state === "waiting"), ...pills.filter((p) => p.state !== "waiting")];
   }
   const since = new Date(Date.now() - DAY_MS).toISOString();
   const recent = unseenFinished(threads, readSeen(), since);
-  if (!recent) return null;
+  if (!recent) return [];
   const t = await getThread(recent.id);
-  return t.job?.status === "done" ? { id: recent.id, title: recent.title, state: "done" } : null;
+  return t.job?.status === "done" ? [{ id: recent.id, title: recent.title, state: "done" }] : [];
 }
 
 /** Delegate's ready page: starting a task opens it on its own page. */
@@ -297,7 +314,7 @@ export function DelegateReady() {
   const [isPrivate, setIsPrivate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [memories, setMemories] = useState<number | null>(null);
-  const [pill, setPill] = useState<Pill | null>(null);
+  const [pills, setPills] = useState<Pill[]>([]);
   const sending = useRef(false);
 
   useEffect(() => {
@@ -308,8 +325,8 @@ export function DelegateReady() {
         (n) => live && setMemories(n),
         () => {},
       );
-    findPill().then(
-      (p) => live && setPill(p),
+    findPills().then(
+      (p) => live && setPills(p),
       () => {},
     );
     return () => {
@@ -340,7 +357,7 @@ export function DelegateReady() {
       isPrivate={isPrivate}
       onPrivate={setIsPrivate}
       memories={memories}
-      pill={pill}
+      pills={pills}
       busy={busy}
     />
   );

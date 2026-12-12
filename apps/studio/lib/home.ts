@@ -4,8 +4,8 @@ import { appName } from "./approvals";
 
 export type Need =
   | { kind: "approvals"; count: number; agent_id?: null; agent_name?: null }
-  /** Delegate's own OKs, which Approvals doesn't list. */
-  | { kind: "delegate"; count: number; agent_id?: null; agent_name?: null }
+  /** Delegate's own OKs, which Approvals doesn't list; `thread_id` is the task of the newest. */
+  | { kind: "delegate"; count: number; thread_id?: string | null; agent_id?: null; agent_name?: null }
   | {
       kind: "proposal";
       count: number;
@@ -34,8 +34,9 @@ export interface FeedItem {
   kind: FeedKind;
   agent_id: string | null;
   agent_name: string | null;
-  /** Set only on a Delegate receipt (`delegate_done`): the task's thread and title. */
+  /** A Delegate receipt's (`delegate_done`) task, or the task an OK of Delegate's was decided in. */
   thread_id?: string | null;
+  /** Set only on a Delegate receipt: the task's title. */
   title?: string | null;
 }
 
@@ -95,7 +96,7 @@ export function needLink(need: Need): { title: string; detail: string; href: str
       return {
         title: "Delegate is waiting for your OK",
         detail: "It won't go on until you say so.",
-        href: "/delegate",
+        href: need.thread_id ? `/delegate/${need.thread_id}` : "/delegate",
         cta: "Open",
       };
     case "proposal":
@@ -169,8 +170,14 @@ export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">):
   }
 }
 
-export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "thread_id">): string {
-  if (item.kind === "delegate_done") return item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";
-  if (item.kind === "approval_approved" || item.kind === "approval_rejected") return "/approvals";
+/** Delegate's name in the feed (the API's `agent_name` for the Assistant). */
+const DELEGATE = "Delegate";
+
+export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "agent_name" | "thread_id">): string {
+  const task = item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";
+  if (item.kind === "delegate_done") return task;
+  if (item.kind === "approval_approved" || item.kind === "approval_rejected")
+    // Approvals doesn't list Delegate's OKs: they open in the task they were asked in.
+    return item.thread_id || item.agent_name === DELEGATE ? task : "/approvals";
   return item.agent_id ? `/agents/${item.agent_id}` : "/agents";
 }

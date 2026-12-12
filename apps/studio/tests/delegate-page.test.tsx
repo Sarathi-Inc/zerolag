@@ -13,7 +13,7 @@ vi.mock("@/components/studio/browser/run-detail", () => ({
 
 import { DelegateReadyView, ExampleCards, READY_EXAMPLES } from "@/components/studio/delegate/delegate-ready";
 import { DelegateTaskView, type TaskViewProps } from "@/components/studio/delegate/delegate-task";
-import { RunningPill } from "@/components/studio/delegate/running-pill";
+import { RunningPill, type Pill } from "@/components/studio/delegate/running-pill";
 import { TaskResult } from "@/components/studio/delegate/task-result";
 import { FORGET_LABEL, ForgetTaught, ForgetTaughtView } from "@/components/studio/delegate/forget-taught";
 import { TaskRail } from "@/components/studio/delegate/task-rail";
@@ -48,7 +48,7 @@ const readyProps = {
   isPrivate: false,
   onPrivate: () => {},
   memories: 14 as number | null,
-  pill: null,
+  pills: [] as Pill[],
   busy: false,
 };
 const ready = (over: Partial<typeof readyProps> = {}) =>
@@ -86,8 +86,21 @@ describe("ready", () => {
     expect(ready({ text: READY_EXAMPLES[2].text })).toContain(`>${READY_EXAMPLES[2].text.replace(/'/g, "&#x27;")}</textarea>`);
   });
   it("shows the running pill above the box", () => {
-    const out = ready({ pill: { id: "t1", title: "Weekly report", state: "working" } } as never);
+    const out = ready({ pills: [{ id: "t1", title: "Weekly report", state: "working" }] });
     expect(out.indexOf("Still working on")).toBeLessThan(out.indexOf("Describe the result you want"));
+    expect(out).not.toContain("Tasks in progress");
+  });
+  it("lists every active task, one pill each, when more than one runs", () => {
+    const out = ready({
+      pills: [
+        { id: "t2", title: "Send the invoices", state: "waiting" },
+        { id: "t1", title: "Weekly report", state: "working" },
+      ],
+    });
+    expect(out).toContain('aria-label="Tasks in progress"');
+    expect(out).toContain('href="/delegate/t2"');
+    expect(out).toContain('href="/delegate/t1"');
+    expect(out.indexOf("Waiting for your OK on")).toBeLessThan(out.indexOf("Still working on"));
   });
 });
 

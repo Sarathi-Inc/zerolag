@@ -92,6 +92,11 @@ describe("needLink", () => {
     expect(l.cta).toBe("Open");
   });
 
+  it("delegate opens the task whose OK waits, when the API names it", () => {
+    expect(needLink({ kind: "delegate", count: 2, thread_id: "thr_w" }).href).toBe("/delegate/thr_w");
+    expect(needLink({ kind: "delegate", count: 2, thread_id: null }).href).toBe("/delegate");
+  });
+
   it("every row has a detail sentence", () => {
     for (const n of [
       { kind: "delegate", count: 2 },
@@ -155,6 +160,18 @@ describe("feedHref", () => {
     expect(feedHref(feed({ kind: "approval_approved" }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "approval_rejected", agent_id: null }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "job_done", agent_id: null }))).toBe("/agents");
+  });
+});
+
+describe("Delegate's decided OKs", () => {
+  it("say who asked and open Delegate (the task when the API names it), not Approvals", () => {
+    const approved = feed({ kind: "approval_approved", agent_id: "prj_as", agent_name: "Delegate", thread_id: "t4" });
+    expect(feedText(approved)).toBe("You approved Delegate's request.");
+    expect(feedHref(approved)).toBe("/delegate/t4");
+    const declined = feed({ kind: "approval_rejected", agent_id: "prj_as", agent_name: "Delegate", thread_id: null });
+    expect(feedText(declined)).toBe("You declined Delegate's request.");
+    expect(feedHref(declined)).toBe("/delegate");
+    expect(feedHref(feed({ kind: "approval_approved", agent_id: "prj_a", agent_name: "Mailer" }))).toBe("/approvals");
   });
 });
 
