@@ -120,15 +120,48 @@ const components: Components = {
   hr: () => <hr className="border-border" />,
 };
 
+/** A link whose address isn't allowed: its text, then the address, neither clickable. */
+function PlainLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const same = typeof children === "string" && children === href;
+  return (
+    <span>
+      {children}
+      {href && !same ? <span className="break-all text-muted"> ({href})</span> : null}
+    </span>
+  );
+}
+
 /**
  * With `cite`, `[n]` for each listed source becomes a numbered chip linking to the element
  * with id `${cite.prefix}-${n}` (the source in the answer's list).
+ * With `links`, only a link (or image) whose address is exactly one of them stays clickable;
+ * any other shows as its text followed by the address, as plain text.
  */
-export function Markdown({ text, cite }: { text: string; cite?: { prefix: string; sources: number[] } }) {
+export function Markdown({
+  text,
+  cite,
+  links,
+}: {
+  text: string;
+  cite?: { prefix: string; sources: number[] };
+  links?: ReadonlySet<string>;
+}) {
   const plugins = cite ? [remarkGfm, htmlAsText, citeChips(new Set(cite.sources))] : [remarkGfm, htmlAsText];
-  const parts: Components = cite
+  const base: Components = links
     ? {
         ...components,
+        a: ({ href, children }) =>
+          href && links.has(href) ? <Link href={href}>{children}</Link> : <PlainLink href={href}>{children}</PlainLink>,
+        img: ({ src, alt }) => {
+          const label = alt || "image";
+          if (typeof src !== "string" || !src) return <span>{label}</span>;
+          return links.has(src) ? <Link href={src}>{label}</Link> : <PlainLink href={src}>{label}</PlainLink>;
+        },
+      }
+    : components;
+  const parts: Components = cite
+    ? {
+        ...base,
         cite: (props) => {
           const n = (props as Record<string, unknown>)["data-cite"];
           if (typeof n !== "string") return <cite>{props.children}</cite>;
@@ -139,7 +172,7 @@ export function Markdown({ text, cite }: { text: string; cite?: { prefix: string
           );
         },
       }
-    : components;
+    : base;
   return (
     <div className="flex flex-col gap-2 text-[15px] break-words text-text [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-surface-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[13px]">
       <ReactMarkdown remarkPlugins={plugins} urlTransform={safeUrl} components={parts}>

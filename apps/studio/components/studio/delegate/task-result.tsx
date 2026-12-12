@@ -5,22 +5,13 @@ import { Check, Copy, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { str, type Msg } from "@/lib/assistant";
-import { resultSources } from "@/lib/delegate";
+import { copyText, resultSources } from "@/lib/delegate";
 import { addMemory } from "@/lib/memory";
-import { Markdown } from "@/components/studio/markdown";
+import { ResultBody } from "@/components/studio/result-body";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
-const SAFE = /^https?:\/\//i;
 const CORRECTION_MAX = 300;
-
-function host(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
 
 /** "Correct this": what should be different next time, saved to Memory. */
 function Correct() {
@@ -89,15 +80,12 @@ function Correct() {
   );
 }
 
-/** A result: the answer with numbered source chips, its sources (links only for pages the task
- *  itself saw), Copy and, unless the task is private, Correct this. */
+/** A result: the answer with its sources (`ResultBody`), Copy (the text and its sources) and,
+ *  unless the task is private, Correct this. */
 export function TaskResult({ msg, isPrivate }: { msg: Msg; isPrivate: boolean }) {
-  const text = str(msg.body.text);
-  const sources = resultSources(msg);
-  const prefix = `src-${msg.id}`;
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(copyText(str(msg.body.text), resultSources(msg)));
       toast("Copied.");
     } catch {
       toast("Couldn't copy here. Select the text instead.");
@@ -112,37 +100,7 @@ export function TaskResult({ msg, isPrivate }: { msg: Msg; isPrivate: boolean })
           Copy
         </Button>
       </div>
-      <div className="max-w-[74ch] px-5 pt-5 pb-2 sm:px-7 sm:pt-6">
-        <Markdown text={text} cite={sources.length ? { prefix, sources: sources.map((s) => s.n) } : undefined} />
-      </div>
-      {sources.length ? (
-        <ol aria-label="Sources" className="mx-3.5 mt-4 grid gap-0.5 border-t border-border pt-3.5">
-          {sources.map((s) => (
-            <li
-              key={s.n}
-              id={`${prefix}-${s.n}`}
-              className="grid scroll-mt-24 grid-cols-[24px_minmax(0,1fr)] items-center gap-2.5 rounded-[10px] px-2 py-1.5 text-[13px] text-muted target:bg-primary-soft target:text-text"
-            >
-              <span className="inline-grid h-[18px] min-w-5 place-items-center rounded-md bg-primary-soft px-1 font-mono text-[10.5px] font-semibold text-primary-ink">
-                {s.n}
-              </span>
-              {s.url && SAFE.test(s.url) ? (
-                <a
-                  href={s.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-w-0 truncate text-text underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-                >
-                  {s.title}
-                  {host(s.url) ? <span className="ml-2 font-mono text-[11.5px] text-ink-3">{host(s.url)}</span> : null}
-                </a>
-              ) : (
-                <span className="min-w-0 truncate">{s.title}</span>
-              )}
-            </li>
-          ))}
-        </ol>
-      ) : null}
+      <ResultBody msg={msg} className="max-w-[74ch] px-5 pt-5 pb-2 sm:px-7 sm:pt-6" sourcesClassName="mx-3.5" />
       {!isPrivate ? (
         <div className="flex flex-wrap items-center gap-2 px-3.5 pt-2 pb-3.5">
           <Correct />
