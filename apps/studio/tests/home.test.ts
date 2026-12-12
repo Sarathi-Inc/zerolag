@@ -97,7 +97,7 @@ describe("needLink", () => {
 
 describe("teamLine", () => {
   it("says so when there are no agents", () => {
-    expect(teamLine({ employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 0 })).toBe("No agents yet.");
+    expect(teamLine({ employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 0 })).toBe("No AI employees or deployed agents yet.");
   });
 
   it("joins the non-zero parts", () => {

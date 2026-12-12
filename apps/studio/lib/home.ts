@@ -128,7 +128,7 @@ export function teamLine(team: Home["team"]): string {
     const deployed = plural(team.deployed, "deployed agent", "deployed agents");
     parts.push(parts.length ? `and ${deployed}` : deployed);
   }
-  return parts.length ? parts.join(" · ") : "No agents yet.";
+  return parts.length ? parts.join(" · ") : "No AI employees or deployed agents yet.";
 }
 
 export function feedText(item: Pick<FeedItem, "kind" | "agent_name">): string {

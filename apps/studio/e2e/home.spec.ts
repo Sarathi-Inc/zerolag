@@ -50,7 +50,7 @@ test("a new account is all caught up", async ({ page }) => {
   await expect(h1(page).locator("em")).toHaveCSS("color", primary);
   await expect(h1(page).locator("em")).toHaveCSS("font-family", /serif/i);
   await expect(needs(page)).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No agents yet.");
+  await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No AI employees or deployed agents yet.");
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveAttribute("href", "/agents");
   await expect(
     page.getByRole("region", { name: "Since yesterday" }).getByText("Nothing yet. What your team does shows up here."),
