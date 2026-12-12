@@ -68,15 +68,20 @@ async def _done(db: Db, action) -> None:
     await db.commit()
 
 
-async def _agent_names(db: Db, owner_id: str, ids: set[str]) -> dict[str, str]:
+async def _agent_names(db: Db, owner_id: str, ids: set[str]) -> tuple[dict[str, str], set[str]]:
+    """The shown name of each of the owner's agents, and which of them are AI employees
+    (every agent but the Assistant)."""
     if not ids:
-        return {}
-    rows = await db.execute(
-        select(Project.id, Project.title, Project.kind).where(
-            Project.owner_id == owner_id, Project.id.in_(ids)
+        return {}, set()
+    rows = (
+        await db.execute(
+            select(Project.id, Project.title, Project.kind).where(
+                Project.owner_id == owner_id, Project.id.in_(ids)
+            )
         )
-    )
-    return {pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in rows.all()}
+    ).all()
+    names = {pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in rows}
+    return names, {pid for pid, _, kind in rows if kind != ASSISTANT_KIND}
 
 
 async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]]:
@@ -94,7 +99,7 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
     wanted = {r.source_agent_id for r in rows if r.source_agent_id}
     wanted |= {r.applies_to.split(":", 1)[1] for r in rows if r.applies_to.startswith("agent:")}
     wanted |= {a for lst in uses.values() for a, _ in lst if a}
-    names = await _agent_names(db, owner.id, wanted)
+    names, employees = await _agent_names(db, owner.id, wanted)
     edited: set[str] = set()
     if ids:
         edited = set(
@@ -157,6 +162,9 @@ async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]
                 "agent": "You"
                 if r.source_kind == "owner"
                 else (names.get(r.source_agent_id) if r.source_agent_id else None),
+                # Set only when an AI employee saved it: its thread is that employee's
+                # conversation, not a Delegate task.
+                "agent_id": r.source_agent_id if r.source_agent_id in employees else None,
                 "thread_id": r.source_thread_id,
                 "removes_id": r.removes_id,
                 "replaces_text": replaced.get(r.replaces_id) if r.replaces_id else None,
