@@ -490,6 +490,8 @@ test("New agent: templates fill the box, ?prompt pre-fills it, and starting open
   await box.press("Enter");
   await page.waitForURL(/\/agents\/new\/[^/?]+$/);
   await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expect(toneQuestion(page)).toBeVisible();
+  await settle(page);
   await expectNoA11yViolations(page);
 });
 
