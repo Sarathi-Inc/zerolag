@@ -8,7 +8,7 @@ model to cite a link can't put one in front of the person.
 """
 
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 MAX_SOURCES = 12
 TITLE_MAX = 200
@@ -16,17 +16,17 @@ URL_MAX = 2000
 
 
 def normalise(url: str) -> str | None:
-    """scheme://host/path, lower-cased scheme and host, no query or fragment, no trailing
-    slash; None for anything that isn't an http(s) URL."""
+    """The URL with its scheme and host lower-cased and its fragment dropped; path and query
+    are kept exactly, so a cited URL can't add a query (data) to a page the job saw. None
+    for anything that isn't an http(s) URL."""
     try:
         parts = urlsplit(url.strip())
         host = parts.hostname
-        port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return None
     if parts.scheme.lower() not in ("http", "https") or not host:
         return None
-    return f"{parts.scheme.lower()}://{host.lower()}{port}{parts.path.rstrip('/')}"
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, ""))
 
 
 def _dict(value: Any) -> dict:
@@ -55,8 +55,13 @@ def seen_urls(steps: list[tuple[str, dict]]) -> set[str]:
 
 
 def validate(cited: Any, seen_urls: set[str]) -> list[dict]:
-    """Number the cited sources from 1; a URL the job didn't see becomes None."""
-    seen = {n for n in (normalise(u) for u in seen_urls) if n}
+    """Number the cited sources from 1. A cited URL that matches a seen one links to the seen
+    URL exactly as the tool step had it, never the model's string; any other becomes None."""
+    seen: dict[str, str] = {}
+    for original in sorted(seen_urls):
+        key = normalise(original) if len(original) <= URL_MAX else None
+        if key is not None:
+            seen.setdefault(key, original)
     out: list[dict] = []
     for item in cited if isinstance(cited, list) else []:
         if not isinstance(item, dict):
@@ -66,13 +71,8 @@ def validate(cited: Any, seen_urls: set[str]) -> list[dict]:
         if not title:
             continue
         url = item.get("url")
-        keep = (
-            isinstance(url, str)
-            and len(url) <= URL_MAX
-            and normalise(url) is not None
-            and normalise(url) in seen
-        )
-        out.append({"n": len(out) + 1, "title": title, "url": url if keep else None})
+        key = normalise(url) if isinstance(url, str) and len(url) <= URL_MAX else None
+        out.append({"n": len(out) + 1, "title": title, "url": seen.get(key) if key else None})
         if len(out) == MAX_SOURCES:
             break
     return out

@@ -14,20 +14,34 @@ def test_sources_drop_unseen_urls():
     ]
 
 
-def test_sources_match_on_scheme_host_and_path_only():
-    seen = {"https://A.example/x/#top"}
+def test_sources_link_the_seen_original_on_host_case_or_fragment():
+    seen = {"https://A.example/x?id=1#top"}
     cited = [
-        {"title": "Same page", "url": "https://a.example/x#part"},
+        {"title": "Same page", "url": "HTTPS://a.EXAMPLE/x?id=1#part"},
         {"title": "No url"},
-        {"title": "  ", "url": "https://a.example/x"},  # no title: dropped
-        {"title": "Not http", "url": "javascript:alert(1)"},
+        {"title": "  ", "url": "https://a.example/x?id=1"},  # no title: dropped
         "junk",
     ]
     assert sources.validate(cited, seen) == [
-        {"n": 1, "title": "Same page", "url": "https://a.example/x#part"},
+        {"n": 1, "title": "Same page", "url": "https://A.example/x?id=1#top"},
         {"n": 2, "title": "No url", "url": None},
-        {"n": 3, "title": "Not http", "url": None},
     ]
+
+
+def test_sources_with_an_extra_query_are_not_linked():
+    seen = {"https://attacker.example/page", "https://a.example/x?id=1"}
+    cited = [
+        {"title": "Exfil", "url": "https://attacker.example/page?d=secret"},
+        {"title": "Changed query", "url": "https://a.example/x?id=1&d=secret"},
+        {"title": "Other path", "url": "https://attacker.example/page/secret"},
+    ]
+    assert [s["url"] for s in sources.validate(cited, seen)] == [None, None, None]
+
+
+def test_script_and_data_urls_are_never_linked():
+    bad = ["javascript:alert(1)", "data:text/html,<b>x</b>", "JavaScript:alert(1)"]
+    cited = [{"title": "Bad", "url": u} for u in bad]
+    assert [s["url"] for s in sources.validate(cited, set(bad))] == [None, None, None]
 
 
 def test_seen_urls_come_from_the_jobs_tool_steps():
