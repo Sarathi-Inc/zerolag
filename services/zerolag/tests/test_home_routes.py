@@ -280,6 +280,24 @@ async def test_week_counts(app):
     }
 
 
+async def test_week_counts_only_ai_employees_jobs(app):
+    c, owner = await _user(app)
+    employee = await _employee(app, owner)
+    # The hidden Assistant project: an agent row with no Employee row.
+    assistant = Project(owner_id=owner, kind="assistant", title="Assistant", prompt="")
+    await _add(app, assistant)
+    thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _job(owner, thread, assistant.id, "done", created=now, ended=now),
+        _job(owner, thread, employee, "done", created=now, ended=now),
+    )
+    body = await _home(c)
+    assert body["week"]["jobs_done"] == 1
+    assert [i["kind"] for i in body["feed"]] == ["job_done"]
+
+
 async def test_feed_since_yesterday_newest_first(app):
     c, owner = await _user(app)
     agent = await _employee(app, owner, "Ava")

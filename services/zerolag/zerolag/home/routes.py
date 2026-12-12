@@ -168,11 +168,15 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
 
 
 async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
+    # AI employees' finished jobs only (the Assistant's own turns are not "jobs"), joined
+    # the way the feed joins them so the card and the feed agree.
     jobs_done = await db.scalar(
         select(func.count())
         .select_from(AssistantJob)
+        .join(Employee, Employee.project_id == AssistantJob.agent_id)
         .where(
             AssistantJob.owner_id == owner.id,
+            Employee.owner_id == owner.id,
             AssistantJob.status == "done",
             AssistantJob.ended_at >= since,
         )
