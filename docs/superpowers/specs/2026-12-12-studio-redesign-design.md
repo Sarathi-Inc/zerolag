@@ -254,8 +254,10 @@ agent), and a "For developers" section with model tokens and the gateway snippet
 - **Private tasks stay:** today's private option (no memory read or saved) becomes a small "Private"
   toggle under the Delegate box.
 
-Open until the stage 2 plan: whether a Delegate task takes replies (a clarifying answer, "make it
-shorter") within the same task. Recommended: yes, one thread per task until "New task".
+- **Replies stay in the task (user's decision, 2026-12-12).** A Delegate task is one thread: a
+  clarifying question shows as a card the person answers in place, and after the result an "Ask for a
+  change" box sends a follow-up into the same task. "New task" starts a new thread and clears the page.
+  A task's spend is the sum of its jobs.
 
 ## Left to the builder
 
