@@ -19,7 +19,7 @@ from zerolag.accounts.models import User
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.identity import SHOWN_NAME as DELEGATE
 from zerolag.assistant.identity import assistant_project_id
-from zerolag.assistant.models import AssistantJob, AssistantThread
+from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.connections.approvals import DECIDED
@@ -99,7 +99,22 @@ async def _needs(
             {"kind": "approvals", "count": approvals, "agent_id": None, "agent_name": None}
         )
     if delegate_oks:
-        needs.append({"kind": "delegate", "count": delegate_oks})
+        # The task of the newest OK waiting, so Home opens that task (not whichever runs).
+        thread = await db.scalar(
+            select(AssistantJob.thread_id)
+            .select_from(Approval)
+            .join(AssistantStep, AssistantStep.approval_id == Approval.id)
+            .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+            .where(
+                Approval.owner_id == owner.id,
+                Approval.status == "pending",
+                is_delegate,
+                AssistantJob.owner_id == owner.id,
+            )
+            .order_by(Approval.created_at.desc(), Approval.id.desc())
+            .limit(1)
+        )
+        needs.append({"kind": "delegate", "count": delegate_oks, "thread_id": thread})
     proposals = await db.execute(
         select(
             Improvement.project_id,
@@ -249,7 +264,8 @@ async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> d
 
 async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> list[dict[str, Any]]:
     """Newest first: employee runs, Delegate's finished tasks, proposals, versions and
-    reverts, approvals decided. Only a Delegate task's rows carry its thread and title."""
+    reverts, approvals decided. A Delegate task's receipt carries its thread and title, and
+    an OK decided in a Delegate task carries its thread."""
     none = literal(None, String)
     # Each Delegate task's (thread's) latest job: a receipt when it finished `done`.
     latest = (
@@ -311,7 +327,19 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             Approval.decided_at,
             case((Approval.status == "rejected", "approval_rejected"), else_="approval_approved"),
             Approval.agent_id,
-            none,
+            # Delegate's OKs carry their task's thread; employees' never do.
+            (
+                select(AssistantJob.thread_id)
+                .join(AssistantStep, AssistantStep.job_id == AssistantJob.id)
+                .where(
+                    AssistantStep.approval_id == Approval.id,
+                    AssistantJob.owner_id == owner.id,
+                    Approval.agent_id == delegate if delegate else false(),
+                )
+                .limit(1)
+                .correlate(Approval)
+                .scalar_subquery()
+            ),
             none,
         ).where(
             Approval.owner_id == owner.id,

@@ -8,7 +8,7 @@ import httpx
 from test_builder_loop import PW
 
 from zerolag.accounts.models import User
-from zerolag.assistant.models import AssistantJob, AssistantThread
+from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.builder.models import Project
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -512,6 +512,55 @@ async def test_needs_has_delegate_row(app):
     c2, owner2 = await _user(app, "b@example.com")
     await _add(app, _approval(owner2, agent=await _assistant(app, owner2)))
     assert [(n["kind"], n["count"]) for n in (await _home(c2))["needs"]] == [("delegate", 1)]
+    # an OK no job's step left behind: no task to point at
+    assert (await _home(c2))["needs"][0]["thread_id"] is None
+
+
+async def test_needs_delegate_row_points_at_the_waiting_task(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    running = await _delegate_thread(app, owner, "Still running")
+    waiting = await _delegate_thread(app, owner, "Waiting for OK")
+    older = await _delegate_thread(app, owner, "Older OK")
+    now = datetime.now(UTC)
+    run_job = _job(owner, running, delegate, "running", created=now)
+    wait_job = _job(owner, waiting, delegate, "waiting", created=now - timedelta(minutes=2))
+    old_job = _job(owner, older, delegate, "waiting", created=now - timedelta(minutes=9))
+    old_ok = _approval(owner, agent=delegate)
+    old_ok.created_at = now - timedelta(minutes=8)
+    new_ok = _approval(owner, agent=delegate)
+    new_ok.dedupe_key += "-new"
+    new_ok.created_at = now - timedelta(minutes=1)
+    await _add(app, run_job, wait_job, old_job, old_ok, new_ok)
+    await _add(
+        app,
+        AssistantStep(job_id=old_job.id, seq=1, kind="tool", name="x", approval_id=old_ok.id),
+        AssistantStep(job_id=wait_job.id, seq=1, kind="tool", name="x", approval_id=new_ok.id),
+    )
+    (need,) = (await _home(c))["needs"]
+    assert (need["kind"], need["count"], need["thread_id"]) == ("delegate", 2, waiting)
+
+
+async def test_feed_delegate_approval_carries_its_task(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    agent = await _employee(app, owner, "Ava")
+    task = await _delegate_thread(app, owner)
+    employee_thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    job = _job(owner, task, delegate, "done", created=now, ended=now)
+    ejob = _job(owner, employee_thread, agent, "done", created=now, ended=now)
+    ok = _approval(owner, status="done", agent=delegate, decided=now - timedelta(minutes=1))
+    eok = _approval(owner, status="done", agent=agent, decided=now - timedelta(minutes=2))
+    eok.dedupe_key += "-e"
+    await _add(app, job, ejob, ok, eok)
+    await _add(
+        app,
+        AssistantStep(job_id=job.id, seq=1, kind="tool", name="x", approval_id=ok.id),
+        AssistantStep(job_id=ejob.id, seq=1, kind="tool", name="x", approval_id=eok.id),
+    )
+    feed = [f for f in (await _home(c))["feed"] if f["kind"] == "approval_approved"]
+    assert [(f["agent_name"], f["thread_id"]) for f in feed] == [("Delegate", task), ("Ava", None)]
 
 
 async def test_feed_has_one_receipt_per_delegate_task(app):
