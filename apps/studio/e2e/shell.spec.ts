@@ -106,6 +106,42 @@ test("theme switch in the drawer", async ({ page }, info) => {
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
+test.describe("palette", () => {
+  const opener = (page: import("@playwright/test").Page) => page.getByRole("button", { name: "Search or hand over" });
+  const palette = (page: import("@playwright/test").Page) => page.getByRole("dialog", { name: "Search or hand over" });
+
+  test("Ctrl+K opens it; a page name then Enter goes there", async ({ page }) => {
+    await page.goto("/home");
+    await expect(opener(page)).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(palette(page)).toBeVisible();
+    await palette(page).getByRole("combobox").fill("usage");
+    // Make it a job comes first, but the page that matches is the one selected
+    await expect(palette(page).getByRole("option").first()).toContainText("Make it a job");
+    await expect(palette(page).getByRole("option", { name: /^Usage/, selected: true })).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/usage$/);
+    await expect(palette(page)).toBeHidden();
+  });
+
+  test("Escape closes and returns focus to the opener", async ({ page }) => {
+    await page.goto("/home");
+    await opener(page).click();
+    await expect(palette(page)).toBeVisible();
+    await expect(palette(page).getByRole("combobox")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(palette(page)).toBeHidden();
+    await expect(opener(page)).toBeFocused();
+  });
+
+  test("a11y palette", async ({ page }) => {
+    await page.goto("/home");
+    await opener(page).click();
+    await expect(palette(page).getByRole("option").first()).toBeVisible();
+    await expectNoA11yViolations(page);
+  });
+});
+
 test("user menu signs out", async ({ page, account }) => {
   await page.goto("/home");
   if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
