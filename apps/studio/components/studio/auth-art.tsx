@@ -88,7 +88,7 @@ function AuthCredit() {
       href={CHITTANSH_URL}
       className="inline-flex items-center gap-[9px] self-start rounded-md text-[13px] font-semibold text-muted outline-none transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-primary [&_.pc]:fill-saffron [&_.ring]:fill-primary [&_svg]:size-[18px] [&_svg]:shrink-0"
     >
-      <ChittanshMark />A Chittansh AI project
+      <ChittanshMark />A Chittansh project
     </ExternalLink>
   );
 }

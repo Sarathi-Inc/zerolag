@@ -89,7 +89,7 @@ test.describe("sidebar", () => {
 
   test("Chittansh credit", async ({ page }) => {
     await page.goto("/home");
-    await expect(page.getByRole("link", { name: "A Chittansh AI project" })).toHaveAttribute("href", "https://chittansh.com");
+    await expect(page.getByRole("link", { name: "A Chittansh project" })).toHaveAttribute("href", "https://chittansh.com");
   });
 
   test("no notifications bell", async ({ page }) => {

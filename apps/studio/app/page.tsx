@@ -17,7 +17,7 @@ import { PointerEffects } from "@/components/landing/pointer-effects";
 
 export const metadata: Metadata = {
   title: "Zerolag",
-  description: "Work you can hand over and stop checking. Self-evolving AI employees, a Chittansh AI project.",
+  description: "Work you can hand over and stop checking. Self-evolving AI employees, a Chittansh project.",
 };
 
 export default function Landing() {

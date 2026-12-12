@@ -96,7 +96,7 @@ test("the maker's credit links out on both pages", async ({ page }) => {
   for (const path of ["/sign-in", "/sign-up"]) {
     await page.goto(path);
     await formReady(page);
-    await expect(page.getByRole("link", { name: "A Chittansh AI project" })).toHaveAttribute("href", "https://chittansh.com");
+    await expect(page.getByRole("link", { name: "A Chittansh project" })).toHaveAttribute("href", "https://chittansh.com");
   }
 });
 

@@ -26,7 +26,7 @@ test("hero says what Zerolag promises", async ({ page }) => {
 
 test("Chittansh strip links to chittansh.com", async ({ page }) => {
   await page.goto("/");
-  const strip = page.getByRole("link", { name: /Zerolag is a Chittansh AI project/ });
+  const strip = page.getByRole("link", { name: /Zerolag is a Chittansh project/ });
   await expect(strip).toBeVisible();
   await expect(strip).toHaveAttribute("href", "https://chittansh.com");
 });

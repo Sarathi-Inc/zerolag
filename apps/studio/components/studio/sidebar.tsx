@@ -161,14 +161,14 @@ function ChittanshCredit({ collapsed }: { collapsed: boolean }) {
   return (
     <ExternalLink
       href={CHITTANSH_URL}
-      aria-label={collapsed ? "A Chittansh AI project" : undefined}
+      aria-label={collapsed ? "A Chittansh project" : undefined}
       className={cn(
         "inline-flex items-center gap-[7px] self-start rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold text-ink-3 outline-none transition-colors hover:text-muted focus-visible:ring-2 focus-visible:ring-primary [&_.pc]:fill-saffron [&_.ring]:fill-primary [&_svg]:size-3.5 [&_svg]:shrink-0",
         collapsed && "self-center",
       )}
     >
       <ChittanshMark />
-      {collapsed ? null : "A Chittansh AI project"}
+      {collapsed ? null : "A Chittansh project"}
     </ExternalLink>
   );
 }

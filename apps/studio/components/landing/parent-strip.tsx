@@ -6,7 +6,7 @@ export function ParentStrip() {
     <ExternalLink className="parent" href={CHITTANSH_URL}>
       <span className="wrap">
         <ChittanshMark />
-        <span>Zerolag is a Chittansh AI project</span>
+        <span>Zerolag is a Chittansh project</span>
         <span className="sep" aria-hidden="true" />
         <span className="go">Own your intelligence →</span>
       </span>

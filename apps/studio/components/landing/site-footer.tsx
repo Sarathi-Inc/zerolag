@@ -27,7 +27,7 @@ export function SiteFooter() {
           <span className="maker-by">A project by</span>
           <ChittanshLockup />
           <span className="maker-line">
-            Chittansh AI builds AI systems companies own. Your data, your code, your rules. The model stays swappable.
+            Chittansh builds AI systems companies own. Your data, your code, your rules. The model stays swappable.
           </span>
           <span className="maker-go">Visit chittansh.com →</span>
         </ExternalLink>
