@@ -12,6 +12,7 @@ import {
   type VersionImprovement,
 } from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
+import { useRefreshAgent } from "@/components/studio/agent-context";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { EmptyState } from "@/components/studio/empty-state";
 import { ImprovePanel, canImprove } from "@/components/studio/improve-panel";
@@ -203,6 +204,17 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
   const [asking, setAsking] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refreshAgent = useRefreshAgent();
+
+  // An approval or a revert changes the live version and its saved-test numbers: the header
+  // (an AI employee's "vN" and "x/y tests" chips) re-reads them through the layout.
+  const changed = useCallback(
+    (c: Changes) => {
+      setData(c);
+      void refreshAgent().catch(() => {});
+    },
+    [refreshAgent],
+  );
 
   useEffect(() => {
     let live = true;
@@ -220,7 +232,7 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
       setBusy(true);
       setError(null);
       try {
-        setData(await revertToVersion(projectId, n));
+        changed(await revertToVersion(projectId, n));
         setAsking(null);
       } catch (e) {
         setAsking(null);
@@ -231,14 +243,17 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
         setBusy(false);
       }
     },
-    [projectId],
+    [projectId, changed],
   );
 
   return (
     <div className="flex flex-col gap-8">
       {saved ? (
-        <section aria-label="Proposal and improve" className="flex flex-col gap-4">
-          <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} employee={employee} />
+        <section aria-labelledby="proposal-h" className="flex flex-col gap-4">
+          <h2 id="proposal-h" className="sr-only">
+            Proposal
+          </h2>
+          <ImprovePanel projectId={projectId} current={data?.current} onChanges={changed} employee={employee} />
         </section>
       ) : null}
       <section aria-labelledby="chg-h" className="flex flex-col gap-4">

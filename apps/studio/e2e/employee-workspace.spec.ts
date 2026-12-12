@@ -86,7 +86,7 @@ test("an AI employee has Work, Role and Learning, and its header links to Learni
   await stub(page);
   await page.goto(`/agents/${ID}/role`);
   await expect(tabs(page)).toHaveText(["Work", "Role", "Learning"]);
-  await expect(page.getByRole("link", { name: /3\/4 saved tests pass/ })).toHaveAttribute("href", `/agents/${ID}/learning`);
+  await expect(page.getByRole("link", { name: /3 of 4 saved tests pass/ })).toHaveAttribute("href", `/agents/${ID}/learning`);
   await expect(page.getByRole("link", { name: /Version 2/ })).toHaveAttribute("href", `/agents/${ID}/learning`);
 });
 

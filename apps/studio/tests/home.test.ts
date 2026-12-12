@@ -188,6 +188,10 @@ describe("feedHref", () => {
     expect(feedHref(feed({ kind: "approval_rejected", agent_id: null }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "job_done", agent_id: null }))).toBe("/agents");
   });
+  it("opens Learning for proposals and versions", () => {
+    for (const kind of ["proposal", "version", "revert"] as const)
+      expect(feedHref(feed({ kind, agent_id: "prj_a" }))).toBe("/agents/prj_a/learning");
+  });
 });
 
 describe("Delegate's decided OKs", () => {

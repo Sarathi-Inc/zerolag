@@ -43,7 +43,7 @@ export function NumberChips({ learningHref, numbers }: { learningHref: string; n
       {tests ? (
         <Link
           href={learningHref}
-          aria-label={`${tests} saved tests pass. Open Learning`}
+          aria-label={`${numbers.tests_passed} of ${numbers.tests_total} saved tests pass. Open Learning`}
           className={cn(
             chipClass,
             testsPass(numbers)

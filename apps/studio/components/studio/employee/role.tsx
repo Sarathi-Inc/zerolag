@@ -231,7 +231,7 @@ export function RoleView(p: RoleViewProps) {
         id="role-kb-h"
         title="Knowledge it reads"
         action={
-          <Link href={builder} className={cn(linkClass, "text-[13px]")}>
+          <Link href={builder} aria-label="Change the knowledge it reads" className={cn(linkClass, "text-[13px]")}>
             Change
           </Link>
         }
@@ -289,8 +289,9 @@ export function Role({ project, employee }: { project: ProjectAgent; employee: E
     setBusy(true);
     try {
       const next = await (employee.status === "paused" ? resumeEmployee : pauseEmployee)(employee.id);
-      await refresh();
       toast(next.status === "paused" ? "Paused. Its routines won't run." : "Resumed. Its routines run again.");
+      // the change is made: a failed re-read only leaves the page a moment behind
+      await refresh().catch(() => {});
     } catch (e) {
       toast(errorMessage(e, "Couldn't change that — try again."));
     } finally {

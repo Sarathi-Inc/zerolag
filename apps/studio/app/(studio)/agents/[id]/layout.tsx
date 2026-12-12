@@ -78,7 +78,13 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
 
   // Adjusting state while rendering: the redirect has landed once the path is its target.
   if (redirecting !== null && pathname === redirecting) setRedirecting(null);
-  const ready = !!agent && redirecting === null;
+  // An old tab reached by an in-app link while this layout stays mounted: send it on too, and
+  // render nothing of it (its catch-all page would say not found).
+  const movedNow = agent && redirecting === null ? redirectFor(pathname, id, !!employee) : null;
+  useEffect(() => {
+    if (movedNow !== null) router.replace(movedNow);
+  }, [movedNow, router]);
+  const ready = !!agent && redirecting === null && movedNow === null;
   const refresh = useCallback(async () => {
     if (!isProjectId(id)) return setAgent(await getAgent(id));
     const [p, e] = await Promise.all([getProjectAgent(id), loadEmployee(id)]);
