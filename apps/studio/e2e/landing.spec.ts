@@ -173,6 +173,8 @@ test("reduced motion keeps the page still", async ({ page }) => {
 for (const theme of ["light", "dark"]) {
   test(`a11y ${theme}`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
+    // Check the page at rest: mid-fade text is translucent and would fail contrast only while it animates.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
     await expect(page.locator("html")).toHaveClass(theme === "dark" ? /dark/ : /^((?!dark).)*$/);
     await expectNoA11yViolations(page);
