@@ -175,3 +175,15 @@ test("another account never sees the previous account's name", async ({ page, ac
   await expect(page.getByRole("button", { name: new RegExp(other.email.slice(0, 12)) })).toBeVisible();
   await expect(page.getByText("Test Person")).toHaveCount(0);
 });
+
+test("the panel's headline accent is readable in the light theme", async ({ page }) => {
+  // the panel shows from 900px wide
+  test.skip(page.viewportSize()!.width < 900, "desktop only");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/sign-in");
+  const em = page.getByTestId("auth-panel").locator("h2 em");
+  await expect(em).toHaveText("stop checking.");
+  // --deep-accent (#9c96ff), not the global h1/h2 em's --primary
+  await expect(em).toHaveCSS("color", "rgb(156, 150, 255)");
+  await expect(em).toHaveCSS("font-style", "italic");
+});

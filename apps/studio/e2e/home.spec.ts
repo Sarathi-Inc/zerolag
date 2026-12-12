@@ -38,6 +38,17 @@ test("a new account is all caught up", async ({ page }) => {
   await page.goto("/home");
   await expect(h1(page)).toContainText("You're all caught up.");
   await expect(h1(page).locator("em")).toHaveCSS("font-style", "italic");
+  // the global h1/h2 em: serif, in --primary
+  const primary = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--primary)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  await expect(h1(page).locator("em")).toHaveCSS("color", primary);
+  await expect(h1(page).locator("em")).toHaveCSS("font-family", /serif/i);
   await expect(needs(page)).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No agents yet.");
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveAttribute("href", "/agents");

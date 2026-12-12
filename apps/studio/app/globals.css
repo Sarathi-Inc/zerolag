@@ -176,13 +176,16 @@ body {
   line-height: 1.5;
 }
 
-/* the landing page styles its own em */
-:where(h1, h2) em:not(.zl-landing *) {
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-weight: 400;
-  letter-spacing: -0.02em;
-  color: var(--primary);
+/* the landing page styles its own em. In the base layer, so utilities such as
+   [&_em]:text-deep-accent can still recolour it. */
+@layer base {
+  :where(h1, h2) em:not(.zl-landing *) {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    color: var(--primary);
+  }
 }
 
 @keyframes zl-rise {
