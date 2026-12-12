@@ -352,7 +352,10 @@ def test_0027_exempt_copy_matches_memory_tools() -> None:
     spec = importlib.util.spec_from_file_location("migration_0027", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert set(module.EXEMPT) == set(EXEMPT) and len(module.EXEMPT) == len(EXEMPT)
+    # Tools added after 0027 are exempt in the code only: the migration's copy is history.
+    later = {"ask_person"}
+    assert set(module.EXEMPT) == set(EXEMPT) - later
+    assert len(module.EXEMPT) == len(EXEMPT) - len(later)
 
 
 def test_0029_upgrade_downgrade() -> None:

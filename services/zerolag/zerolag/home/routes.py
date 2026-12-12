@@ -49,6 +49,9 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.versions.models import AgentChange, CaseRun
 
 FEED_SHOWN = 20
+# A question Delegate asked counts as waiting on the person for this long (Studio's pills on
+# the Delegate page look back as far: `delegate-ready.tsx` QUESTION_OPEN_MS).
+QUESTION_OPEN = timedelta(days=7)
 BROKEN = ("expired", "error")  # a connection that needs reconnecting
 # An improvement that is or was a proposal. Its `finished_at` is when it reached review and
 # approving leaves it alone; discarding rewrites it (and a failed run can be discarded), so
@@ -115,18 +118,20 @@ def _delegate_latest_jobs(owner: User, delegate: str | None) -> Any:
     )
 
 
+def _asked(job_id: Any) -> Any:
+    """The job ended with a question (it waits for the person's answer), not a result."""
+    return exists().where(AssistantMessage.job_id == job_id, AssistantMessage.kind == "question")
+
+
 def _finished(latest: Any) -> Any:
-    """A task is finished when its latest job ended `done` with a result, not a question
-    (a question waits for the person's answer)."""
-    asked = exists().where(
-        AssistantMessage.job_id == latest.c.id, AssistantMessage.kind == "question"
-    )
-    return and_(latest.c.status == "done", ~asked)
+    """A task is finished when its latest job ended `done` with a result, not a question."""
+    return and_(latest.c.status == "done", ~_asked(latest.c.id))
 
 
 async def _open_questions(db: Db, owner: User) -> tuple[int, str | None, datetime | None]:
     """(count, newest's thread, newest's time) of Delegate tasks whose latest message (of the
-    person's, or a question) is a question: asked, not answered yet."""
+    person's, or a question) is a question asked in the last QUESTION_OPEN: not answered yet.
+    An older one no longer counts as waiting on the person."""
     last = (
         select(AssistantMessage.thread_id, AssistantMessage.kind, AssistantMessage.created_at)
         .join(AssistantThread, AssistantThread.id == AssistantMessage.thread_id)
@@ -147,7 +152,10 @@ async def _open_questions(db: Db, owner: User) -> tuple[int, str | None, datetim
     rows = (
         await db.execute(
             select(last.c.thread_id, last.c.created_at)
-            .where(last.c.kind == "question")
+            .where(
+                last.c.kind == "question",
+                last.c.created_at >= datetime.now(UTC) - QUESTION_OPEN,
+            )
             .order_by(last.c.created_at.desc(), last.c.thread_id.desc())
         )
     ).all()
@@ -188,11 +196,13 @@ async def _needs(
                     .select_from(Approval)
                     .join(AssistantStep, AssistantStep.approval_id == Approval.id)
                     .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+                    .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
                     .where(
                         Approval.owner_id == owner.id,
                         Approval.status == "pending",
                         is_delegate,
                         AssistantJob.owner_id == owner.id,
+                        AssistantThread.archived_at.is_(None),
                     )
                     .order_by(Approval.created_at.desc(), Approval.id.desc())
                     .limit(1)
@@ -297,13 +307,19 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
 
 async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> dict[str, Any]:
     # AI employees' finished jobs, joined the way the feed joins them so the card and the
-    # feed agree, plus Delegate's finished tasks, counted as the feed's receipts: a task is a
-    # thread (a reply is another job in it), finished when its latest job ended with a result.
+    # feed agree, plus Delegate's tasks: a task is a thread (a reply is another job in it),
+    # counted once it has a job that finished `done` this week with a result (a job that ended
+    # asking a question didn't finish the work).
     tasks_done = 0
     if delegate:
-        latest = _delegate_latest_jobs(owner, delegate)
         tasks_done = await db.scalar(
-            select(func.count()).where(_finished(latest), latest.c.ended_at >= since)
+            select(func.count(func.distinct(AssistantJob.thread_id))).where(
+                AssistantJob.owner_id == owner.id,
+                AssistantJob.agent_id == delegate,
+                AssistantJob.status == "done",
+                AssistantJob.ended_at >= since,
+                ~_asked(AssistantJob.id),
+            )
         )
     jobs_done = await db.scalar(
         select(func.count())

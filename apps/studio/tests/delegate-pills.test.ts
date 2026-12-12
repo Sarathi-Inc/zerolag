@@ -66,6 +66,30 @@ describe("findPills", () => {
     } as Thread);
     expect((await findPills()).map((p) => p.state)).toEqual(["asking"]);
   });
+  it("finds a question asked up to 7 days ago, among the 10 newest ended tasks", async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const asking = new Set(["six", "old"]);
+    const quiet = Array.from({ length: 8 }, (_, i) => ({ ...summary(`q${i}`, false), updated_at: ago(1) }));
+    vi.mocked(listThreads).mockResolvedValue([
+      ...quiet,
+      { ...summary("six", false), updated_at: ago(6) }, // the 9th newest: checked
+      { ...summary("old", false), updated_at: ago(8) }, // past the window: never checked
+    ]);
+    vi.mocked(getThread).mockImplementation(
+      async (id: string) =>
+        ({
+          id,
+          title: "",
+          messages: asking.has(id)
+            ? [{ id: "q", role: "assistant", kind: "question", body: { text: "Which city?" }, created_at: ago(6), job_id: "j" }]
+            : [],
+          job: { id: `j-${id}`, status: asking.has(id) ? "done" : "stopped" },
+        }) as Thread,
+    );
+    vi.mocked(getThread).mockClear();
+    expect((await findPills()).map((p) => [p.id, p.state])).toEqual([["six", "asking"]]);
+    expect(vi.mocked(getThread).mock.calls.map(([id]) => id)).not.toContain("old");
+  });
   it("is empty with nothing active and nothing new", async () => {
     vi.mocked(listThreads).mockResolvedValue([]);
     expect(await findPills()).toEqual([]);

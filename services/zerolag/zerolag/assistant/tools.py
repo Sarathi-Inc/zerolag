@@ -6,8 +6,9 @@ Tools: the tool gateway's web, knowledge, app, browser and built-in tools, run a
 Assistant identity through the gateway's own checks, memory's three when memory is on and the
 chat isn't private (`memory/tools.py`), plus five of Zerolag's own:
 - `share_plan {steps}` posts a `plan` message `{steps}`. It must come first: any other tool
-  (but `final_answer`, `propose_employee`, `ask_person` and memory's three, which touch nothing outside
-  Zerolag) called before a plan is refused, not run, and the model is told to share a plan.
+  (but `final_answer`, `propose_employee`, `ask_person` and memory's three, which touch
+  nothing outside Zerolag) called before a plan is refused, not run, and the model is told to
+  share a plan.
 - `progress {step}` posts a `progress` message `{step, text}` (the plan step's own text) when
   the model starts that step. The model calls it explicitly, often alongside the step's first
   tool. Neither it nor `share_plan` counts toward the job's step limit.

@@ -15,6 +15,7 @@ export function TaskQuestion({ msg }: { msg: Msg }) {
       />
       <div className="relative">
         <p className="font-mono text-[12.5px] font-medium text-deep-muted">Delegate asks</p>
+        {/* Plain text on purpose: ask_person collapses whitespace, so there's no markup to render. */}
         <p className="mt-3 text-[17px] leading-snug font-semibold tracking-[-0.01em] break-words whitespace-pre-wrap">
           {str(msg.body.text)}
         </p>

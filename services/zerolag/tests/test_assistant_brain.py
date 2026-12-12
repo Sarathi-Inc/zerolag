@@ -838,3 +838,19 @@ async def test_question_is_replayed_into_the_next_job_context(running):
         ("user", "text", {"text": "Lisbon"}),
         ("assistant", "result", {"text": "Lisbon it is."}),
     ]
+
+
+async def test_asking_never_marks_the_task_as_having_read_outside_data(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    asked = await _start(app, owner, thread, "Plan the offsite.")
+    await _ended(app, asked)
+    Script(app, [use("final_answer", {"text": "Lisbon it is."})])
+    answered = await _start(app, owner, thread, "Lisbon.")
+    assert (await _ended(app, answered)).status == "done"
+    # a question is Zerolag's own bookkeeping: memory saves later in the task needn't wait
+    assert not (await _job(app, asked)).read_outside_data
+    assert not (await _job(app, answered)).read_outside_data
+    async with app.state.sessionmaker() as db:
+        assert not (await db.get(AssistantThread, thread)).read_outside_data

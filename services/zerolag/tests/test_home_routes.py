@@ -702,3 +702,61 @@ async def test_needs_delegate_counts_open_questions(app):
     await _add(app, _approval(owner2, agent=await _assistant(app, owner2)))
     (need,) = (await _home(c2))["needs"]
     assert (need["count"], need["asks"], need["oks"]) == (1, 0, 1)
+
+
+async def test_week_counts_a_delegate_task_that_finished_once_this_week(app):
+    """A later reply that errored or asked doesn't take back a task already finished."""
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    errored, asked, only_asked = (
+        await _delegate_thread(app, owner, "Errored later"),
+        await _delegate_thread(app, owner, "Asked later"),
+        await _delegate_thread(app, owner, "Only asked"),
+    )
+    now = datetime.now(UTC)
+    earlier, later = now - timedelta(minutes=10), now - timedelta(minutes=2)
+    asked_job = _job(owner, asked, delegate, "done", created=later, ended=later)
+    only_job = _job(owner, only_asked, delegate, "done", created=later, ended=later)
+    await _add(
+        app,
+        _job(owner, errored, delegate, "done", created=earlier, ended=earlier),
+        _job(owner, errored, delegate, "error", created=later, ended=later),
+        _job(owner, asked, delegate, "done", created=earlier, ended=earlier),
+        asked_job,
+        only_job,
+    )
+    await _add(
+        app,
+        _said(asked, "question", job=asked_job.id, at=later),
+        _said(only_asked, "question", job=only_job.id, at=later),
+    )
+    assert (await _home(c))["week"]["jobs_done"] == 2
+
+
+async def test_a_question_waits_on_the_person_for_seven_days(app):
+    c, owner = await _user(app)
+    await _assistant(app, owner)
+    now = datetime.now(UTC)
+    stale = await _delegate_thread(app, owner, "Asked long ago")
+    await _add(app, _said(stale, "question", at=now - timedelta(days=7, minutes=1)))
+    assert (await _home(c))["needs"] == []
+    fresh = await _delegate_thread(app, owner, "Asked this week")
+    await _add(app, _said(fresh, "question", at=now - timedelta(days=6, hours=23)))
+    (need,) = (await _home(c))["needs"]
+    assert (need["asks"], need["thread_id"]) == (1, fresh)
+
+
+async def test_needs_delegate_ok_skips_an_archived_task(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    gone = await _delegate_thread(app, owner, "Archived")
+    now = datetime.now(UTC)
+    job = _job(owner, gone, delegate, "waiting", created=now)
+    ok = _approval(owner, agent=delegate)
+    await _add(app, job, ok)
+    await _add(app, AssistantStep(job_id=job.id, seq=1, kind="tool", name="x", approval_id=ok.id))
+    async with app.state.sessionmaker() as s:
+        (await s.get(AssistantThread, gone)).archived_at = now
+        await s.commit()
+    (need,) = (await _home(c))["needs"]
+    assert (need["oks"], need["thread_id"]) == (1, None)

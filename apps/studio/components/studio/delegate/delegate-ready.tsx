@@ -285,20 +285,21 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How many of the newest ended tasks are checked for a question waiting on the person. */
-const ASKING_CHECKED = 3;
+/** A question counts as waiting on the person for 7 days (as Home's needs: QUESTION_OPEN in
+ *  services/zerolag/zerolag/home/routes.py); the newest ended tasks of that window are checked. */
+export const QUESTION_OPEN_MS = 7 * DAY_MS;
+const ASKING_CHECKED = 10;
 
-/** Every task that is running, waiting for an OK, or asking a question (from the newest few
- *  that ended in the last day), those waiting on the person first (so a waiting OK or
- *  question is never hidden behind a second task); with none, the latest one that finished
- *  and wasn't opened. */
+/** Every task that is running, waiting for an OK, or asking a question (from the newest ended
+ *  ones of the last 7 days), those waiting on the person first (so a waiting OK or question is
+ *  never hidden behind a second task); with none, the latest one that finished and wasn't
+ *  opened. */
 export async function findPills(): Promise<Pill[]> {
   const threads = await listThreads();
   const since = new Date(Date.now() - DAY_MS).toISOString();
+  const asksSince = Date.now() - QUESTION_OPEN_MS;
   const active = threads.filter((t) => t.active);
-  const ended = threads
-    .filter((t) => !t.active && Date.parse(t.updated_at) >= Date.parse(since))
-    .slice(0, ASKING_CHECKED);
+  const ended = threads.filter((t) => !t.active && Date.parse(t.updated_at) >= asksSince).slice(0, ASKING_CHECKED);
   const [running, asking] = await Promise.all([
     Promise.all(
       active.map(async (a): Promise<Pill> => {

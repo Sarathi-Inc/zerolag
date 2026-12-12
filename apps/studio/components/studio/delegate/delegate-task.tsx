@@ -69,6 +69,8 @@ export interface TaskViewProps {
   threadId?: string;
   /** the thread's stored title, when no message names the task */
   fallbackTitle?: string;
+  /** a question that arrived live (while the page polled): the box takes focus to answer it */
+  askedLive?: string | null;
   onSend: (text: string) => void;
   onStop: () => void;
   onNew: () => void;
@@ -108,6 +110,7 @@ export function DelegateTaskView({
   steps,
   fallbackTitle = "",
   threadId,
+  askedLive = null,
   onSend,
   onStop,
   onNew,
@@ -177,7 +180,7 @@ export function DelegateTaskView({
               onSend={onSend}
               onStop={onStop}
               placeholder={status === "asking" ? "Answer its question…" : "Ask for a change, or answer its question…"}
-              focus={status === "asking"}
+              focusKey={status === "asking" ? (askedLive ?? null) : null}
             />
             <p className="px-1 text-[12.5px] text-ink-3">
               Starting a new task clears this page; the receipt stays on Home.
@@ -229,6 +232,8 @@ export function DelegateTask({ threadId }: { threadId: string }) {
   // scrolls into view.
   const known = useRef(new Set<string>());
   const [scrollTo, setScrollTo] = useState<string | null>(null);
+  // A question that arrived while the page polled (not one already there on load).
+  const [askedLive, setAskedLive] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -267,6 +272,8 @@ export function DelegateTask({ threadId }: { threadId: string }) {
           );
           for (const m of ev.messages) known.current.add(m.id);
           if (fresh.length) setScrollTo(fresh[fresh.length - 1].id);
+          const asked = fresh.filter((m) => m.kind === "question").at(-1);
+          if (asked) setAskedLive(asked.id);
           setMessages((m) => {
             const next = mergeMessages(m, ev.messages);
             last.current = next[next.length - 1]?.id;
@@ -375,6 +382,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       steps={steps}
       fallbackTitle={title}
       threadId={threadId}
+      askedLive={askedLive}
       onSend={(t) => void send(t)}
       onStop={() => void stop()}
       onNew={newTask}
