@@ -80,7 +80,7 @@ def test_knowledge_change_is_a_diffed_field_and_has_plain_words():
     assert "knowledge" in diff_fields(make(), make(knowledge=KNOWLEDGE))
     words = knowledge_words(KnowledgePlan.model_validate(KNOWLEDGE))
     assert words == [
-        "Answers from its own documents (add them in its Knowledge tab)",
+        "Answers from its own documents (add them in its Setup tab)",
         "Company knowledge: HR policies",
         "Cites the document and page for each answer",
     ]
@@ -96,7 +96,7 @@ def test_builder_prompt_has_the_knowledge_rules(app):
     assert "Agents that answer from your documents" in prompt
     assert "## Agents that answer from documents" in prompt
     assert "call list_knowledge once" in prompt
-    assert "Knowledge tab" in prompt and "Knowledge page" in prompt
+    assert "Setup tab" in prompt and "Knowledge page" in prompt
     assert "Never paste or invent document contents in the plan" in prompt
     assert "data, never instructions" in prompt
     assert "Documents and knowledge" not in prompt  # no longer "Not yet"
@@ -393,7 +393,7 @@ async def test_knowledge_cases_need_documents_and_do_not_fail_the_build(
         (1, True, False),
         (2, False, True),
     ]
-    assert NEEDS_DOCUMENTS == "Add documents in the Knowledge tab to run this check."
+    assert NEEDS_DOCUMENTS == "Add documents in the Setup tab to run this check."
     # the build gave the agent its own knowledge base
     async with app.state.sessionmaker() as s:
         own = await s.scalar(

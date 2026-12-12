@@ -9,9 +9,9 @@ import { AgentProvider } from "@/components/studio/agent-context";
 import { AgentHeader, ProjectAgentHeader } from "@/components/studio/agent-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
-import { AgentTabs, landingTab, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
+import { AgentTabs, landingTab, redirectFor, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
-import { employeeFor, listEmployees, type EmployeeSummary } from "@/lib/employees";
+import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -29,9 +29,8 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const base = `/agents/${id}`;
   const active = tabFromPath(pathname, id);
 
-  // Opening the agent (from the list) lands on the tab used last. This layout
-  // stays mounted while moving between tabs, so choosing Overview later is not
-  // redirected.
+  // Opening an agent (from the list) lands on the tab used last, else Try; an AI employee
+  // always opens on its chat. Old tab URLs go to their new homes.
   useEffect(() => {
     if (!hydrated) return;
     let live = true;
@@ -56,12 +55,12 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
         const a = found?.agent ?? null;
         const here = window.location.pathname;
         const tab = landingTab(!!e, useStudio.getState().lastTabByAgent[id]);
-        const own = tabPath(tabFromPath(here, id), !!e);
-        if (a && here !== base && own === null) {
-          // a tab this kind of agent doesn't have (an employee's Deploy): its first view
-          setRedirecting(base);
-          router.replace(base);
-        } else if (a && here === base && tab !== "overview") {
+        const moved = redirectFor(here, id, !!e);
+        if (a && moved !== null) {
+          // an employee's old tab (its new home), or a tab this kind of agent doesn't have
+          setRedirecting(moved);
+          router.replace(moved);
+        } else if (a && here === base && tabPath(tab, !!e)) {
           const to = `${base}${tabPath(tab, !!e)}`;
           setRedirecting(to);
           router.replace(to);
@@ -79,7 +78,13 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
 
   // Adjusting state while rendering: the redirect has landed once the path is its target.
   if (redirecting !== null && pathname === redirecting) setRedirecting(null);
-  const ready = !!agent && redirecting === null;
+  // An old tab reached by an in-app link while this layout stays mounted: send it on too, and
+  // render nothing of it (its catch-all page would say not found).
+  const movedNow = agent && redirecting === null ? redirectFor(pathname, id, !!employee) : null;
+  useEffect(() => {
+    if (movedNow !== null) router.replace(movedNow);
+  }, [movedNow, router]);
+  const ready = !!agent && redirecting === null && movedNow === null;
   const refresh = useCallback(async () => {
     if (!isProjectId(id)) return setAgent(await getAgent(id));
     const [p, e] = await Promise.all([getProjectAgent(id), loadEmployee(id)]);
@@ -88,9 +93,19 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     setAgent(p ? agentFromProject(p) : null);
   }, [id]);
 
+  // An agent's bare path only redirects to its landing tab: it isn't a tab to remember.
+  const isEmployee = !!employee;
   useEffect(() => {
-    if (ready) setLastTab(id, active);
-  }, [ready, id, active, setLastTab]);
+    if (ready && (isEmployee || active !== "overview")) setLastTab(id, active);
+  }, [ready, id, active, isEmployee, setLastTab]);
+
+  // Its results count as seen while its workspace is open (the Agents list's "New results"):
+  // marked on opening and again on leaving, so a job that finished meanwhile was seen too.
+  useEffect(() => {
+    if (!ready) return;
+    markOpened(id);
+    return () => markOpened(id);
+  }, [ready, id]);
 
   if (agent === null) notFound();
 
@@ -115,7 +130,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
       ) : agent && ready ? (
         <AgentProvider value={{ agent, project, employee, refresh }}>
           {employee && project ? (
-            <EmployeeHeader agent={agent} project={project} employee={employee} onChange={setEmployee} />
+            <EmployeeHeader agent={agent} project={project} employee={employee} />
           ) : project ? (
             <ProjectAgentHeader agent={agent} project={project} />
           ) : (

@@ -37,6 +37,8 @@ export interface ChangeLine {
 
 export interface Changes {
   current: number | null;
+  /** an AI employee's learned rules on its current version; null for a built agent */
+  currentRules?: string | null;
   live: number | null;
   versions: AgentVersion[];
   changes: ChangeLine[];

@@ -128,7 +128,7 @@ class Judge(_Strict):
 NO_JUDGE = "judge checks are only for saved test sets."
 TOOL_KINDS = (UsedTool, DidNotUseTool, CitesUrl, MaxToolCalls, CitesDocument)
 KNOWLEDGE_TOOL = "knowledge_search"
-NEEDS_DOCUMENTS = "Add documents in the Knowledge tab to run this check."
+NEEDS_DOCUMENTS = "Add documents in the Setup tab to run this check."
 
 
 def is_knowledge_case(case: "Case | TaskCase") -> bool:

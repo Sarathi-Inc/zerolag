@@ -5,27 +5,13 @@ type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
 /** Stands in for the real project's id in route names; filled in once beforeAll has made it. */
 const PROJECT = "/agents/new/<project>";
-/** A real agent built by the mock (its overview and real tabs). */
-const BUILT = "/agents/<built>";
-const BUILT_TEST = "/agents/<built>/test";
-const BUILT_ACTIVITY = "/agents/<built>/activity";
-const BUILT_VERSIONS = "/agents/<built>/versions";
+/** A real agent built by the mock (its tabs). */
+const BUILT_TRY = "/agents/<built>/try";
+const BUILT_RUNS = "/agents/<built>/runs";
+const BUILT_LEARNING = "/agents/<built>/learning";
+const BUILT_SETUP = "/agents/<built>/setup";
 
-const TABS = [
-  "",
-  "/test",
-  "/knowledge",
-  "/tools",
-  "/browser",
-  "/skills",
-  "/memory",
-  "/schedule",
-  "/activity",
-  "/versions",
-  "/changes",
-  "/feedback",
-  "/deploy",
-];
+const TABS = ["/try", "/runs", "/learning", "/setup", "/deploy"];
 
 const ROUTES: string[] = [
   "/",
@@ -40,10 +26,10 @@ const ROUTES: string[] = [
   "/settings",
   "/kit",
   PROJECT,
-  BUILT,
-  BUILT_TEST,
-  BUILT_ACTIVITY,
-  BUILT_VERSIONS,
+  BUILT_TRY,
+  BUILT_RUNS,
+  BUILT_LEARNING,
+  BUILT_SETUP,
   // Sample agent pages stay for the UI kit (nothing links to them); one agent covers every tab.
   ...TABS.map((t) => `/agents/customer-support-agent${t}`),
 ];
@@ -97,7 +83,6 @@ for (const theme of ["light", "dark"] as const) {
     test(`sweep ${route} (${theme})`, async ({ page }, info) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       await page.goto(target(route));
-      if (route === "/agents/new") await page.waitForURL(/\/agents\/new\/[^/]+$/);
       if (route === PROJECT) {
         await expect(page.getByTestId("prd-panel")).toBeVisible();
         // entrance animations done, so contrast is measured on final colours

@@ -45,7 +45,7 @@ const row = (over: Partial<MemoryRow>): MemoryRow => ({
   locked: false,
   pinned: false,
   source_kind: "agent",
-  agent: "Assistant",
+  agent: "Delegate",
   thread_id: null,
   removes_id: null,
   replaces_text: null,

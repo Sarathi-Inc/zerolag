@@ -149,6 +149,15 @@ test.describe("palette", () => {
     await expect(opener(page)).toBeFocused();
   });
 
+  test("Make it a job fills New agent's box without starting it", async ({ page }) => {
+    await page.goto("/home");
+    await opener(page).click();
+    await palette(page).getByRole("combobox").fill("send me a weekly summary");
+    await palette(page).getByRole("option").nth(1).click();
+    await expect(page).toHaveURL(/\/agents\/new\?prompt=send/);
+    await expect(page.getByRole("textbox", { name: "Describe the work" })).toHaveValue("send me a weekly summary");
+  });
+
   test("a11y palette", async ({ page }) => {
     await page.goto("/home");
     await opener(page).click();

@@ -14,9 +14,6 @@ vi.mock("@/components/studio/approvals/approval-card", () => ({
 vi.mock("@/components/studio/browser/run-detail", () => ({
   RunDetail: () => createElement("div", null, "browser run"),
 }));
-vi.mock("@/components/studio/approvals/permissions", () => ({
-  Permissions: ({ agentId }: { agentId: string }) => createElement("section", { "data-agent": agentId }, "Always allowed"),
-}));
 vi.mock("@/components/studio/agent-header", () => ({
   BackToAgents: () => createElement("a", { href: "/agents" }, "back"),
   AgentTitle: ({ name, chip, description }: { name: string; chip: ReactNode; description: string }) =>
@@ -50,19 +47,27 @@ import {
   EMPLOYEE_TABS,
   landingTab,
   overviewView,
+  redirectFor,
   tabPath,
   tabsFor,
 } from "@/components/studio/agent-tabs";
 import { PAUSED_RUN_HINT, RoutineCard, RoutinesView } from "@/components/studio/employee/routines";
-import { EmployeeHeaderView, PausedBanner, changeLabel } from "@/components/studio/employee/employee-header";
+import {
+  EmployeeHeaderView,
+  PausedBanner,
+  changeLabel,
+  toggleLabel,
+  type HeaderNumbers,
+} from "@/components/studio/employee/employee-header";
 import {
   EmployeeMessages,
   EmployeeThreadList,
   RoutineThreadFooter,
   threadEntries,
 } from "@/components/studio/employee/employee-chat";
-import { PermissionsView, RoleView, appActions } from "@/components/studio/employee/role";
-import { ProjectRow } from "@/components/studio/agent-row";
+import { NO_RULES, RoleView, appActions, isBroken, rulesList, type RoleViewProps } from "@/components/studio/employee/role";
+import { DeployedRosterRow, EmployeeRosterRow } from "@/components/studio/agent-row";
+import { buildRoster } from "@/lib/roster";
 import { TIMEZONE_HINT } from "@/components/studio/employee/timezone-setting";
 import type { Agent, EmployeePlan, ProjectAgent } from "@/lib/data";
 
@@ -206,71 +211,74 @@ describe("routine switch and Run now", () => {
     await resumeEmployee("emp_1");
     expect(call(fn)[0]).toBe("/api/employees/emp_1/resume");
   });
-  it("lists the last runs, each linking to its place in the chat", () => {
-    const detail: EmployeeDetail = {
-      ...employee(),
-      routines: [routine()],
-      runs: [
-        {
-          job_id: "job_1",
-          routine_id: "rtn_1",
-          routine_name: "Weekly summary",
-          thread_id: "thr_r1",
-          status: "done",
-          steps: 4,
-          spent_usd: "0.12",
-          started_at: "2026-12-07T02:30:00Z",
-          ended_at: "2026-12-07T02:32:00Z",
-        },
-      ],
-    };
-    const out = html(createElement(RoutinesView, { projectId: "prj_1", detail, plan, pending: null, onToggle: () => {}, onRun: () => {} }));
+  it("lists each routine with its instructions; its runs stay in Work", () => {
+    const detail: EmployeeDetail = { ...employee(), routines: [routine()], runs: [] };
+    const out = html(createElement(RoutinesView, { detail, plan, pending: null, onToggle: () => {}, onRun: () => {} }));
     expect(out).toContain("Summarise last week&#x27;s mail.");
-    expect(out).toContain("Done");
-    expect(out).toContain(`href="/agents/prj_1?thread=thr_r1&amp;at=2026-12-07T02%3A30%3A00Z"`);
-    expect(out).not.toContain("job_1");
+    expect(out).toContain("Run now");
+    expect(out).not.toContain("Recent runs");
+    expect(html(createElement(RoutinesView, { detail, plan, paused: true, pending: null, onToggle: () => {}, onRun: () => {} }))).toContain(PAUSED_RUN_HINT);
     expect(runHref("prj_1", { thread_id: "t", started_at: null })).toBe("/agents/prj_1?thread=t");
   });
 });
 
-describe("the paused banner", () => {
+describe("the employee header", () => {
   const agent: Agent = { id: "prj_1", name: "Inbox helper", description: "d", status: "active", template: "employee", model: "", updatedAt: "2026-12-05T10:00:00Z" };
   const project = (status: ProjectAgent["draft"]["status"] = "ready") =>
     ({ draft: { id: "prj_1", status, prd: { template: "employee", employee: plan } }, build: null }) as unknown as ProjectAgent;
-  const header = (e: EmployeeSummary, status?: ProjectAgent["draft"]["status"]) =>
-    html(createElement(EmployeeHeaderView, { agent, project: project(status), employee: e, busy: false, onToggle: () => {} }));
+  const header = (e: EmployeeSummary, numbers: HeaderNumbers | null = null) =>
+    html(createElement(EmployeeHeaderView, { agent, project: project(), employee: e, numbers }));
 
-  it("shows while paused, with Resume", () => {
+  it("shows the paused banner while paused", () => {
     const out = header(employee({ status: "paused" }));
     expect(out).toContain(esc(PAUSED_BANNER));
-    expect(out).toContain("Resume");
     expect(out).toContain("Paused");
     expect(out).toContain(EMPLOYEE_BADGE);
   });
-  it("is gone while active, with Pause and Change", () => {
+  it("has no Pause, Resume or Change: they live in Role", () => {
     const out = header(employee());
     expect(out).not.toContain(esc(PAUSED_BANNER));
-    expect(out).toContain("Pause");
     expect(out).toContain(">Active<");
-    expect(out).toContain('href="/agents/new/prj_1"');
-    expect(out).toContain("Change");
+    expect(out).toContain("Keep my inbox short");
+    expect(out).not.toContain(">Pause<");
+    expect(out).not.toContain("Resume");
+    expect(out).not.toContain('href="/agents/new/prj_1"');
     expect(html(createElement(PausedBanner, { paused: false }))).toBe("");
+  });
+  it("links its saved tests and version to Learning", () => {
+    const out = header(employee(), { version: 3, tests_passed: 4, tests_total: 5 });
+    expect(out).toContain("4/5 tests");
+    expect(out).toContain("v3");
+    expect(out.match(/href="\/agents\/prj_1\/learning"/g)).toHaveLength(2);
+    expect(header(employee(), { version: undefined, tests_passed: undefined, tests_total: undefined })).not.toContain("tests<");
   });
   it("offers Review change while a new plan waits", () => {
     expect(changeLabel(project("prd"))).toBe("Review change");
-    expect(changeLabel(project("ready"))).toBe("Change");
+    expect(changeLabel(project("ready"))).toBe("Change its role");
+    expect(toggleLabel({ status: "paused" })).toBe("Resume");
+    expect(toggleLabel({ status: "active" })).toBe("Pause");
   });
 });
 
 describe("the employee view picks the chat by default", () => {
   it("opens on its chat, whatever tab was used last", () => {
-    expect(overviewView(true, true)).toBe("chat");
-    expect(overviewView(true, false)).toBe("project");
-    expect(overviewView(false, false)).toBe("sample");
-    expect(EMPLOYEE_TABS[0]).toMatchObject({ slug: "overview", label: "Chat", path: "" });
+    expect(overviewView(true)).toBe("chat");
+    expect(overviewView(false)).toBe("landing");
+    expect(EMPLOYEE_TABS[0]).toMatchObject({ slug: "overview", label: "Work", path: "" });
     expect(landingTab(true, "schedule")).toBe("overview");
-    expect(landingTab(false, "test")).toBe("test");
-    expect(landingTab(false, "role")).toBe("overview");
+    expect(landingTab(true, "runs")).toBe("overview");
+  });
+  it("opens another agent on Try, or the tab used last", () => {
+    expect(landingTab(false, undefined)).toBe("try");
+    expect(landingTab(false, "runs")).toBe("runs");
+    expect(landingTab(false, "setup")).toBe("setup");
+    // a tab remembered from before lands on its new home; an employee's tab is not a landing tab
+    expect(landingTab(false, "test")).toBe("try");
+    expect(landingTab(false, "activity")).toBe("runs");
+    expect(landingTab(false, "changes")).toBe("learning");
+    expect(landingTab(false, "knowledge")).toBe("setup");
+    expect(landingTab(false, "role")).toBe("try");
+    expect(landingTab(false, "overview")).toBe("try");
   });
   it("lists the chat first, then one thread per routine", () => {
     const entries = threadEntries("thr_chat", [routine(), routine({ id: "rtn_2", name: "New mail", thread_id: null })]);
@@ -319,36 +327,153 @@ describe("the Deploy tab is hidden for an employee", () => {
     expect(tabPath("deploy", false)).toBe("/deploy");
     const out = html(createElement(AgentTabs, { agentId: "prj_1", active: "overview", tabs: tabsFor(true) }));
     expect(out).not.toContain("Deploy");
-    expect(out).toContain("Routines");
-    expect(out).toContain("Chat");
+    expect(out).not.toContain("Try");
+    expect(out).toContain("Work");
+    expect(out).toContain("Learning");
   });
 
-  it("has Changes and Feedback, before Settings", () => {
-    expect(tabsFor(true).map((t) => t.slug)).toEqual(["overview", "role", "schedule", "permissions", "changes", "feedback", "settings"]);
-    expect(tabPath("changes", true)).toBe("/changes");
-    expect(tabPath("feedback", true)).toBe("/feedback");
+  it("has Work, Role and Learning, and nothing else", () => {
+    expect(tabsFor(true).map((t) => [t.label, t.path])).toEqual([
+      ["Work", ""],
+      ["Role", "/role"],
+      ["Learning", "/learning"],
+    ]);
+    for (const old of ["schedule", "changes", "feedback"]) expect(tabsFor(true).some((t) => t.slug === old)).toBe(false);
+    expect(tabsFor(true).some((t) => t.label === "Settings")).toBe(false);
+  });
+
+  it("gives a deployed agent Try, Runs, Learning, Setup and Deploy", () => {
+    expect(tabsFor(false).map((t) => [t.label, t.path])).toEqual([
+      ["Try", "/try"],
+      ["Runs", "/runs"],
+      ["Learning", "/learning"],
+      ["Setup", "/setup"],
+      ["Deploy", "/deploy"],
+    ]);
   });
 });
 
-describe("role, permissions and the Agents list badge", () => {
-  it("shows the plan read-only, apps in words", () => {
-    const out = html(createElement(RoleView, { name: "Inbox helper", plan }));
+describe("old tab URLs keep working", () => {
+  it("sends an AI employee's old tabs to their new homes", () => {
+    expect(redirectFor("/agents/prj_1/schedule", "prj_1", true)).toBe("/agents/prj_1/role");
+    expect(redirectFor("/agents/prj_1/permissions", "prj_1", true)).toBe("/agents/prj_1/role");
+    expect(redirectFor("/agents/prj_1/changes", "prj_1", true)).toBe("/agents/prj_1/learning");
+    expect(redirectFor("/agents/prj_1/feedback", "prj_1", true)).toBe("/agents/prj_1/learning");
+    expect(redirectFor("/agents/prj_1/settings", "prj_1", true)).toBe("/settings");
+    expect(redirectFor("/agents/prj_1/deploy", "prj_1", true)).toBe("/agents/prj_1");
+    for (const t of ["try", "runs", "setup", "test", "activity", "versions", "knowledge", "tools", "memory"])
+      expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", true)).toBe("/agents/prj_1");
+  });
+  it("sends an agent's old tabs to their new homes", () => {
+    const moved: [string, string][] = [
+      ["test", "/try"],
+      ["activity", "/runs"],
+      ["versions", "/learning"],
+      ["changes", "/learning"],
+      ["feedback", "/learning"],
+      ["knowledge", "/setup"],
+      ["tools", "/setup"],
+      ["memory", "/setup"],
+      ["browser", "/setup"],
+      ["skills", "/setup"],
+      ["schedule", "/setup"],
+    ];
+    for (const [from, to] of moved) expect(redirectFor(`/agents/prj_1/${from}`, "prj_1", false)).toBe(`/agents/prj_1${to}`);
+  });
+  it("keeps an employee's own tabs, and an agent's", () => {
+    for (const p of ["/agents/prj_1", "/agents/prj_1/role", "/agents/prj_1/learning"]) expect(redirectFor(p, "prj_1", true)).toBeNull();
+    for (const t of ["", "/try", "/runs", "/learning", "/setup", "/deploy"]) expect(redirectFor(`/agents/prj_1${t}`, "prj_1", false)).toBeNull();
+  });
+  it("sends another agent away from an employee's tabs", () => {
+    for (const t of ["role", "permissions", "settings"]) expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", false)).toBe("/agents/prj_1/try");
+  });
+});
+
+describe("role and the Agents list badge", () => {
+  const roleProps = (over: Partial<RoleViewProps> = {}): RoleViewProps => ({
+    projectId: "prj_1",
+    name: "Inbox helper",
+    plan: { ...plan, knowledgeBases: ["Handbook"] },
+    change: "Change its role",
+    paused: false,
+    busy: false,
+    onToggle: () => {},
+    routines: createElement("p", null, "routine list"),
+    accounts: {
+      configured: true,
+      connections: [
+        { id: "c1", provider: "composio", app: "gmail", label: "work", status: "expired", has_secret: false, created_at: null },
+      ],
+    },
+    rules: { text: "- Answer in one line.\n- Sign with the team name.", version: 3 },
+    ...over,
+  });
+  it("shows its job, routines, apps, what it asks, its rules and knowledge", () => {
+    const out = html(createElement(RoleView, roleProps()));
+    for (const h of ["Its job", "Routines", "App accounts it uses", "Asks you first", "Rules it follows now", "Knowledge it reads"])
+      expect(out).toContain(h);
     expect(out).toContain("Keep my inbox short");
-    expect(out).toContain("Gmail");
-    expect(out).toContain("Google Drive");
+    expect(out).toContain('href="/agents/new/prj_1"');
+    expect(out).toContain("Change its role");
+    expect(out).toContain(">Pause<");
+    expect(out).toContain("routine list");
     expect(out).toContain("Sending email waits for your approval.");
+    expect(out).toContain("Answer in one line.");
+    expect(out).toContain("From v3.");
+    expect(out).toContain('href="/agents/prj_1/learning"');
+    expect(out).toContain("Handbook");
     expect(out).not.toContain("<textarea");
     expect(appActions(plan.apps[1])).toBe("Upload file");
   });
-  it("lists the plan's apps and the always-allowed list", () => {
-    const out = html(createElement(PermissionsView, { agentId: "prj_1", plan }));
-    expect(out).toContain("Gmail");
-    expect(out).toContain('data-agent="prj_1"');
+  it("links a broken sign-in and a missing account to Connections", () => {
+    const out = html(createElement(RoleView, roleProps()));
+    expect(out).toMatch(/href="\/connections"[^>]*>.*Needs reconnecting/);
+    expect(out).toContain("Not connected"); // Google Drive has no account
+    expect(out).toContain("Google Drive");
   });
-  it("badges an AI employee in the Agents list", () => {
-    const project = { id: "prj_1", title: "Inbox helper", status: "ready" as const, updatedAt: "2026-12-05T10:00:00Z", messageCount: 3 };
-    expect(html(createElement(ProjectRow, { project, employee: employee() }))).toContain("AI employee");
-    expect(html(createElement(ProjectRow, { project }))).not.toContain("AI employee");
+  it("never shows the always-allowed list: it lives in Approvals", () => {
+    const out = html(createElement(RoleView, roleProps()));
+    expect(out).not.toContain("Always allowed");
+    expect(out).not.toContain("data-agent=");
+  });
+  it("offers Resume while paused, and says when it has no learned rules", () => {
+    const out = html(createElement(RoleView, roleProps({ paused: true, rules: { text: "", version: 1 } })));
+    expect(out).toContain("Resume");
+    expect(out).toContain(esc(NO_RULES));
+    expect(rulesList("1. One\n* Two\n\n  - Three ")).toEqual(["One", "Two", "Three"]);
+    expect(isBroken({ status: "error" })).toBe(true);
+    expect(isBroken({ status: "active" })).toBe(false);
+  });
+  it("lists an AI employee with its job, state and numbers, and a deployed agent with how it runs", () => {
+    const project = {
+      id: "prj_1",
+      title: "Inbox helper",
+      status: "ready" as const,
+      updatedAt: "2026-12-05T10:00:00Z",
+      messageCount: 3,
+      job: "Keeps my inbox short",
+      version: 4,
+      tests_passed: 5,
+      tests_total: 6,
+      runs_week: 3,
+    };
+    const [row] = buildRoster([project], [employee({ busy: true, last_result_at: "2026-12-05T10:00:00Z" })]).employees;
+    const out = html(createElement(EmployeeRosterRow, { row }));
+    expect(out).toContain("Inbox helper");
+    expect(out).toContain("Keeps my inbox short");
+    expect(out).toContain("Working");
+    expect(out).toContain("New results");
+    expect(out).toContain("5/6");
+    expect(out).toContain("v4");
+    expect(out).toContain("3 jobs");
+    expect(out).toContain('href="/agents/prj_1"');
+    // the column heads are hidden from screen readers: each number says what it is
+    for (const label of ["Saved tests: ", "Version: ", "This week: "]) expect(out).toContain(`<span class="sr-only">${label}</span>`);
+
+    const live = html(createElement(DeployedRosterRow, { project: { ...project, deployment: "running" as const } }));
+    for (const how of ["API", "MCP", "A2A"]) expect(live).toContain(how);
+    expect(live).toContain("3 calls");
+    expect(html(createElement(DeployedRosterRow, { project }))).toContain("Not deployed");
   });
 });
 

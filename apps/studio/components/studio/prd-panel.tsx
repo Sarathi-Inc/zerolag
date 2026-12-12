@@ -38,7 +38,7 @@ export interface PrdPanelProps {
   onRequestChanges: () => void;
   /** Where focus goes when a sheet closes; call preventDefault to take it. */
   onCloseAutoFocus?: (e: Event) => void;
-  /** the agent (project) id, for the link to its Knowledge tab */
+  /** the agent (project) id, for the link to its Setup (where its knowledge is) */
   agentId?: string;
   /** company knowledge names in the plan that match no knowledge base now */
   knowledgeMissing?: string[];
@@ -133,7 +133,7 @@ function TierSwitch({ value, onChange }: { value: ModelTierName; onChange: (t: M
 export const MISSING_LABEL = "Missing";
 
 /** A knowledge agent's documents: its own (yes/no), the company knowledge bases it names
- *  (a name that matches no base now is marked missing) and a link to its Knowledge tab. */
+ *  (a name that matches no base now is marked missing) and a link to its Setup. */
 export function KnowledgeSection({
   knowledge,
   agentId,
@@ -172,11 +172,11 @@ export function KnowledgeSection({
       </dl>
       {knowledge.mustCite ? <p className="text-[13px] text-muted">Cites the document and page for each answer.</p> : null}
       {agentId ? (
-        <Link href={`/agents/${agentId}/knowledge`} className="w-fit text-[13px] font-medium text-primary-ink underline-offset-2 hover:underline">
-          Add documents in the Knowledge tab
+        <Link href={`/agents/${agentId}/setup`} className="w-fit text-[13px] font-medium text-primary-ink underline-offset-2 hover:underline">
+          Add documents in its Setup
         </Link>
       ) : (
-        <p className="text-[13px] text-muted">Add documents in the agent&rsquo;s Knowledge tab.</p>
+        <p className="text-[13px] text-muted">Add documents in the agent&rsquo;s Setup.</p>
       )}
     </div>
   );

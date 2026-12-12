@@ -5,10 +5,10 @@ The Zerolag Agent Studio web app (Next.js, Tailwind, shadcn/ui). Screens read da
 Zerolag API (relative `/api/*`, rewritten by `next.config.ts` to `API_URL`). Every screen shows real data or an
 honest empty state (no sample data): Usage (spend by day, model, agent and source against the
 $5 daily cap, reset 00:00 UTC), Settings (model tokens: 1–60 character names, at most 10 active,
-shown once, revocable), and each agent's Test, Deploy, Activity and Versions tabs. Activity reads
+shown once, revocable), and each agent's Try, Runs, Learning, Setup and Deploy tabs. Runs reads
 the deployed agent's run history (kept on its `zl-data-<slug>` volume) or else the test
-session's. Level 1 is complete; Level 2 adds tools and web search. Features beyond Level 1 show a "coming in a later level"
-panel whose levels come from `lib/later-levels.ts` (checked against `GET /api/capabilities` in e2e).
+session's. Features not built yet show their level only in the composer's + menu, from
+`lib/later-levels.ts` (checked against `GET /api/capabilities` in e2e).
 
 A tool agent's plan lists its tools in plain words ("Search the web", "Read web pages", "Fetch
 public data", "Calculate exactly", "Know today's date and time zones"; `lib/data/tools.ts`), in a

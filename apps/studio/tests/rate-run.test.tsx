@@ -51,9 +51,9 @@ describe("RateRun", () => {
 });
 
 describe("tabs", () => {
-  it("has the Feedback tab after Changes", () => {
+  it("has no Feedback tab: the inbox is in Learning", () => {
     const slugs = AGENT_TABS.map((t) => t.slug) as string[];
-    expect(slugs.indexOf("feedback")).toBe(slugs.indexOf("changes") + 1);
-    expect(AGENT_TABS.find((t) => t.slug === "feedback")).toMatchObject({ label: "Feedback", path: "/feedback" });
+    expect(slugs).not.toContain("feedback");
+    expect(slugs).toContain("learning");
   });
 });

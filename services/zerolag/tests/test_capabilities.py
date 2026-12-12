@@ -86,7 +86,7 @@ async def test_knowledge_moved_from_not_yet_to_can_build(app, client):
 
 MEMORY_LINE = (
     "Memory: chat agents remember each of their users across conversations (you choose what "
-    "and for how long, and can delete a user's data); AI employees and the Assistant remember you."
+    "and for how long, and can delete a user's data); AI employees and Delegate remember you."
 )
 
 

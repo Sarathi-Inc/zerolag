@@ -21,7 +21,7 @@ const STUB = {
 
 const ROWS = [
   { title: "1 approval waiting", cta: "Review", href: "/approvals" },
-  { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/changes" },
+  { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/learning" },
   { title: "Gmail needs signing in again", cta: "Open Connections", href: "/connections" },
   { title: "2 new memories to check", cta: "Open Memory", href: "/memory" },
   { title: "Helper Two stopped", cta: "Open", href: "/agents/prj_two" },
@@ -53,7 +53,9 @@ test("a new account is all caught up", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No AI employees or deployed agents yet.");
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveAttribute("href", "/agents");
   await expect(
-    page.getByRole("region", { name: "Since yesterday" }).getByText("Nothing yet. What your team does shows up here."),
+    page
+      .getByRole("region", { name: "Recent activity" })
+      .getByText("Nothing in the last 7 days. What your team does shows up here."),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Hand something over" })).toHaveAttribute("href", "/delegate");
 });
@@ -76,11 +78,36 @@ test("every Needs-you row links to where it is handled", async ({ page }) => {
   const week = page.getByRole("region", { name: /This week/ });
   await expect(week).toContainText("7");
   await expect(week).toContainText("5 / 6");
-  const feed = page.getByRole("region", { name: "Since yesterday" });
+  const feed = page.getByRole("region", { name: "Recent activity" });
   await expect(feed.getByRole("link", { name: "Helper One finished a job." })).toHaveAttribute(
     "href",
     "/agents/prj_one",
   );
+});
+
+test("the team line counts AI employees with results not opened yet, until their workspace opens", async ({ page }) => {
+  await stubHome(page);
+  const employee = (id: string, last: string | null) => ({
+    id: `emp_${id}`,
+    agent_id: `prj_${id}`,
+    name: `Helper ${id}`,
+    status: "active",
+    chat_thread_id: null,
+    busy: false,
+    last_result_at: last,
+  });
+  await page.route("**/api/employees", (route) =>
+    route.fulfill({ json: { employees: [employee("one", now), employee("two", now), employee("three", null)] } }),
+  );
+  await page.goto("/home");
+  const team = page.getByRole("region", { name: "Your team" }).getByRole("link");
+  await expect(team).toHaveText("2 AI employees · 1 working · 1 needs you · 2 with new results · and 1 deployed agent");
+  // opening one's workspace marks it seen (kept in this browser)
+  await page.evaluate(() =>
+    window.localStorage.setItem("zl-agent-opened", JSON.stringify({ prj_one: new Date(Date.now() + 60_000).toISOString() })),
+  );
+  await page.reload();
+  await expect(team).toHaveText("2 AI employees · 1 working · 1 needs you · 1 with new results · and 1 deployed agent");
 });
 
 test("Home that can't load says so and retries", async ({ page }) => {
@@ -130,16 +157,19 @@ test("agents filter and search", async ({ page }) => {
   await page.request.post("/api/projects", { data: { prompt: "Build a support agent" } });
   await page.request.post("/api/projects/" + draft.id + "/messages", { data: { text: "Make it more formal" } });
   await page.goto("/agents");
-  const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
+  // drafts are listed quietly, In progress
+  const rows = page.getByRole("list", { name: "In progress" }).getByRole("link");
   await expect(rows).toHaveCount(2);
-  const filters = page.getByRole("radiogroup", { name: "Status" }).getByRole("radio");
-  await expect(filters).toHaveCount(5);
-  for (const [i, name] of ["All", "Draft", "Building", "Ready", "Needs attention"].entries()) {
+  await expect(page.getByRole("heading", { name: "AI employees" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Deployed agents" })).toHaveCount(0);
+  const filters = page.getByRole("radiogroup", { name: "Filter agents" }).getByRole("radio");
+  await expect(filters).toHaveCount(4);
+  for (const [i, name] of ["All", "Needs you", "Working", "Drafts"].entries()) {
     await expect(filters.nth(i)).toHaveAccessibleName(name);
   }
-  await page.getByRole("radio", { name: "Ready" }).click();
+  await page.getByRole("radio", { name: "Needs you" }).click();
   await expect(page.getByText("No agents match")).toBeVisible();
-  await page.getByRole("radio", { name: "Draft" }).click();
+  await page.getByRole("radio", { name: "Drafts" }).click();
   await expect(rows).toHaveCount(2);
   await page.getByRole("radio", { name: "All" }).click();
   await page.getByRole("searchbox", { name: "Search agents" }).fill("support");

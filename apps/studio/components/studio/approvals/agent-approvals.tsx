@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { listApprovals } from "@/lib/approvals";
 import { ApprovalCard } from "./approval-card";
 
-/** Approvals this agent is waiting on, shown inline in its Test tab (refreshed every 5 seconds). */
+/** Approvals this agent is waiting on, shown inline in its Try tab (refreshed every 5 seconds). */
 export function AgentApprovals({ agentId }: { agentId: string }) {
   const [ids, setIds] = useState<string[]>([]);
   useEffect(() => {

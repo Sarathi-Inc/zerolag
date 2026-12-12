@@ -77,10 +77,10 @@ test("no Prototype tag on any screen a real user reaches", async ({ page }) => {
     "/connections",
     "/usage",
     "/settings",
-    `/agents/${id}`,
-    `/agents/${id}/test`,
-    `/agents/${id}/activity`,
-    `/agents/${id}/versions`,
+    `/agents/${id}/try`,
+    `/agents/${id}/runs`,
+    `/agents/${id}/learning`,
+    `/agents/${id}/setup`,
     `/agents/${id}/deploy`,
   ]) {
     await page.goto(path);

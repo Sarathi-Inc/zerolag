@@ -56,3 +56,22 @@ export async function expectNoA11yViolations(page: Page) {
 export async function formReady(page: Page) {
   await page.locator("form[data-hydrated]").waitFor();
 }
+
+/** New agent (`/agents/new`): describe the work in its box and start; lands on the conversation,
+ *  which sends the words as its first message. */
+export async function describeNewAgent(page: Page, text: string) {
+  await page.goto("/agents/new");
+  const box = page.getByRole("textbox", { name: "Describe the work" });
+  await box.fill(text);
+  await box.press("Enter");
+  await page.waitForURL(/\/agents\/new\/[^/?]+$/);
+}
+
+/** An empty builder conversation, made through the API (New agent never makes one). */
+export async function emptyConversation(page: Page): Promise<string> {
+  const res = await page.request.post("/api/projects", { data: {} });
+  expect(res.status()).toBe(201);
+  const { id } = (await res.json()) as { id: string };
+  await page.goto(`/agents/new/${id}`);
+  return id;
+}

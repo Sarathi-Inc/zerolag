@@ -3,7 +3,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AGENT_TABS } from "@/components/studio/agent-tabs";
-import { ChangesList, changesIntro, revertQuestion, testsText } from "@/components/studio/project-changes";
+import {
+  ChangesList,
+  goBackQuestion,
+  learningIntro,
+  NO_SAVED_TESTS,
+  revertLabel,
+  testsText,
+} from "@/components/studio/project-changes";
 import { canImprove } from "@/components/studio/improve-panel";
 import { revertToVersion, type Changes } from "@/lib/data";
 
@@ -45,9 +52,9 @@ describe("Changes list", () => {
     expect(h.match(/Changed the tone/g)).toHaveLength(1);
   });
 
-  it("asks before reverting, naming the redeploy only for a live agent", () => {
-    expect(revertQuestion(1, true)).toBe("Revert to v1? Deployed agents are redeployed with it.");
-    expect(revertQuestion(1, false)).toBe("Revert to v1?");
+  it("asks before going back, naming the redeploy only for a live agent", () => {
+    expect(goBackQuestion(1, true)).toBe("Go back to v1? Deployed agents are redeployed with it.");
+    expect(goBackQuestion(1, false)).toBe("Go back to v1?");
     expect(testsText({ casesPassed: 1, casesTotal: 2 })).toBe("Tests: 1/2");
   });
 
@@ -61,10 +68,11 @@ describe("Changes list", () => {
     expect(JSON.parse(init.body as string)).toEqual({ version: 1 });
   });
 
-  it("has a Changes tab after Versions", () => {
-    const slugs = AGENT_TABS.map((t) => t.slug);
-    expect(slugs[slugs.indexOf("versions") + 1]).toBe("changes");
-    expect(AGENT_TABS.find((t) => t.slug === "changes")).toEqual({ slug: "changes", label: "Changes", path: "/changes" });
+  it("has a Learning tab after Runs, and no Changes tab", () => {
+    const slugs = AGENT_TABS.map((t) => t.slug) as string[];
+    expect(slugs[slugs.indexOf("runs") + 1]).toBe("learning");
+    expect(AGENT_TABS.find((t) => t.slug === "learning")).toEqual({ slug: "learning", label: "Learning", path: "/learning" });
+    expect(slugs).not.toContain("changes");
   });
 });
 
@@ -93,8 +101,8 @@ describe("an AI employee's Changes", () => {
     expect(h).not.toMatch(/deploy/i);
     expect(h).not.toContain("Tests: 0/0");
     expect(h).toContain("Revert to v1");
-    expect(changesIntro(true)).not.toMatch(/deploy|build/i);
-    expect(changesIntro(false)).toContain("ready build");
+    expect(learningIntro(true)).not.toMatch(/deploy|build/i);
+    expect(learningIntro(false)).toContain("ready build");
   });
 
   it("offers no Revert to a version on an older plan (the server refuses it)", () => {
@@ -111,6 +119,19 @@ describe("an AI employee's Changes", () => {
     expect(h).not.toContain("Revert to v1");
     // a built agent's versions on older plans can still be reverted to
     expect(html(data)).toContain("Revert to v1");
+  });
+
+  it("says Go back in an AI employee's Learning", () => {
+    const h = renderToStaticMarkup(createElement(ChangesList, { data: emp, busy: false, onRevert: () => {}, employee: true, goBack: true }));
+    expect(h).toContain("Go back to v1");
+    expect(h).not.toContain("Revert to");
+    expect(h).toContain('aria-label="Versions"');
+    expect(revertLabel(4, true)).toBe("Go back to v4");
+    expect(revertLabel(4, false)).toBe("Revert to v4");
+    expect(goBackQuestion(1)).toBe("Go back to v1?");
+    expect(goBackQuestion(1, true)).toBe("Go back to v1? Deployed agents are redeployed with it.");
+    expect(learningIntro(true)).not.toMatch(/deploy|build/i);
+    expect(NO_SAVED_TESTS).toBe("Saved tests aren't available for this kind of agent.");
   });
 
   it("can improve an AI employee", () => {

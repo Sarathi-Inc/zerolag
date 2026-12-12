@@ -5,7 +5,7 @@ export interface PaletteItem {
   label: string;
   hint: string;
   href?: string;
-  /** the words to start a new agent from */
+  /** the words to put in New agent's box */
   startAgent?: string;
   /** the words to start a Delegate task with */
   delegate?: string;

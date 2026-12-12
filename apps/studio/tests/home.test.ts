@@ -58,7 +58,7 @@ describe("needLink", () => {
     expect(l).toEqual({
       title: "Support has an improvement ready",
       detail: "Passes 18 of 18 saved tests.",
-      href: "/agents/prj_a/changes",
+      href: "/agents/prj_a/learning",
       cta: "Review",
     });
   });
@@ -141,6 +141,17 @@ describe("teamLine", () => {
     );
     expect(teamLine({ employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 1 })).toBe("1 deployed agent");
   });
+
+  it("adds the employees with new results", () => {
+    expect(teamLine({ employees: 3, working: 1, paused: 0, needs_you: 0, deployed: 1 }, 2)).toBe(
+      "3 AI employees · 1 working · 2 with new results · and 1 deployed agent",
+    );
+    expect(teamLine({ employees: 1, working: 0, paused: 0, needs_you: 0, deployed: 0 }, 0)).toBe("1 AI employee");
+    // no employees, nothing to count
+    expect(teamLine({ employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 0 }, 1)).toBe(
+      "No AI employees or deployed agents yet.",
+    );
+  });
 });
 
 describe("feedText", () => {
@@ -176,6 +187,10 @@ describe("feedHref", () => {
     expect(feedHref(feed({ kind: "approval_approved" }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "approval_rejected", agent_id: null }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "job_done", agent_id: null }))).toBe("/agents");
+  });
+  it("opens Learning for proposals and versions", () => {
+    for (const kind of ["proposal", "version", "revert"] as const)
+      expect(feedHref(feed({ kind, agent_id: "prj_a" }))).toBe("/agents/prj_a/learning");
   });
 });
 

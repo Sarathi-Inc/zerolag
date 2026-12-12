@@ -575,7 +575,7 @@ function Running({
             <p className="text-[13px] text-muted">
               To rate a reply, send <code className="font-mono">POST /v1/runs/&lt;run id&gt;/feedback</code> with{" "}
               <code className="font-mono">{`{"rating": "up" | "down", "correction": "…"}`}</code> to the same address.
-              It shows up in your Feedback tab.
+              It shows up in Learning.
             </p>
             {hasMemory ? (
               <p className="text-[13px] text-muted">

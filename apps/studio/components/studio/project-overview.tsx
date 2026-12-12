@@ -92,51 +92,36 @@ export function TestResults({ project }: { project: ProjectAgent }) {
   );
 }
 
-/** Overview of an agent Zerolag built: the approved plan in plain words and its test results. */
-export function ProjectOverview({ project }: { project: ProjectAgent }) {
+/** Setup's plan of an agent Zerolag built: the approved plan in plain words. */
+export function ProjectAbout({ project }: { project: ProjectAgent }) {
   const prd = project.draft.prd;
   return (
-    <div className="grid grid-cols-1 gap-10 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <Section id="about-h" title="About this agent">
-        <div className="rounded-card border border-border bg-surface p-5">
-          {prd ? (
-            <dl className="flex flex-col gap-5">
-              <Item label="Job">{prd.job}</Item>
-              <Item label="Type">{TEMPLATE_PLAIN[prd.template]}</Item>
-              <Item label="Input">{prd.input}</Item>
-              <Item label="Output">{prd.output}</Item>
-              <Item label="Model">
-                <span className="font-medium">{TIER_LABEL[prd.modelTier.tier]}</span>
-                <span className="block text-[13px] text-muted">{tierReason(prd)}</span>
+    <Section id="about-h" title="About this agent">
+      <div className="rounded-card border border-border bg-surface p-5">
+        {prd ? (
+          <dl className="flex flex-col gap-5">
+            <Item label="Job">{prd.job}</Item>
+            <Item label="Type">{TEMPLATE_PLAIN[prd.template]}</Item>
+            <Item label="Input">{prd.input}</Item>
+            <Item label="Output">{prd.output}</Item>
+            <Item label="Model">
+              <span className="font-medium">{TIER_LABEL[prd.modelTier.tier]}</span>
+              <span className="block text-[13px] text-muted">{tierReason(prd)}</span>
+            </Item>
+            <Item label="Tone">{prd.tone}</Item>
+            <Item label="Rules">
+              <Bullets items={prd.rules} />
+            </Item>
+            {prd.outOfScope.length ? (
+              <Item label="Not doing">
+                <Bullets items={prd.outOfScope} />
               </Item>
-              <Item label="Tone">{prd.tone}</Item>
-              <Item label="Rules">
-                <Bullets items={prd.rules} />
-              </Item>
-              {prd.outOfScope.length ? (
-                <Item label="Not doing">
-                  <Bullets items={prd.outOfScope} />
-                </Item>
-              ) : null}
-            </dl>
-          ) : (
-            <p className="text-[15px] text-muted">This agent has no plan yet.</p>
-          )}
-        </div>
-      </Section>
-      <Section
-        id="cases-h"
-        title="Test cases"
-        action={
-          <Link href={`/agents/new/${project.draft.id}`} className={linkClass}>
-            View build
-          </Link>
-        }
-      >
-        <div className="rounded-card border border-border bg-surface p-5">
-          <TestResults project={project} />
-        </div>
-      </Section>
-    </div>
+            ) : null}
+          </dl>
+        ) : (
+          <p className="text-[15px] text-muted">This agent has no plan yet.</p>
+        )}
+      </div>
+    </Section>
   );
 }

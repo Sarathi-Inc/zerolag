@@ -305,18 +305,18 @@ async def test_week_counts_employees_jobs_and_delegate_tasks(app):
     assert sorted(i["kind"] for i in body["feed"]) == ["delegate_done", "job_done"]
 
 
-async def test_feed_since_yesterday_newest_first(app):
+async def test_feed_covers_the_last_7_days_newest_first(app):
     c, owner = await _user(app)
     agent = await _employee(app, owner, "Ava")
     thread = await _thread(app, owner)
     v = await _version(app, agent, owner)
     now = datetime.now(UTC)
-    yesterday = now - timedelta(days=1)
-    old = now - timedelta(days=3)
+    days_ago = now - timedelta(days=3)
+    old = now - timedelta(days=7, minutes=5)
     await _add(
         app,
         _job(owner, thread, agent, "done", created=old, ended=old),
-        _job(owner, thread, agent, "error", created=yesterday, ended=yesterday),
+        _job(owner, thread, agent, "error", created=days_ago, ended=days_ago),
         _job(owner, thread, agent, "done", created=now, ended=now - timedelta(minutes=1)),
         Improvement(
             project_id=agent,
@@ -357,8 +357,8 @@ async def test_feed_since_yesterday_newest_first(app):
     assert all((f["agent_id"], f["agent_name"]) == (agent, "Ava") for f in feed)
     assert feed[0]["at"] == (now - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
 
-    await _add(app, *(_job(owner, thread, agent, "done", ended=now) for _ in range(25)))
-    assert len((await _home(c))["feed"]) == 20
+    await _add(app, *(_job(owner, thread, agent, "done", ended=now) for _ in range(35)))
+    assert len((await _home(c))["feed"]) == 30
 
 
 async def test_home_is_owner_scoped(app):

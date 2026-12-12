@@ -449,7 +449,7 @@ const DELEGATE_TASK = "Prepare a brief on the e2e topic";
 const DELEGATE_PLAN = ["Search the web", "Read what I found", "Write the brief"];
 /** A source the job never saw: it must show as plain text, never a link. */
 const INVENTED_URL = "https://invented.example.net/never-seen";
-const isDelegateCall = (body) => systemText(body).includes("You are the Assistant in Zerolag");
+const isDelegateCall = (body) => systemText(body).includes("You are Delegate in Zerolag");
 
 /** Whether a user turn is the person's own words (not only tool results). */
 function hasUserText(m) {

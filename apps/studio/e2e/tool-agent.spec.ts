@@ -2,7 +2,7 @@
 // the tool trace (used_tool, cites_url, max_tool_calls), and the Test tab answers with a
 // source. The mock (e2e/mock-anthropic.mjs) plays the builder, the agent and SearXNG, so
 // web_search runs through the real tool gateway without leaving this machine.
-import { test, expect } from "./fixtures";
+import { test, expect, describeNewAgent } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const RESEARCH_PROMPT = "Build a research agent that answers questions about recent open-source AI agent frameworks, with sources.";
@@ -20,11 +20,7 @@ test("a research agent: the plan shows its tools, the build passes tool checks, 
   page,
 }, info) => {
   test.skip(info.project.name !== "desktop", "one viewport is enough for this flow");
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag…");
-  await box.fill(`${RESEARCH_PROMPT} ${mark()}`);
-  await box.press("Enter");
+  await describeNewAgent(page, `${RESEARCH_PROMPT} ${mark()}`);
 
   const prd = panel(page);
   await expect(prd).toBeVisible();
@@ -40,17 +36,14 @@ test("a research agent: the plan shows its tools, the build passes tool checks, 
   await expect(cases).toHaveCount(3);
   for (let i = 0; i < 3; i++) await expect(cases.nth(i)).toContainText("Passed");
 
-  // the overview's Tools card and the Tools tab list the plan's tools in plain words
+  // Setup lists the plan's tools in plain words, read-only (no Always allowed here)
   const id = page.url().split("/").at(-1)!;
-  await page.goto(`/agents/${id}`);
-  const toolsCard = page.getByRole("region", { name: "Agent capabilities" }).getByRole("link", { name: /^Tools/ });
-  await expect(toolsCard).toContainText("Search the web");
-  await expect(toolsCard).not.toContainText("Later level");
-  await page.goto(`/agents/${id}/tools`);
+  await page.goto(`/agents/${id}/setup`);
   await expect(page.getByRole("list", { name: "Agent tools" }).getByRole("listitem")).toHaveText(["Search the web"]);
+  await expect(page.getByRole("main")).not.toContainText("Always allowed");
 
   // the built agent searches, then answers with the page it found
-  await page.goto(`/agents/${id}/test`);
+  await page.goto(`/agents/${id}/try`);
   await page.getByRole("button", { name: "Start a test session" }).click();
   const chatBox = page.getByRole("textbox", { name: `Message ${NAME}…` });
   await expect(chatBox).toBeVisible({ timeout: 30_000 });

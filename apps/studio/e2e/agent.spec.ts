@@ -2,43 +2,49 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 
 const SUPPORT = "/agents/customer-support-agent";
 const LONG = "/agents/long-name-fixture";
-const TABS = ["Overview", "Test", "Knowledge", "Tools", "Browser", "Skills", "Memory", "Schedule", "Activity", "Versions", "Changes", "Feedback", "Deploy"];
+const TABS = ["Try", "Runs", "Learning", "Setup", "Deploy"];
 
 const tablist = (page: import("@playwright/test").Page) => page.getByRole("navigation", { name: "Agent sections" });
 
-test("tabs in order", async ({ page }) => {
+test("tabs in order, opening on Try", async ({ page }) => {
   await page.goto(SUPPORT);
+  await expect(page).toHaveURL(`${SUPPORT}/try`);
   await expect(tablist(page).getByRole("link")).toHaveText(TABS);
-  await expect(tablist(page).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-  const m = await tablist(page).evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
-  if (test.info().project.name === "mobile") {
-    expect(m.sw).toBeGreaterThan(m.cw);
-    const page_ = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(page_).toBeLessThanOrEqual(0);
-  }
+  await expect(tablist(page).getByRole("link", { name: "Try" })).toHaveAttribute("aria-current", "page");
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
 
-test("overview content", async ({ page }) => {
-  await page.goto(SUPPORT);
+test("setup of a sample agent", async ({ page }) => {
+  await page.goto(`${SUPPORT}/setup`);
   await expect(page.getByRole("heading", { level: 1, name: "Customer Support Agent" })).toBeVisible();
-  await expect(page.getByText("Answers questions, checks orders, and escalates issues.")).toBeVisible();
-  const caps = page.getByRole("region", { name: "Agent capabilities" });
-  // Tools, Knowledge and Memory are live; Skills is a later level (schedules and the browser are AI employees')
-  await expect(caps.getByRole("link")).toHaveCount(4);
-  await expect(caps.getByRole("link").filter({ hasText: "Later level" })).toHaveCount(1);
-  await expect(caps.getByRole("link", { name: /^Tools/ })).not.toContainText("Later level");
-  await expect(page.getByRole("list", { name: "Recent activity" }).getByRole("listitem")).toHaveCount(5);
-  const ver = page.getByRole("region", { name: "Version" });
-  await expect(ver.getByText("v3", { exact: true })).toBeVisible();
-  await ver.getByRole("link", { name: "View versions" }).click();
-  await expect(page).toHaveURL(`${SUPPORT}/versions`);
+  const about = page.getByRole("region", { name: "About this agent" });
+  await expect(about.getByText("Answers questions, checks orders, and escalates issues.")).toBeVisible();
+  // no spend glance or capability cards: Usage owns spend
+  await expect(page.getByRole("region", { name: "Agent capabilities" })).toHaveCount(0);
 });
 
-test("capability cards link", async ({ page }) => {
-  await page.goto(SUPPORT);
-  await page.getByRole("region", { name: "Agent capabilities" }).getByRole("link", { name: /Knowledge/ }).click();
-  await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
+test("learning and runs of a sample agent", async ({ page }) => {
+  await page.goto(`${SUPPORT}/learning`);
+  await expect(page.getByRole("list", { name: "Versions" }).getByText("v3", { exact: true })).toBeVisible();
+  await page.goto(`${SUPPORT}/runs`);
+  await expect(page.getByRole("list", { name: "Runs" }).getByRole("listitem").first()).toBeVisible();
+});
+
+test("old tab URLs open their new homes", async ({ page }) => {
+  for (const [from, to] of [
+    ["test", "try"],
+    ["activity", "runs"],
+    ["versions", "learning"],
+    ["changes", "learning"],
+    ["feedback", "learning"],
+    ["knowledge", "setup"],
+    ["tools", "setup"],
+    ["memory", "setup"],
+  ]) {
+    await page.goto(`${SUPPORT}/${from}`);
+    await expect(page).toHaveURL(`${SUPPORT}/${to}`);
+  }
 });
 
 test("header actions", async ({ page, context }) => {
@@ -54,8 +60,9 @@ test("header actions", async ({ page, context }) => {
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Deploy", exact: true }).first()).toHaveAttribute("href", `${SUPPORT}/deploy`);
-  await page.getByRole("main").getByRole("link", { name: "Test", exact: true }).first().click();
-  await expect(page).toHaveURL(`${SUPPORT}/test`);
+  await page.goto(`${SUPPORT}/setup`);
+  await page.getByRole("main").getByRole("link", { name: "Try", exact: true }).first().click();
+  await expect(page).toHaveURL(`${SUPPORT}/try`);
 });
 
 test("pause updates the header status", async ({ page }) => {
@@ -68,22 +75,21 @@ test("pause updates the header status", async ({ page }) => {
 });
 
 test("last tab remembered", async ({ page }) => {
-  await page.goto(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
+  await page.goto(`${SUPPORT}/setup`);
+  await expect(tablist(page).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("link", { name: "Back to agents" }).click();
   await page.waitForURL(/\/agents$/);
-  // sample agents are no longer listed (Plan 2); they are reached by URL until Plans 3-5
+  // sample agents are not listed; they are reached by URL
   await page.goto(SUPPORT);
-  await expect(page).toHaveURL(`${SUPPORT}/knowledge`);
-  await expect(tablist(page).getByRole("link", { name: "Knowledge" })).toHaveAttribute("aria-current", "page");
-  // choosing Overview explicitly is not redirected back
-  await tablist(page).getByRole("link", { name: "Overview" }).click();
-  await expect(page).toHaveURL(SUPPORT);
-  await expect(page.getByRole("heading", { level: 2, name: "Agent capabilities" })).toBeVisible();
+  await expect(page).toHaveURL(`${SUPPORT}/setup`);
+  await expect(tablist(page).getByRole("link", { name: "Setup" })).toHaveAttribute("aria-current", "page");
+  // choosing Try explicitly is not redirected back
+  await tablist(page).getByRole("link", { name: "Try" }).click();
+  await expect(page).toHaveURL(`${SUPPORT}/try`);
 });
 
 test("test playground", async ({ page }) => {
-  await page.goto(`${SUPPORT}/test`);
+  await page.goto(`${SUPPORT}/try`);
   await expect(page.getByText("Test session · not visible to customers")).toBeVisible();
   const box = page.getByRole("textbox", { name: "Ask a follow-up question…" });
   await box.fill("What's your return policy?");
@@ -105,7 +111,7 @@ test("test playground", async ({ page }) => {
 });
 
 test("ask the builder to change this", async ({ page }) => {
-  await page.goto(`${SUPPORT}/test`);
+  await page.goto(`${SUPPORT}/try`);
   const box = page.getByRole("textbox", { name: "Ask a follow-up question…" });
   await box.fill("Where is my order?");
   await box.press("Enter");
@@ -129,24 +135,24 @@ test("long name truncates", async ({ page }) => {
   await expect(page.getByText("Draft", { exact: true }).first()).toBeVisible();
   await h1.hover();
   await expect(page.getByRole("tooltip")).toHaveText(full);
-  await expect(tablist(page).getByRole("link")).toHaveCount(13); // Level 7 added Changes and Feedback
+  await expect(tablist(page).getByRole("link")).toHaveCount(5);
 });
 
 for (const theme of ["light", "dark"] as const) {
-  for (const path of ["", "/test"]) {
-    test(`a11y ${path || "overview"} ${theme}`, async ({ page }) => {
+  for (const path of ["/setup", "/try"]) {
+    test(`a11y ${path} ${theme}`, async ({ page }) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       await page.goto(`${SUPPORT}${path}`);
       if (theme === "dark") await expect(page.locator("html")).toHaveClass(/dark/);
       else await expect(page.locator("html")).not.toHaveClass(/dark/);
-      if (path) {
+      if (path === "/try") {
         const box = page.getByRole("textbox", { name: "Ask a follow-up question…" });
         await box.fill("What's your return policy?");
         await box.press("Enter");
         await expect(page.getByText("1.2s")).toBeVisible();
         await page.getByRole("button", { name: /Tool: Search knowledge base/ }).click();
       } else {
-        await expect(page.getByRole("heading", { name: "Agent capabilities" })).toBeVisible();
+        await expect(page.getByRole("heading", { level: 2, name: "About this agent" })).toBeVisible();
       }
       await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
       await expectNoA11yViolations(page);

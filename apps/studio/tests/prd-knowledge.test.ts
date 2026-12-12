@@ -35,7 +35,7 @@ const PRD: Prd = {
 const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el);
 
 describe("the plan panel's Knowledge section", () => {
-  it("shows own documents, the company knowledge with missing ones marked, and the Knowledge tab link", () => {
+  it("shows own documents, the company knowledge with missing ones marked, and the link to its Setup", () => {
     const out = html(createElement(KnowledgeSection, { knowledge: KNOWLEDGE, agentId: "prj_1", missing: MISSING }));
     expect(out).toContain(KNOWLEDGE.purpose);
     expect(out).toContain("Own documents</dt><dd>Yes</dd>");
@@ -44,7 +44,7 @@ describe("the plan panel's Knowledge section", () => {
     expect(out.match(new RegExp(MISSING_LABEL, "g"))).toHaveLength(1);
     expect(out.indexOf("Old handbook")).toBeLessThan(out.indexOf(MISSING_LABEL));
     expect(out.indexOf("HR policies")).toBeLessThan(out.indexOf("Old handbook"));
-    expect(out).toContain('href="/agents/prj_1/knowledge"');
+    expect(out).toContain('href="/agents/prj_1/setup"');
     expect(out).toContain("Cites the document and page");
   });
 
@@ -78,7 +78,7 @@ describe("document checks waiting for documents", () => {
     { index: 1, input: "q", passed: true, flaky: false, failures: [] },
   ];
   it("words the ready build and the waiting case", () => {
-    expect(NEEDS_DOCUMENTS_TEXT).toBe("Add documents in the Knowledge tab to run this check.");
+    expect(NEEDS_DOCUMENTS_TEXT).toBe("Add documents in the Setup tab to run this check.");
     expect(readyText({ cases })).toBe(READY_WAITING_TEXT);
     expect(readyText({ cases: [cases[1]] })).toBe(READY_TEXT);
   });

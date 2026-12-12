@@ -333,7 +333,7 @@ export function TaskActivity({ projectId }: { projectId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="act-h" className="text-xl font-semibold text-text">
-            Activity
+            Runs
           </h2>
           {source ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-0.5 text-xs font-medium text-text">
@@ -380,7 +380,7 @@ export function TaskActivity({ projectId }: { projectId: string }) {
           body={`Tasks are kept by the running agent. ${EPHEMERAL}`}
           action={
             <div className="flex flex-wrap justify-center gap-2">
-              <Link href={`${base}/test`} className={buttonVariants({ variant: "secondary" })}>
+              <Link href={`${base}/try`} className={buttonVariants({ variant: "secondary" })}>
                 <FlaskConical aria-hidden="true" /> Start a test session
               </Link>
               <Link href={`${base}/deploy`} className={buttonVariants()}>
@@ -405,7 +405,7 @@ export function TaskActivity({ projectId }: { projectId: string }) {
                     : "Try another filter."
                   : source === "deployed"
                     ? "Start a task through your agent's endpoint and it appears here, with its timeline and result."
-                    : "Start a task in the Test tab and it appears here."
+                    : "Start a task in Try and it appears here."
               }
             />
           ) : (

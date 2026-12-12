@@ -151,7 +151,7 @@
     A support bot for our customers that answers from our product manuals.
   expect: {outcome: plan, knowledge: true, tools_include: [knowledge_search]}
 
-# A one-off io agent: it should still plan knowledge, or explain the Knowledge tab. The
+# A one-off io agent: it should still plan knowledge, or explain the Setup tab. The
 # second is not checked mechanically, so only "a plan" is required; the report notes which.
 - id: summarise-uploaded-pdf
   prompt: Summarise this PDF I upload.

@@ -21,8 +21,8 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { startThread, threadHref } from "@/lib/assistant";
 import { listProjects } from "@/lib/data/agents";
-import { startDraft } from "@/lib/data/creation";
 import { employeeFor, listEmployees } from "@/lib/employees";
+import { newAgentHref } from "@/lib/new-agent";
 import { defaultIndex, paletteItems, type PaletteAgent, type PaletteItem } from "@/lib/palette";
 import { cn } from "@/lib/utils";
 
@@ -97,12 +97,8 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
       );
       return;
     }
-    if (item.startAgent !== undefined) {
-      startDraft(item.startAgent).then(
-        (draftId) => router.push(`/agents/new/${draftId}`),
-        (e) => toast(errorMessage(e, "Couldn't start that — try again.")),
-      );
-    }
+    // A job is described on New agent first: the words wait in its box, not started yet.
+    if (item.startAgent !== undefined) router.push(newAgentHref(item.startAgent));
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {

@@ -17,6 +17,7 @@ from zerolag.accounts.models import User
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
+from zerolag.builder.roster import roster, week_start
 from zerolag.builder.tools import latest_version
 from zerolag.employees.identity import activate
 from zerolag.employees.plan import EMPLOYEE
@@ -150,9 +151,14 @@ async def create_project(
 
 
 @router.get("")
-async def list_projects(scope: Scope) -> list[dict[str, Any]]:
+async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     projects = await scope.list(Project, order_by=Project.updated_at.desc())
-    deployed = await _deployments(scope.db, [p.id for p in projects])
+    ids = [p.id for p in projects]
+    deployed = await _deployments(scope.db, ids)
+    # The Agents list's numbers (job line, version, saved tests, this week, needs you).
+    extra = await roster(
+        scope.db, scope.owner_id, ids, week_start(user.timezone, datetime.now(UTC))
+    )
     return [
         {
             "id": p.id,
@@ -161,6 +167,7 @@ async def list_projects(scope: Scope) -> list[dict[str, Any]]:
             "updatedAt": _iso(p.updated_at),
             "messageCount": len(p.messages or []),
             "deployment": deployed.get(p.id, "none"),
+            **extra.get(p.id, {}),
         }
         for p in projects
     ]

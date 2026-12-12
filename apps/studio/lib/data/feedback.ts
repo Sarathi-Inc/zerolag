@@ -54,7 +54,7 @@ export interface FeedbackPage {
 
 const base = (id: string) => `/api/projects/${encodeURIComponent(id)}/feedback`;
 
-/** Where a rating comes from: an agent's Test or Activity tab, or an AI employee's chat or routine run. */
+/** Where a rating comes from: an agent's Try or Runs tab, or an AI employee's chat or routine run. */
 export type RateFrom = "test" | "activity" | "chat" | "routine";
 
 /** Rate a run (an agent's run, or an AI employee's job). */

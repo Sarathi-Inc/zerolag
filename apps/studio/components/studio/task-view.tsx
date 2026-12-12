@@ -9,7 +9,7 @@ import { Citation } from "./citation";
 import { RichText } from "./rich-text";
 import type { Status } from "./status-chip";
 
-// Pieces of a long-running task shown both in the Test tab and in Activity.
+// Pieces of a long-running task shown both in the Try tab and in Activity.
 
 export const STATUS_CHIP: Record<TaskStatus, { chip: Status; label: string }> = {
   queued: { chip: "waiting", label: "Queued" },

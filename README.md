@@ -204,8 +204,8 @@ You can **Relabel**, **Sort again**, **Dismiss** (with a reason) or **Add as tes
 the drafted case as JSON (the server's sentence shows inline) and saves it to the agent's saved tests.
 The rating is shown on every item, and adding a thumbs-up item asks for a confirmation.
 
-Your own thumbs down from the Test tab is added as a test case at once only when the sorter labels it
-**fix** with a valid draft. From the Activity tab, and from your users, it waits for you to accept. Zerolag reads each running agent's feedback every 5 minutes and
+Your own thumbs down from the Try tab is added as a test case at once only when the sorter labels it
+**fix** with a valid draft. From the Runs tab, and from your users, it waits for you to accept. Zerolag reads each running agent's feedback every 5 minutes and
 writes each item's status back to the agent, so the person who rated can see what became of it. For a
 chat agent with memory, a user's preference can be **saved to their memory** from the inbox. Feedback
 contents are stored sealed with `ZEROLAG_SECRET_KEY`; Zerolag keeps a sealed copy of feedback in its
@@ -229,7 +229,7 @@ call. Feedback, test inputs and the current rules reach the improver as data, ne
 
 The review shows the one-sentence change (which you can edit), the rule changes, each saved test's
 result on both versions, and the feedback behind the proposal. **Approve** makes the next version and
-deploys it if the agent is deployed; you can revert it on the Changes tab like any version. Feedback
+deploys it if the agent is deployed; you can go back from it in the agent's Learning like any version. Feedback
 items show where they stand: "In vN (proposed)", "Live in vN" and "Reverted in vN". A rebuild of the
 plan or a revert closes a proposal that is still waiting and returns its feedback to the inbox.
 Zerolag suggests Improve once 3 fixes are waiting.
@@ -340,8 +340,8 @@ adds it unasked). The caller sends `X-User-Id` to say whose conversation it is; 
 and facts are kept apart per user in the agent's own database, and nothing reaches Zerolag.
 The agent saves short facts with its own `remember` and `forget` tools, and the agent exposes
 `GET /v1/users/{user_id}/memory`, `DELETE /v1/users/{user_id}/memory/{memory_id}` and
-`DELETE /v1/users/{user_id}` (all of that user's data). The Test tab chats as user `preview`
-(with Clear memory), and the agent's Memory tab shows the plan and the endpoints.
+`DELETE /v1/users/{user_id}` (all of that user's data). The Try tab chats as user `preview`
+(with Clear memory), and the agent's Setup ("Remembers each of its users") shows the plan and the endpoints.
 
 The Assistant and AI employees can also search your past chats and employee runs (`history_search`) when you ask
 about something said earlier. A background tick indexes new messages every five minutes, and
@@ -416,7 +416,7 @@ Failed attempts are retried (7 in all, over 24 hours). The signing secret (`whse
 leaks, `POST /api/projects/{id}/deployment/webhook-secret` makes a new one (the agent is
 deployed again with it; the API key stays) and shows it once, again.
 
-**Test before you deploy.** The Test tab runs tasks too (`POST /api/projects/{id}/preview/tasks`,
+**Test before you deploy.** The Try tab runs tasks too (`POST /api/projects/{id}/preview/tasks`,
 with the same status, items, events and cancel routes beside it). A preview task's time limit
 is capped at 15 minutes. **Simulate a restart** (`POST /api/projects/{id}/preview/restart`)
 stops the test container mid-task and starts it again, so you can see the task resume. Each new
@@ -635,7 +635,7 @@ the gateway at `api:8000`) and needs `ZEROLAG_DOCKER=1` as well as `ZEROLAG_LIVE
 `test_live_build_research_agent` (a research agent: the plan has `web_search` and `read_page`,
 every case passes, a Test-session run answers with a URL, Activity shows its tool calls; under
 $0.50). `test_live_build_task_agents` (a research and a batch agent: run a task on each in the
-Test tab, simulate a restart mid-task and check it resumes, Activity lists the tasks, Usage shows
+Try tab, simulate a restart mid-task and check it resumes, Runs lists the tasks, Usage shows
 their spend; under $2) needs both too.
 
 Give live runs their own database (`ZEROLAG_TEST_DATABASE_URL`, as above) so they never share

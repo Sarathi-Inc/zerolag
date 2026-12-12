@@ -1,4 +1,4 @@
-"""/api/projects/{id}/feedback: the owner's own ratings from the Test and Activity tabs (chat
+"""/api/projects/{id}/feedback: the owner's own ratings from the Try and Runs tabs (chat
 and io agents), and from an AI employee's chat and routine runs.
 
 Owner-scoped through `OwnerScope`: another person's project is a 404.

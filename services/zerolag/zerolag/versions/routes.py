@@ -97,6 +97,9 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
         out_versions.append(entry)
     return {
         "current": current.number if current else None,
+        # an AI employee's learned rules on its current version (its Role shows them);
+        # None for a built agent, whose rules live in its build
+        "currentRules": current.rules if current else None,
         "live": live,
         "versions": out_versions,
         "changes": [

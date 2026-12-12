@@ -118,7 +118,7 @@ export function needLink(need: Need): { title: string; detail: string; href: str
           need.total != null && need.passed != null
             ? `Passes ${need.passed} of ${need.total} saved tests.`
             : "It learned from your feedback.",
-        href: `/agents/${need.agent_id}/changes`,
+        href: `/agents/${need.agent_id}/learning`,
         cta: "Review",
       };
     case "connection":
@@ -147,12 +147,13 @@ export function needLink(need: Need): { title: string; detail: string; href: str
   }
 }
 
-export function teamLine(team: Home["team"]): string {
+export function teamLine(team: Home["team"], newResults = 0): string {
   const parts: string[] = [];
   if (team.employees) parts.push(plural(team.employees, "AI employee", "AI employees"));
   if (team.working) parts.push(`${team.working} working`);
   if (team.paused) parts.push(`${team.paused} paused`);
   if (team.needs_you) parts.push(`${team.needs_you} ${team.needs_you === 1 ? "needs" : "need"} you`);
+  if (team.employees && newResults) parts.push(`${newResults} with new results`);
   if (team.deployed) {
     const deployed = plural(team.deployed, "deployed agent", "deployed agents");
     parts.push(parts.length ? `and ${deployed}` : deployed);
@@ -185,11 +186,16 @@ export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">):
 /** Delegate's name in the feed (the API's `agent_name` for the Assistant). */
 const DELEGATE = "Delegate";
 
+const LEARNING_KINDS = new Set<string>(["proposal", "version", "revert"]);
+
 export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "agent_name" | "thread_id">): string {
   const task = item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";
   if (item.kind === "delegate_done") return task;
   if (item.kind === "approval_approved" || item.kind === "approval_rejected")
     // Approvals doesn't list Delegate's OKs: they open in the task they were asked in.
     return item.thread_id || item.agent_name === DELEGATE ? task : "/approvals";
-  return item.agent_id ? `/agents/${item.agent_id}` : "/agents";
+  if (!item.agent_id) return "/agents";
+  // proposals and versions live in the agent's Learning (both kinds have one)
+  if (LEARNING_KINDS.has(item.kind)) return `/agents/${item.agent_id}/learning`;
+  return `/agents/${item.agent_id}`;
 }

@@ -84,8 +84,11 @@ export function Checklist({
   onDocument,
   onConnect,
   pending,
+  level = 2,
 }: {
   pending: (key: string) => boolean;
+  /** Its heading's level: 3 when it sits under a page section's h2 (an agent's Setup). */
+  level?: 2 | 3;
   connected: Connected[];
   available: AgentKnowledge["available"];
   onBase: (kbId: string, on: boolean) => void;
@@ -95,12 +98,13 @@ export function Checklist({
   const [adding, setAdding] = useState(false);
   const connectedIds = new Set(connected.map((c) => c.id));
   const choices = available.filter((a) => !connectedIds.has(a.id));
+  const Heading = level === 3 ? "h3" : "h2";
   return (
     <section aria-labelledby="company-knowledge-title">
       <div className="flex items-center justify-between gap-3">
-        <h2 id="company-knowledge-title" className="text-xl font-semibold text-text">
+        <Heading id="company-knowledge-title" className="text-xl font-semibold text-text">
           Company knowledge
-        </h2>
+        </Heading>
         <Button variant="secondary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
           <Plus aria-hidden="true" /> Add company knowledge
         </Button>

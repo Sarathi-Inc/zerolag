@@ -2,7 +2,7 @@
 // runs whole tasks (one with a restart), and the Test tab runs tasks on the preview with live
 // progress, Stop and "Simulate a restart". The mock (e2e/mock-anthropic.mjs) plays the builder,
 // the agent's turns (update_plan → web_search → write_note → finish) and SearXNG.
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+import { test, expect, describeNewAgent, expectNoA11yViolations } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const TASK_PROMPT =
@@ -29,11 +29,7 @@ test(
   "a long-running agent: live progress, a cited report, Stop, leaving and coming back, and a restart",
   { tag: "@long-running" },
   async ({ page }) => {
-    await page.goto("/agents/new");
-    await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-    const box = page.getByPlaceholder("Message Zerolag…");
-    await box.fill(`${TASK_PROMPT} ${mark()}`);
-    await box.press("Enter");
+    await describeNewAgent(page, `${TASK_PROMPT} ${mark()}`);
 
     const prd = page.getByTestId("prd-panel");
     await expect(prd.getByRole("heading", { name: NAME })).toBeVisible();
@@ -43,7 +39,7 @@ test(
     await expect(card.getByText(READY_TEXT)).toBeVisible({ timeout: 150_000 });
 
     const id = page.url().split("/").at(-1)!;
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     const playground = page.getByRole("region", { name: "Try your agent" });
     await expect(playground).toContainText("Test tasks stop after 15 minutes.");
 
@@ -73,10 +69,10 @@ test(
     await startTask(page, "[slow] Compare open-source agent frameworks.");
     await expect(panel.getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 });
     const tabs = page.getByRole("navigation", { name: "Agent sections" });
-    await tabs.getByRole("link", { name: "Overview" }).click();
-    await page.waitForURL(new RegExp(`/agents/${id}$`));
+    await tabs.getByRole("link", { name: "Setup" }).click();
+    await page.waitForURL(new RegExp(`/agents/${id}/setup$`));
     await expect(progress(page)).toHaveCount(0);
-    await tabs.getByRole("link", { name: "Test" }).click();
+    await tabs.getByRole("link", { name: "Try" }).click();
     await expect(progress(page).getByText("Running", { exact: true })).toBeVisible({ timeout: 30_000 });
     await progress(page).getByRole("button", { name: "Simulate a restart" }).click();
     await expect(progress(page).getByText("Finished", { exact: true })).toBeVisible({ timeout: 90_000 });
@@ -84,9 +80,9 @@ test(
     await expect(page.getByText("Lost the live view. Refresh to see the latest.")).toHaveCount(0);
     await expectNoA11yViolations(page);
 
-    // 4. Activity lists those tasks, and a task's detail has its timeline and report
-    await tabs.getByRole("link", { name: "Activity" }).click();
-    await page.waitForURL(new RegExp(`/agents/${id}/activity$`));
+    // 4. Runs lists those tasks, and a task's detail has its timeline and report
+    await tabs.getByRole("link", { name: "Runs" }).click();
+    await page.waitForURL(new RegExp(`/agents/${id}/runs$`));
     const tasks = page.getByRole("list", { name: "Tasks" });
     await expect(tasks.getByRole("listitem")).toHaveCount(3);
     await expect(tasks.getByText("Cancelled", { exact: true })).toHaveCount(1);

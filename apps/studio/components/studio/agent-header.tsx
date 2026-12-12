@@ -155,8 +155,8 @@ export function AgentHeader({ agent }: { agent: Agent }) {
             </DropdownMenuContent>
           </DropdownMenu>
           <Button variant="secondary" asChild>
-            <Link href={`${base}/test`}>
-              <FlaskConical aria-hidden="true" /> Test
+            <Link href={`${base}/try`}>
+              <FlaskConical aria-hidden="true" /> Try
             </Link>
           </Button>
           <Button asChild>

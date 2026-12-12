@@ -13,15 +13,15 @@ test.afterAll(async () => {
   await outside.dispose();
 });
 
-test.describe("Activity", () => {
+test.describe("Runs", () => {
   test.setTimeout(120_000);
 
-  test("nothing running: an honest empty state that leads to Test and Deploy", async ({ page }) => {
+  test("nothing running: an honest empty state that leads to Try and Deploy", async ({ page }) => {
     const id = await builtProject(page);
-    await page.goto(`/agents/${id}/activity`);
+    await page.goto(`/agents/${id}/runs`);
     await expect(page.getByRole("heading", { name: "Deploy or start a test session to see runs." })).toBeVisible();
     await expect(page.getByText("Runs from a test session disappear when the session ends.")).toBeVisible();
-    await expect(page.getByRole("main").getByRole("link", { name: "Start a test session" })).toHaveAttribute("href", `/agents/${id}/test`);
+    await expect(page.getByRole("main").getByRole("link", { name: "Start a test session" })).toHaveAttribute("href", `/agents/${id}/try`);
     await expect(page.getByRole("main").getByRole("link", { name: "Deploy the agent" })).toHaveAttribute("href", `/agents/${id}/deploy`);
   });
 
@@ -36,7 +36,7 @@ test.describe("Activity", () => {
       url.searchParams.set("limit", "1");
       return route.fallback({ url: url.toString() });
     });
-    await page.goto(`/agents/${id}/activity`);
+    await page.goto(`/agents/${id}/runs`);
     await expect(page.getByText("Deployed agent", { exact: true })).toBeVisible();
     const runs = page.getByRole("list", { name: "Runs" });
     await expect(runs.getByRole("listitem")).toHaveCount(1);
@@ -59,12 +59,6 @@ test.describe("Activity", () => {
     await expectNoA11yViolations(page);
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
-
-    // the overview shows the latest runs too (full pages again)
-    await page.unrouteAll();
-    await page.getByRole("link", { name: "Overview" }).click();
-    await expect(page).toHaveURL(new RegExp(`/agents/${id}$`));
-    await expect(page.getByRole("list", { name: "Recent runs" }).getByRole("listitem")).toHaveCount(2);
   });
 
   test("a test session's runs, marked as such", async ({ page }) => {
@@ -75,18 +69,18 @@ test.describe("Activity", () => {
       .toBe("running");
     const sent = await page.request.post(`/api/projects/${id}/preview/runs`, { data: { input: "How long does shipping take?" } });
     expect(sent.ok()).toBe(true);
-    await page.goto(`/agents/${id}/activity`);
+    await page.goto(`/agents/${id}/runs`);
     await expect(page.getByText("Test session", { exact: true })).toBeVisible();
     await expect(page.getByText("Runs from a test session disappear when the session ends.")).toBeVisible();
     await expect(page.getByRole("list", { name: "Runs" }).getByRole("listitem")).toHaveCount(1);
   });
 
   for (const theme of ["light", "dark"] as const) {
-    test(`activity passes axe (${theme})`, async ({ page }) => {
+    test(`runs pass axe (${theme})`, async ({ page }) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       const { id, key, rest } = await deployedProject(page);
       await callAgent(outside, rest, key, "How long does shipping take?");
-      await page.goto(`/agents/${id}/activity`);
+      await page.goto(`/agents/${id}/runs`);
       await expect(page.getByRole("list", { name: "Runs" }).getByRole("listitem")).toHaveCount(1);
       const overflow = await page.evaluate(() => document.scrollingElement!.scrollWidth - document.scrollingElement!.clientWidth);
       expect(overflow, "no horizontal scroll").toBeLessThanOrEqual(0);
@@ -95,29 +89,22 @@ test.describe("Activity", () => {
   }
 });
 
-test.describe("Versions", () => {
+test.describe("Versions and rebuild", () => {
   test.setTimeout(90_000);
 
-  test("v2 is current with what changed; v1 below; both with their state", async ({ page }) => {
+  test("Learning lists agent versions only, not plan drafts", async ({ page }) => {
     const id = await builtProject(page, { formal: true });
-    await page.goto(`/agents/${id}/versions`);
+    await page.goto(`/agents/${id}/learning`);
     const list = page.getByRole("list", { name: "Versions" });
-    await expect(list.getByRole("listitem")).toHaveCount(2);
-    const v2 = list.getByRole("listitem").first();
-    await expect(v2).toContainText("v2");
-    await expect(v2).toContainText("Current");
-    await expect(v2).toContainText("Changed: Tone");
-    await expect(v2).toContainText(/Approved/);
-    await expect(v2).toContainText("3 of 3 tests passed");
-    const v1 = list.getByRole("listitem").nth(1);
+    // two plan versions, one build: only the build is a version ("v1", the number everywhere)
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    const v1 = list.getByRole("listitem").first();
     await expect(v1).toContainText("v1");
-    await expect(v1).toContainText("First plan");
-    await expect(v1).toContainText("Not approved");
-    await expect(v1).not.toContainText("Current");
+    await expect(v1).toContainText("Current");
+    await expect(v1).toContainText("Tests: 3/3");
+    await expect(list).not.toContainText("First plan");
+    await expect(list).not.toContainText("Not approved");
     await expectNoA11yViolations(page);
-
-    await page.getByRole("link", { name: "Overview" }).click();
-    await expect(page.getByRole("region", { name: "Version" })).toContainText("v2");
   });
 
   test("an agent on an old template can be rebuilt on the latest one", async ({ page }) => {
@@ -129,7 +116,7 @@ test.describe("Versions", () => {
       `UPDATE build_files SET content = regexp_replace(content, 'chat@[0-9.]+', 'chat@0.9')
        WHERE path = 'agent.yaml' AND build_id = (SELECT id FROM builds WHERE project_id = '${id}' ORDER BY created_at DESC LIMIT 1)`,
     ]);
-    await page.goto(`/agents/${id}/versions`);
+    await page.goto(`/agents/${id}/setup`);
     await expect(page.getByText("Built on template 0.9.")).toBeVisible();
     await expectNoA11yViolations(page);
     await page.getByRole("button", { name: "Rebuild on the latest template" }).click();

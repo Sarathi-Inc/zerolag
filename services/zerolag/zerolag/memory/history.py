@@ -1,4 +1,4 @@
-"""History search: an index over the person's past chat messages, so the Assistant and AI
+"""History search: an index over the person's past chat messages, so Delegate (the Assistant) and AI
 employees can find something said in an earlier conversation.
 
 Only each message's embedding is stored (`HistoryEntry`); the text stays in the sealed message and
@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.assistant.identity import SHOWN_NAME
 from zerolag.assistant.models import AssistantMessage, AssistantThread, message_text
 from zerolag.assistant.runtime import unseal
 from zerolag.builder.models import Project
@@ -171,9 +172,8 @@ async def search(
         out.append(
             {
                 "thread": thread.title,
-                "agent": names.get(thread.agent_id, "Assistant")
-                if thread.agent_id
-                else "Assistant",
+                # Delegate is the Assistant's name in everything people see
+                "agent": names.get(thread.agent_id, SHOWN_NAME) if thread.agent_id else SHOWN_NAME,
                 "who": "you" if message.role == "user" else "agent",
                 "date": f"{at:%Y-%m-%d}",
                 "text": texts[i][: settings.history_snippet_chars],

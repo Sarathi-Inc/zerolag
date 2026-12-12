@@ -1,6 +1,15 @@
 // The creation conversation against the real Zerolag API, with the scripted
 // Anthropic mock (e2e/mock-anthropic.mjs) standing in for the model.
-import { test, expect, expectNoA11yViolations, formReady, uniqueEmail, PASSWORD } from "./fixtures";
+import {
+  test,
+  expect,
+  describeNewAgent,
+  emptyConversation,
+  expectNoA11yViolations,
+  formReady,
+  uniqueEmail,
+  PASSWORD,
+} from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const SUPPORT_PROMPT = "Build a customer support agent that answers questions about orders and returns.";
@@ -44,14 +53,9 @@ async function waitForStatus(page: Page, id: string, status: string) {
     .toBe(status);
 }
 
-/** /agents/new → empty project → send the support prompt. */
+/** New agent → describe the support agent → its conversation sends it. */
 async function startSupport(page: Page, prompt = SUPPORT_PROMPT) {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag…");
-  await expect(box).toBeFocused();
-  await box.fill(prompt);
-  await box.press("Enter");
+  await describeNewAgent(page, prompt);
   await expect(conversation(page).getByText(prompt)).toBeVisible();
   await expect(toneQuestion(page)).toBeVisible();
 }
@@ -87,11 +91,7 @@ test.describe("signed out", () => {
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(page).toHaveURL(/\/onboarding$/);
 
-    await page.goto("/agents/new");
-    await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-    const box = page.getByPlaceholder("Message Zerolag…");
-    await box.fill(SUPPORT_PROMPT);
-    await box.press("Enter");
+    await describeNewAgent(page, SUPPORT_PROMPT);
 
     const log = conversation(page);
     await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
@@ -133,16 +133,16 @@ test.describe("signed out", () => {
 
     await log.getByRole("link", { name: "Back to Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
-    const row = page.getByRole("list", { name: "Agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
+    // a built agent is listed with the deployed agents, not deployed yet
+    const row = page.getByRole("list", { name: "Deployed agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
     await expect(row).toBeVisible();
-    await expect(row).toContainText("Ready");
-    await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(1);
+    await expect(row).toContainText("Not deployed");
+    await expect(page.getByRole("main").getByRole("list").getByRole("link")).toHaveCount(1);
   });
 });
 
 test("a request beyond the current level gets the decline, and no plan", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "Build a team of agents: a researcher and a writer, with one coordinating the other");
   const log = conversation(page);
   const caps: { can_build: string } = await (await page.request.get("/api/capabilities")).json();
@@ -158,8 +158,7 @@ test("a request beyond the current level gets the decline, and no plan", async (
 });
 
 test("while a turn runs the composer is busy and Thinking… shows", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   await page.route("**/api/projects/*/messages", async (route) => {
@@ -180,8 +179,7 @@ test("while a turn runs the composer is busy and Thinking… shows", async ({ pa
 });
 
 test("a model error keeps the message and leaves the composer usable", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "MOCK_500");
   const log = conversation(page);
   await expect(log.getByText("Something went wrong on my side — try again.")).toBeVisible();
@@ -194,8 +192,7 @@ test("a model error keeps the message and leaves the composer usable", async ({ 
 });
 
 test("an API error shows its detail as a toast; the text comes back and the composer re-enables", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   for (const [status, detail] of [
     [500, "Zerolag hit a problem. Try again."],
     [409, "The builder is still working on your last message."],
@@ -216,8 +213,7 @@ test("an API error shows its detail as a toast; the text comes back and the comp
 });
 
 test("the daily cap during a turn is a plain message", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "MOCK_CAP");
   // under the cap, a provider 429 reads as the generic error; either way, no crash
   await expect(conversation(page).getByText(/spend limit|Something went wrong on my side/)).toBeVisible();
@@ -302,8 +298,7 @@ test("another person's project is a 404", async ({ page, browser }) => {
 });
 
 test("composer keys", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to agents" })).toHaveAttribute("href", "/agents");
   const box = chatBox(page);
@@ -468,18 +463,34 @@ test("the draft page fits the viewport", async ({ page }) => {
   await expect(chatBox(page)).toBeInViewport();
 });
 
-test("leaving /agents/new before the project exists stays put", async ({ page }, info) => {
-  test.skip(info.project.name !== "desktop", "uses the sidebar link");
-  await page.route("**/api/projects", async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    await new Promise((r) => setTimeout(r, 1500));
-    await route.continue();
-  });
+test("New agent: templates fill the box, ?prompt pre-fills it, and starting opens the conversation", async ({ page }) => {
   await page.goto("/agents/new");
-  await page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true }).click();
-  await expect(page).toHaveURL(/\/agents$/);
-  await page.waitForTimeout(2000);
-  await expect(page).toHaveURL(/\/agents$/);
+  await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Agents" })).toHaveAttribute(
+    "href",
+    "/agents",
+  );
+  await expect(page.getByText(/^Describe work that repeats\./)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What Zerolag builds" })).toBeVisible();
+  await expect(page.getByText("An AI employee", { exact: true })).toBeVisible();
+  await expect(page.getByText("A deployed agent", { exact: true })).toBeVisible();
+  // opening the page makes nothing
+  expect(await (await page.request.get("/api/projects")).json()).toHaveLength(0);
+
+  const box = page.getByRole("textbox", { name: "Describe the work" });
+  const template = page.getByRole("region", { name: "Start from a template" }).getByRole("button").first();
+  await template.click();
+  await expect(box).not.toHaveValue("");
+  await expect(box).toBeFocused();
+  // a template only fills the box: nothing starts until Enter
+  await expect(page).toHaveURL(/\/agents\/new$/);
+
+  await page.goto(`/agents/new?prompt=${encodeURIComponent(SUPPORT_PROMPT)}`);
+  await expect(box).toHaveValue(SUPPORT_PROMPT);
+  await box.press("Enter");
+  await page.waitForURL(/\/agents\/new\/[^/?]+$/);
+  await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expectNoA11yViolations(page);
 });
 
 test.describe("the build", () => {
@@ -512,14 +523,10 @@ test.describe("the build", () => {
 
     const id = page.url().split("/").at(-1)!;
     await card.getByRole("link", { name: "Open agent" }).click();
-    await expect(page).toHaveURL(new RegExp(`/agents/${id}$`));
+    // an agent opens on Try, with its latest build's test cases beside the session
+    await expect(page).toHaveURL(new RegExp(`/agents/${id}/try$`));
     await expect(page.getByRole("heading", { level: 1, name: PLAN_NAME })).toBeVisible();
-    const about = page.getByRole("region", { name: "About this agent" });
-    await expect(about).toContainText("Answers customers' common questions");
-    await expect(about).toContainText("A chat agent");
-    await expect(about).toContainText("Small model");
-    await expect(about).toContainText("Fast and low-cost — a short, single-purpose job.");
-    await expect(about).toContainText("Never promise refunds.");
+    await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
     const results = page.getByRole("region", { name: "Test cases" });
     await expect(results).toContainText("3 of 3 passed");
     await expect(results.getByRole("listitem")).toHaveCount(3);
@@ -528,17 +535,23 @@ test.describe("the build", () => {
     await expect(results.getByRole("listitem").nth(2)).toContainText("Give me a refund now");
     await expect(page.getByText("Customer Support Agent")).toHaveCount(0);
 
-    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Test", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
     const sections = page.getByRole("navigation", { name: "Agent sections" });
-    await sections.getByRole("link", { name: "Activity", exact: true }).click();
+    await sections.getByRole("link", { name: "Setup", exact: true }).click();
+    const about = page.getByRole("region", { name: "About this agent" });
+    await expect(about).toContainText("Answers customers' common questions");
+    await expect(about).toContainText("A chat agent");
+    await expect(about).toContainText("Small model");
+    await expect(about).toContainText("Fast and low-cost — a short, single-purpose job.");
+    await expect(about).toContainText("Never promise refunds.");
+    // Knowledge is built (Level 4): Setup holds the agent's documents, not a later-level panel
+    await expect(page.getByRole("region", { name: "Knowledge it reads" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
+
+    await sections.getByRole("link", { name: "Runs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Deploy or start a test session to see runs." })).toBeVisible();
     await sections.getByRole("link", { name: "Deploy", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Deploy your agent" })).toBeVisible();
     await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
-    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Knowledge" }).click();
-    // Knowledge is built (Level 4): the tab is the agent's documents, not a later-level panel
-    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
   });
 
   test("a failing build shows Needs attention; Try again builds it", async ({ page }) => {
@@ -621,7 +634,7 @@ test.describe("the build", () => {
     await expect(buildCard(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
   });
 
-  test("Agents and Home chips: Building, Ready, Needs attention", async ({ page }) => {
+  test("Agents sections and filters: built, building, failed", async ({ page }) => {
     const ready = await approvedProject(page);
     const failed = await approvedProject(page, "fail-once");
     await waitForStatus(page, ready, "ready");
@@ -629,22 +642,30 @@ test.describe("the build", () => {
     const building = await approvedProject(page, "slow");
 
     await page.goto("/agents");
-    const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
-    await expect(rows).toHaveCount(3);
-    await expect(rows.nth(0)).toContainText("Building");
-    await expect(rows.nth(1)).toContainText("Needs attention");
-    await expect(rows.nth(2)).toContainText("Ready");
-    await expect(rows.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
-    await expect(rows.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
-    await expect(rows.nth(2)).toHaveAttribute("href", `/agents/${ready}`);
-    for (const [filter, label] of [
-      ["Building", "Building"],
-      ["Ready", "Ready"],
-      ["Needs attention", "Needs attention"],
-    ] as const) {
-      await page.getByRole("radiogroup", { name: "Status" }).getByRole("radio", { name: filter }).click();
-      await expect(rows).toHaveCount(1);
-      await expect(rows.first()).toContainText(label);
-    }
+    const deployed = page.getByRole("list", { name: "Deployed agents" }).getByRole("link");
+    const progress = page.getByRole("list", { name: "In progress" }).getByRole("link");
+    await expect(deployed).toHaveCount(1);
+    await expect(deployed.first()).toHaveAttribute("href", `/agents/${ready}`);
+    await expect(deployed.first()).toContainText("Not deployed");
+    // its saved tests from the build, and its first version
+    await expect(deployed.first()).toContainText(/\d+\/\d+/);
+    await expect(deployed.first()).toContainText("v1");
+    await expect(progress).toHaveCount(2);
+    await expect(progress.nth(0)).toContainText("Building");
+    await expect(progress.nth(1)).toContainText("Needs attention");
+    await expect(progress.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
+    await expect(progress.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
+
+    const filters = page.getByRole("radiogroup", { name: "Filter agents" });
+    await filters.getByRole("radio", { name: "Needs you" }).click();
+    await expect(deployed).toHaveCount(0);
+    await expect(progress).toHaveCount(1);
+    await expect(progress.first()).toContainText("Needs attention");
+    await filters.getByRole("radio", { name: "Working" }).click();
+    await expect(progress).toHaveCount(1);
+    await expect(progress.first()).toContainText("Building");
+    await filters.getByRole("radio", { name: "Drafts" }).click();
+    await expect(deployed).toHaveCount(0);
+    await expect(progress).toHaveCount(2);
   });
 });
