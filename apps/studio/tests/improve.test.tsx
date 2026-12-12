@@ -172,11 +172,11 @@ describe("Improve review", () => {
     expect(suggestText(3, true)).toBe("3 fixes from feedback are waiting. Improve the AI employee?");
   });
 
-  it("the Feedback tab's banner links to the Changes tab", () => {
-    const h = renderToStaticMarkup(createElement(SuggestBanner, { latest: { improvement: null, waitingFixes: 3, suggest: true }, href: "/agents/p1/changes" }));
+  it("the banner sits beside Improve in Learning, with no link away", () => {
+    const h = renderToStaticMarkup(createElement(SuggestBanner, { latest: { improvement: null, waitingFixes: 3, suggest: true } }));
     expect(h).toContain("3 fixes from feedback are waiting. Improve the agent?");
-    expect(h).toContain('href="/agents/p1/changes"');
-    expect(renderToStaticMarkup(createElement(SuggestBanner, { latest: { improvement: null, waitingFixes: 3, suggest: false }, href: "/x" }))).toBe("");
+    expect(h).not.toContain("href=");
+    expect(renderToStaticMarkup(createElement(SuggestBanner, { latest: { improvement: null, waitingFixes: 3, suggest: false } }))).toBe("");
   });
 
   it("reads counts without a proposed version", () => {

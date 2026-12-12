@@ -4,8 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import { CloudOff, MessageSquareText } from "lucide-react";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
-  getLatestImprovement,
-  type LatestImprovement,
   acceptFeedback,
   dismissFeedback,
   listFeedback,
@@ -19,7 +17,6 @@ import {
 } from "@/lib/data";
 import { relativeTime } from "@/components/studio/agent-row";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
-import { SuggestBanner } from "@/components/studio/improve-panel";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -303,7 +300,7 @@ export function StatusChips({
   );
 }
 
-/** The Feedback tab: ratings from you and from your users, sorted for you to act on. */
+/** Learning's feedback inbox: ratings from you and from your users, sorted for you to act on. */
 export function ProjectFeedback({ projectId, hasMemory, template }: { projectId: string; hasMemory: boolean; template: string }) {
   const [items, setItems] = useState<FeedbackItem[] | null>(null);
   const [counts, setCounts] = useState<FeedbackCounts | null>(null);
@@ -317,19 +314,6 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
   const [error, setError] = useState<string | null>(null);
   const [askUp, setAskUp] = useState<FeedbackItem | null>(null);
   const [unreadable, setUnreadable] = useState(0);
-  const [latest, setLatest] = useState<LatestImprovement | null>(null);
-
-  // Zerolag's suggestion to improve; the tab works the same without it
-  useEffect(() => {
-    let live = true;
-    getLatestImprovement(projectId).then(
-      (l) => live && setLatest(l),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [projectId, attempt]);
 
   useEffect(() => {
     let live = true;
@@ -438,8 +422,7 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         />
       ) : (
         <>
-          {/* an AI employee's feedback sits in its Learning, under the improve panel's own suggestion */}
-          {template === "employee" ? null : <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} />}
+          {/* the inbox sits in Learning, under the improve panel's own suggestion */}
           <StatusChips counts={counts} active={filter} onPick={(s) => { setItems(null); setFilter(s); }} />
           {error ? (
             <p role="alert" className="text-[13px] text-danger">

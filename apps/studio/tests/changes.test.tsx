@@ -5,11 +5,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AGENT_TABS } from "@/components/studio/agent-tabs";
 import {
   ChangesList,
-  changesIntro,
   goBackQuestion,
   learningIntro,
+  NO_SAVED_TESTS,
   revertLabel,
-  revertQuestion,
   testsText,
 } from "@/components/studio/project-changes";
 import { canImprove } from "@/components/studio/improve-panel";
@@ -53,9 +52,9 @@ describe("Changes list", () => {
     expect(h.match(/Changed the tone/g)).toHaveLength(1);
   });
 
-  it("asks before reverting, naming the redeploy only for a live agent", () => {
-    expect(revertQuestion(1, true)).toBe("Revert to v1? Deployed agents are redeployed with it.");
-    expect(revertQuestion(1, false)).toBe("Revert to v1?");
+  it("asks before going back, naming the redeploy only for a live agent", () => {
+    expect(goBackQuestion(1, true)).toBe("Go back to v1? Deployed agents are redeployed with it.");
+    expect(goBackQuestion(1, false)).toBe("Go back to v1?");
     expect(testsText({ casesPassed: 1, casesTotal: 2 })).toBe("Tests: 1/2");
   });
 
@@ -102,8 +101,8 @@ describe("an AI employee's Changes", () => {
     expect(h).not.toMatch(/deploy/i);
     expect(h).not.toContain("Tests: 0/0");
     expect(h).toContain("Revert to v1");
-    expect(changesIntro(true)).not.toMatch(/deploy|build/i);
-    expect(changesIntro(false)).toContain("ready build");
+    expect(learningIntro(true)).not.toMatch(/deploy|build/i);
+    expect(learningIntro(false)).toContain("ready build");
   });
 
   it("offers no Revert to a version on an older plan (the server refuses it)", () => {
@@ -130,7 +129,9 @@ describe("an AI employee's Changes", () => {
     expect(revertLabel(4, true)).toBe("Go back to v4");
     expect(revertLabel(4, false)).toBe("Revert to v4");
     expect(goBackQuestion(1)).toBe("Go back to v1?");
-    expect(learningIntro).not.toMatch(/deploy|build/i);
+    expect(goBackQuestion(1, true)).toBe("Go back to v1? Deployed agents are redeployed with it.");
+    expect(learningIntro(true)).not.toMatch(/deploy|build/i);
+    expect(NO_SAVED_TESTS).toBe("Saved tests aren't available for this kind of agent.");
   });
 
   it("can improve an AI employee", () => {

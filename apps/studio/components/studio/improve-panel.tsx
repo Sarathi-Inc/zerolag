@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   approveImprovement,
@@ -144,17 +143,12 @@ export function versionWatcher(): (current: number | null | undefined) => boolea
   };
 }
 
-/** Zerolag's suggestion to improve; on the Feedback tab it links to the Changes tab. */
-export function SuggestBanner({ latest, href, employee = false }: { latest: LatestImprovement | null; href?: string; employee?: boolean }) {
+/** Zerolag's suggestion to improve, above Improve in Learning. */
+export function SuggestBanner({ latest, employee = false }: { latest: LatestImprovement | null; employee?: boolean }) {
   if (!latest?.suggest) return null;
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card border border-border bg-primary-soft px-4 py-3">
       <p className="text-[15px] text-text">{suggestText(latest.waitingFixes, employee)}</p>
-      {href ? (
-        <Link href={href} className="text-[13px] font-medium text-primary-ink underline-offset-2 hover:underline">
-          Go to Changes
-        </Link>
-      ) : null}
     </div>
   );
 }

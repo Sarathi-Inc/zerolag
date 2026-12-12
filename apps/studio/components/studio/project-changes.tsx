@@ -19,11 +19,6 @@ import { SavedTests } from "@/components/studio/saved-tests";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
-/** The confirmation text before a revert; a live agent is redeployed with the old build. */
-export function revertQuestion(n: number, live: boolean): string {
-  return `Revert to v${n}?${live ? " Deployed agents are redeployed with it." : ""}`;
-}
-
 export function testsText(v: Pick<AgentVersion, "casesPassed" | "casesTotal">): string {
   return `Tests: ${v.casesPassed}/${v.casesTotal}`;
 }
@@ -35,22 +30,23 @@ export function dayText(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** What the Changes tab says a version is. An AI employee is never built or deployed: its
- *  versions are its approved plan with its learned rules. */
-export function changesIntro(employee: boolean): string {
-  return employee
-    ? "Each approved plan and each approved improvement is saved as a version. Revert switches the AI employee back to an earlier version's learned rules."
-    : "Each ready build is saved as a version. Revert switches the agent back to an earlier one.";
-}
-
-/** The version button: an AI employee's Learning says "Go back", the agent's Changes "Revert". */
+/** The version button: Learning says "Go back" (a bare list, as in tests, says "Revert"). */
 export const revertLabel = (n: number, goBack: boolean) => (goBack ? `Go back to v${n}` : `Revert to v${n}`);
 
-/** The confirmation before going back to an AI employee's earlier version. */
-export const goBackQuestion = (n: number) => `Go back to v${n}?`;
+/** The confirmation before going back to an earlier version; a live agent is redeployed with it. */
+export const goBackQuestion = (n: number, live = false) =>
+  `Go back to v${n}?${live ? " Deployed agents are redeployed with it." : ""}`;
 
-export const learningIntro =
-  "Each approved plan and each approved improvement is a version. Go back switches it to an earlier version's learned rules, in one click.";
+/** What Learning says a version is. An AI employee is never built or deployed: its versions are
+ *  its approved plan with its learned rules; an agent's are its ready builds. */
+export function learningIntro(employee: boolean): string {
+  return employee
+    ? "Each approved plan and each approved improvement is a version. Go back switches it to an earlier version's learned rules, in one click."
+    : "Each ready build and each approved improvement is a version. Go back switches the agent to an earlier one, in one click.";
+}
+
+/** Shown in place of saved tests for an agent that can't have them (a long-running agent). */
+export const NO_SAVED_TESTS = "Saved tests aren't available for this kind of agent.";
 
 export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
 
@@ -195,19 +191,12 @@ export function ChangesList({
   );
 }
 
-/** The Changes tab of an agent Zerolag built: its versions, one-click revert, and saved tests.
- *  In an AI employee's Learning (`learning`), a waiting proposal comes first, then the versions
- *  with Go back, then the saved tests. */
-export function ProjectChanges({
-  projectId,
-  template = "chat",
-  learning = false,
-}: {
-  projectId: string;
-  template?: string;
-  learning?: boolean;
-}) {
+/** Learning's versions for an agent Zerolag built or an AI employee: a waiting proposal and
+ *  Improve first, then its versions (the "vN" everywhere) with Go back, then its saved tests. A
+ *  long-running agent has no improver or saved tests, and says so. */
+export function ProjectChanges({ projectId, template = "chat" }: { projectId: string; template?: string }) {
   const employee = template === "employee";
+  const saved = canImprove(template);
   const [data, setData] = useState<Changes | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -245,24 +234,20 @@ export function ProjectChanges({
     [projectId],
   );
 
-  const improve = canImprove(template) ? (
-    <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} employee={employee} />
-  ) : null;
   return (
     <div className="flex flex-col gap-8">
-      {learning && improve ? (
+      {saved ? (
         <section aria-label="Proposal and improve" className="flex flex-col gap-4">
-          {improve}
+          <ImprovePanel projectId={projectId} current={data?.current} onChanges={setData} employee={employee} />
         </section>
       ) : null}
       <section aria-labelledby="chg-h" className="flex flex-col gap-4">
         <div>
           <h2 id="chg-h" className="text-xl font-semibold text-text">
-            {learning ? "Versions" : "Changes"}
+            Versions
           </h2>
-          <p className="mt-1 text-[13px] text-muted">{learning ? learningIntro : changesIntro(employee)}</p>
+          <p className="mt-1 text-[13px] text-muted">{learningIntro(employee)}</p>
         </div>
-        {learning ? null : improve}
         {error ? (
           <p role="alert" className="text-[13px] text-danger">
             {error}
@@ -271,7 +256,7 @@ export function ProjectChanges({
         {failed ? (
           <EmptyState
             icon={CloudOff}
-            title="Can't load the changes"
+            title="Can't load the versions"
             body="Check your connection and try again."
             action={
               <Button
@@ -297,26 +282,31 @@ export function ProjectChanges({
             body={employee ? "Each approved plan is saved here as a version." : "Each ready build is saved here as a version."}
           />
         ) : (
-          <ChangesList data={data} busy={busy} employee={employee} goBack={learning} onRevert={setAsking} />
+          <ChangesList data={data} busy={busy} employee={employee} goBack onRevert={setAsking} />
         )}
       </section>
-      <SavedTests
-        projectId={projectId}
-        // an AI employee's saved tests run on its current version only
-        versions={(data?.versions ?? []).filter((v) => !employee || v.number === data?.current)}
-        current={data?.current ?? null}
-        employee={employee}
-      />
+      {saved ? (
+        <SavedTests
+          projectId={projectId}
+          // an AI employee's saved tests run on its current version only
+          versions={(data?.versions ?? []).filter((v) => !employee || v.number === data?.current)}
+          current={data?.current ?? null}
+          employee={employee}
+        />
+      ) : (
+        <section aria-labelledby="saved-h" className="flex flex-col gap-2">
+          <h2 id="saved-h" className="text-xl font-semibold text-text">
+            Saved tests
+          </h2>
+          <p className="text-[15px] text-muted">{NO_SAVED_TESTS}</p>
+        </section>
+      )}
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={(o) => !o && setAsking(null)}
-        title={asking === null ? "" : learning ? goBackQuestion(asking) : revertQuestion(asking, data?.live != null)}
-        description={
-          learning
-            ? "History is kept: going back is added to the list, and you can switch again."
-            : "History is kept: the revert is added to the list, and you can switch back."
-        }
-        confirmLabel={learning ? "Go back" : "Revert"}
+        title={asking === null ? "" : goBackQuestion(asking, !employee && data?.live != null)}
+        description="History is kept: going back is added to the list, and you can switch again."
+        confirmLabel="Go back"
         onConfirm={() => (asking !== null ? revert(asking) : undefined)}
       />
     </div>
