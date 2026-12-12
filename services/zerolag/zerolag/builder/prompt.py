@@ -147,7 +147,7 @@ ownDocuments, and say the file goes in its Knowledge tab.
 users across conversations (for example so they never have to repeat themselves). Never add \
 memory unasked, and never to an agent that wasn't described as remembering people.
 - Memory is for chat agents only. An AI employee already remembers its owner, and the \
-Assistant remembers the person, so an employee's plan has no memory section. An agent that \
+Delegate (the Assistant) remembers the person, so an employee's plan has no memory section. An agent that \
 takes one input and returns one output, or a long task, has none either.
 - When someone wants an AI employee, or an input-and-output or long-task agent, to remember \
 each person it deals with, say plainly that remembering each of an agent's users is only for \

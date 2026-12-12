@@ -14,6 +14,8 @@ from sqlalchemy import delete, select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import SHOWN_NAME
 from zerolag.browser import runs
 from zerolag.browser.loop import check_open
 from zerolag.browser.models import BrowserProfile, BrowserRun
@@ -62,9 +64,14 @@ async def _agent_names(db: Any, owner_id: str, rows: list[BrowserRun]) -> dict[s
     if not ids:
         return {}
     found = await db.execute(
-        select(Project.id, Project.title).where(Project.owner_id == owner_id, Project.id.in_(ids))
+        select(Project.id, Project.title, Project.kind).where(
+            Project.owner_id == owner_id, Project.id.in_(ids)
+        )
     )
-    return {pid: title for pid, title in found.all()}
+    # the Assistant's own runs show as Delegate, its name in everything people see
+    return {
+        pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in found.all()
+    }
 
 
 def _summary(r: BrowserRun, names: dict[str, str]) -> dict[str, Any]:

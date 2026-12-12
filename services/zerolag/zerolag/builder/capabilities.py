@@ -24,7 +24,7 @@ USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behi
 HISTORY = "Every run is recorded with its cost."
 MEMORY = (
     "Memory: chat agents remember each of their users across conversations (you choose what "
-    "and for how long, and can delete a user's data); AI employees and the Assistant remember you."
+    "and for how long, and can delete a user's data); AI employees and Delegate remember you."
 )
 LEARNING = (
     "Learn from feedback (chat agents, io agents and AI employees): propose improved "

@@ -194,7 +194,7 @@ async def test_search_finds_earlier_chat_by_topic(mapp):
         "text": TOPIC,
     }
     plain = await _search(mapp, f["owner"], now_thread, "office plants")
-    assert {r["agent"] for r in plain} <= {"Assistant", "Inbox helper"}
+    assert {r["agent"] for r in plain} <= {"Delegate", "Inbox helper"}
     assert any(r["who"] == "agent" for r in await _search(mapp, f["owner"], now_thread, "all done"))
 
 

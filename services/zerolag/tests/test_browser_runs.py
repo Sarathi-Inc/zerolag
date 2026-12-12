@@ -21,6 +21,7 @@ from zerolag.accounts.models import User
 from zerolag.browser import runs
 from zerolag.browser.fake import FakeBrowserProvider
 from zerolag.browser.models import BrowserProfile, BrowserRun
+from zerolag.builder.models import Project
 from zerolag.config import Settings
 from zerolag.connections.models import Approval
 from zerolag.proxy.tokens import ModelToken
@@ -526,6 +527,24 @@ async def test_studio_lists_only_the_owners_runs(app, world):
     assert [r["id"] for r in listed] == [run_id]
     assert listed[0]["agent"] == "Developer token" and listed[0]["status"] == "done"
     assert (await owner.get("/api/browser")).json() == {"enabled": True}
+    await owner.aclose()
+
+
+async def test_studio_lists_the_assistants_runs_as_delegate(app, world):
+    owner = await _owner(app)
+    plain, _ = await _token(app, email=EMAIL)
+    run_id = (await _start(app, plain))["run_id"]
+    await _ended(app, run_id)
+    async with app.state.sessionmaker() as s:
+        uid = (await s.execute(select(User.id).where(User.email == EMAIL))).scalar_one()
+        assistant = Project(owner_id=uid, kind="assistant", title="Assistant", prompt="")
+        s.add(assistant)
+        await s.flush()
+        (await s.get(BrowserRun, run_id)).agent_id = assistant.id
+        await s.commit()
+    listed = (await owner.get("/api/browser/runs")).json()
+    # stored as "Assistant", shown as Delegate
+    assert listed[0]["agent"] == "Delegate"
     await owner.aclose()
 
 
