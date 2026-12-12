@@ -80,7 +80,7 @@ button, "Hand something over", that opens Delegate. Then:
   agents", linking to Agents.
 - **This week** (the deep-ink card): jobs done, saved tests passing across live versions, changes
   you approved, changes undone. No spend.
-- **Since yesterday:** the workspace feed, newest first: employee runs and their outcomes, proposals,
+- **Recent activity (last 7 days):** the workspace feed, newest first: employee runs and their outcomes, proposals,
   your corrections, approvals decided, Delegate receipts. Each line links to where it happened.
 
 ### Delegate (replaces the Assistant)
@@ -216,7 +216,7 @@ agent), and a "For developers" section with model tokens and the gateway snippet
 ## Backend additions
 
 - `GET /api/home` (stage 1): the counts and rows for "Needs you", the team status line, this week's
-  numbers and the "Since yesterday" feed, for the signed-in owner only. Sources: pending approvals,
+  numbers and the "Recent activity (last 7 days)" feed, for the signed-in owner only. Sources: pending approvals,
   waiting improvements, connections needing reauth, waiting memories, employee status, assistant/
   employee jobs, agent changes and versions, decided approvals.
 - Per-task spend (stage 2): `usage_events` has no job link today; add a nullable `job_id` set by the

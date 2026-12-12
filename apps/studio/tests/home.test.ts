@@ -58,7 +58,7 @@ describe("needLink", () => {
     expect(l).toEqual({
       title: "Support has an improvement ready",
       detail: "Passes 18 of 18 saved tests.",
-      href: "/agents/prj_a/changes",
+      href: "/agents/prj_a/learning",
       cta: "Review",
     });
   });

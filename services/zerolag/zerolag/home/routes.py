@@ -8,7 +8,6 @@ or unknown). Nothing here writes.
 
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import (
@@ -39,6 +38,7 @@ from zerolag.assistant.models import (
 from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
+from zerolag.builder.roster import week_start
 from zerolag.connections.approvals import DECIDED
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -66,19 +66,6 @@ Owner = Annotated[User, Depends(current_user)]
 
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-def _bounds(tz_name: str | None, now: datetime) -> datetime:
-    """This week's Monday 00:00 in the person's zone, UTC if unknown.
-
-    It stays aware in that zone, so `.date()` is the person's local date."""
-    try:
-        zone: Any = ZoneInfo(tz_name) if tz_name else UTC
-    except (ZoneInfoNotFoundError, ValueError):
-        zone = UTC
-    # Aware arithmetic keeps wall time, so a DST change in between still lands on 00:00.
-    today = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
-    return today - timedelta(days=today.weekday())
 
 
 async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
@@ -471,12 +458,12 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
 @router.get("")
 async def home(db: Db, owner: Owner) -> dict[str, Any]:
     now = datetime.now(UTC)
-    week_start = _bounds(owner.timezone, now)
+    since = week_start(owner.timezone, now)
     stopped = await _stopped(db, owner)
     delegate = await assistant_project_id(db, owner.id)
     return {
         "needs": await _needs(db, owner, stopped, delegate),
         "team": await _team(db, owner, stopped),
-        "week": await _week(db, owner, week_start, delegate),
+        "week": await _week(db, owner, since, delegate),
         "feed": await _feed(db, owner, now - FEED_WINDOW, delegate),
     }

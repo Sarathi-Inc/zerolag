@@ -119,38 +119,41 @@ function NewAgent({ prompt }: { prompt: string }) {
         </div>
       </form>
 
-      <section aria-labelledby="tpl-h" className="mt-[52px]">
-        <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="tpl-h" className="text-[17px] font-bold tracking-tight text-text">
-            Start from a template
-          </h2>
-          <span className="text-[13px] text-ink-3">It goes in the box above, so you can change it first</span>
-        </div>
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1120px]:grid-cols-4">
-          {templates.map((t) => {
-            const Icon = ICONS[t.icon];
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => pick(t.prompt)}
-                className="flex flex-col gap-3.5 rounded-card border border-border bg-surface p-[18px] text-left transition-[transform,box-shadow] duration-300 hover:-translate-y-0.5 hover:shadow-[var(--shadow-float-value)] focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none sm:min-h-[200px]"
-              >
-                <span className="flex items-center gap-2.5 font-mono text-[12px] font-semibold text-primary-ink">
-                  <span className="grid size-[30px] place-items-center rounded-[10px] bg-primary-soft">
-                    <Icon className="size-4" aria-hidden="true" />
+      {/* no templates (none yet, or the list failed): no empty section */}
+      {templates.length ? (
+        <section aria-labelledby="tpl-h" className="mt-[52px]">
+          <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="tpl-h" className="text-[17px] font-bold tracking-tight text-text">
+              Start from a template
+            </h2>
+            <span className="text-[13px] text-ink-3">It goes in the box above, so you can change it first</span>
+          </div>
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1120px]:grid-cols-4">
+            {templates.map((t) => {
+              const Icon = ICONS[t.icon];
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => pick(t.prompt)}
+                  className="flex flex-col gap-3.5 rounded-card border border-border bg-surface p-[18px] text-left transition-[transform,box-shadow] duration-300 hover:-translate-y-0.5 hover:shadow-[var(--shadow-float-value)] focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none sm:min-h-[200px]"
+                >
+                  <span className="flex items-center gap-2.5 font-mono text-[12px] font-semibold text-primary-ink">
+                    <span className="grid size-[30px] place-items-center rounded-[10px] bg-primary-soft">
+                      <Icon className="size-4" aria-hidden="true" />
+                    </span>
+                    {t.name}
                   </span>
-                  {t.name}
-                </span>
-                <span className="flex-1 text-[14.5px] leading-normal font-medium tracking-[-0.01em] text-pretty text-text">
-                  {t.prompt}
-                </span>
-                <small className="font-mono text-[11.5px] text-ink-3">{t.description}</small>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                  <span className="flex-1 text-[14.5px] leading-normal font-medium tracking-[-0.01em] text-pretty text-text">
+                    {t.prompt}
+                  </span>
+                  <small className="font-mono text-[11.5px] text-ink-3">{t.description}</small>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <section aria-labelledby="kinds-h" className="mt-[52px]">
         <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">

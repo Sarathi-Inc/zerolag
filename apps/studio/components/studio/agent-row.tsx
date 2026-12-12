@@ -146,9 +146,19 @@ function RosterLink({
         <span className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 min-[900px]:col-auto min-[900px]:row-auto">
           {status}
         </span>
-        <span className={cn(CELL, tests && (testsPass(project) ? "text-success" : "text-warning"))}>{tests ?? "—"}</span>
-        <span className={CELL}>{versionText(project) ?? "—"}</span>
-        <span className={WEEK_CELL}>{weekText(project, kind)}</span>
+        {/* the column heads are hidden from screen readers, so each number says what it is */}
+        <span className={cn(CELL, tests && (testsPass(project) ? "text-success" : "text-warning"))}>
+          <span className="sr-only">Saved tests: </span>
+          {tests ?? "—"}
+        </span>
+        <span className={CELL}>
+          <span className="sr-only">Version: </span>
+          {versionText(project) ?? "—"}
+        </span>
+        <span className={WEEK_CELL}>
+          <span className="sr-only">This week: </span>
+          {weekText(project, kind)}
+        </span>
         <span className="col-start-1 row-start-3 font-mono text-[12px] font-medium text-ink-3 min-[900px]:hidden">
           {metaLine(project, kind)}
         </span>

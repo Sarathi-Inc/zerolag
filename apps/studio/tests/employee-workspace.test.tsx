@@ -464,6 +464,8 @@ describe("role and the Agents list badge", () => {
     expect(out).toContain("v4");
     expect(out).toContain("3 jobs");
     expect(out).toContain('href="/agents/prj_1"');
+    // the column heads are hidden from screen readers: each number says what it is
+    for (const label of ["Saved tests: ", "Version: ", "This week: "]) expect(out).toContain(`<span class="sr-only">${label}</span>`);
 
     const live = html(createElement(DeployedRosterRow, { project: { ...project, deployment: "running" as const } }));
     for (const how of ["API", "MCP", "A2A"]) expect(live).toContain(how);

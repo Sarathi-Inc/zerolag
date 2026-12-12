@@ -26,8 +26,9 @@ from zerolag.versions.models import AgentVersion, CaseRun
 
 
 def week_start(tz_name: str | None, now: datetime) -> datetime:
-    """This week's Monday 00:00 in the person's zone, UTC if unset or unknown (the week Home's
-    week card counts, `home/routes.py` `_bounds`)."""
+    """This week's Monday 00:00 in the person's zone, UTC if unset or unknown (also the week
+    Home's week card counts). It stays aware in that zone, so `.date()` is the person's local
+    date; aware arithmetic keeps wall time, so a DST change in between still lands on 00:00."""
     try:
         zone: Any = ZoneInfo(tz_name) if tz_name else UTC
     except (ZoneInfoNotFoundError, ValueError):

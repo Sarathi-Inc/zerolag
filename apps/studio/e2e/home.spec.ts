@@ -21,7 +21,7 @@ const STUB = {
 
 const ROWS = [
   { title: "1 approval waiting", cta: "Review", href: "/approvals" },
-  { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/changes" },
+  { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/learning" },
   { title: "Gmail needs signing in again", cta: "Open Connections", href: "/connections" },
   { title: "2 new memories to check", cta: "Open Memory", href: "/memory" },
   { title: "Helper Two stopped", cta: "Open", href: "/agents/prj_two" },

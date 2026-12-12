@@ -118,7 +118,7 @@ export function needLink(need: Need): { title: string; detail: string; href: str
           need.total != null && need.passed != null
             ? `Passes ${need.passed} of ${need.total} saved tests.`
             : "It learned from your feedback.",
-        href: `/agents/${need.agent_id}/changes`,
+        href: `/agents/${need.agent_id}/learning`,
         cta: "Review",
       };
     case "connection":
