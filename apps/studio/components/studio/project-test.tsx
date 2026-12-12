@@ -37,7 +37,7 @@ const ENDED = "Your test session ended — start again.";
 
 type Phase = "loading" | "idle" | "starting" | "running";
 
-/** The Test tab of an agent Zerolag built: a private session with the real agent, beside its test cases. */
+/** The Try tab of an agent Zerolag built: a private session with the real agent, beside its test cases. */
 export function ProjectTest({ project }: { project: ProjectAgent }) {
   const { draft, build } = project;
   if (draft.status !== "ready" || build?.status !== "ready") return <NotReady project={project} />;
@@ -81,7 +81,7 @@ function NotReady({ project }: { project: ProjectAgent }) {
       <span className="flex size-12 items-center justify-center rounded-card bg-primary-soft text-primary">
         <Hourglass className="size-6" aria-hidden="true" />
       </span>
-      <p className="mt-4 text-[13px] font-medium tracking-wide text-muted uppercase">Test</p>
+      <p className="mt-4 text-[13px] font-medium tracking-wide text-muted uppercase">Try</p>
       <h2 id="not-ready-h" className="mt-1 text-xl font-semibold text-text">
         Your agent isn&apos;t ready to test yet
       </h2>
@@ -307,7 +307,7 @@ interface Turn {
   error?: string;
 }
 
-/** The Test tab chats as the user "preview" when the agent has memory; this forgets what it learned. */
+/** The Try tab chats as the user "preview" when the agent has memory; this forgets what it learned. */
 export function PreviewUserLine({
   projectId,
   onCleared,

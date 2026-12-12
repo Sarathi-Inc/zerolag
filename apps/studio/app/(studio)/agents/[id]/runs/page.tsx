@@ -38,8 +38,8 @@ function SamplePage() {
 
   return (
     <section aria-labelledby="act-h" className="flex flex-col gap-4">
-      <h2 id="act-h" className="text-xl font-semibold text-text">Activity</h2>
-      <div role="group" aria-label="Filter activity" className="flex flex-wrap gap-2">
+      <h2 id="act-h" className="text-xl font-semibold text-text">Runs</h2>
+      <div role="group" aria-label="Filter runs" className="flex flex-wrap gap-2">
         {FILTERS.map((f) => (
           <Button
             key={f.label}
@@ -63,7 +63,7 @@ function SamplePage() {
           body={runs.length === 0 ? "Runs, tool calls and scheduled work appear here once the agent starts working." : "Try another filter."}
         />
       ) : (
-        <ul aria-label="Activity" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
+        <ul aria-label="Runs" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
           {shown.map((r) => <RunRow key={r.id} run={r} />)}
         </ul>
       )}

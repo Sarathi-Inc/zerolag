@@ -4,19 +4,17 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
+/**
+ * A deployed agent's workspace: Try (a private session with it, the default view), Runs (its
+ * runs with their ratings), Learning (versions with Go back, saved tests, the feedback inbox and
+ * the improver), Setup (its plan, the knowledge it reads, its tools and, for a chat agent, whether
+ * it remembers each of its users) and Deploy.
+ */
 export const AGENT_TABS = [
-  { slug: "overview", label: "Overview", path: "" },
-  { slug: "test", label: "Test", path: "/test" },
-  { slug: "knowledge", label: "Knowledge", path: "/knowledge" },
-  { slug: "tools", label: "Tools", path: "/tools" },
-  { slug: "browser", label: "Browser", path: "/browser" },
-  { slug: "skills", label: "Skills", path: "/skills" },
-  { slug: "memory", label: "Memory", path: "/memory" },
-  { slug: "schedule", label: "Schedule", path: "/schedule" },
-  { slug: "activity", label: "Activity", path: "/activity" },
-  { slug: "versions", label: "Versions", path: "/versions" },
-  { slug: "changes", label: "Changes", path: "/changes" },
-  { slug: "feedback", label: "Feedback", path: "/feedback" },
+  { slug: "try", label: "Try", path: "/try" },
+  { slug: "runs", label: "Runs", path: "/runs" },
+  { slug: "learning", label: "Learning", path: "/learning" },
+  { slug: "setup", label: "Setup", path: "/setup" },
   { slug: "deploy", label: "Deploy", path: "/deploy" },
 ] as const;
 
@@ -53,10 +51,11 @@ export function tabPath(slug: AgentTabSlug, employee: boolean): string | null {
 
 /**
  * Where opening an agent lands: an AI employee always opens on its chat; another agent on
- * the tab used last (when it has that tab).
+ * the tab used last (when it has that tab), else Try.
  */
 export function landingTab(employee: boolean, last: string | undefined): AgentTabSlug {
-  if (employee || !isTabSlug(last) || tabPath(last, false) === null) return "overview";
+  if (employee) return "overview";
+  if (!isTabSlug(last) || tabPath(last, false) === null) return "try";
   return last;
 }
 
@@ -76,24 +75,41 @@ export const EMPLOYEE_MOVED: Readonly<Record<string, string>> = {
   settings: "/settings",
 };
 
-/** Retired tabs no agent has any more (they were an employee's): another agent opens its first view. */
-const RETIRED = new Set(["permissions", "settings"]);
+/** Where an agent's old tab URLs moved: Test is Try, Activity is Runs, Versions, Changes and
+ *  Feedback are in Learning, and its plan, knowledge, tools and memory (and the old Browser,
+ *  Skills and Schedule placeholders) are in Setup. */
+export const AGENT_MOVED: Readonly<Record<string, string>> = {
+  test: "/try",
+  activity: "/runs",
+  versions: "/learning",
+  changes: "/learning",
+  feedback: "/learning",
+  knowledge: "/setup",
+  tools: "/setup",
+  memory: "/setup",
+  browser: "/setup",
+  skills: "/setup",
+  schedule: "/setup",
+};
 
 /**
- * Where a URL under /agents/[id] must go instead, or null to stay: an AI employee's old tab goes
- * to its new home (Settings is global), and a tab this kind of agent doesn't have (an
- * employee's Deploy, an agent's Role) goes to its first view. Bookmarks keep working.
+ * Where a URL under /agents/[id] must go instead, or null to stay: an old tab goes to its new
+ * home (an employee's Settings is global), and a tab this kind of agent doesn't have (an
+ * employee's Deploy or Try, an agent's Role) goes to its first view. Bookmarks keep working.
  */
 export function redirectFor(pathname: string, agentId: string, employee: boolean): string | null {
   const base = `/agents/${agentId}`;
+  const first = employee ? base : `${base}/try`;
   const seg = pathname.slice(base.length).split("/")[1];
   if (!seg) return null;
-  if (employee && Object.hasOwn(EMPLOYEE_MOVED, seg)) {
-    const to = EMPLOYEE_MOVED[seg];
+  const moved = employee ? EMPLOYEE_MOVED : AGENT_MOVED;
+  if (Object.hasOwn(moved, seg)) {
+    const to = moved[seg];
     return to === "/settings" ? to : `${base}${to}`;
   }
-  if (isTabSlug(seg)) return tabPath(seg, employee) === null ? base : null;
-  return RETIRED.has(seg) ? base : null;
+  if (isTabSlug(seg)) return tabPath(seg, employee) === null ? first : null;
+  // the other kind's old tabs
+  return Object.hasOwn(EMPLOYEE_MOVED, seg) || Object.hasOwn(AGENT_MOVED, seg) ? first : null;
 }
 
 export function AgentTabs({
@@ -146,9 +162,8 @@ export function AgentTabs({
   );
 }
 
-/** What an agent's first view (its Overview path) shows: an AI employee's chat, a project's
- *  overview, or a sample agent's. */
-export function overviewView(hasProject: boolean, isEmployee: boolean): "chat" | "project" | "sample" {
-  if (hasProject && isEmployee) return "chat";
-  return hasProject ? "project" : "sample";
+/** What an agent's first view (its bare path) shows: an AI employee's chat; any other agent
+ *  is sent on to its landing tab. */
+export function overviewView(isEmployee: boolean): "chat" | "landing" {
+  return isEmployee ? "chat" : "landing";
 }

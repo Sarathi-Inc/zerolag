@@ -69,10 +69,11 @@ describe("Changes list", () => {
     expect(JSON.parse(init.body as string)).toEqual({ version: 1 });
   });
 
-  it("has a Changes tab after Versions", () => {
-    const slugs = AGENT_TABS.map((t) => t.slug);
-    expect(slugs[slugs.indexOf("versions") + 1]).toBe("changes");
-    expect(AGENT_TABS.find((t) => t.slug === "changes")).toEqual({ slug: "changes", label: "Changes", path: "/changes" });
+  it("has a Learning tab after Runs, and no Changes tab", () => {
+    const slugs = AGENT_TABS.map((t) => t.slug) as string[];
+    expect(slugs[slugs.indexOf("runs") + 1]).toBe("learning");
+    expect(AGENT_TABS.find((t) => t.slug === "learning")).toEqual({ slug: "learning", label: "Learning", path: "/learning" });
+    expect(slugs).not.toContain("changes");
   });
 });
 

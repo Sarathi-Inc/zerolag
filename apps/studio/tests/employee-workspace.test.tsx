@@ -265,13 +265,20 @@ describe("the employee header", () => {
 
 describe("the employee view picks the chat by default", () => {
   it("opens on its chat, whatever tab was used last", () => {
-    expect(overviewView(true, true)).toBe("chat");
-    expect(overviewView(true, false)).toBe("project");
-    expect(overviewView(false, false)).toBe("sample");
+    expect(overviewView(true)).toBe("chat");
+    expect(overviewView(false)).toBe("landing");
     expect(EMPLOYEE_TABS[0]).toMatchObject({ slug: "overview", label: "Work", path: "" });
     expect(landingTab(true, "schedule")).toBe("overview");
-    expect(landingTab(false, "test")).toBe("test");
-    expect(landingTab(false, "role")).toBe("overview");
+    expect(landingTab(true, "runs")).toBe("overview");
+  });
+  it("opens another agent on Try, or the tab used last", () => {
+    expect(landingTab(false, undefined)).toBe("try");
+    expect(landingTab(false, "runs")).toBe("runs");
+    expect(landingTab(false, "setup")).toBe("setup");
+    // an old tab or an employee's tab is not a landing tab any more
+    expect(landingTab(false, "test")).toBe("try");
+    expect(landingTab(false, "role")).toBe("try");
+    expect(landingTab(false, "overview")).toBe("try");
   });
   it("lists the chat first, then one thread per routine", () => {
     const entries = threadEntries("thr_chat", [routine(), routine({ id: "rtn_2", name: "New mail", thread_id: null })]);
@@ -320,6 +327,7 @@ describe("the Deploy tab is hidden for an employee", () => {
     expect(tabPath("deploy", false)).toBe("/deploy");
     const out = html(createElement(AgentTabs, { agentId: "prj_1", active: "overview", tabs: tabsFor(true) }));
     expect(out).not.toContain("Deploy");
+    expect(out).not.toContain("Try");
     expect(out).toContain("Work");
     expect(out).toContain("Learning");
   });
@@ -330,8 +338,18 @@ describe("the Deploy tab is hidden for an employee", () => {
       ["Role", "/role"],
       ["Learning", "/learning"],
     ]);
-    for (const old of ["schedule", "changes", "feedback"] as const) expect(tabPath(old, true)).toBeNull();
+    for (const old of ["schedule", "changes", "feedback"]) expect(tabsFor(true).some((t) => t.slug === old)).toBe(false);
     expect(tabsFor(true).some((t) => t.label === "Settings")).toBe(false);
+  });
+
+  it("gives a deployed agent Try, Runs, Learning, Setup and Deploy", () => {
+    expect(tabsFor(false).map((t) => [t.label, t.path])).toEqual([
+      ["Try", "/try"],
+      ["Runs", "/runs"],
+      ["Learning", "/learning"],
+      ["Setup", "/setup"],
+      ["Deploy", "/deploy"],
+    ]);
   });
 });
 
@@ -343,14 +361,31 @@ describe("old tab URLs keep working", () => {
     expect(redirectFor("/agents/prj_1/feedback", "prj_1", true)).toBe("/agents/prj_1/learning");
     expect(redirectFor("/agents/prj_1/settings", "prj_1", true)).toBe("/settings");
     expect(redirectFor("/agents/prj_1/deploy", "prj_1", true)).toBe("/agents/prj_1");
+    for (const t of ["try", "runs", "setup", "test", "activity", "versions", "knowledge", "tools", "memory"])
+      expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", true)).toBe("/agents/prj_1");
+  });
+  it("sends an agent's old tabs to their new homes", () => {
+    const moved: [string, string][] = [
+      ["test", "/try"],
+      ["activity", "/runs"],
+      ["versions", "/learning"],
+      ["changes", "/learning"],
+      ["feedback", "/learning"],
+      ["knowledge", "/setup"],
+      ["tools", "/setup"],
+      ["memory", "/setup"],
+      ["browser", "/setup"],
+      ["skills", "/setup"],
+      ["schedule", "/setup"],
+    ];
+    for (const [from, to] of moved) expect(redirectFor(`/agents/prj_1/${from}`, "prj_1", false)).toBe(`/agents/prj_1${to}`);
   });
   it("keeps an employee's own tabs, and an agent's", () => {
     for (const p of ["/agents/prj_1", "/agents/prj_1/role", "/agents/prj_1/learning"]) expect(redirectFor(p, "prj_1", true)).toBeNull();
-    for (const p of ["/agents/prj_1/schedule", "/agents/prj_1/changes", "/agents/prj_1/feedback", "/agents/prj_1/deploy"])
-      expect(redirectFor(p, "prj_1", false)).toBeNull();
+    for (const t of ["", "/try", "/runs", "/learning", "/setup", "/deploy"]) expect(redirectFor(`/agents/prj_1${t}`, "prj_1", false)).toBeNull();
   });
   it("sends another agent away from an employee's tabs", () => {
-    for (const t of ["role", "learning", "permissions", "settings"]) expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", false)).toBe("/agents/prj_1");
+    for (const t of ["role", "permissions", "settings"]) expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", false)).toBe("/agents/prj_1/try");
   });
 });
 

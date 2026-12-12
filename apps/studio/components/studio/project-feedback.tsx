@@ -77,11 +77,11 @@ export const ACCEPT_SUSPICIOUS_QUESTION = "This feedback was labelled suspicious
 export const TEMPLATE_GATE = "Saved test sets are for chat and io agents and AI employees.";
 
 /** Where the empty inbox says ratings come from: an AI employee's own chat and routine runs, or
- *  an agent's Test and Activity tabs and its API. */
+ *  an agent's Try and Runs tabs and its API. */
 export const feedbackEmptyText = (template: string) =>
   template === "employee"
     ? "Rate an answer with the thumbs under it in this AI employee's chat or routine runs."
-    : "Rate an answer with the thumbs in Test or Activity, or from your agent's API.";
+    : "Rate an answer with the thumbs in Try or Runs, or from your agent's API.";
 
 /** The question to ask before adding an item as a test case; null when it can just open. */
 export function acceptQuestion(i: Pick<FeedbackItem, "rating" | "label">): string | null {

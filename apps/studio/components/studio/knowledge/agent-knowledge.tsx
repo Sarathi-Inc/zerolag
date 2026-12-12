@@ -159,7 +159,7 @@ export function AgentKnowledge() {
           {summaryLine(summary)}
         </p>
         <Button asChild>
-          <Link href={`/agents/${id}/test`}>Test with these documents</Link>
+          <Link href={`/agents/${id}/try`}>Try it with these documents</Link>
         </Button>
       </div>
 

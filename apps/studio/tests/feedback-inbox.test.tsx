@@ -195,7 +195,7 @@ describe("an AI employee's Feedback", () => {
   it("points to the thumbs in its chat and routine runs, not Test, Activity or an API", () => {
     expect(feedbackEmptyText("employee")).not.toMatch(/Test|Activity|API/);
     expect(feedbackEmptyText("employee")).toContain("chat");
-    expect(feedbackEmptyText("chat")).toContain("Test or Activity");
+    expect(feedbackEmptyText("chat")).toContain("Try or Runs");
   });
 });
 

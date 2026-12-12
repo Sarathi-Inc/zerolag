@@ -64,7 +64,7 @@ const DEFAULT_PLAN: TaskPlan = {
 
 type SessionPhase = "loading" | "idle" | "starting" | "running";
 
-/** The Test tab of a long-running agent: a form to start a task on the private test agent,
+/** The Try tab of a long-running agent: a form to start a task on the private test agent,
  *  its live progress (with Stop and "Simulate a restart"), and its report or items. */
 export function TaskTest({ projectId, name, plan }: { projectId: string; name: string; plan?: TaskPlan }) {
   const job = plan ?? DEFAULT_PLAN;

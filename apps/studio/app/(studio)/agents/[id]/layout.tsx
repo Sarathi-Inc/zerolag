@@ -29,9 +29,8 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   const base = `/agents/${id}`;
   const active = tabFromPath(pathname, id);
 
-  // Opening the agent (from the list) lands on the tab used last. This layout
-  // stays mounted while moving between tabs, so choosing Overview later is not
-  // redirected.
+  // Opening an agent (from the list) lands on the tab used last, else Try; an AI employee
+  // always opens on its chat. Old tab URLs go to their new homes.
   useEffect(() => {
     if (!hydrated) return;
     let live = true;
@@ -61,7 +60,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
           // an employee's old tab (its new home), or a tab this kind of agent doesn't have
           setRedirecting(moved);
           router.replace(moved);
-        } else if (a && here === base && tab !== "overview") {
+        } else if (a && here === base && tabPath(tab, !!e)) {
           const to = `${base}${tabPath(tab, !!e)}`;
           setRedirecting(to);
           router.replace(to);
