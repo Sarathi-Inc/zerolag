@@ -15,7 +15,7 @@ const STUB = {
     { kind: "stopped", count: 1, agent_id: "prj_two", agent_name: "Helper Two" },
   ],
   team: { employees: 2, working: 1, paused: 0, needs_you: 1, deployed: 1 },
-  week: { since: now, jobs_done: 7, tests_passed: 5, tests_total: 6, versions_approved: 1, reverts: 0 },
+  week: { since: now, since_date: now.slice(0, 10), jobs_done: 7, tests_passed: 5, tests_total: 6, versions_approved: 1, reverts: 0 },
   feed: [{ at: now, kind: "job_done", agent_id: "prj_one", agent_name: "Helper One" }],
 };
 

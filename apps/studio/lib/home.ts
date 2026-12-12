@@ -39,6 +39,8 @@ export interface Home {
   week: {
     /** This week's Monday 00:00 in the person's zone, as ISO UTC. */
     since: string;
+    /** The same Monday as a plain local date, "YYYY-MM-DD", in the person's zone. */
+    since_date: string;
     jobs_done: number;
     tests_passed: number;
     tests_total: number;

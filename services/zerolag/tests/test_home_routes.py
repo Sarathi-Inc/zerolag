@@ -272,6 +272,7 @@ async def test_week_counts(app):
     week = (await _home(c))["week"]
     assert week == {
         "since": since.isoformat().replace("+00:00", "Z"),
+        "since_date": since.date().isoformat(),
         "jobs_done": 2,
         "tests_passed": 7,
         "tests_total": 8,
@@ -391,7 +392,9 @@ async def test_week_bounds_fall_back_to_utc(app):
         (await s.get(User, owner)).timezone = "Not/AZone"
         await s.commit()
     week = (await _home(c))["week"]
-    assert week["since"] == _monday_utc(datetime.now(UTC)).isoformat().replace("+00:00", "Z")
+    monday = _monday_utc(datetime.now(UTC))
+    assert week["since"] == monday.isoformat().replace("+00:00", "Z")
+    assert week["since_date"] == monday.date().isoformat()
 
 
 async def test_week_starts_monday_in_the_persons_zone(app):
@@ -399,9 +402,11 @@ async def test_week_starts_monday_in_the_persons_zone(app):
     async with app.state.sessionmaker() as s:
         (await s.get(User, owner)).timezone = "Asia/Kolkata"
         await s.commit()
-    since = datetime.fromisoformat((await _home(c))["week"]["since"])
-    local = since.astimezone(ZoneInfo("Asia/Kolkata"))
+    week = (await _home(c))["week"]
+    local = datetime.fromisoformat(week["since"]).astimezone(ZoneInfo("Asia/Kolkata"))
     assert (local.weekday(), local.hour, local.minute) == (0, 0, 0)
+    # The local date, not the UTC one (Monday 00:00 IST is Sunday in UTC).
+    assert week["since_date"] == local.date().isoformat()
 
 
 async def test_needs_session(app):

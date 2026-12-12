@@ -44,7 +44,9 @@ def _iso(dt: datetime) -> str:
 
 
 def _bounds(tz_name: str | None, now: datetime) -> tuple[datetime, datetime]:
-    """(this week's Monday 00:00, yesterday's 00:00) in the person's zone, UTC if unknown."""
+    """(this week's Monday 00:00, yesterday's 00:00) in the person's zone, UTC if unknown.
+
+    Both stay aware in that zone, so `.date()` is the person's local date."""
     try:
         zone: Any = ZoneInfo(tz_name) if tz_name else UTC
     except (ZoneInfoNotFoundError, ValueError):
@@ -212,6 +214,7 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
     )
     return {
         "since": _iso(since),
+        "since_date": since.date().isoformat(),
         "jobs_done": jobs_done or 0,
         "tests_passed": int(passed),
         "tests_total": int(total),

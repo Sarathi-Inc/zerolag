@@ -1,6 +1,12 @@
 import type { Home } from "@/lib/home";
 
-const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
+// The API's local date, read and shown as UTC so the browser's zone never shifts the day.
+const DAY = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
 
 /** This week's numbers on the deep-ink card. */
 export function WeekCard({ week }: { week: Home["week"] }) {
@@ -15,7 +21,7 @@ export function WeekCard({ week }: { week: Home["week"] }) {
         className="pointer-events-none absolute -top-[40%] -right-[30%] size-[260px] rounded-full bg-[radial-gradient(closest-side,color-mix(in_srgb,var(--deep-accent)_32%,transparent),transparent)]"
       />
       <h2 id="week-h" className="relative font-mono text-[12.5px] font-medium text-deep-muted">
-        This week · since {DAY.format(new Date(week.since))}
+        This week · since {DAY.format(new Date(`${week.since_date}T00:00:00Z`))}
       </h2>
       <p className="relative mt-[18px] text-[15px] text-deep-muted">
         <span className="mb-1.5 block font-mono text-[52px] leading-none font-semibold tracking-[-0.04em] text-deep-fg">
