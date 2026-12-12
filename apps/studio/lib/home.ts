@@ -96,7 +96,7 @@ export function needLink(need: Need): { title: string; detail: string; href: str
         detail: need.label
           ? `Sign in to "${need.label}" again so your agents can use it.`
           : "Sign in again so your agents can use it.",
-        href: "/integrations",
+        href: "/connections",
         cta: "Open Connections",
       };
     case "memories":

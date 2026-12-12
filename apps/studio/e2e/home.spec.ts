@@ -2,7 +2,6 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 /** The four Level 1 starter prompts (Global Constraints), in order. */
-const TEMPLATES = ["Customer FAQ assistant", "Writing assistant", "Ticket classifier", "Meeting-notes summarizer"];
 
 const now = new Date().toISOString();
 
@@ -23,7 +22,7 @@ const STUB = {
 const ROWS = [
   { title: "1 approval waiting", cta: "Review", href: "/approvals" },
   { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/changes" },
-  { title: "Gmail needs signing in again", cta: "Open Connections", href: "/integrations" },
+  { title: "Gmail needs signing in again", cta: "Open Connections", href: "/connections" },
   { title: "2 new memories to check", cta: "Open Memory", href: "/memory" },
   { title: "Helper Two stopped", cta: "Open", href: "/agents/prj_two" },
 ];
@@ -104,27 +103,15 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-// Templates and Agents had their cases here before Home became a briefing; they stay until
-// those pages move (Task 6 sends /templates to /agents/new).
-
-test("the Templates page shows the four Level 1 prompts", async ({ page }) => {
-  await page.goto("/templates");
-  const cards = page.getByRole("main").getByRole("listitem");
-  await expect(cards).toHaveCount(4);
-  for (const t of TEMPLATES) await expect(cards.filter({ hasText: t })).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "Chat agents" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Input → output" })).toBeVisible();
-  for (const old of ["Research assistant", "Sales automation", "Report scheduler"]) {
-    await expect(page.getByText(old)).toHaveCount(0);
-  }
-});
+// The Agents list had its cases here before Home became a briefing.
 
 test("agents list starts empty, with no sample agents", async ({ page }) => {
   await page.goto("/agents");
-  await expect(page.getByText("No agents yet — describe one on Home")).toBeVisible();
+  await expect(page.getByText("No agents yet", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toHaveCount(0);
-  await page.getByRole("main").getByRole("link", { name: "Go to Home" }).click();
-  await expect(page).toHaveURL(/\/home$/);
+  // the header has a New agent link too; the empty state's is the last
+  await page.getByRole("main").getByRole("link", { name: "New agent" }).last().click();
+  await expect(page).toHaveURL(/\/agents\/new(\/prj_[\w-]+)?$/);
 });
 
 test("agents filter and search", async ({ page }) => {
@@ -151,10 +138,8 @@ test("agents filter and search", async ({ page }) => {
   await expect(page.getByText("No agents match")).toBeVisible();
 });
 
-for (const path of ["/templates", "/agents"]) {
-  test(`a11y ${path}`, async ({ page }) => {
-    await page.goto(path);
-    await page.getByRole("heading", { level: 1 }).waitFor();
-    await expectNoA11yViolations(page);
-  });
-}
+test("a11y /agents", async ({ page }) => {
+  await page.goto("/agents");
+  await page.getByRole("heading", { level: 1 }).waitFor();
+  await expectNoA11yViolations(page);
+});

@@ -222,7 +222,7 @@ export function SidebarBody({
         )}
         {item("/knowledge", "Knowledge", BookOpen)}
         {item("/memory", "Memory", Brain, waitingMemories)}
-        {item("/integrations", "Connections", Blocks)}
+        {item("/connections", "Connections", Blocks)}
       </nav>
       <div className="mt-auto flex flex-col gap-3">
         <SpendMeter collapsed={collapsed} active={isActive(pathname, "/usage")} onNavigate={onNavigate} />

@@ -63,7 +63,7 @@ describe("needLink", () => {
   it("connection", () => {
     const l = needLink({ kind: "connection", count: 1, app: "gmail", label: "work" });
     expect(l.title).toBe("Gmail needs signing in again");
-    expect(l.href).toBe("/integrations");
+    expect(l.href).toBe("/connections");
     expect(l.cta).toBe("Open Connections");
   });
 

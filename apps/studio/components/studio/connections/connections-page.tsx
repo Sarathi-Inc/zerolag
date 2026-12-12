@@ -183,7 +183,7 @@ function Content() {
 
   useEffect(() => {
     // Drop ?connected / ?failed from the address once it has been shown.
-    if (parseFlash(params)) router.replace("/integrations");
+    if (parseFlash(params)) router.replace("/connections");
   }, [params, router]);
 
   useEffect(() => {

@@ -115,7 +115,7 @@ async def test_connect_then_callback_refreshes_status(app, fake):
         fake.statuses[cid] = "active"
         state = sign_state(_FakeReq(app), cid)
         cb = await c.get("/api/connections/callback", params={"state": state})
-        assert cb.status_code == 303 and cb.headers["location"] == "/integrations?connected=gmail"
+        assert cb.status_code == 303 and cb.headers["location"] == "/connections?connected=gmail"
         assert (await _row(app, cid)).status == "active"
     finally:
         await c.aclose()
@@ -155,7 +155,7 @@ async def test_callback_abandoned_attempt_redirects_failed(app, fake):
         cb = await c.get(
             "/api/connections/callback", params={"state": sign_state(_FakeReq(app), cid)}
         )
-        assert cb.headers["location"] == "/integrations?failed=gmail"
+        assert cb.headers["location"] == "/connections?failed=gmail"
     finally:
         await c.aclose()
 
@@ -170,16 +170,16 @@ async def test_callback_state_tampering_and_other_owner(app, fake):
         # a forged signature, an unsigned id and junk refresh nothing
         for bad in (cid + ".0" * 16, cid, "", "x.y", good[:-1] + ("0" if good[-1] != "0" else "1")):
             r = await a.get("/api/connections/callback", params={"state": bad})
-            assert r.headers["location"] == "/integrations?failed=connection", bad
+            assert r.headers["location"] == "/connections?failed=connection", bad
         # a validly signed state used by another signed-in owner refreshes nothing
         r = await b.get("/api/connections/callback", params={"state": good})
-        assert r.headers["location"] == "/integrations?failed=connection"
+        assert r.headers["location"] == "/connections?failed=connection"
         assert (await _row(app, cid)).status == "pending"
         # signed out: back to the Connections page with the plain notice, not a raw 401
         async with _http(app) as anon:
             r = await anon.get("/api/connections/callback", params={"state": good})
             assert r.status_code == 303
-            assert r.headers["location"] == "/integrations?failed=connection"
+            assert r.headers["location"] == "/connections?failed=connection"
     finally:
         await a.aclose()
         await b.aclose()

@@ -74,8 +74,7 @@ test("no Prototype tag on any screen a real user reaches", async ({ page }) => {
   for (const path of [
     "/home",
     "/agents",
-    "/templates",
-    "/integrations",
+    "/connections",
     "/usage",
     "/settings",
     `/agents/${id}`,

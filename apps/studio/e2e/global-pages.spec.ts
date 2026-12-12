@@ -11,7 +11,7 @@ test("settings sections", async ({ page }) => {
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
-for (const path of ["/usage", "/settings", "/integrations"]) {
+for (const path of ["/usage", "/settings", "/connections"]) {
   test(`no horizontal scroll at ${path}`, async ({ page }) => {
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -25,3 +25,30 @@ for (const path of ["/usage", "/settings", "/integrations"]) {
     await expectNoA11yViolations(page);
   });
 }
+
+// Old addresses redirect: Connections moved, Templates became New agent's start, and the UI kit
+// lives outside the signed-in shell.
+test("/templates goes to New agent", async ({ page }) => {
+  await page.goto("/templates");
+  await expect(page).toHaveURL(/\/agents\/new(\/prj_[\w-]+)?$/);
+});
+
+test("/integrations goes to /connections", async ({ page }) => {
+  await page.goto("/integrations");
+  await expect(page).toHaveURL(/\/connections$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+});
+
+test("/integrations keeps an OAuth return's query", async ({ page }) => {
+  await page.goto("/integrations?connected=gmail");
+  // the flash shows, then the page drops the query from the address
+  await expect(page.getByRole("status").filter({ hasText: "is connected." })).toBeVisible();
+  await expect(page).toHaveURL(/\/connections$/);
+});
+
+test("/kit loads without the sidebar", async ({ page }) => {
+  await page.goto("/kit");
+  await expect(page.getByRole("heading", { level: 1, name: "Component kit" })).toBeVisible();
+  await expect(page.getByTestId("sidebar")).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
+});
