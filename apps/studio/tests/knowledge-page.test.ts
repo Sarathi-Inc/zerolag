@@ -76,3 +76,58 @@ describe("searchBase", () => {
     expect(f.mock.calls[0][0]).toBe("/api/knowledge/bases/kb_1/search");
   });
 });
+
+describe("the Knowledge page's collections", () => {
+  it("names who reads a collection, or warns that nothing does", async () => {
+    const { readersLine, NO_READER } = await import("@/components/studio/knowledge/collections");
+    expect(readersLine({ read_by: [] })).toBe(NO_READER);
+    expect(NO_READER).toBe("No agent reads it yet");
+    expect(
+      readersLine({
+        read_by: [
+          { agent_id: "a1", name: "First" },
+          { agent_id: "a2", name: "Second" },
+        ],
+      }),
+    ).toBe("Read by First, Second");
+  });
+
+  it("selects the collection in the address, else the first", async () => {
+    const { selectedBase } = await import("@/components/studio/knowledge/collections");
+    const bases = [{ id: "kb_1" }, { id: "kb_2" }];
+    expect(selectedBase(bases, "kb_2")).toBe("kb_2");
+    expect(selectedBase(bases, "kb_gone")).toBe("kb_1");
+    expect(selectedBase(bases, null)).toBe("kb_1");
+    expect(selectedBase([], "kb_1")).toBeNull();
+  });
+
+  it("counts documents and those still being read, leaving waiting uploads out", async () => {
+    const { collectionMeta, documentCount } = await import("@/components/studio/knowledge/collections");
+    const docs = [
+      { status: "ready" as const },
+      { status: "running" as const },
+      { status: "queued" as const, job: true },
+    ];
+    expect(documentCount(docs)).toBe(2);
+    expect(collectionMeta(docs)).toBe("2 documents, 2 still being read");
+    expect(collectionMeta([{ status: "ready" as const }])).toBe("1 document");
+  });
+
+  it("sums up company terms: the company's own first, a few chips, open suggestions", async () => {
+    const { termsSummary } = await import("@/components/studio/knowledge/collections");
+    const type = (name: string) => ({ name, description: "", aliases: [], attributes: [], examples: [] });
+    const state = {
+      ontology: {
+        version: "v2",
+        parent: null,
+        entity_types: ["Person", "Document", "Alpha", "Beta"].map(type),
+        relation_types: [],
+      },
+    };
+    const s = termsSummary(state, [{ status: "open" }, { status: "accepted" }, { status: "open" }], 3);
+    expect(s.count).toBe(4);
+    expect(s.chips).toEqual(["Alpha", "Beta", "Person"]);
+    expect(s.more).toBe(1);
+    expect(s.suggestions).toBe(2);
+  });
+});

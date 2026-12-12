@@ -12,6 +12,8 @@ export interface KnowledgeBase {
   queued_count: number;
   updated_at: string | null;
   connected_agents: number;
+  /** The agents that read it (connected and switched on), by name. */
+  read_by: { agent_id: string; name: string }[];
 }
 
 export type DocumentStatus = "ready" | "failed" | "queued" | "running";
@@ -182,6 +184,7 @@ export const NEW_BASE_DEFAULTS = { indexed_count: 0, queued_count: 0, updated_at
 
 export const createBase = async (name: string): Promise<KnowledgeBase> => ({
   ...NEW_BASE_DEFAULTS,
+  read_by: [],
   ...(await api<Partial<KnowledgeBase>>(`${B}/bases`, { method: "POST", body: { name } })),
 }) as KnowledgeBase;
 export const updateBase = (id: string, patch: { name?: string; graph_enabled?: boolean }) =>

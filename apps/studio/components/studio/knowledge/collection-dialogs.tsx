@@ -1,0 +1,180 @@
+"use client";
+
+import { useState } from "react";
+import { errorMessage } from "@/lib/api";
+import { deleteBase, type KnowledgeBase } from "@/lib/knowledge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { plural } from "./collections";
+
+/** The sentence that names how many agents lose a collection when it is deleted. */
+export function deleteWarning(kb: Pick<KnowledgeBase, "name" | "connected_agents">): string {
+  const base = `This removes ${kb.name} and every document in it.`;
+  if (kb.connected_agents === 0) return `${base} No agents are using it.`;
+  return `${base} ${plural(kb.connected_agents, "agent")} ${kb.connected_agents === 1 ? "uses" : "use"} it and will stop finding these documents.`;
+}
+
+export function NameDialog({
+  open,
+  onOpenChange,
+  ...form
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+} & Omit<NameFormProps, "setBusy" | "busy">) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
+      {/* The dialog's content unmounts when closed, so each opening starts from `initial`. */}
+      <DialogContent className="sm:max-w-md">
+        <NameForm {...form} busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface NameFormProps {
+  title: string;
+  description: string;
+  initial: string;
+  submitLabel: string;
+  onSubmit: (name: string) => Promise<void>;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  onClose?: () => void;
+}
+
+function NameForm({ title, description, initial, submitLabel, onSubmit, busy, setBusy, onClose }: NameFormProps) {
+  const [name, setName] = useState(initial);
+  const [error, setError] = useState<string | null>(null);
+  const trimmed = name.trim();
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(trimmed);
+      onClose?.();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="grid gap-4">
+      <DialogHeader>
+        <DialogTitle className="text-xl font-semibold">{title}</DialogTitle>
+        <DialogDescription>{description}</DialogDescription>
+      </DialogHeader>
+      <div>
+        <label htmlFor="kb-name" className="mb-1.5 block text-[13px] font-medium text-text">
+          Name
+        </label>
+        <Input
+          id="kb-name"
+          value={name}
+          maxLength={120}
+          autoComplete="off"
+          placeholder="For example, Company policies"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "kb-name-error" : undefined}
+          onChange={(e) => setName(e.target.value)}
+        />
+        {error ? (
+          <p id="kb-name-error" role="alert" className="mt-1.5 text-[13px] text-danger">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <DialogFooter>
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy || !trimmed}>
+          {submitLabel}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** Stays open on failure and shows the API's sentence; closes only once the base is gone. */
+export function DeleteDialog({
+  kb,
+  onClose,
+  onDeleted,
+}: {
+  kb: KnowledgeBase | null;
+  onClose: () => void;
+  onDeleted: (id: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Dialog
+      open={kb !== null}
+      onOpenChange={(o) => {
+        if (o || busy) return;
+        setError(null);
+        onClose();
+      }}
+    >
+      <DialogContent role="alertdialog" className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-xl font-semibold">{kb ? `Delete ${kb.name}?` : "Delete collection?"}</DialogTitle>
+          <DialogDescription>{kb ? deleteWarning(kb) : ""}</DialogDescription>
+        </DialogHeader>
+        {error ? (
+          <p role="alert" className="text-[13px] text-danger">
+            {error}
+          </p>
+        ) : null}
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={busy}
+            onClick={async () => {
+              if (!kb || busy) return;
+              setBusy(true);
+              setError(null);
+              try {
+                await deleteBase(kb.id);
+                onDeleted(kb.id);
+                onClose();
+              } catch (err) {
+                setError(errorMessage(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Delete
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+

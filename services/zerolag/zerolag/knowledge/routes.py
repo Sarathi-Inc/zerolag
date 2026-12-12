@@ -273,9 +273,15 @@ async def list_bases(scope: Scope) -> list[dict]:
 
 async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     """Per base: indexed and queued counts, the latest document time, and how many of the
-    owner's agents have it connected and switched on."""
+    owner's agents have it connected and switched on, and which (`read_by`, by name)."""
     out = {
-        i: {"indexed_count": 0, "queued_count": 0, "updated_at": None, "connected_agents": 0}
+        i: {
+            "indexed_count": 0,
+            "queued_count": 0,
+            "updated_at": None,
+            "connected_agents": 0,
+            "read_by": [],
+        }
         for i in kb_ids
     }
     if not kb_ids:
@@ -318,6 +324,20 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     )
     for kb_id, n in agents.all():
         out[kb_id]["connected_agents"] = n
+    readers = await db.execute(
+        select(AgentConnection.kb_id, Project.id, Project.title, Project.kind)
+        .join(Project, Project.id == AgentConnection.agent_id)
+        .where(
+            AgentConnection.kb_id.in_(kb_ids),
+            AgentConnection.enabled.is_(True),
+            Project.owner_id == scope.owner_id,
+        )
+        .order_by(Project.title, Project.id)
+    )
+    for kb_id, agent_id, title, kind in readers.all():
+        # The owner's built-in Assistant is shown to people as Delegate.
+        name = "Delegate" if kind == "assistant" else title
+        out[kb_id]["read_by"].append({"agent_id": agent_id, "name": name})
     return out
 
 

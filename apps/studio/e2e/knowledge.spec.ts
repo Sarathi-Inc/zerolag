@@ -1,4 +1,4 @@
-// The whole knowledge flow against the real API: a company knowledge base (text mode, graph off, so no
+// The whole knowledge flow against the real API: a company collection (text mode, graph off, so no
 // model calls), uploads, Try it, connecting it to an agent, a per-document switch, deletion, an ontology.
 import { test, expect } from "./fixtures";
 import { builtProject } from "./projects";
@@ -26,13 +26,23 @@ test.describe("Knowledge end to end", () => {
     const kbName = `Policies ${Date.now().toString(36)}`;
     const agentId = await builtProject(page);
 
-    // Create a knowledge base.
+    // Create a collection: it is selected, and the address names it.
     await page.goto("/knowledge");
-    await page.getByRole("button", { name: "New knowledge base" }).first().click();
+    await expect(page.getByRole("heading", { level: 2, name: "Company terms" })).toBeVisible();
+    await page.getByRole("button", { name: "New collection" }).first().click();
     await page.getByPlaceholder("For example, Company policies").fill(kbName);
     await page.getByRole("button", { name: "Create" }).click();
-    await page.getByRole("link", { name: new RegExp(kbName) }).click();
-    await expect(page.getByRole("heading", { level: 1, name: kbName })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: kbName })).toBeVisible();
+    await expect(page).toHaveURL(/\/knowledge\?kb=kb_/);
+    const kbId = new URL(page.url()).searchParams.get("kb")!;
+    const collections = page.getByRole("navigation", { name: "Collections" });
+    await expect(collections.getByRole("button", { name: new RegExp(kbName) })).toHaveAttribute("aria-current", "true");
+    await expect(collections.getByRole("button", { name: new RegExp(kbName) })).toContainText("No agent reads it yet");
+
+    // An old link to the collection opens it on the Knowledge page.
+    await page.goto(`/knowledge/${kbId}`);
+    await expect(page).toHaveURL(new RegExp(`/knowledge\\?kb=${kbId}$`));
+    await expect(page.getByRole("heading", { level: 2, name: kbName })).toBeVisible();
 
     // Two good files and one that Zerolag cannot read.
     await page.locator("#kb-files").setInputFiles([
@@ -48,8 +58,10 @@ test.describe("Knowledge end to end", () => {
     await expect(table.getByText(/^(Queued|Reading)$/)).toHaveCount(0, { timeout: 60_000 });
     await expect(table.getByText("Failed")).toHaveCount(0);
 
-    // Try it finds a passage.
-    const tryIt = page.getByRole("region", { name: "Try it" });
+    await expect(page.getByText("2 documents", { exact: true })).toBeVisible();
+
+    // Try a search finds a passage.
+    const tryIt = page.getByRole("region", { name: "Try a search" });
     await tryIt.getByLabel("Question").fill("How long do I have to return a Zephyrium blender?");
     await tryIt.getByRole("button", { name: "Search" }).click();
     await expect(tryIt).toContainText("45 days");
@@ -85,12 +97,14 @@ test.describe("Knowledge end to end", () => {
     await again.getByRole("button", { name: `Show documents in ${kbName}` }).click();
     await expect(again.getByRole("switch", { name: "Use Refunds", exact: true })).not.toBeChecked();
 
-    // Delete the knowledge base: the agent no longer lists it.
-    await page.goto("/knowledge");
-    await page.getByRole("button", { name: `Actions for ${kbName}` }).click();
-    await page.getByRole("menuitem", { name: "Delete" }).click();
+    // Knowledge names the agent that reads it. Then delete it: the agent no longer lists it.
+    await page.goto(`/knowledge?kb=${kbId}`);
+    const list = page.getByRole("navigation", { name: "Collections" });
+    await expect(list.getByRole("button", { name: new RegExp(kbName) })).toContainText("Read by");
+    await page.getByRole("button", { name: `More for ${kbName}` }).click();
+    await page.getByRole("menuitem", { name: "Delete collection" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
-    await expect(page.getByRole("link", { name: new RegExp(kbName) })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: new RegExp(kbName) })).toHaveCount(0);
     await page.goto(`/agents/${agentId}/setup`);
     await expect(page.getByRole("heading", { name: "Company knowledge" })).toBeVisible();
     await expect(page.getByText(kbName)).toHaveCount(0);

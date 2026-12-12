@@ -521,6 +521,7 @@ async def test_list_reports_counts_and_connected_agents(kapp) -> None:
         kb = await _company_kb(c)
         empty = (await c.get("/api/knowledge/bases")).json()[0]
         assert empty["connected_agents"] == 0
+        assert empty["read_by"] == []
         assert empty["indexed_count"] == 0 and empty["updated_at"] is None
         assert (
             await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
@@ -534,6 +535,8 @@ async def test_list_reports_counts_and_connected_agents(kapp) -> None:
             assert r.status_code == 200
         row = (await c.get("/api/knowledge/bases")).json()[0]
         assert row["connected_agents"] == 1
+        assert [r["agent_id"] for r in row["read_by"]] == [on]
+        assert all(isinstance(r["name"], str) for r in row["read_by"])
         assert row["indexed_count"] == 1 and row["queued_count"] == 0
         assert row["document_count"] == 1 and row["updated_at"]
         assert (await other.get("/api/knowledge/bases")).json() == []
