@@ -27,7 +27,7 @@ export function NavItem({
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
-      aria-label={collapsed ? label : undefined}
+      aria-label={collapsed ? (badge ? `${label}, ${badge} waiting` : label) : undefined}
       onClick={onNavigate}
       className={cn(
         "relative flex min-h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",

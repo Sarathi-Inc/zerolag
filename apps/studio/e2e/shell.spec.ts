@@ -43,6 +43,20 @@ test.describe("sidebar", () => {
     await expect(aside).toHaveCSS("width", "240px");
   });
 
+  test("collapsed, a badge's count is still read out", async ({ page }) => {
+    const empty = { employees: 0, working: 0, paused: 0, needs_you: 0, deployed: 0 };
+    const week = { since: "", since_date: "2026-12-07", jobs_done: 0, tests_passed: 0, tests_total: 0, versions_approved: 0, reverts: 0 };
+    await page.route("**/api/home", (route) =>
+      route.fulfill({
+        json: { needs: [{ kind: "memories", count: 1 }, { kind: "memories", count: 1 }], team: empty, week, feed: [] },
+      }),
+    );
+    await page.goto("/usage");
+    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await expect(nav(page).getByRole("link", { name: "Home, 2 waiting", exact: true })).toBeVisible();
+    await expect(nav(page).getByRole("link", { name: "Agents", exact: true })).toBeVisible();
+  });
+
   test("logo goes home", async ({ page }) => {
     await page.goto("/usage");
     await page.getByTestId("sidebar").getByRole("link", { name: /^Zerolag$/ }).click();
