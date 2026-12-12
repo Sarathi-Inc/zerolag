@@ -55,8 +55,10 @@ export function tabPath(slug: AgentTabSlug, employee: boolean): string | null {
  */
 export function landingTab(employee: boolean, last: string | undefined): AgentTabSlug {
   if (employee) return "overview";
-  if (!isTabSlug(last) || tabPath(last, false) === null) return "try";
-  return last;
+  // a tab remembered from before the redesign lands on its new home (Activity on Runs)
+  const moved = last !== undefined && Object.hasOwn(AGENT_MOVED, last) ? AGENT_MOVED[last].slice(1) : last;
+  if (!isTabSlug(moved) || tabPath(moved, false) === null) return "try";
+  return moved;
 }
 
 /** The tab for a pathname under /agents/[id]. */

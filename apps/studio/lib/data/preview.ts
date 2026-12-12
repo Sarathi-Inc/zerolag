@@ -1,6 +1,6 @@
 import { api, ApiError } from "../api";
 
-// The Test tab's session with a real agent: a private preview container the server
+// The Try tab's session with a real agent: a private preview container the server
 // starts, stops and talks to. The agent's key never reaches the browser: the server
 // adds it to every call (services/zerolag/zerolag/runtime/preview.py).
 
@@ -63,7 +63,7 @@ export async function startPreviewConversation(id: string): Promise<string> {
   return r.conversation_id;
 }
 
-/** Forgets everything the agent remembers about the Test tab's user ("preview"). */
+/** Forgets everything the agent remembers about the Try tab's user ("preview"). */
 export async function clearPreviewMemory(id: string): Promise<void> {
   await api<void>(`${path(id)}/memory`, { method: "DELETE", body: {} });
 }
@@ -101,7 +101,7 @@ export function jsonOutput(output: string | null): unknown {
   }
 }
 
-// --- Long-running (task) agents: the Test tab's tasks ---------------------------------------
+// --- Long-running (task) agents: the Try tab's tasks ---------------------------------------
 
 import type { PreviewTask, PreviewTaskItem, TaskEvent, TaskRequest } from "./types";
 

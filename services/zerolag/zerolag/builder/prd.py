@@ -154,7 +154,7 @@ class KnowledgePlan(_Strict):
 
 def knowledge_words(plan: KnowledgePlan) -> list[str]:
     words = [
-        "Answers from its own documents (add them in its Knowledge tab)"
+        "Answers from its own documents (add them in its Setup tab)"
         if plan.own_documents
         else "No documents of its own"
     ]

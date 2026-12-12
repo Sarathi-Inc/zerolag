@@ -93,9 +93,11 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     setAgent(p ? agentFromProject(p) : null);
   }, [id]);
 
+  // An agent's bare path only redirects to its landing tab: it isn't a tab to remember.
+  const isEmployee = !!employee;
   useEffect(() => {
-    if (ready) setLastTab(id, active);
-  }, [ready, id, active, setLastTab]);
+    if (ready && (isEmployee || active !== "overview")) setLastTab(id, active);
+  }, [ready, id, active, isEmployee, setLastTab]);
 
   // Its results count as seen while its workspace is open (the Agents list's "New results"):
   // marked on opening and again on leaving, so a job that finished meanwhile was seen too.

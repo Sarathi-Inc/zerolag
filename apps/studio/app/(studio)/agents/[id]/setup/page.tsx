@@ -80,7 +80,7 @@ export default function Page() {
       <TemplateRebuild projectId={project.draft.id} onDone={refresh} />
       <ProjectAbout project={project} />
       <Section id="knowledge-h" title="Knowledge it reads">
-        <AgentKnowledge />
+        <AgentKnowledge level={3} />
       </Section>
       <ToolsSection tools={prd?.tools} />
       {prd?.template === "chat" ? <AgentMemoryView memory={prd.memory} template="chat" /> : null}

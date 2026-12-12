@@ -272,8 +272,11 @@ describe("the employee view picks the chat by default", () => {
     expect(landingTab(false, undefined)).toBe("try");
     expect(landingTab(false, "runs")).toBe("runs");
     expect(landingTab(false, "setup")).toBe("setup");
-    // an old tab or an employee's tab is not a landing tab any more
+    // a tab remembered from before lands on its new home; an employee's tab is not a landing tab
     expect(landingTab(false, "test")).toBe("try");
+    expect(landingTab(false, "activity")).toBe("runs");
+    expect(landingTab(false, "changes")).toBe("learning");
+    expect(landingTab(false, "knowledge")).toBe("setup");
     expect(landingTab(false, "role")).toBe("try");
     expect(landingTab(false, "overview")).toBe("try");
   });

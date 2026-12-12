@@ -1,4 +1,4 @@
-"""Preview containers for the Test tab, and the preview API.
+"""Preview containers for the Try tab, and the preview API.
 
 A preview runs the project's latest ready build as `zl-preview-<slug or project id>`. Its
 `AGENT_API_KEY` is made per session and held in memory only (`app.state.preview_keys`):
@@ -54,7 +54,7 @@ from zerolag.scoped import OwnerScope, owner_scope
 log = logging.getLogger(__name__)
 
 SESSION_LIMIT = PREVIEW_TOKEN_TTL  # the model token's lifetime caps the session
-TASK_TIME_CAP_MINUTES = 15  # a task preview's time limit, whatever the Test tab asks for
+TASK_TIME_CAP_MINUTES = 15  # a task preview's time limit, whatever the Try tab asks for
 TASK_STREAM_READ_TIMEOUT_S = 60.0  # the agent sends a keep-alive every 15 s
 SSE_IDLE_TOUCH_S = 30.0
 LAST_EVENT_ID_MAX = 256

@@ -1,4 +1,4 @@
-// The Test tab of a long-running (`task`) agent, without React: following a task's events
+// The Try tab of a long-running (`task`) agent, without React: following a task's events
 // (reconnecting after a drop or a restart), folding them into the live panel, paging a batch's
 // items, and reading the form. components/studio/task-test.tsx draws it.
 import { formatUsd } from "./money";

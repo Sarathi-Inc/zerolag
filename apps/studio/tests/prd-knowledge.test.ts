@@ -78,7 +78,7 @@ describe("document checks waiting for documents", () => {
     { index: 1, input: "q", passed: true, flaky: false, failures: [] },
   ];
   it("words the ready build and the waiting case", () => {
-    expect(NEEDS_DOCUMENTS_TEXT).toBe("Add documents in the agent's Setup to run this check.");
+    expect(NEEDS_DOCUMENTS_TEXT).toBe("Add documents in the Setup tab to run this check.");
     expect(readyText({ cases })).toBe(READY_WAITING_TEXT);
     expect(readyText({ cases: [cases[1]] })).toBe(READY_TEXT);
   });

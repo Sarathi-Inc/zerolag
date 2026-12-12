@@ -25,7 +25,10 @@ import { TrySearch } from "./try-search";
 import { UploadZone } from "./upload-zone";
 import { useDocumentPolling } from "./use-document-polling";
 
-export function AgentKnowledge() {
+/** An agent's own documents, the company knowledge it reads (with their switches) and "Try it".
+ *  `level` is its headings' level: 3 under Setup's "Knowledge it reads" h2. */
+export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
+  const Heading = level === 3 ? "h3" : "h2";
   const { id } = useParams<{ id: string }>();
   const [data, setData] = useState<Data | null>(null);
   const [failed, setFailed] = useState(false);
@@ -140,7 +143,7 @@ export function AgentKnowledge() {
   if (!data) {
     return (
       <div aria-busy="true" className="flex flex-col gap-4">
-        <h2 className="sr-only">Knowledge</h2>
+        {level === 2 ? <h2 className="sr-only">Knowledge</h2> : null}
         <Skeleton className="h-24 rounded-card" />
         <Skeleton className="h-40 rounded-card" />
       </div>
@@ -172,9 +175,9 @@ export function AgentKnowledge() {
       ) : null}
 
       <section aria-labelledby="own-docs-title" className="flex flex-col gap-3">
-        <h2 id="own-docs-title" className="text-xl font-semibold text-text">
+        <Heading id="own-docs-title" className="text-xl font-semibold text-text">
           This agent&apos;s documents
-        </h2>
+        </Heading>
         <UploadZone
           upload={(files, onProgress) => uploadAgentDocuments(id, files, onProgress)}
           existing={names.length}
@@ -203,9 +206,10 @@ export function AgentKnowledge() {
         onDocument={(d, on) => void onDocument(d, on)}
         onConnect={(k) => void onConnect(k)}
         pending={pending}
+        level={level}
       />
 
-      <TrySearch key={tryKey} search={(q) => searchAgent(id, q)} />
+      <TrySearch key={tryKey} search={(q) => searchAgent(id, q)} level={level} />
     </div>
   );
 }

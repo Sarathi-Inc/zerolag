@@ -15,8 +15,11 @@ const NO_READY = "There are no ready documents in this knowledge base yet.";
 export function TrySearch({
   search,
   hasReady,
+  level = 2,
 }: {
   search: (query: string) => Promise<SearchResult>;
+  /** Its heading's level: 3 when it sits under a page section's h2 (an agent's Setup). */
+  level?: 2 | 3;
   /** False when the base has no ready documents: an empty answer then says so. */
   hasReady?: boolean;
 }) {
@@ -41,12 +44,13 @@ export function TrySearch({
     }
   }
 
+  const Heading = level === 3 ? "h3" : "h2";
   const empty = result && (result.refused || result.passages.length === 0);
   return (
     <section aria-labelledby="try-it-title">
-      <h2 id="try-it-title" className="text-xl font-semibold text-text">
+      <Heading id="try-it-title" className="text-xl font-semibold text-text">
         Try it
-      </h2>
+      </Heading>
       <p className="mt-1 text-[15px] text-muted">Ask a question to see what Zerolag would find in these documents.</p>
       <form onSubmit={submit} className="mt-3 flex gap-2">
         <Input
