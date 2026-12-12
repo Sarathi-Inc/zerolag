@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { PALETTE_PAGES, defaultIndex, paletteItems } from "@/lib/palette";
 
 const agents = [
-  { id: "prj_a", name: "Support replies", href: "/agents/prj_a" },
-  { id: "prj_b", name: "Invoice chaser", href: "/agents/prj_b" },
+  { id: "prj_a", name: "Helper One", href: "/agents/prj_a" },
+  { id: "prj_b", name: "Helper Two", href: "/agents/prj_b" },
 ];
 
 describe("paletteItems", () => {
@@ -19,12 +19,12 @@ describe("paletteItems", () => {
       "Connections",
       "Usage",
       "Settings",
-      "Support replies",
-      "Invoice chaser",
+      "Helper One",
+      "Helper Two",
     ]);
     expect(items[0]).toEqual({ label: "Home", hint: "Page", href: "/home" });
     expect(items.find((i) => i.label === "Connections")?.href).toBe("/connections");
-    expect(items.at(-1)).toEqual({ label: "Invoice chaser", hint: "Agent", href: "/agents/prj_b" });
+    expect(items.at(-1)).toEqual({ label: "Helper Two", hint: "Agent", href: "/agents/prj_b" });
     expect(items.some((i) => i.startAgent !== undefined)).toBe(false);
   });
 
@@ -35,9 +35,9 @@ describe("paletteItems", () => {
   });
 
   it("matches without regard to case, agents included", () => {
-    const items = paletteItems("SUPPORT", agents);
-    expect(items.slice(1).map((i) => i.label)).toEqual(["Support replies"]);
-    expect(items[0].startAgent).toBe("SUPPORT");
+    const items = paletteItems("ONE", agents);
+    expect(items.slice(1).map((i) => i.label)).toEqual(["Helper One"]);
+    expect(items[0].startAgent).toBe("ONE");
   });
 
   it("trims the query", () => {

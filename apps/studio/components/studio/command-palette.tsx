@@ -179,11 +179,24 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
 
 /** ⌘K: find any page or agent, or hand the typed words over as a new agent. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  // There is no DialogTrigger (the sidebar button, the mobile search button and ⌘K all open it),
+  // so Radix has nothing to return focus to: remember what had focus and return it ourselves.
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
+        onOpenAutoFocus={() => {
+          // runs before focus moves into the dialog, so this is still the opener
+          const el = document.activeElement;
+          opener.current = el instanceof HTMLElement && el !== document.body ? el : null;
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (opener.current?.isConnected) opener.current.focus();
+          opener.current = null;
+        }}
         className="top-[14vh] max-w-[min(620px,calc(100%-2rem))] translate-y-0 gap-0 overflow-hidden rounded-[22px] bg-surface p-0 shadow-[0_40px_100px_-30px_rgb(0_0_0/0.5)] sm:max-w-[620px]"
       >
         <DialogTitle className="sr-only">Search or hand over</DialogTitle>
