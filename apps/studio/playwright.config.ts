@@ -93,6 +93,7 @@ export default defineConfig({
       env: {
         ZEROLAG_DATABASE_URL: `${PG}/zerolag_e2e_delegate`,
         ZEROLAG_DBOS_DATABASE_URL: "postgresql://zerolag:zerolag@localhost:5432/zerolag_e2e_dbos",
+        // test-only key for the e2e API, not a secret
         ZEROLAG_SECRET_KEY: "hVTHgNCr2EcMKb3PcKTEupyNxETeOqUXKDTM3KEJUJs=",
         DOCKER_HOST: "unix:///nonexistent/zerolag-e2e-no-docker.sock",
         ZEROLAG_ANTHROPIC_BASE_URL: "http://localhost:4010",

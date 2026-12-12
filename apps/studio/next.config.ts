@@ -4,9 +4,13 @@ import type { NextConfig } from "next";
 // Zerolag API so the session cookie stays same-origin. API_URL is read when
 // the server starts (dev) or builds (Docker build arg).
 const API_URL = process.env.API_URL ?? "http://localhost:8000";
-// e2e only (playwright.config.ts): a second API whose Assistant (Delegate) jobs can run, for
-// browsers that carry the `zl-e2e-api=delegate` cookie. Unset everywhere else.
-const E2E_DELEGATE_API_URL = process.env.E2E_DELEGATE_API_URL;
+// e2e only (playwright.config.ts, under `next dev`): a second API whose Assistant (Delegate)
+// jobs can run, for browsers that carry the `zl-e2e-api=delegate` cookie. Unset everywhere
+// else, and ignored in a production build or server even if it is set.
+function e2eDelegateApiUrl(): string | undefined {
+  const url = process.env.E2E_DELEGATE_API_URL;
+  return url && process.env.NODE_ENV !== "production" ? url : undefined;
+}
 
 const nextConfig: NextConfig = {
   devIndicators: false,
@@ -26,6 +30,7 @@ const nextConfig: NextConfig = {
     ];
   },
   async rewrites() {
+    const E2E_DELEGATE_API_URL = e2eDelegateApiUrl();
     return [
       ...(E2E_DELEGATE_API_URL
         ? [
