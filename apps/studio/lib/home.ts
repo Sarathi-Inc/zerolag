@@ -4,6 +4,8 @@ import { appName } from "./approvals";
 
 export type Need =
   | { kind: "approvals"; count: number; agent_id?: null; agent_name?: null }
+  /** Delegate's own OKs, which Approvals doesn't list. */
+  | { kind: "delegate"; count: number; agent_id?: null; agent_name?: null }
   | {
       kind: "proposal";
       count: number;
@@ -23,7 +25,8 @@ export type FeedKind =
   | "version"
   | "revert"
   | "approval_approved"
-  | "approval_rejected";
+  | "approval_rejected"
+  | "delegate_done";
 
 export interface FeedItem {
   /** ISO time, UTC. */
@@ -31,6 +34,9 @@ export interface FeedItem {
   kind: FeedKind;
   agent_id: string | null;
   agent_name: string | null;
+  /** Set only on a Delegate receipt (`delegate_done`): the task's thread and title. */
+  thread_id?: string | null;
+  title?: string | null;
 }
 
 export interface Home {
@@ -82,6 +88,13 @@ export function needLink(need: Need): { title: string; detail: string; href: str
         href: "/approvals",
         cta: "Review",
       };
+    case "delegate":
+      return {
+        title: "Delegate is waiting for your OK",
+        detail: "It won't go on until you say so.",
+        href: "/delegate",
+        cta: "Open",
+      };
     case "proposal":
       return {
         title: `${need.agent_name} has an improvement ready`,
@@ -131,7 +144,7 @@ export function teamLine(team: Home["team"]): string {
   return parts.length ? parts.join(" · ") : "No AI employees or deployed agents yet.";
 }
 
-export function feedText(item: Pick<FeedItem, "kind" | "agent_name">): string {
+export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">): string {
   const name = item.agent_name || "An agent";
   switch (item.kind) {
     case "job_done":
@@ -148,10 +161,13 @@ export function feedText(item: Pick<FeedItem, "kind" | "agent_name">): string {
       return item.agent_name ? `You approved ${item.agent_name}'s request.` : "You approved a request.";
     case "approval_rejected":
       return item.agent_name ? `You declined ${item.agent_name}'s request.` : "You declined a request.";
+    case "delegate_done":
+      return item.title ? `Delegate finished “${item.title}”.` : "Delegate finished a task.";
   }
 }
 
-export function feedHref(item: Pick<FeedItem, "kind" | "agent_id">): string {
+export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "thread_id">): string {
+  if (item.kind === "delegate_done") return item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";
   if (item.kind === "approval_approved" || item.kind === "approval_rejected") return "/approvals";
   return item.agent_id ? `/agents/${item.agent_id}` : "/agents";
 }

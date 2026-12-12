@@ -15,6 +15,8 @@ const feed = (over: Partial<FeedItem>): FeedItem => ({
   kind: "job_done",
   agent_id: "prj_a",
   agent_name: "Support",
+  thread_id: null,
+  title: null,
   ...over,
 });
 
@@ -82,8 +84,16 @@ describe("needLink", () => {
     expect(l.cta).toBe("Open");
   });
 
+  it("delegate", () => {
+    const l = needLink({ kind: "delegate", count: 1 });
+    expect(l.title).toBe("Delegate is waiting for your OK");
+    expect(l.href).toBe("/delegate");
+    expect(l.cta).toBe("Open");
+  });
+
   it("every row has a detail sentence", () => {
     for (const n of [
+      { kind: "delegate", count: 2 },
       { kind: "approvals", count: 1 },
       { kind: "proposal", count: 1, agent_id: "p", agent_name: "A", passed: null, total: null },
       { kind: "connection", count: 1, app: "slack", label: null },
@@ -127,6 +137,14 @@ describe("feedText", () => {
     expect(feedText(feed({ kind: "approval_approved", agent_id: null, agent_name: null }))).toBe(
       "You approved a request.",
     );
+  });
+});
+
+describe("delegate receipts", () => {
+  it("say which task finished and open it", () => {
+    const item = feed({ kind: "delegate_done", agent_name: "Delegate", thread_id: "t9", title: "Plan the offsite" });
+    expect(feedText(item)).toBe("Delegate finished “Plan the offsite”.");
+    expect(feedHref(item)).toBe("/delegate/t9");
   });
 });
 

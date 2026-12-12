@@ -19,6 +19,12 @@ export interface Job {
   status: JobStatus;
   steps?: number;
   error?: string | null;
+  /** model spend so far, USD as a decimal string ("0.12") */
+  spent_usd?: string;
+  /** time spent working, waits excluded */
+  active_seconds?: number;
+  started_at?: string;
+  ended_at?: string | null;
 }
 export interface ThreadSummary {
   id: string;
@@ -33,6 +39,10 @@ export interface Thread {
   messages: Msg[];
   job: Job | null;
   private?: boolean;
+  /** the task's (thread's) jobs together: spend as a decimal string, working time, how many */
+  spent_usd?: string;
+  seconds?: number;
+  jobs?: number;
 }
 export interface Events {
   messages: Msg[];
@@ -109,7 +119,8 @@ export function employeeButton(body: EmployeeBody, creating: boolean): { label: 
 
 /** Where a created AI employee opens. */
 export const projectHref = (projectId: string) => `/agents/${projectId}`;
-export const threadHref = (id: string) => `/assistant/${id}`;
+/** A Delegate task (an Assistant thread). */
+export const threadHref = (id: string) => `/delegate/${id}`;
 
 /**
  * The job whose final answer `msg` is, when it can be rated: an assistant `result` that is the
