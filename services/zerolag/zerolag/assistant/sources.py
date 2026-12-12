@@ -1,9 +1,10 @@
 """The numbered sources of a final answer.
 
 The model cites `[n]` in its text and lists the sources in `final_answer.sources`. A cited
-URL is kept as a link only when that job's own tool steps saw it (a search result, a page
-read, a browser start page); any other cited source shows as plain text, so a page that
-told the model to cite a link can't put one in front of the person.
+URL is kept as a link only when a tool step of that task saw it (a search result, a page
+read, a browser start page) in any job of its thread, so a reply re-citing an earlier job's
+page keeps the link. Any other cited source shows as plain text, so a page that told the
+model to cite a link can't put one in front of the person.
 """
 
 from typing import Any

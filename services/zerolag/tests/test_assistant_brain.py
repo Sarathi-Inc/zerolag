@@ -686,3 +686,49 @@ async def test_final_answer_without_sources_still_works(running):
     await _ended(app, job_id)
     (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
     assert result == {"text": "Hi."}
+
+
+async def test_a_reply_links_a_page_an_earlier_job_in_the_task_read(running, monkeypatch):
+    from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult
+
+    async def read(data, ctx):
+        return ToolResult(ok=True, result={"url": data["url"], "final_url": data["url"]})
+
+    real = REGISTRY["read_page"]
+    monkeypatch.setitem(
+        REGISTRY, "read_page", ToolDef("read_page", real.description, real.input_schema, read)
+    )
+    app = running
+    owner, thread = await _owner(app)
+    page = "https://guide.example/tents"
+    Script(
+        app,
+        [PLAN],
+        [use("read_page", {"url": page}, 1)],
+        [use("final_answer", {"text": "Read it."}, 2)],
+    )
+    await _ended(app, await _start(app, owner, thread))
+    # A different thread of the same owner read another page: not linkable here.
+    async with app.state.sessionmaker() as db:
+        other = AssistantThread(owner_id=owner)
+        db.add(other)
+        await db.commit()
+        other_id = other.id
+    elsewhere = "https://other.example/page"
+    Script(
+        app,
+        [PLAN],
+        [use("read_page", {"url": elsewhere}, 1)],
+        [use("final_answer", {"text": "Other."}, 2)],
+    )
+    await _ended(app, await _start(app, owner, other_id))
+    # The reply in the first task cites both pages without reading either again.
+    cited = [{"title": "Tents guide", "url": page}, {"title": "Other", "url": elsewhere}]
+    Script(app, [use("final_answer", {"text": "Shorter [1] [2].", "sources": cited})])
+    job_id = await _start(app, owner, thread, "Make it shorter.")
+    assert (await _ended(app, job_id)).status == "done"
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result["sources"] == [
+        {"n": 1, "title": "Tents guide", "url": page},
+        {"n": 2, "title": "Other", "url": None},
+    ]

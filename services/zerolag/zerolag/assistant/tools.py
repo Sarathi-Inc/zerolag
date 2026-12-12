@@ -13,7 +13,7 @@ chat isn't private (`memory/tools.py`), plus four of Zerolag's own:
   tool. Neither it nor `share_plan` counts toward the job's step limit.
 - `propose_employee {name, why, request}` posts an `employee` message; it creates nothing.
 - `final_answer {text, sources?}` ends the job: a `result` message `{text, sources?}` (its
-  numbered sources; a URL no tool step of the job saw is kept as plain text), the job `done`.
+  numbered sources; a URL no tool step of the thread's jobs saw is kept as plain text), the job `done`.
 
 Waits:
 - A gateway tool answering `approval_required` posts an `approval` message `{approval_id}`
@@ -251,11 +251,15 @@ async def final_answer(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     cited: list[dict] = []
     async with ctx.app.state.sessionmaker() as db:
         if data.get("sources"):
-            # Only URLs this job's own tool steps saw are kept as links.
+            # Only URLs a tool step of this thread (the task: every job in it) saw stay links.
             rows = (
                 await db.execute(
-                    select(AssistantStep.name, AssistantStep.body_json).where(
-                        AssistantStep.job_id == ctx.job_id, AssistantStep.kind == "tool"
+                    select(AssistantStep.name, AssistantStep.body_json)
+                    .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+                    .where(
+                        AssistantJob.thread_id == ctx.thread_id,
+                        AssistantJob.owner_id == ctx.owner_id,
+                        AssistantStep.kind == "tool",
                     )
                 )
             ).all()
