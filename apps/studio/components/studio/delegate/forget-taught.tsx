@@ -31,7 +31,12 @@ export function ForgetTaughtView({
 }) {
   return (
     <>
-      <Button variant="tertiary" size="sm" className="mt-2 -ml-3" onClick={() => onOpenChange(true)}>
+      <Button
+        variant="tertiary"
+        size="sm"
+        className="mt-2 -ml-3 h-auto min-h-8 max-w-full py-1.5 text-left whitespace-normal"
+        onClick={() => onOpenChange(true)}
+      >
         {FORGET_LABEL}
       </Button>
       <ConfirmDialog
