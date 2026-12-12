@@ -50,6 +50,7 @@ import {
   EMPLOYEE_TABS,
   landingTab,
   overviewView,
+  redirectFor,
   tabPath,
   tabsFor,
 } from "@/components/studio/agent-tabs";
@@ -331,6 +332,25 @@ describe("the Deploy tab is hidden for an employee", () => {
     ]);
     for (const old of ["schedule", "changes", "feedback"] as const) expect(tabPath(old, true)).toBeNull();
     expect(tabsFor(true).some((t) => t.label === "Settings")).toBe(false);
+  });
+});
+
+describe("old tab URLs keep working", () => {
+  it("sends an AI employee's old tabs to their new homes", () => {
+    expect(redirectFor("/agents/prj_1/schedule", "prj_1", true)).toBe("/agents/prj_1/role");
+    expect(redirectFor("/agents/prj_1/permissions", "prj_1", true)).toBe("/agents/prj_1/role");
+    expect(redirectFor("/agents/prj_1/changes", "prj_1", true)).toBe("/agents/prj_1/learning");
+    expect(redirectFor("/agents/prj_1/feedback", "prj_1", true)).toBe("/agents/prj_1/learning");
+    expect(redirectFor("/agents/prj_1/settings", "prj_1", true)).toBe("/settings");
+    expect(redirectFor("/agents/prj_1/deploy", "prj_1", true)).toBe("/agents/prj_1");
+  });
+  it("keeps an employee's own tabs, and an agent's", () => {
+    for (const p of ["/agents/prj_1", "/agents/prj_1/role", "/agents/prj_1/learning"]) expect(redirectFor(p, "prj_1", true)).toBeNull();
+    for (const p of ["/agents/prj_1/schedule", "/agents/prj_1/changes", "/agents/prj_1/feedback", "/agents/prj_1/deploy"])
+      expect(redirectFor(p, "prj_1", false)).toBeNull();
+  });
+  it("sends another agent away from an employee's tabs", () => {
+    for (const t of ["role", "learning", "permissions", "settings"]) expect(redirectFor(`/agents/prj_1/${t}`, "prj_1", false)).toBe("/agents/prj_1");
   });
 });
 

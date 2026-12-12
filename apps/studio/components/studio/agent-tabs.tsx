@@ -66,6 +66,36 @@ export function tabFromPath(pathname: string, agentId: string): AgentTabSlug {
   return isTabSlug(rest) ? rest : "overview";
 }
 
+/** Where an AI employee's old tab URLs moved: Routines and Permissions into Role, Changes and
+ *  Feedback into Learning, and its Settings (the time zone) to the global Settings page. */
+export const EMPLOYEE_MOVED: Readonly<Record<string, string>> = {
+  schedule: "/role",
+  permissions: "/role",
+  changes: "/learning",
+  feedback: "/learning",
+  settings: "/settings",
+};
+
+/** Retired tabs no agent has any more (they were an employee's): another agent opens its first view. */
+const RETIRED = new Set(["permissions", "settings"]);
+
+/**
+ * Where a URL under /agents/[id] must go instead, or null to stay: an AI employee's old tab goes
+ * to its new home (Settings is global), and a tab this kind of agent doesn't have (an
+ * employee's Deploy, an agent's Role) goes to its first view. Bookmarks keep working.
+ */
+export function redirectFor(pathname: string, agentId: string, employee: boolean): string | null {
+  const base = `/agents/${agentId}`;
+  const seg = pathname.slice(base.length).split("/")[1];
+  if (!seg) return null;
+  if (employee && Object.hasOwn(EMPLOYEE_MOVED, seg)) {
+    const to = EMPLOYEE_MOVED[seg];
+    return to === "/settings" ? to : `${base}${to}`;
+  }
+  if (isTabSlug(seg)) return tabPath(seg, employee) === null ? base : null;
+  return RETIRED.has(seg) ? base : null;
+}
+
 export function AgentTabs({
   agentId,
   active,

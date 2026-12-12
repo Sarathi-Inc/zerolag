@@ -9,7 +9,7 @@ import { AgentProvider } from "@/components/studio/agent-context";
 import { AgentHeader, ProjectAgentHeader } from "@/components/studio/agent-header";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
-import { AgentTabs, landingTab, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
+import { AgentTabs, landingTab, redirectFor, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
 import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -56,11 +56,11 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
         const a = found?.agent ?? null;
         const here = window.location.pathname;
         const tab = landingTab(!!e, useStudio.getState().lastTabByAgent[id]);
-        const own = tabPath(tabFromPath(here, id), !!e);
-        if (a && here !== base && own === null) {
-          // a tab this kind of agent doesn't have (an employee's Deploy): its first view
-          setRedirecting(base);
-          router.replace(base);
+        const moved = redirectFor(here, id, !!e);
+        if (a && moved !== null) {
+          // an employee's old tab (its new home), or a tab this kind of agent doesn't have
+          setRedirecting(moved);
+          router.replace(moved);
         } else if (a && here === base && tab !== "overview") {
           const to = `${base}${tabPath(tab, !!e)}`;
           setRedirecting(to);
