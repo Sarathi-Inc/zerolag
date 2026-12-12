@@ -56,7 +56,9 @@ export function EmployeeCardView({
   dismissed = false,
   onCreate,
   onDismiss,
+  title = EMPLOYEE_TITLE,
 }: {
+  title?: string;
   body: EmployeeBody;
   creating: boolean;
   dismissed?: boolean;
@@ -67,7 +69,7 @@ export function EmployeeCardView({
   if (dismissed) return null;
   return (
     <div className="rounded-card border border-border bg-surface p-4">
-      <p className="text-[13px] font-medium text-muted">{EMPLOYEE_TITLE}</p>
+      <p className="text-[13px] font-medium text-muted">{title}</p>
       <p className="mt-1 text-[17px] font-semibold text-text">{body.name}</p>
       {body.why ? <p className="mt-1 text-[15px] text-muted">{body.why}</p> : null}
       {body.request ? (
@@ -90,7 +92,8 @@ export function EmployeeCardView({
   );
 }
 
-function EmployeeCard({ msg }: { msg: Msg }) {
+/** The suggestion to make the work an AI employee, with Create (or Open once it exists). */
+export function EmployeeCard({ msg, title }: { msg: Msg; title?: string }) {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -114,7 +117,16 @@ function EmployeeCard({ msg }: { msg: Msg }) {
       toast(errorMessage(e, "Couldn't create that — try again."));
     }
   }
-  return <EmployeeCardView body={body} creating={creating} dismissed={dismissed} onCreate={() => void create()} onDismiss={() => setDismissed(true)} />;
+  return (
+    <EmployeeCardView
+      title={title}
+      body={body}
+      creating={creating}
+      dismissed={dismissed}
+      onCreate={() => void create()}
+      onDismiss={() => setDismissed(true)}
+    />
+  );
 }
 
 /** Where an AI employee's answers are rated: set only in an employee's threads, never the Assistant's. */

@@ -11,6 +11,8 @@ describe("next.config", () => {
     expect(redirects).toEqual([
       { source: "/integrations/:path*", destination: "/connections/:path*", permanent: false },
       { source: "/templates", destination: "/agents/new", permanent: false },
+      { source: "/assistant", destination: "/delegate", permanent: false },
+      { source: "/assistant/:thread", destination: "/delegate/:thread", permanent: false },
     ]);
   });
 });

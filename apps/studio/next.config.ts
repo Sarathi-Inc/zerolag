@@ -12,11 +12,14 @@ const nextConfig: NextConfig = {
   // proxy timeout; past that the browser got an error while the turn carried on.
   experimental: { proxyTimeout: 180_000 },
   // Old addresses keep working: Connections moved from /integrations (the query, such as an
-  // OAuth return's ?connected=gmail, carries over), and Templates became New agent's start.
+  // OAuth return's ?connected=gmail, carries over), Templates became New agent's start, and the
+  // Assistant became Delegate (memory items and bookmarks link to its tasks).
   async redirects() {
     return [
       { source: "/integrations/:path*", destination: "/connections/:path*", permanent: false },
       { source: "/templates", destination: "/agents/new", permanent: false },
+      { source: "/assistant", destination: "/delegate", permanent: false },
+      { source: "/assistant/:thread", destination: "/delegate/:thread", permanent: false },
     ];
   },
   async rewrites() {

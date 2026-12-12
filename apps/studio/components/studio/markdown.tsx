@@ -29,7 +29,12 @@ function Link({ href, children }: { href?: string; children?: ReactNode }) {
 
 const cx = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" ");
 
-type MdNode = { type: string; value?: string; children?: MdNode[] };
+type MdNode = {
+  type: string;
+  value?: string;
+  children?: MdNode[];
+  data?: { hName?: string; hProperties?: Record<string, unknown> };
+};
 
 /** Raw HTML is never rendered: html nodes become plain text, which React escapes. */
 function htmlAsText() {
@@ -39,6 +44,43 @@ function htmlAsText() {
   };
   return (tree: MdNode) => walk(tree);
 }
+
+const CITE = /\[(\d{1,3})\]/g;
+
+/** `[n]` in the text, for a source the answer lists, becomes a `cite` element carrying n
+ *  (rendered as a numbered chip). Text inside links and code is left alone. */
+function citeChips(valid: Set<number>) {
+  const split = (value: string): MdNode[] => {
+    const out: MdNode[] = [];
+    let last = 0;
+    for (const m of value.matchAll(CITE)) {
+      const n = Number(m[1]);
+      if (!valid.has(n)) continue;
+      if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+      out.push({
+        type: "cite",
+        data: { hName: "cite", hProperties: { dataCite: String(n) } },
+        children: [{ type: "text", value: String(n) }],
+      });
+      last = m.index + m[0].length;
+    }
+    if (!out.length) return [{ type: "text", value }];
+    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+    return out;
+  };
+  const walk = (node: MdNode) => {
+    if (!node.children || node.type === "link" || node.type === "linkReference") return;
+    node.children = node.children.flatMap((child) => {
+      if (child.type === "text" && child.value) return split(child.value);
+      walk(child);
+      return [child];
+    });
+  };
+  return () => (tree: MdNode) => walk(tree);
+}
+
+const CHIP_CLASS =
+  "mx-0.5 inline-grid h-[17px] min-w-[18px] place-items-center rounded-[5px] bg-primary-soft px-1 align-[2px] font-mono text-[10.5px] leading-none font-semibold text-primary-ink not-italic no-underline hover:bg-primary hover:text-primary-foreground focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
 
 const components: Components = {
   p: ({ children }) => <p className="whitespace-pre-line">{children}</p>,
@@ -78,10 +120,29 @@ const components: Components = {
   hr: () => <hr className="border-border" />,
 };
 
-export function Markdown({ text }: { text: string }) {
+/**
+ * With `cite`, `[n]` for each listed source becomes a numbered chip linking to the element
+ * with id `${cite.prefix}-${n}` (the source in the answer's list).
+ */
+export function Markdown({ text, cite }: { text: string; cite?: { prefix: string; sources: number[] } }) {
+  const plugins = cite ? [remarkGfm, htmlAsText, citeChips(new Set(cite.sources))] : [remarkGfm, htmlAsText];
+  const parts: Components = cite
+    ? {
+        ...components,
+        cite: (props) => {
+          const n = (props as Record<string, unknown>)["data-cite"];
+          if (typeof n !== "string") return <cite>{props.children}</cite>;
+          return (
+            <a href={`#${cite.prefix}-${n}`} aria-label={`Source ${n}`} className={CHIP_CLASS}>
+              {n}
+            </a>
+          );
+        },
+      }
+    : components;
   return (
     <div className="flex flex-col gap-2 text-[15px] break-words text-text [&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-surface-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[13px]">
-      <ReactMarkdown remarkPlugins={[remarkGfm, htmlAsText]} urlTransform={safeUrl} components={components}>
+      <ReactMarkdown remarkPlugins={plugins} urlTransform={safeUrl} components={parts}>
         {text}
       </ReactMarkdown>
     </div>

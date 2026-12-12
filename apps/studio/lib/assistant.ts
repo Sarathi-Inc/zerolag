@@ -72,12 +72,6 @@ export const createEmployee = (messageId: string) =>
   api<{ project_id: string }>(`${B}/messages/${messageId}/create-employee`, { method: "POST" });
 
 export const POLL_EVERY_MS = 2000;
-export const EMPTY_TEXT = "Ask me to do something — I can use your apps, the web and a browser.";
-export const EXAMPLES = [
-  "Look at my 20 most recent emails and tell me which 3 people I hear from most.",
-  "Find the main heading on example.com using the browser.",
-  "Draft an email to a colleague saying the report is ready.",
-];
 export const EMPLOYEE_TITLE = "Create an AI employee for this";
 /** Introduces the request the builder will start from, so it reads as the Assistant's words. */
 export const EMPLOYEE_SUGGESTS = "The Assistant suggests:";

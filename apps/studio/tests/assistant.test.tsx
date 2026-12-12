@@ -11,14 +11,8 @@ vi.mock("@/components/studio/browser/run-detail", () => ({
   RunDetail: ({ id }: { id: string }) => createElement("div", { "data-run": id }, "browser run"),
 }));
 
-vi.mock("@/components/studio/approvals/permissions", () => ({
-  Permissions: ({ agentId }: { agentId: string }) => createElement("section", { "data-agent": agentId }, "Always allowed"),
-}));
-
 import { MessageView, EmployeeCardView, PlanCard } from "@/components/studio/assistant/message-view";
-import { AssistantPermissionsView } from "@/components/studio/assistant/permissions";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
-import { EmptyState } from "@/components/studio/assistant/chat";
 import { composerLocked, currentStep, employeeButton, getIdentity, mergeMessages, type Msg } from "@/lib/assistant";
 
 const msg = (id: string, kind: Msg["kind"], body: Record<string, unknown>, role: Msg["role"] = "assistant"): Msg => ({
@@ -106,11 +100,6 @@ describe("employee card", () => {
 });
 
 describe("misc", () => {
-  it("empty state has three examples", () => {
-    const out = renderToStaticMarkup(createElement(EmptyState, { onPick: () => {} }));
-    expect(out).toContain("Ask me to do something — I can use your apps, the web and a browser.");
-    expect(out.match(/<button/g)).toHaveLength(3);
-  });
   it("merges messages by id", () => {
     const a = msg("1", "text", { text: "a" });
     expect(mergeMessages([a], [a, msg("2", "text", { text: "b" })])).toHaveLength(2);
@@ -124,11 +113,5 @@ describe("the Assistant's standing permissions", () => {
     expect(await getIdentity()).toBe("prj_a");
     expect((fn.mock.calls[0] as unknown as [string])[0]).toBe("/api/assistant/identity");
     vi.unstubAllGlobals();
-  });
-  it("shows the Always allowed list for the Assistant's agent, nothing before it exists", () => {
-    const out = renderToStaticMarkup(createElement(AssistantPermissionsView, { agentId: "prj_a" }));
-    expect(out).toContain("Always allowed");
-    expect(out).toContain('data-agent="prj_a"');
-    expect(renderToStaticMarkup(createElement(AssistantPermissionsView, { agentId: null }))).toBe("");
   });
 });
