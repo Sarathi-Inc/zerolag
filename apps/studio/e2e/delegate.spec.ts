@@ -105,6 +105,56 @@ test("a scripted task, start to finish, then a change and a new task", async ({ 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(TASK);
 });
 
+// The "delegate-asks" script in e2e/mock-anthropic.mjs: Delegate asks which city, then carries on.
+const OFFSITE = "Plan the e2e offsite";
+
+test("Delegate asks a question, and the answer carries the task on", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/delegate");
+  await box(page).fill(OFFSITE);
+  await page.getByRole("button", { name: "Start" }).click();
+  await expect(page).toHaveURL(/\/delegate\/ath_[A-Za-z0-9]+$/);
+  const url = page.url();
+  const threadId = url.split("/").at(-1)!;
+
+  // the question is a card to answer, not a finished task
+  const asks = page.getByRole("region", { name: "Delegate asks" });
+  await expect(asks).toBeVisible({ timeout: 45_000 });
+  await expect(asks).toContainText("Which city?");
+  await expect(asks).toContainText("Answer below, and it carries on.");
+  await expect(page.getByText("Delegate · needs your answer")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Needs your answer" })).toBeVisible();
+  await expect(page.getByText(/Finished in/)).toHaveCount(0);
+  const message = page.getByRole("textbox", { name: "Message" });
+  await expect(message).toHaveAttribute("placeholder", "Answer its question…");
+  await expect(message).toBeFocused();
+
+  // Home: it waits on the person, and it hasn't finished
+  await page.goto("/home");
+  const need = page.getByRole("listitem").filter({ hasText: "Delegate has a question for you" });
+  await expect(need.getByRole("link", { name: "Open" })).toHaveAttribute("href", `/delegate/${threadId}`);
+  await expect(page.getByRole("link", { name: `Delegate finished “${OFFSITE}”.` })).toHaveCount(0);
+
+  // the answer goes into the same task, which plans, works and finishes
+  await page.goto(url);
+  await page.getByRole("textbox", { name: "Message" }).fill("Lisbon");
+  await page.getByRole("button", { name: "Send" }).click();
+  const plan = page.getByRole("region", { name: "Plan" });
+  await expect(plan.locator('li[data-state="done"]')).toHaveCount(2, { timeout: 45_000 });
+  await expect(page.getByText("The e2e offsite is set for Lisbon")).toBeVisible();
+  await expect(page.getByText(/Finished in/)).toBeVisible();
+  await expect(page.getByText("Delegate · done")).toBeVisible();
+  expect(page.url()).toBe(url);
+
+  // Home: finished now, and nothing waits
+  await page.goto("/home");
+  await expect(page.getByRole("link", { name: `Delegate finished “${OFFSITE}”.` }).first()).toHaveAttribute(
+    "href",
+    `/delegate/${threadId}`,
+  );
+  await expect(page.getByText("Delegate has a question for you")).toHaveCount(0);
+});
+
 test("an OK inside a task: light and dark at 390px", async ({ page }) => {
   // A Delegate OK needs a connected app, which e2e has none of: the task and its approval are
   // stubbed, so this checks only how the light approval card sits inside the deep card.

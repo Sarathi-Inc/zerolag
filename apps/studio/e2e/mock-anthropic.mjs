@@ -488,6 +488,29 @@ function delegateReply(body) {
   ];
 }
 
+// e2e/delegate.spec.ts types OFFSITE_TASK: Delegate asks which city (ask_person), and the
+// person's answer ("Lisbon") carries the task on in the same thread: plan, progress, answer.
+const OFFSITE_TASK = "Plan the e2e offsite";
+const OFFSITE_QUESTION = "Which city?";
+const OFFSITE_PLAN = ["Pick the dates", "Find a venue"];
+
+function offsiteReply(body) {
+  const msgs = body.messages ?? [];
+  let from = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) if (hasUserText(msgs[i])) { from = i; break; }
+  const latest = from === -1 ? "" : JSON.stringify(msgs[from].content);
+  if (!/lisbon/i.test(latest)) return [tool("ask_person", { question: OFFSITE_QUESTION })];
+  const used = msgs
+    .slice(from + 1)
+    .filter((m) => m.role === "assistant" && Array.isArray(m.content))
+    .flatMap((m) => m.content.filter((b) => b.type === "tool_use").map((b) => b.name));
+  const count = (n) => used.filter((u) => u === n).length;
+  if (count("share_plan") === 0) return [tool("share_plan", { steps: OFFSITE_PLAN })];
+  if (count("progress") === 0) return [tool("progress", { step: 1 })];
+  if (count("progress") === 1) return [tool("progress", { step: 2 })];
+  return [tool("final_answer", { text: "The e2e offsite is set for Lisbon: dates picked and a venue found." })];
+}
+
 /**
  * @type {{ name: string, when: (last: string, body: any) => boolean, reply?: (last: string, body: any) => any[],
  *   delayMs?: (body: any) => number, stop_reason?: string, status?: number, error?: { type: string, message: string } }[]}
@@ -511,6 +534,11 @@ export const SCRIPTS = [
     name: "delegate",
     when: (_last, body) => isDelegateCall(body) && firstUserText(body).includes(DELEGATE_TASK),
     reply: (_last, body) => delegateReply(body),
+  },
+  {
+    name: "delegate-asks",
+    when: (_last, body) => isDelegateCall(body) && firstUserText(body).includes(OFFSITE_TASK),
+    reply: (_last, body) => offsiteReply(body),
   },
   {
     name: "model-500",
