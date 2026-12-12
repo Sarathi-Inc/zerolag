@@ -18,9 +18,13 @@ const summary = (id: string, active: boolean): ThreadSummary => ({
   active,
 });
 
+/** The API's answer: one page of the newest tasks. */
+const listed = (threads: ThreadSummary[]) =>
+  vi.mocked(listThreads).mockResolvedValue({ threads, total: threads.length, page: 1, per: 100 });
+
 describe("findPills", () => {
   it("puts the task waiting for an OK first, even when another runs", async () => {
-    vi.mocked(listThreads).mockResolvedValue([summary("run", true), summary("wait", true), summary("old", false)]);
+    listed([summary("run", true), summary("wait", true), summary("old", false)]);
     vi.mocked(getThread).mockImplementation(
       async (id: string) =>
         ({ id, title: "", messages: [], job: { id: `j-${id}`, status: id === "wait" ? "waiting" : "running" } }) as Thread,
@@ -33,7 +37,7 @@ describe("findPills", () => {
   });
   it("shows a task asking a question, saying so, first among the active", async () => {
     const recent = new Date(Date.now() - 60_000).toISOString();
-    vi.mocked(listThreads).mockResolvedValue([
+    listed([
       summary("run", true),
       { ...summary("ask", false), updated_at: recent },
     ]);
@@ -57,7 +61,7 @@ describe("findPills", () => {
   });
   it("never shows a task asking a question as finished", async () => {
     const recent = new Date(Date.now() - 60_000).toISOString();
-    vi.mocked(listThreads).mockResolvedValue([{ ...summary("ask", false), updated_at: recent }]);
+    listed([{ ...summary("ask", false), updated_at: recent }]);
     vi.mocked(getThread).mockResolvedValue({
       id: "ask",
       title: "",
@@ -70,7 +74,7 @@ describe("findPills", () => {
     const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
     const asking = new Set(["six", "old"]);
     const quiet = Array.from({ length: 8 }, (_, i) => ({ ...summary(`q${i}`, false), updated_at: ago(1) }));
-    vi.mocked(listThreads).mockResolvedValue([
+    listed([
       ...quiet,
       { ...summary("six", false), updated_at: ago(6) }, // the 9th newest: checked
       { ...summary("old", false), updated_at: ago(8) }, // past the window: never checked
@@ -91,7 +95,9 @@ describe("findPills", () => {
     expect(vi.mocked(getThread).mock.calls.map(([id]) => id)).not.toContain("old");
   });
   it("is empty with nothing active and nothing new", async () => {
-    vi.mocked(listThreads).mockResolvedValue([]);
+    listed([]);
     expect(await findPills()).toEqual([]);
+    // the newest 100, not the History page's 25
+    expect(vi.mocked(listThreads)).toHaveBeenLastCalledWith({ per: 100 });
   });
 });

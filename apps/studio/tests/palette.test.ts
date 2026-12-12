@@ -12,6 +12,7 @@ describe("paletteItems", () => {
     expect(items.map((i) => i.label)).toEqual([
       "Home",
       "Delegate",
+      "Delegate history",
       "Approvals",
       "Agents",
       "Knowledge",

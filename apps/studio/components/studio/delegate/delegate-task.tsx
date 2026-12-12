@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Square } from "lucide-react";
+import Link from "next/link";
+import { Clock, Plus, Square } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
@@ -19,6 +20,7 @@ import {
   type Msg,
 } from "@/lib/assistant";
 import {
+  HISTORY_HREF,
   getSteps,
   latestResult,
   liveTotals,
@@ -36,7 +38,7 @@ import {
 import { notifyIfMemoryMessages } from "@/lib/memory";
 import { AssistantComposerView } from "@/components/studio/assistant/composer-view";
 import { EmployeeCard, MessageView } from "@/components/studio/assistant/message-view";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TaskAsk } from "./task-ask";
 import { TaskPlan } from "./task-plan";
@@ -135,7 +137,10 @@ export function DelegateTaskView({
             {taskTitle(messages, fallbackTitle)}
           </h1>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Link href={HISTORY_HREF} className={buttonVariants({ variant: "tertiary" })}>
+            <Clock aria-hidden="true" /> History
+          </Link>
           {active ? (
             <Button variant="secondary" onClick={onStop}>
               <Square aria-hidden="true" /> Stop

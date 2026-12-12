@@ -155,6 +155,56 @@ test("Delegate asks a question, and the answer carries the task on", async ({ pa
   await expect(page.getByText("Delegate has a question for you")).toHaveCount(0);
 });
 
+test("History lists past tasks and opens one", async ({ page }) => {
+  test.setTimeout(120_000);
+  // the two scripted runs: one finishes, one ends asking which city
+  await page.goto("/delegate");
+  await box(page).fill(TASK);
+  await page.getByRole("button", { name: "Start" }).click();
+  await expect(page).toHaveURL(/\/delegate\/ath_[A-Za-z0-9]+$/);
+  const done = page.url().split("/").at(-1)!;
+  await expect(page.getByText(/Finished in/)).toBeVisible({ timeout: 45_000 });
+  await page.goto("/delegate");
+  await box(page).fill(OFFSITE);
+  await page.getByRole("button", { name: "Start" }).click();
+  await expect(page).toHaveURL(/\/delegate\/ath_[A-Za-z0-9]+$/);
+  await expect(page.getByRole("region", { name: "Delegate asks" })).toBeVisible({ timeout: 45_000 });
+
+  // the task page links to History
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page).toHaveURL(/\/delegate\/history$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("History");
+  const rows = page.getByRole("main").getByRole("link").filter({ hasText: /e2e/ });
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByRole("link", { name: new RegExp(OFFSITE) })).toContainText("Needs your answer");
+  await expect(page.getByRole("link", { name: new RegExp(TASK) })).toContainText("Done");
+  await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+  await expect(page.getByText("Page 1 of 1")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
+  for (const theme of ["light", "dark"] as const) {
+    await setTheme(page, theme);
+    await noHorizontalScroll(page);
+    await expectNoA11yViolations(page);
+  }
+
+  // search narrows them, and the search is in the address
+  await page.getByRole("searchbox", { name: "Search your tasks" }).fill("BRIEF");
+  await expect(page).toHaveURL(/\/delegate\/history\?q=BRIEF$/);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(TASK);
+  await page.getByRole("searchbox", { name: "Search your tasks" }).fill("nothing like this");
+  await expect(page.getByText("No tasks match “nothing like this”.")).toBeVisible();
+
+  // clicking one opens it, to see it or carry on
+  await page.getByRole("searchbox", { name: "Search your tasks" }).fill("brief");
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(page).toHaveURL(new RegExp(`/delegate/${done}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(TASK);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+});
+
 test("an OK inside a task: light and dark at 390px", async ({ page }) => {
   // A Delegate OK needs a connected app, which e2e has none of: the task and its approval are
   // stubbed, so this checks only how the light approval card sits inside the deep card.

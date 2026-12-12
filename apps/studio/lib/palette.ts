@@ -20,6 +20,7 @@ export interface PaletteAgent {
 export const PALETTE_PAGES: readonly { label: string; href: string }[] = [
   { label: "Home", href: "/home" },
   { label: "Delegate", href: "/delegate" },
+  { label: "Delegate history", href: "/delegate/history" },
   { label: "Approvals", href: "/approvals" },
   { label: "Agents", href: "/agents" },
   { label: "Knowledge", href: "/knowledge" },

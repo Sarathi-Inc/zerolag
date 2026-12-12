@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUp, Brain, CalendarDays, Check, MessagesSquare, Search, Mail, type LucideIcon } from "lucide-react";
+import { ArrowUp, Brain, CalendarDays, Check, Clock, MessagesSquare, Search, Mail, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { getThread, listThreads, startThread, threadHref } from "@/lib/assistant";
-import { isAsking, readSeen, unseenFinished } from "@/lib/delegate";
+import { RECENT_THREADS, getThread, listThreads, startThread, threadHref } from "@/lib/assistant";
+import { HISTORY_HREF, isAsking, readSeen, unseenFinished } from "@/lib/delegate";
 import { getMemorySettings, listMemories } from "@/lib/memory";
 import { Switch } from "@/components/ui/switch";
 import { RunningPill, type Pill } from "./running-pill";
@@ -242,6 +242,14 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
           <Link href="/connections" className="font-semibold text-muted underline-offset-[3px] hover:text-text hover:underline">
             Connections
           </Link>
+          <span aria-hidden="true">·</span>
+          <Link
+            href={HISTORY_HREF}
+            className="inline-flex items-center gap-1 font-semibold text-muted underline-offset-[3px] hover:text-text hover:underline"
+          >
+            <Clock className="size-3.5" aria-hidden="true" />
+            History
+          </Link>
           {memories != null ? (
             <>
               <span aria-hidden="true">·</span>
@@ -274,8 +282,14 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
         <p className="mt-4 flex items-start gap-3 rounded-[18px] bg-surface-muted px-[18px] py-4 text-[14px] leading-relaxed text-muted">
           <Brain className="mt-[3px] size-4 shrink-0 text-text" aria-hidden="true" />
           <span>
-            <b className="text-text">No chat history.</b> Each task starts clean and is cleared when you start the next. A
-            receipt goes to Home, and what it learns about you stays in Memory.
+            <b className="text-text">
+              Every task is kept in{" "}
+              <Link href={HISTORY_HREF} className="underline underline-offset-[3px] hover:text-primary-ink">
+                History
+              </Link>
+              .
+            </b>{" "}
+            Each new task starts clean; what it learns about you stays in Memory.
           </span>
         </p>
       </section>
@@ -295,7 +309,7 @@ const ASKING_CHECKED = 10;
  *  never hidden behind a second task); with none, the latest one that finished and wasn't
  *  opened. */
 export async function findPills(): Promise<Pill[]> {
-  const threads = await listThreads();
+  const { threads } = await listThreads({ per: RECENT_THREADS });
   const since = new Date(Date.now() - DAY_MS).toISOString();
   const asksSince = Date.now() - QUESTION_OPEN_MS;
   const active = threads.filter((t) => t.active);

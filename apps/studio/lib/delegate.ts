@@ -2,7 +2,16 @@
  *  A task is an Assistant thread; the calls stay under /api/assistant. */
 import { api } from "./api";
 import { formatUsd } from "./money";
-import { currentStep, isActiveJob, planSteps, str, type Job, type Msg, type ThreadSummary } from "./assistant";
+import {
+  currentStep,
+  isActiveJob,
+  planSteps,
+  str,
+  type Job,
+  type Msg,
+  type ThreadState,
+  type ThreadSummary,
+} from "./assistant";
 
 export type TaskSummary = { spent_usd: string; seconds: number; jobs: number };
 export type StepSummary = { seq: number; tool: string; summary: string; status: string; at: string };
@@ -256,4 +265,87 @@ export function delegateDot(
   if (active) return { state: "working", threadId: active.id };
   const recent = unseenFinished(threads, seen, since);
   return recent ? { state: "unseen", threadId: recent.id } : null;
+}
+
+// --- History: every past task, a page at a time --------------------------------------------------
+
+export const HISTORY_HREF = "/delegate/history";
+export const HISTORY_PER = 25;
+
+/** The history page's address for a search and a page (page 1 and an empty search are left out). */
+export function historyHref(q: string, page: number): string {
+  const p = new URLSearchParams();
+  if (q.trim()) p.set("q", q.trim());
+  if (page > 1) p.set("page", String(page));
+  const s = p.toString();
+  return s ? `${HISTORY_HREF}?${s}` : HISTORY_HREF;
+}
+
+/** A positive whole page number from the URL, else 1. */
+export function pageParam(raw: string | null): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 1 ? n : 1;
+}
+
+const STATE_LABEL: Record<ThreadState, string> = {
+  done: "Done",
+  asking: "Needs your answer",
+  waiting: "Waiting for your OK",
+  working: "Working",
+  stopped: "Stopped",
+  error: "Didn't finish",
+  idle: "Not started",
+};
+
+/** What a task's state chip says. */
+export const stateLabel = (state: ThreadState | undefined): string => STATE_LABEL[state ?? "idle"];
+
+export type DayGroup = "Today" | "Yesterday" | "This week" | "Earlier";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+function dayGroup(iso: string, now: Date): DayGroup {
+  const today = startOfDay(now);
+  const at = new Date(iso);
+  if (at >= today) return "Today";
+  // Calendar days in the browser's zone (a DST change makes a day 23 or 25 hours).
+  const days = Math.round((today.getTime() - startOfDay(at).getTime()) / DAY_MS);
+  if (days <= 1) return "Yesterday";
+  if (days < 7) return "This week";
+  return "Earlier";
+}
+
+/** Tasks under Today / Yesterday / This week / Earlier, from `updated_at` in the browser's zone,
+ *  in that order and keeping the list's order; empty groups are left out. */
+export function groupByDay<T extends { updated_at: string }>(
+  threads: T[],
+  now: Date,
+): { label: DayGroup; threads: T[] }[] {
+  const order: DayGroup[] = ["Today", "Yesterday", "This week", "Earlier"];
+  const groups = new Map<DayGroup, T[]>();
+  for (const t of threads) {
+    const g = dayGroup(t.updated_at, now);
+    groups.set(g, [...(groups.get(g) ?? []), t]);
+  }
+  return order.flatMap((label) => (groups.has(label) ? [{ label, threads: groups.get(label)! }] : []));
+}
+
+const HM = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
+const DAY_MONTH = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const DAY_MONTH_YEAR = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+/** When a task last changed: "Just now", "5 min ago" and "2 h ago" today, "Mon 14:20" this
+ *  week, "3 Dec" before (with the year when it isn't this one). */
+export function relativeTime(iso: string, now: Date): string {
+  const at = new Date(iso);
+  const group = dayGroup(iso, now);
+  if (group === "Today") {
+    const mins = Math.max(0, Math.floor((now.getTime() - at.getTime()) / 60_000));
+    if (mins < 1) return "Just now";
+    if (mins < 60) return `${mins} min ago`;
+    return `${Math.floor(mins / 60)} h ago`;
+  }
+  if (group !== "Earlier") return `${WEEKDAY.format(at)} ${HM.format(at)}`;
+  return (at.getFullYear() === now.getFullYear() ? DAY_MONTH : DAY_MONTH_YEAR).format(at);
 }

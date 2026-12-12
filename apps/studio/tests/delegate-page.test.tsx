@@ -55,21 +55,21 @@ const ready = (over: Partial<typeof readyProps> = {}) =>
   renderToStaticMarkup(createElement(DelegateReadyView, { ...readyProps, ...over }));
 
 describe("ready", () => {
-  it("shows the headline, the box, the private switch and the no-history line", () => {
+  it("shows the headline, the box, the private switch and the History line", () => {
     const out = ready();
     expect(out).toContain("Hand it over. <em>Consider it done.</em>");
     expect(out).toContain("Describe the result you want. Zerolag plans the work");
     expect(out).toContain('aria-label="Describe the result you want"');
     expect(out).toContain("Private: nothing from this task is remembered");
-    expect(out).toContain("No chat history.");
-    expect(out).toContain(
-      "Each task starts clean and is cleared when you start the next. A receipt goes to Home, and what it learns about you stays in Memory.",
-    );
+    expect(out).not.toContain("No chat history.");
+    expect(out).toContain("Every task is kept in");
+    expect(out).toContain("Each new task starts clean; what it learns about you stays in Memory.");
     expect(out).toContain("What happens when you hand something over");
   });
   it("points at Connections and Memory, and hides Memory when it's off", () => {
     expect(ready()).toContain("Remembers 14 things about you");
     expect(ready()).toContain('href="/connections"');
+    expect(ready()).toContain('href="/delegate/history"');
     const off = ready({ memories: null });
     expect(off).not.toContain("Remembers");
     expect(off).not.toContain('href="/memory"');
@@ -161,6 +161,10 @@ describe("task", () => {
     expect(done).not.toMatch(/<textarea[^>]* disabled=""/);
     expect(done).toContain("Ask for a change, or answer its question…");
     expect(done).toContain("New task");
+  });
+  it("links to History next to New task and Stop", () => {
+    expect(task()).toContain('href="/delegate/history"');
+    expect(task({ job: job("running") })).toContain('href="/delegate/history"');
   });
   it("receipt only for a finished job", () => {
     expect(task()).toContain("Finished in 1 min 35 s");

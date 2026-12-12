@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
-import { listThreads, getThread } from "@/lib/assistant";
+import { RECENT_THREADS, getThread, listThreads } from "@/lib/assistant";
 import { DOT_LABEL, delegateDot, isAsking, readSeen, type DotState } from "@/lib/delegate";
 import { getHome, type Need } from "@/lib/home";
 import { onMemoryChanged, waitingCount } from "@/lib/memory";
@@ -99,7 +99,7 @@ function useDelegateDot(oksWaiting: number, asksWaiting: number, pathname: strin
     let live = true;
     const tick = async () => {
       try {
-        const threads = await listThreads();
+        const { threads } = await listThreads({ per: RECENT_THREADS });
         const since = new Date(Date.now() - DAY_MS).toISOString();
         const d = delegateDot(threads, oksWaiting, readSeen(), since, asksWaiting);
         let next: DotState | null = null;

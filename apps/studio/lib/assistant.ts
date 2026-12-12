@@ -36,12 +36,30 @@ export interface Job {
   started_at?: string;
   ended_at?: string | null;
 }
+/** A task's state from its latest job: `asking` when it ended with a question, `waiting` when an
+ *  OK is pending, `idle` before any job. */
+export type ThreadState = "idle" | "working" | "waiting" | "asking" | "done" | "stopped" | "error";
 export interface ThreadSummary {
   id: string;
   title: string;
   updated_at: string;
   active: boolean;
   private?: boolean;
+  created_at?: string;
+  state?: ThreadState;
+}
+/** One page of Delegate's tasks, newest first. */
+export interface ThreadPage {
+  threads: ThreadSummary[];
+  total: number;
+  page: number;
+  per: number;
+}
+export interface ThreadQuery {
+  page?: number;
+  per?: number;
+  /** a case-insensitive title match */
+  q?: string;
 }
 export interface Thread {
   id: string;
@@ -67,7 +85,20 @@ export interface EmployeeBody {
 
 const B = "/api/assistant";
 
-export const listThreads = () => api<{ threads: ThreadSummary[] }>(`${B}/threads`).then((r) => r.threads);
+/** The list's query string: only what's set (page 1, the default per and an empty search are left out). */
+export function threadsQuery({ page, per, q }: ThreadQuery = {}): string {
+  const p = new URLSearchParams();
+  if (page && page > 1) p.set("page", String(page));
+  if (per) p.set("per", String(per));
+  const query = q?.trim();
+  if (query) p.set("q", query);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+/** A page of Delegate's tasks (25 by default, at most 100), newest first. */
+export const listThreads = (opts: ThreadQuery = {}) => api<ThreadPage>(`${B}/threads${threadsQuery(opts)}`);
+/** The newest 100 tasks: enough for what runs, waits or finished lately (the dot and the pills). */
+export const RECENT_THREADS = 100;
 export const startThread = (message: string, isPrivate = false) =>
   api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message, private: isPrivate } });
 export const getThread = (id: string) => api<Thread>(`${B}/threads/${id}`);
