@@ -23,7 +23,8 @@ function latestPlan(msgs: Msg[]): Msg | null {
 
 /**
  * The latest plan's steps with their state: before the step the latest progress names `done`,
- * that step `now`, the rest `todo`. Every step is `done` once the latest job is done.
+ * that step `now`, the rest `todo`. Every step is `done` once the latest job is done, and
+ * while a later job (a follow-up that shared no plan of its own) runs.
  * `job_id` is the job that shared the plan, whose tool steps list under it.
  */
 export function planView(
@@ -34,7 +35,8 @@ export function planView(
   if (!plan) return null;
   const texts = planSteps(plan);
   if (!texts.length) return null;
-  const finished = job?.status === "done";
+  const earlier = !!job && !!plan.job_id && plan.job_id !== job.id;
+  const finished = job?.status === "done" || earlier;
   const current = currentStep(msgs, plan);
   return {
     job_id: plan.job_id ?? null,
@@ -77,6 +79,18 @@ export function resultSources(msg: Msg): Source[] {
     out.push({ n, title, url: typeof url === "string" && url ? url : null });
   }
   return out;
+}
+
+/** The source addresses a result's text may link to: each listed source's http(s) `url`. */
+export function resultLinks(sources: Source[]): Set<string> {
+  return new Set(sources.flatMap((s) => (s.url && /^https?:\/\//i.test(s.url) ? [s.url] : [])));
+}
+
+/** What Copy puts on the clipboard: the text, then its sources ("n. title – url"). */
+export function copyText(text: string, sources: Source[]): string {
+  if (!sources.length) return text;
+  const lines = sources.map((s) => `${s.n}. ${s.title}${s.url ? ` – ${s.url}` : ""}`);
+  return `${text}\n\nSources:\n${lines.join("\n")}`;
 }
 
 /** The latest `result` message, if any. */

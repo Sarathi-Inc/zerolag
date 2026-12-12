@@ -3,6 +3,7 @@ import { threadHref, type Job, type Msg, type ThreadSummary } from "@/lib/assist
 import {
   SEEN_KEY,
   clock,
+  copyText,
   delegateDot,
   DOT_LABEL,
   finishedIn,
@@ -12,6 +13,7 @@ import {
   planView,
   readSeen,
   receipt,
+  resultLinks,
   resultSources,
   stepGroups,
   taskBase,
@@ -62,6 +64,11 @@ describe("planView", () => {
     const second = msg("p2", "plan", { steps: ["Shorten"] }, "2026-12-12T10:05:00Z", "j2");
     const v = planView([plan, progress(3, "2026-12-12T10:00:09Z"), second], job("running", { id: "j2" }));
     expect(v?.steps).toEqual([{ text: "Shorten", state: "todo" }]);
+  });
+  it("marks every step done while a planless follow-up job runs", () => {
+    const v = planView([plan, progress(2, "2026-12-12T10:00:05Z")], job("running", { id: "j2" }));
+    expect(v?.steps.map((s) => s.state)).toEqual(["done", "done", "done"]);
+    expect(v?.job_id).toBe("j1");
   });
   it("marks every step done when the latest job is done", () => {
     const v = planView([plan, progress(1, "2026-12-12T10:00:05Z")], job("done"));
@@ -220,5 +227,31 @@ describe("delegateDot", () => {
     expect(DOT_LABEL.working).toBe("working");
     expect(DOT_LABEL.waiting).toBe("waiting for your OK");
     expect(DOT_LABEL.done).toBe("finished");
+  });
+});
+
+describe("copyText", () => {
+  it("appends the sources, one line each, with no url when there is none", () => {
+    const sources = [
+      { n: 1, title: "B pricing", url: "https://b.example/pricing" },
+      { n: 2, title: "C pricing", url: null },
+    ];
+    expect(copyText("Cheapest is B [1].", sources)).toBe(
+      "Cheapest is B [1].\n\nSources:\n1. B pricing – https://b.example/pricing\n2. C pricing",
+    );
+  });
+  it("is just the text without sources", () => {
+    expect(copyText("Done.", [])).toBe("Done.");
+  });
+});
+
+describe("resultLinks", () => {
+  it("is the http(s) urls of the sources only", () => {
+    const links = resultLinks([
+      { n: 1, title: "a", url: "https://a.example/x" },
+      { n: 2, title: "b", url: null },
+      { n: 3, title: "c", url: "javascript:alert(1)" },
+    ]);
+    expect([...links]).toEqual(["https://a.example/x"]);
   });
 });
