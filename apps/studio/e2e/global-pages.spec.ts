@@ -2,13 +2,18 @@ import { test, expect, expectNoA11yViolations } from "./fixtures";
 
 // Usage and Settings → Model tokens are covered against the real API in usage.spec.ts and
 // settings-tokens.spec.ts; these keep the layout checks for the global pages.
-test("settings sections", async ({ page }) => {
+test("settings sections: profile, time zone, for developers; the theme is the sidebar switch", async ({ page }) => {
   await page.goto("/settings");
-  await expect(page.getByRole("heading", { name: "Appearance" })).toBeVisible();
+  for (const name of ["Profile", "Time zone", "For developers"]) {
+    await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
+  }
+  await expect(page.getByRole("heading", { level: 3, name: "Model tokens" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "Use the gateway" })).toBeVisible();
   await expect(page.getByText("http://localhost:8000/gateway").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy gateway URL" })).toBeVisible();
-  await page.getByRole("radio", { name: "Dark" }).click();
-  await expect(page.locator("html")).toHaveClass(/dark/);
+  // Appearance is gone: the sidebar switch is the one theme control.
+  await expect(page.getByRole("heading", { name: "Appearance" })).toHaveCount(0);
+  await expect(page.getByRole("radiogroup", { name: "Theme" })).toHaveCount(0);
 });
 
 for (const path of ["/usage", "/settings", "/connections"]) {

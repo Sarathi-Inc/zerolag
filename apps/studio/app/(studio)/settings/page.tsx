@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useTheme } from "next-themes";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { CloudOff, Copy, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
@@ -17,7 +16,6 @@ import { TimezoneSetting } from "@/components/studio/employee/timezone-setting";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -209,24 +207,12 @@ function CreateTokenDialog({
   );
 }
 
-const THEMES = [
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-  { value: "system", label: "System" },
-];
-
 export default function Page() {
   const { id: userId, email } = useSession();
   const fullName = useStudio((s) => s.fullNames[userId]);
   const [tokens, setTokens] = useState<ModelToken[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [creating, setCreating] = useState(false);
-  const { theme, setTheme } = useTheme();
-  const mounted = useSyncExternalStore(
-    () => () => {},
-    () => true,
-    () => false,
-  );
 
   const load = useCallback(() => {
     listTokens().then(
@@ -261,7 +247,7 @@ export default function Page() {
 
   return (
     <div className="mx-auto w-full max-w-[860px] pt-6 md:pt-8">
-      <PageHeader title="Settings" description="Your profile, model tokens and preferences." />
+      <PageHeader title="Settings" description="Your profile, your time zone, and keys for calling Zerolag's models from your own code." />
       <div className="mt-6 flex flex-col gap-6">
         <Section id="profile-h" title="Profile">
           <dl className="grid gap-4 sm:grid-cols-2">
@@ -278,87 +264,79 @@ export default function Page() {
           </dl>
         </Section>
 
-        <Section id="timezone-h" title="Time zone" description="Used for your AI employees' schedules.">
+        <Section id="timezone-h" title="Time zone" description="The one time zone for every agent: schedules and dates use it.">
           <TimezoneSetting />
         </Section>
 
         <Section
-          id="tokens-h"
-          title="Model tokens"
-          description="Call Zerolag's models from your own code. Spend counts toward your daily cap; only the start of each token is kept on screen."
-          action={
-            <Button onClick={() => setCreating(true)} className="self-start">
-              <Plus aria-hidden="true" /> Create token
-            </Button>
-          }
+          id="developers-h"
+          title="For developers"
+          description="Call Zerolag's models from your own code. Spend counts toward your daily cap."
         >
-          {failed ? (
-            <EmptyState
-              icon={CloudOff}
-              title="Can't load your tokens"
-              body="Check your connection and try again."
-              action={<Button onClick={load}>Retry</Button>}
-            />
-          ) : tokens ? (
-            <TokenTable tokens={tokens} onRevoke={revoke} />
-          ) : (
-            <Skeleton className="h-28 rounded-card" />
-          )}
-        </Section>
+          <section aria-labelledby="tokens-h">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <h3 id="tokens-h" className="text-[15px] font-semibold text-text">
+                  Model tokens
+                </h3>
+                <p className="mt-1 text-[13px] text-muted">Only the start of each token is kept on screen.</p>
+              </div>
+              <Button onClick={() => setCreating(true)} className="self-start">
+                <Plus aria-hidden="true" /> Create token
+              </Button>
+            </div>
+            <div className="mt-3">
+              {failed ? (
+                <EmptyState
+                  icon={CloudOff}
+                  title="Can't load your tokens"
+                  body="Check your connection and try again."
+                  action={<Button onClick={load}>Retry</Button>}
+                />
+              ) : tokens ? (
+                <TokenTable tokens={tokens} onRevoke={revoke} />
+              ) : (
+                <Skeleton className="h-28 rounded-card" />
+              )}
+            </div>
+          </section>
 
-        <Section
-          id="gateway-h"
-          title="Use the gateway"
-          description="The gateway speaks the Anthropic Messages API: point any Anthropic client at it, with a model token as the key."
-        >
-          <div className="flex items-center gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
-            <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">{GATEWAY_URL}</code>
-            <Button
-              variant="tertiary"
-              size="icon"
-              className="size-8"
-              aria-label="Copy gateway URL"
-              onClick={() => void copyText(GATEWAY_URL, "Gateway URL")}
-            >
-              <Copy aria-hidden="true" />
-            </Button>
-          </div>
-          <Tabs defaultValue="python" className="mt-4 gap-4">
-            <TabsList className="h-10 w-full sm:w-fit">
-              <TabsTrigger value="python" className="sm:px-6">
-                Python
-              </TabsTrigger>
-              <TabsTrigger value="curl" className="sm:px-6">
-                curl
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="python">
-              <CodeSnippet code={SNIPPETS.python} language="python" label="Python (anthropic)" />
-            </TabsContent>
-            <TabsContent value="curl">
-              <CodeSnippet code={SNIPPETS.curl} language="bash" label="curl" />
-            </TabsContent>
-          </Tabs>
-        </Section>
-
-        <Section id="appearance-h" title="Appearance" description="Choose how Zerolag looks.">
-          <RadioGroup
-            aria-label="Theme"
-            value={mounted ? (theme ?? "system") : ""}
-            onValueChange={setTheme}
-            className="grid-cols-3 gap-2 sm:max-w-sm"
-          >
-            {THEMES.map((t) => (
-              <label
-                key={t.value}
-                htmlFor={`theme-${t.value}`}
-                className="flex cursor-pointer items-center gap-2 rounded-input border border-border px-3 py-2.5 text-[15px] text-text has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary has-data-checked:border-primary has-data-checked:bg-primary-soft"
+          <section aria-labelledby="gateway-h" className="mt-8">
+            <h3 id="gateway-h" className="text-[15px] font-semibold text-text">
+              Use the gateway
+            </h3>
+            <p className="mt-1 text-[13px] text-muted">
+              The gateway speaks the Anthropic Messages API: point any Anthropic client at it, with a model token as the key.
+            </p>
+            <div className="mt-3 flex items-center gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
+              <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">{GATEWAY_URL}</code>
+              <Button
+                variant="tertiary"
+                size="icon"
+                className="size-8"
+                aria-label="Copy gateway URL"
+                onClick={() => void copyText(GATEWAY_URL, "Gateway URL")}
               >
-                <RadioGroupItem id={`theme-${t.value}`} value={t.value} />
-                {t.label}
-              </label>
-            ))}
-          </RadioGroup>
+                <Copy aria-hidden="true" />
+              </Button>
+            </div>
+            <Tabs defaultValue="python" className="mt-4 gap-4">
+              <TabsList className="h-10 w-full sm:w-fit">
+                <TabsTrigger value="python" className="sm:px-6">
+                  Python
+                </TabsTrigger>
+                <TabsTrigger value="curl" className="sm:px-6">
+                  curl
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="python">
+                <CodeSnippet code={SNIPPETS.python} language="python" label="Python (anthropic)" />
+              </TabsContent>
+              <TabsContent value="curl">
+                <CodeSnippet code={SNIPPETS.curl} language="bash" label="curl" />
+              </TabsContent>
+            </Tabs>
+          </section>
         </Section>
       </div>
       <CreateTokenDialog open={creating} onOpenChange={setCreating} onCreated={load} />
