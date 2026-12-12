@@ -12,6 +12,8 @@ import { Ownership } from "@/components/landing/ownership";
 import { Questions } from "@/components/landing/questions";
 import { Closing } from "@/components/landing/closing";
 import { SiteFooter } from "@/components/landing/site-footer";
+import { ScrollReveal } from "@/components/landing/scroll-reveal";
+import { PointerEffects } from "@/components/landing/pointer-effects";
 
 export const metadata: Metadata = {
   title: "Zerolag",
@@ -34,6 +36,8 @@ export default function Landing() {
         <Closing />
       </main>
       <SiteFooter />
+      <ScrollReveal />
+      <PointerEffects />
     </div>
   );
 }

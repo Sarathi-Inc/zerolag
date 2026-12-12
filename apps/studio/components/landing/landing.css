@@ -366,6 +366,58 @@ html:has(.zl-landing) { scroll-behavior: smooth; scroll-padding-top: 84px }
 @media (max-width: 760px) { .zl-landing .maker { grid-template-columns: 1fr } }
 .zl-landing .copy { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding-top: 24px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3) }
 
+/* Motion. The hero arrives in a short stagger on load; sections fade up once as they scroll in
+   (scroll-reveal.tsx adds `.reveal-on`, `.rv` and `.in`; with no JS nothing is hidden); the glows
+   behind the hero and the product window drift slowly. All of it stops under reduced motion. */
+@keyframes zl-rise { from { opacity: 0; transform: translateY(18px) } }
+@keyframes zl-rise-sm { from { opacity: 0; transform: translateY(8px) } }
+@keyframes zl-stage-in { from { opacity: 0; transform: translateY(40px) scale(.97) } }
+@keyframes zl-drift { 0%, 100% { transform: translate3d(0, 0, 0) scale(1) } 50% { transform: translate3d(1.5%, 2%, 0) scale(1.04) } }
+@keyframes zl-breathe { 0%, 100% { opacity: .85; transform: scale(1) } 50% { opacity: 1; transform: scale(1.05) } }
+@keyframes zl-sheen { from { background-position: 0% 50% } to { background-position: 200% 50% } }
+
+.zl-landing .hero .wrap > :is(.badge, h1, .rebus, .lead, .hero-cta, .assure) { animation: zl-rise .9s var(--ease) both }
+.zl-landing .hero .wrap > .badge { animation-delay: .05s }
+.zl-landing .hero .wrap > h1 { animation-delay: .14s }
+.zl-landing .hero .wrap > .rebus { animation-delay: .26s }
+.zl-landing .hero .wrap > .lead { animation-delay: .36s }
+.zl-landing .hero .wrap > .hero-cta { animation-delay: .46s }
+.zl-landing .hero .wrap > .assure { animation-delay: .56s }
+.zl-landing .hero .stage { animation: zl-stage-in 1.2s var(--ease) .62s both }
+.zl-landing .hero .team .row { animation: zl-rise-sm .7s var(--ease) both; animation-delay: calc(1.05s + var(--row-i, 0) * 90ms) }
+.zl-landing .hero .team .row:nth-child(2) { --row-i: 1 }
+.zl-landing .hero .team .row:nth-child(3) { --row-i: 2 }
+.zl-landing .hero .team .row:nth-child(4) { --row-i: 3 }
+.zl-landing .hero::before { animation: zl-drift 18s ease-in-out infinite }
+.zl-landing .stage::before { animation: zl-breathe 9s ease-in-out infinite }
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .zl-landing .hero h1 em { background-image: linear-gradient(100deg, var(--accent) 4%, var(--sky) 26%, var(--ok) 48%, var(--sky) 72%, var(--accent) 96%); background-size: 200% 100%; animation: zl-sheen 9s linear infinite }
+}
+
+.zl-landing.reveal-on .rv { opacity: 0; transform: translateY(26px); transition: opacity .8s var(--ease), transform .9s var(--ease); transition-delay: calc(var(--rv-i, 0) * 80ms) }
+.zl-landing.reveal-on .rv.in { opacity: 1; transform: none }
+
+/* Hover motion (pointer-effects.tsx sets the variables, for a mouse only): a glow follows the cursor
+   across the hero, the product window tilts toward it with a soft light where it points, the promise
+   cards and ownership layers get a spotlight, and the main buttons lean toward it. */
+.zl-landing .hero::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0; transition: opacity .6s var(--ease); background: radial-gradient(520px circle at var(--hx, 50%) var(--hy, 30%), color-mix(in srgb, var(--accent) 11%, transparent), transparent 70%) }
+.zl-landing .hero.lit::after { opacity: 1 }
+
+.zl-landing .hero .window { position: relative; transform: perspective(1600px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)); transition: transform .8s var(--ease) }
+.zl-landing .hero .window.tilting { transition-duration: .2s }
+.zl-landing .hero .window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .5s var(--ease); background: radial-gradient(560px circle at var(--gx, 50%) var(--gy, 0%), color-mix(in srgb, var(--accent) 8%, transparent), transparent 65%) }
+.zl-landing .hero .window.tilting::after { opacity: 1 }
+
+.zl-landing :is(.promise, .layer) { position: relative; isolation: isolate }
+.zl-landing :is(.promise, .layer)::before { content: ""; position: absolute; z-index: -1; pointer-events: none; opacity: 0; transition: opacity .4s var(--ease) }
+.zl-landing .layer::before { inset: 0; border-radius: inherit; background: radial-gradient(380px circle at var(--sx, 50%) var(--sy, 50%), color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%) }
+.zl-landing .promise::before { inset: 0 -18px -18px; border-radius: 0 0 20px 20px; background: radial-gradient(320px circle at calc(var(--sx, 50%) + 18px) var(--sy, 50%), color-mix(in srgb, var(--c-ink, var(--accent)) 10%, transparent), transparent 70%) }
+.zl-landing :is(.promise, .layer):hover::before { opacity: 1 }
+.zl-landing .promise .ic { transition: transform .5s var(--ease) }
+.zl-landing .promise:hover .ic { transform: translateY(-3px) rotate(-6deg) }
+
+.zl-landing .hero-cta > a { translate: var(--mag-x, 0px) var(--mag-y, 0px); transition-property: transform, box-shadow, background-color, translate }
+
 @media (prefers-reduced-motion: reduce) {
   html:has(.zl-landing) { scroll-behavior: auto }
   .zl-landing *, .zl-landing *::before, .zl-landing *::after { animation: none !important; transition: none !important }
