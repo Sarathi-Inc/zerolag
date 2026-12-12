@@ -133,10 +133,11 @@ test.describe("signed out", () => {
 
     await log.getByRole("link", { name: "Back to Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
-    const row = page.getByRole("list", { name: "Agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
+    // a built agent is listed with the deployed agents, not deployed yet
+    const row = page.getByRole("list", { name: "Deployed agents" }).getByRole("link", { name: new RegExp(PLAN_NAME) });
     await expect(row).toBeVisible();
-    await expect(row).toContainText("Ready");
-    await expect(page.getByRole("list", { name: "Agents" }).getByRole("link")).toHaveCount(1);
+    await expect(row).toContainText("Not deployed");
+    await expect(page.getByRole("main").getByRole("list").getByRole("link")).toHaveCount(1);
   });
 });
 
@@ -631,7 +632,7 @@ test.describe("the build", () => {
     await expect(buildCard(page).getByText(READY_TEXT)).toBeVisible({ timeout: 30_000 });
   });
 
-  test("Agents and Home chips: Building, Ready, Needs attention", async ({ page }) => {
+  test("Agents sections and filters: built, building, failed", async ({ page }) => {
     const ready = await approvedProject(page);
     const failed = await approvedProject(page, "fail-once");
     await waitForStatus(page, ready, "ready");
@@ -639,22 +640,30 @@ test.describe("the build", () => {
     const building = await approvedProject(page, "slow");
 
     await page.goto("/agents");
-    const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
-    await expect(rows).toHaveCount(3);
-    await expect(rows.nth(0)).toContainText("Building");
-    await expect(rows.nth(1)).toContainText("Needs attention");
-    await expect(rows.nth(2)).toContainText("Ready");
-    await expect(rows.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
-    await expect(rows.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
-    await expect(rows.nth(2)).toHaveAttribute("href", `/agents/${ready}`);
-    for (const [filter, label] of [
-      ["Building", "Building"],
-      ["Ready", "Ready"],
-      ["Needs attention", "Needs attention"],
-    ] as const) {
-      await page.getByRole("radiogroup", { name: "Status" }).getByRole("radio", { name: filter }).click();
-      await expect(rows).toHaveCount(1);
-      await expect(rows.first()).toContainText(label);
-    }
+    const deployed = page.getByRole("list", { name: "Deployed agents" }).getByRole("link");
+    const progress = page.getByRole("list", { name: "In progress" }).getByRole("link");
+    await expect(deployed).toHaveCount(1);
+    await expect(deployed.first()).toHaveAttribute("href", `/agents/${ready}`);
+    await expect(deployed.first()).toContainText("Not deployed");
+    // its saved tests from the build, and its first version
+    await expect(deployed.first()).toContainText(/\d+\/\d+/);
+    await expect(deployed.first()).toContainText("v1");
+    await expect(progress).toHaveCount(2);
+    await expect(progress.nth(0)).toContainText("Building");
+    await expect(progress.nth(1)).toContainText("Needs attention");
+    await expect(progress.nth(0)).toHaveAttribute("href", `/agents/new/${building}`);
+    await expect(progress.nth(1)).toHaveAttribute("href", `/agents/new/${failed}`);
+
+    const filters = page.getByRole("radiogroup", { name: "Filter agents" });
+    await filters.getByRole("radio", { name: "Needs you" }).click();
+    await expect(deployed).toHaveCount(0);
+    await expect(progress).toHaveCount(1);
+    await expect(progress.first()).toContainText("Needs attention");
+    await filters.getByRole("radio", { name: "Working" }).click();
+    await expect(progress).toHaveCount(1);
+    await expect(progress.first()).toContainText("Building");
+    await filters.getByRole("radio", { name: "Drafts" }).click();
+    await expect(deployed).toHaveCount(0);
+    await expect(progress).toHaveCount(2);
   });
 });

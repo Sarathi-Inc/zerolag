@@ -1,27 +1,59 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Bot, CloudOff, Plus, Search } from "lucide-react";
 import { listProjects, type ProjectSummary } from "@/lib/data";
-import { employeeFor, listEmployees, type EmployeeSummary } from "@/lib/employees";
-import { PageHeader } from "@/components/studio/page-header";
-import { PROJECT_STATUS_LABEL, ProjectRow } from "@/components/studio/agent-row";
+import { lastOpened, listEmployees, type EmployeeSummary } from "@/lib/employees";
+import { ROSTER_FILTERS, buildRoster, filterRoster, rosterSize, type RosterFilter } from "@/lib/roster";
+import { DeployedRosterRow, EmployeeRosterRow, InProgressRow, RosterHead } from "@/components/studio/agent-row";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
-const FILTERS = ["All", "Draft", "Building", "Ready", "Needs attention"] as const;
+function Section({
+  id,
+  title,
+  note,
+  head,
+  quiet,
+  children,
+}: {
+  id: string;
+  title: string;
+  note: string;
+  head?: string;
+  quiet?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-labelledby={id} className="mt-8 first:mt-0">
+      <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id={id} className={cn("text-[17px] font-bold tracking-tight", quiet ? "text-muted" : "text-text")}>
+          {title}
+        </h2>
+        <span className="text-[13px] text-ink-3">{note}</span>
+      </div>
+      <div className={cn("overflow-hidden rounded-card border border-border", quiet ? "bg-transparent" : "bg-surface")}>
+        {head ? <RosterHead second={head} /> : null}
+        <ul aria-labelledby={id} className="divide-y divide-border">
+          {children}
+        </ul>
+      </div>
+    </section>
+  );
+}
 
 export default function Page() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
+  const [opened, setOpened] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
+  const [filter, setFilter] = useState<RosterFilter>("All");
 
   useEffect(() => {
     let live = true;
@@ -29,9 +61,13 @@ export default function Page() {
       (p) => live && setProjects(p),
       () => live && setFailed(true),
     );
-    // AI employees get a badge; without the list they still show as agents.
+    // Without the employees list they still show, as deployed agents or drafts.
     listEmployees().then(
-      (e) => live && setEmployees(e),
+      (e) => {
+        if (!live) return;
+        setEmployees(e);
+        setOpened(lastOpened());
+      },
       () => {},
     );
     return () => {
@@ -39,40 +75,25 @@ export default function Page() {
     };
   }, [attempt]);
 
-  const shown = projects?.filter(
-    (p) =>
-      (filter === "All" || PROJECT_STATUS_LABEL[p.status] === filter) &&
-      p.title.toLowerCase().includes(query.trim().toLowerCase()),
-  );
+  const roster = projects ? buildRoster(projects, employees, opened) : null;
+  const shown = roster ? filterRoster(roster, filter, query) : null;
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
-      <PageHeader
-        title="Agents"
-        description="Everything you have built or are building."
-        actions={
-          <Link
-            href="/agents/new"
-            className="inline-flex h-10 items-center gap-2 rounded-button bg-primary-solid px-4 text-[15px] font-medium text-primary-foreground transition-colors duration-150 hover:bg-primary-solid-hover focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:outline-none"
-          >
-            <Plus className="size-4" aria-hidden="true" /> New agent
-          </Link>
-        }
-      />
-      <div className="mt-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <div className="relative md:w-72">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden="true" />
-          <Input
-            type="search"
-            aria-label="Search agents"
-            placeholder="Search agents"
-            className="pl-9"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+    <div className="mx-auto w-full max-w-[1100px] pt-6 pb-16 md:pt-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[30px] leading-[1.08] font-bold tracking-[-0.04em] text-text md:text-[38px]">Agents</h1>
+          <p className="mt-2 max-w-[62ch] text-[15.5px] text-pretty text-muted">
+            Your AI employees, and the agents you&apos;ve deployed to run on their own.
+          </p>
         </div>
-        <div role="radiogroup" aria-label="Status" className="flex flex-wrap gap-1.5">
-          {FILTERS.map((f) => (
+        <Link href="/agents/new" className={buttonVariants({ variant: "primary" })}>
+          <Plus aria-hidden="true" /> New agent
+        </Link>
+      </header>
+      <div className="mt-6 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div role="radiogroup" aria-label="Filter agents" className="flex flex-wrap gap-1.5">
+          {ROSTER_FILTERS.map((f) => (
             <label
               key={f}
               className={cn(
@@ -84,7 +105,7 @@ export default function Page() {
             >
               <input
                 type="radio"
-                name="status"
+                name="filter"
                 className="absolute inset-0 size-full cursor-pointer opacity-0"
                 checked={filter === f}
                 onChange={() => setFilter(f)}
@@ -93,8 +114,19 @@ export default function Page() {
             </label>
           ))}
         </div>
+        <div className="relative md:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden="true" />
+          <Input
+            type="search"
+            aria-label="Search agents"
+            placeholder="Search agents"
+            className="pl-9"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
       </div>
-      <div className="mt-6">
+      <div className="mt-7">
         {failed ? (
           <EmptyState
             icon={CloudOff}
@@ -111,9 +143,9 @@ export default function Page() {
               </Button>
             }
           />
-        ) : !shown ? (
+        ) : !roster || !shown ? (
           <Skeleton className="h-40 rounded-card" />
-        ) : projects!.length === 0 ? (
+        ) : rosterSize(roster) === 0 ? (
           <EmptyState
             icon={Bot}
             title="No agents yet"
@@ -124,14 +156,32 @@ export default function Page() {
               </Link>
             }
           />
-        ) : shown.length === 0 ? (
+        ) : rosterSize(shown) === 0 ? (
           <EmptyState icon={Bot} title="No agents match" body="Try a different search or filter." />
         ) : (
-          <ul aria-label="Agents" className="flex flex-col gap-2">
-            {shown.map((p) => (
-              <ProjectRow key={p.id} project={p} employee={employeeFor(employees, p.id)} />
-            ))}
-          </ul>
+          <>
+            {shown.employees.length ? (
+              <Section id="ae-h" title="AI employees" note="Work for you inside Zerolag, with your apps" head="Status">
+                {shown.employees.map((r) => (
+                  <EmployeeRosterRow key={r.project.id} row={r} />
+                ))}
+              </Section>
+            ) : null}
+            {shown.deployed.length ? (
+              <Section id="ad-h" title="Deployed agents" note="Run on their own, without Zerolag" head="Runs as">
+                {shown.deployed.map((p) => (
+                  <DeployedRosterRow key={p.id} project={p} />
+                ))}
+              </Section>
+            ) : null}
+            {shown.inProgress.length ? (
+              <Section id="ip-h" title="In progress" note="Drafts, plans and builds" quiet>
+                {shown.inProgress.map((p) => (
+                  <InProgressRow key={p.id} project={p} />
+                ))}
+              </Section>
+            ) : null}
+          </>
         )}
       </div>
     </div>

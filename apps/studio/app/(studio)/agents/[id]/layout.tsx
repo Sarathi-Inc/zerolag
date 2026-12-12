@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { AgentTabs, landingTab, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
-import { employeeFor, listEmployees, type EmployeeSummary } from "@/lib/employees";
+import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -91,6 +91,14 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (ready) setLastTab(id, active);
   }, [ready, id, active, setLastTab]);
+
+  // Its results count as seen while its workspace is open (the Agents list's "New results"):
+  // marked on opening and again on leaving, so a job that finished meanwhile was seen too.
+  useEffect(() => {
+    if (!ready) return;
+    markOpened(id);
+    return () => markOpened(id);
+  }, [ready, id]);
 
   if (agent === null) notFound();
 

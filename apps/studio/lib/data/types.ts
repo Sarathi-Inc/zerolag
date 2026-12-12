@@ -381,6 +381,17 @@ export interface ProjectSummary {
   messageCount: number;
   /** its deployment's state; "running" shows as Live */
   deployment?: DeployState;
+  /** its latest plan's one-line job (the Agents list's second line) */
+  job?: string;
+  /** the live version's number */
+  version?: number;
+  /** saved tests from its latest finished run */
+  tests_passed?: number;
+  tests_total?: number;
+  /** this week (from Monday): an AI employee's finished jobs, a deployed agent's calls */
+  runs_week?: number;
+  /** an approval or an improvement waits for the person, or (an AI employee) it stopped */
+  needs_you?: boolean;
 }
 
 // --- Long-running (task) agents ---------------------------------------------------------------

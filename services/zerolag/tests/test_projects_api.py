@@ -105,7 +105,18 @@ async def test_plan_flow_list_get_message_title(c, upstream_mock):
     other = (await c.post("/api/projects", json={"prompt": "Second"})).json()
     listed = (await c.get("/api/projects")).json()
     assert [p["id"] for p in listed] == [other["id"], d["id"]]
-    assert set(listed[0]) == {"id", "title", "status", "updatedAt", "messageCount", "deployment"}
+    assert set(listed[0]) == {
+        "id",
+        "title",
+        "status",
+        "updatedAt",
+        "messageCount",
+        "deployment",
+        "runs_week",
+        "needs_you",
+    }
+    # a planned project carries its job line (the Agents list's second line)
+    assert listed[1]["job"]
     assert listed[0]["deployment"] == "none"
     assert listed[1]["title"] == "Cafe FAQ bot"
 

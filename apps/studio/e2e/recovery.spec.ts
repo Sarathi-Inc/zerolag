@@ -213,7 +213,7 @@ test("projects with no messages are not listed as agents", async ({ page }) => {
   await page.request.post("/api/projects", { data: { prompt: "Build a ticket classifier" } });
   await page.request.post("/api/projects", { data: {} });
   await page.goto("/agents");
-  const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
+  const rows = page.getByRole("list", { name: "In progress" }).getByRole("link");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Build a ticket classifier");
   await expect(rows.first()).not.toContainText("New agent");

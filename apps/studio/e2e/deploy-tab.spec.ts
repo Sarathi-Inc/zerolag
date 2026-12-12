@@ -145,9 +145,11 @@ test.describe("the Deploy tab", () => {
     expect(zip.status()).toBe(200);
     expect(zip.headers()["content-type"]).toBe("application/zip");
 
-    // Live in the Agents list
+    // running in the Agents list: reached as an API, an MCP server and an A2A agent
     await page.goto("/agents");
-    await expect(page.locator(`a[href="/agents/${id}"]`)).toContainText("Live");
+    const row = page.getByRole("list", { name: "Deployed agents" }).locator(`a[href="/agents/${id}"]`);
+    for (const how of ["API", "MCP", "A2A"]) await expect(row).toContainText(how);
+    await expect(row).not.toContainText("Not deployed");
 
     await page.goto(`/agents/${id}/deploy`);
     await page.getByRole("button", { name: "Stop" }).click();

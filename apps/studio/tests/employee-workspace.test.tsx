@@ -62,7 +62,8 @@ import {
   threadEntries,
 } from "@/components/studio/employee/employee-chat";
 import { PermissionsView, RoleView, appActions } from "@/components/studio/employee/role";
-import { ProjectRow } from "@/components/studio/agent-row";
+import { DeployedRosterRow, EmployeeRosterRow } from "@/components/studio/agent-row";
+import { buildRoster } from "@/lib/roster";
 import { TIMEZONE_HINT } from "@/components/studio/employee/timezone-setting";
 import type { Agent, EmployeePlan, ProjectAgent } from "@/lib/data";
 
@@ -345,10 +346,34 @@ describe("role, permissions and the Agents list badge", () => {
     expect(out).toContain("Gmail");
     expect(out).toContain('data-agent="prj_1"');
   });
-  it("badges an AI employee in the Agents list", () => {
-    const project = { id: "prj_1", title: "Inbox helper", status: "ready" as const, updatedAt: "2026-12-05T10:00:00Z", messageCount: 3 };
-    expect(html(createElement(ProjectRow, { project, employee: employee() }))).toContain("AI employee");
-    expect(html(createElement(ProjectRow, { project }))).not.toContain("AI employee");
+  it("lists an AI employee with its job, state and numbers, and a deployed agent with how it runs", () => {
+    const project = {
+      id: "prj_1",
+      title: "Inbox helper",
+      status: "ready" as const,
+      updatedAt: "2026-12-05T10:00:00Z",
+      messageCount: 3,
+      job: "Keeps my inbox short",
+      version: 4,
+      tests_passed: 5,
+      tests_total: 6,
+      runs_week: 3,
+    };
+    const [row] = buildRoster([project], [employee({ busy: true, last_result_at: "2026-12-05T10:00:00Z" })]).employees;
+    const out = html(createElement(EmployeeRosterRow, { row }));
+    expect(out).toContain("Inbox helper");
+    expect(out).toContain("Keeps my inbox short");
+    expect(out).toContain("Working");
+    expect(out).toContain("New results");
+    expect(out).toContain("5/6");
+    expect(out).toContain("v4");
+    expect(out).toContain("3 jobs");
+    expect(out).toContain('href="/agents/prj_1"');
+
+    const live = html(createElement(DeployedRosterRow, { project: { ...project, deployment: "running" as const } }));
+    for (const how of ["API", "MCP", "A2A"]) expect(live).toContain(how);
+    expect(live).toContain("3 calls");
+    expect(html(createElement(DeployedRosterRow, { project }))).toContain("Not deployed");
   });
 });
 

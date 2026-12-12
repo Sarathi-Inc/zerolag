@@ -1,8 +1,21 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { Bot } from "lucide-react";
-import type { Agent, DraftStatus, ProjectSummary } from "@/lib/data";
-import { EMPLOYEE_BADGE, type EmployeeSummary } from "@/lib/employees";
+import { ChevronRight } from "lucide-react";
+import type { DraftStatus, ProjectSummary } from "@/lib/data";
+import { EMPLOYEE_BADGE } from "@/lib/employees";
+import {
+  EMPLOYEE_STATE_LABEL,
+  inProgressHref,
+  initials,
+  metaLine,
+  runsAs,
+  testsPass,
+  testsText,
+  versionText,
+  weekText,
+  type EmployeeRow,
+  type EmployeeState,
+} from "@/lib/roster";
 import { cn } from "@/lib/utils";
 import { StatusChip, type Status } from "./status-chip";
 
@@ -27,33 +40,6 @@ export function EmployeeBadge({ className }: { className?: string }) {
     >
       {EMPLOYEE_BADGE}
     </span>
-  );
-}
-
-function Row({ href, name, chip, updatedAt }: { href: string; name: string; chip: ReactNode; updatedAt: string }) {
-  return (
-    <li>
-      <Link
-        href={href}
-        className="flex items-center gap-3 rounded-card border border-border bg-surface px-4 py-3 transition-colors duration-150 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-      >
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-input bg-primary-soft text-primary">
-          <Bot className="size-[18px]" aria-hidden="true" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-medium text-text">{name}</span>
-          <span className="block truncate text-[13px] text-muted sm:hidden">Updated {relativeTime(updatedAt)}</span>
-        </span>
-        {chip}
-        <span className="hidden w-28 shrink-0 text-right text-[13px] text-muted sm:block">{relativeTime(updatedAt)}</span>
-      </Link>
-    </li>
-  );
-}
-
-export function AgentRow({ agent }: { agent: Agent }) {
-  return (
-    <Row href={`/agents/${agent.id}`} name={agent.name} chip={<StatusChip status={agent.status} />} updatedAt={agent.updatedAt} />
   );
 }
 
@@ -82,35 +68,184 @@ export function ProjectStatusChip({ status, className }: { status: DraftStatus; 
   return <StatusChip status={PROJECT_CHIP[status]} label={PROJECT_STATUS_LABEL[status]} className={className} />;
 }
 
-/** One of the person's projects: a ready agent opens its overview, anything else its conversation.
- *  An AI employee always opens its workspace, with its badge and active or paused. */
-export function ProjectRow({ project, employee }: { project: ProjectSummary; employee?: EmployeeSummary | null }) {
-  if (employee)
-    return (
-      <Row
-        href={`/agents/${project.id}`}
-        name={employee.name || project.title}
-        chip={
-          <span className="flex shrink-0 items-center gap-2">
-            <EmployeeBadge />
-            <StatusChip status={employee.status === "paused" ? "paused" : "active"} />
-          </span>
-        }
-        updatedAt={project.updatedAt}
-      />
-    );
+const GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-4 min-[900px]:grid-cols-[minmax(200px,2fr)_1.2fr_.9fr_.6fr_24px] min-[900px]:gap-4 min-[900px]:px-5 min-[900px]:py-3.5 min-[1120px]:grid-cols-[minmax(220px,2.2fr)_1.3fr_.9fr_.6fr_1fr_24px]";
+const CELL = "hidden font-mono text-[12.5px] font-medium text-muted min-[900px]:block";
+const WEEK_CELL = "hidden font-mono text-[12.5px] font-medium text-muted min-[1120px]:block";
+
+/** A section's column heads (hidden on phones, where each row has one line of numbers). */
+export function RosterHead({ second }: { second: string }) {
   return (
-    <Row
-      href={project.status === "ready" ? `/agents/${project.id}` : `/agents/new/${project.id}`}
+    <div
+      aria-hidden="true"
+      className={cn(
+        GRID,
+        "hidden border-b border-border py-[11px] font-mono text-[11.5px] font-bold tracking-[0.07em] text-ink-3 uppercase min-[900px]:grid min-[900px]:py-[11px]",
+      )}
+    >
+      <span>Name</span>
+      <span>{second}</span>
+      <span>Saved tests</span>
+      <span>Version</span>
+      <span className="hidden min-[1120px]:block">This week</span>
+      <span />
+    </div>
+  );
+}
+
+function Avatar({ name, tone }: { name: string; tone: "employee" | "deployed" }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid size-10 shrink-0 place-items-center rounded-full text-[13px] font-bold",
+        tone === "employee" ? "bg-primary-soft text-primary-ink" : "bg-surface-muted text-text",
+      )}
+    >
+      {initials(name)}
+    </span>
+  );
+}
+
+function RosterLink({
+  href,
+  name,
+  sub,
+  tone,
+  status,
+  project,
+  kind,
+}: {
+  href: string;
+  name: string;
+  sub: string | undefined;
+  tone: "employee" | "deployed";
+  status: ReactNode;
+  project: ProjectSummary;
+  kind: "employee" | "deployed";
+}) {
+  const tests = testsText(project);
+  return (
+    <li>
+      <Link
+        href={href}
+        className={cn(
+          GRID,
+          "group transition-colors duration-150 hover:bg-surface-muted/60 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset",
+        )}
+      >
+        <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-3 min-[900px]:col-auto min-[900px]:row-auto">
+          <Avatar name={name} tone={tone} />
+          <span className="min-w-0">
+            <b className="block truncate text-[14.5px] font-semibold text-text">{name}</b>
+            {sub ? <small className="block truncate text-[12.5px] text-ink-3">{sub}</small> : null}
+          </span>
+        </span>
+        <span className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 min-[900px]:col-auto min-[900px]:row-auto">
+          {status}
+        </span>
+        <span className={cn(CELL, tests && (testsPass(project) ? "text-success" : "text-warning"))}>{tests ?? "—"}</span>
+        <span className={CELL}>{versionText(project) ?? "—"}</span>
+        <span className={WEEK_CELL}>{weekText(project, kind)}</span>
+        <span className="col-start-1 row-start-3 font-mono text-[12px] font-medium text-ink-3 min-[900px]:hidden">
+          {metaLine(project, kind)}
+        </span>
+        <ChevronRight
+          aria-hidden="true"
+          className="col-start-2 row-span-3 row-start-1 size-4 text-ink-3 transition-transform duration-150 group-hover:translate-x-[3px] group-hover:text-text min-[900px]:col-auto min-[900px]:row-auto min-[900px]:row-span-1"
+        />
+      </Link>
+    </li>
+  );
+}
+
+const STATE_CHIP: Record<EmployeeState, Status> = {
+  needs: "needs_attention",
+  working: "active",
+  paused: "paused",
+  active: "completed",
+};
+
+/** The "New results" chip: it finished a job since the person last opened it. */
+export function NewResultsChip() {
+  return (
+    <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-primary-soft px-2.5 text-xs font-semibold text-primary-ink">
+      New results
+    </span>
+  );
+}
+
+/** An AI employee: name and job, its state, saved tests, version and jobs this week. */
+export function EmployeeRosterRow({ row }: { row: EmployeeRow }) {
+  const { project, employee, state } = row;
+  return (
+    <RosterLink
+      href={`/agents/${project.id}`}
+      name={employee.name || project.title}
+      sub={project.job}
+      tone="employee"
+      kind="employee"
+      project={project}
+      status={
+        <>
+          <StatusChip status={STATE_CHIP[state]} label={EMPLOYEE_STATE_LABEL[state]} />
+          {row.newResults ? <NewResultsChip /> : null}
+        </>
+      }
+    />
+  );
+}
+
+/** A deployed agent: how it is reached (API, MCP, A2A), saved tests, version, calls this week. */
+export function DeployedRosterRow({ project }: { project: ProjectSummary }) {
+  const how = runsAs(project);
+  return (
+    <RosterLink
+      href={`/agents/${project.id}`}
       name={project.title}
-      chip={
-        project.deployment === "running" ? (
-          <StatusChip status="active" label="Live" />
+      sub={project.job}
+      tone="deployed"
+      kind="deployed"
+      project={project}
+      status={
+        Array.isArray(how) ? (
+          <span className="flex flex-wrap gap-1">
+            <span className="sr-only">Runs as </span>
+            {how.map((h) => (
+              <span
+                key={h}
+                className="rounded-md bg-surface-muted px-[7px] py-[5px] font-mono text-[11px] leading-none font-semibold text-muted"
+              >
+                {h}
+              </span>
+            ))}
+          </span>
         ) : (
-          <ProjectStatusChip status={project.status} />
+          <StatusChip
+            status={project.deployment === "failed" ? "needs_attention" : project.deployment === "deploying" ? "in_progress" : "waiting"}
+            label={how}
+          />
         )
       }
-      updatedAt={project.updatedAt}
     />
+  );
+}
+
+/** A draft, a plan waiting for approval, or a build: opens its conversation. Quiet, one line. */
+export function InProgressRow({ project }: { project: ProjectSummary }) {
+  return (
+    <li>
+      <Link
+        href={inProgressHref(project)}
+        className="flex items-center gap-3 px-4 py-3 transition-colors duration-150 hover:bg-surface-muted/60 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset min-[900px]:px-5"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[14px] font-medium text-text">{project.title}</span>
+          <span className="block truncate text-[12.5px] text-ink-3">Updated {relativeTime(project.updatedAt)}</span>
+        </span>
+        <ProjectStatusChip status={project.status} />
+        <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-ink-3" />
+      </Link>
+    </li>
   );
 }

@@ -130,16 +130,19 @@ test("agents filter and search", async ({ page }) => {
   await page.request.post("/api/projects", { data: { prompt: "Build a support agent" } });
   await page.request.post("/api/projects/" + draft.id + "/messages", { data: { text: "Make it more formal" } });
   await page.goto("/agents");
-  const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
+  // drafts are listed quietly, In progress
+  const rows = page.getByRole("list", { name: "In progress" }).getByRole("link");
   await expect(rows).toHaveCount(2);
-  const filters = page.getByRole("radiogroup", { name: "Status" }).getByRole("radio");
-  await expect(filters).toHaveCount(5);
-  for (const [i, name] of ["All", "Draft", "Building", "Ready", "Needs attention"].entries()) {
+  await expect(page.getByRole("heading", { name: "AI employees" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Deployed agents" })).toHaveCount(0);
+  const filters = page.getByRole("radiogroup", { name: "Filter agents" }).getByRole("radio");
+  await expect(filters).toHaveCount(4);
+  for (const [i, name] of ["All", "Needs you", "Working", "Drafts"].entries()) {
     await expect(filters.nth(i)).toHaveAccessibleName(name);
   }
-  await page.getByRole("radio", { name: "Ready" }).click();
+  await page.getByRole("radio", { name: "Needs you" }).click();
   await expect(page.getByText("No agents match")).toBeVisible();
-  await page.getByRole("radio", { name: "Draft" }).click();
+  await page.getByRole("radio", { name: "Drafts" }).click();
   await expect(rows).toHaveCount(2);
   await page.getByRole("radio", { name: "All" }).click();
   await page.getByRole("searchbox", { name: "Search agents" }).fill("support");
