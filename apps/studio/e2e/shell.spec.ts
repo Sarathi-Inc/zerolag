@@ -130,8 +130,9 @@ test.describe("palette", () => {
     await page.keyboard.press("Control+k");
     await expect(palette(page)).toBeVisible();
     await palette(page).getByRole("combobox").fill("usage");
-    // Make it a job comes first, but the page that matches is the one selected
-    await expect(palette(page).getByRole("option").first()).toContainText("Make it a job");
+    // Delegate and Make it a job come first, but the page that matches is the one selected
+    await expect(palette(page).getByRole("option").nth(0)).toContainText("Delegate: “usage”");
+    await expect(palette(page).getByRole("option").nth(1)).toContainText("Make it a job");
     await expect(palette(page).getByRole("option", { name: /^Usage/, selected: true })).toBeVisible();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/usage$/);
