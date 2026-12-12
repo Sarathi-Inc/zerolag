@@ -6,9 +6,12 @@ from sqlalchemy import select, update
 from test_builder_loop import PW
 from test_commit_before_response import ProbeOnResponse, _as, _signed_up
 
+from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantThread
 from zerolag.builder.models import Project
+from zerolag.employees.models import Employee
 from zerolag.knowledge import jobs
-from zerolag.knowledge.models import IngestJob, KbSetting
+from zerolag.knowledge.models import AgentConnection, IngestJob, KbSetting
 from zerolag.proxy.metering import UsageEvent  # noqa: F401
 from zerolag.proxy.tokens import ModelToken  # noqa: F401
 from zerolag_knowledge.ingest.embed import FakeEmbedder
@@ -189,7 +192,7 @@ async def test_upload_limits_and_filenames(kapp, monkeypatch) -> None:
         r = await _upload(c, url, "three.txt", "hello")
         assert (r.status_code, r.json()["detail"]) == (
             409,
-            "This knowledge base already has 200 documents.",
+            "This collection already has 200 documents.",
         )
         assert (await c.post(url, json={})).status_code == 415
     finally:
@@ -521,6 +524,7 @@ async def test_list_reports_counts_and_connected_agents(kapp) -> None:
         kb = await _company_kb(c)
         empty = (await c.get("/api/knowledge/bases")).json()[0]
         assert empty["connected_agents"] == 0
+        assert empty["read_by"] == []
         assert empty["indexed_count"] == 0 and empty["updated_at"] is None
         assert (
             await _upload(c, f"/api/knowledge/bases/{kb}/documents", "a.txt", ALPHA)
@@ -534,12 +538,51 @@ async def test_list_reports_counts_and_connected_agents(kapp) -> None:
             assert r.status_code == 200
         row = (await c.get("/api/knowledge/bases")).json()[0]
         assert row["connected_agents"] == 1
+        assert [r["agent_id"] for r in row["read_by"]] == [on]
+        assert all(isinstance(r["name"], str) for r in row["read_by"])
         assert row["indexed_count"] == 1 and row["queued_count"] == 0
         assert row["document_count"] == 1 and row["updated_at"]
         assert (await other.get("/api/knowledge/bases")).json() == []
     finally:
         await c.aclose()
         await other.aclose()
+
+
+async def test_read_by_names_an_employee_as_everywhere_else(kapp) -> None:
+    """`read_by` uses the shared shown name: an AI employee by its chat title (as Connections'
+    `used_by` and the employee routes do), another agent by its title."""
+    c = await _user(kapp, "readers@example.com")
+    try:
+        kb = await _company_kb(c)
+        async with kapp.state.sessionmaker() as s:
+            owner = await s.scalar(select(User.id).where(User.email == "readers@example.com"))
+            employee = Project(owner_id=owner, title="Project title", prompt="", status="ready")
+            plain = Project(owner_id=owner, title="Another helper", prompt="", status="ready")
+            s.add_all([employee, plain])
+            await s.flush()
+            thread = AssistantThread(owner_id=owner, title="Chat title", agent_id=employee.id)
+            s.add(thread)
+            await s.flush()
+            s.add(
+                Employee(
+                    project_id=employee.id,
+                    owner_id=owner,
+                    prd_version=1,
+                    chat_thread_id=thread.id,
+                )
+            )
+            s.add_all(
+                [AgentConnection(agent_id=p.id, kb_id=kb, enabled=True) for p in (employee, plain)]
+            )
+            employee_id, plain_id = employee.id, plain.id
+            await s.commit()
+        row = (await c.get("/api/knowledge/bases")).json()[0]
+        assert row["read_by"] == [
+            {"agent_id": plain_id, "name": "Another helper"},
+            {"agent_id": employee_id, "name": "Chat title"},
+        ]
+    finally:
+        await c.aclose()
 
 
 async def test_kb_search_is_scoped_to_that_base_and_owner(kapp) -> None:

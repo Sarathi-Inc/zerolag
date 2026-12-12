@@ -338,7 +338,7 @@ def _permission(r: StandingPermission, logins: dict[str, str]) -> dict[str, Any]
         # Studio shows this sentence, never the saved login's id.
         name = logins.get(r.action.split(":", 1)[1])
         p["label"] = (
-            f"Use your saved login “{name}”" if name else "Use a saved login that was deleted"
+            f"Use your website login “{name}”" if name else "Use a website login that was deleted"
         )
     return p
 

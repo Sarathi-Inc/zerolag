@@ -26,7 +26,6 @@ export const PALETTE_PAGES: readonly { label: string; href: string }[] = [
   { label: "Knowledge", href: "/knowledge" },
   { label: "Memory", href: "/memory" },
   { label: "Connections", href: "/connections" },
-  { label: "Browser", href: "/browser" },
   { label: "Usage", href: "/usage" },
   { label: "Settings", href: "/settings" },
 ];

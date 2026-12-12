@@ -57,7 +57,7 @@ CLAIMER = f"{socket.gethostname()}:{os.getpid()}"
 
 GATEWAY_DOWN = "The model service didn't answer. Try again."
 INTERRUPTED = "Processing was interrupted. It will run again."
-KB_DELETED = "The knowledge base was deleted."
+KB_DELETED = "The collection was deleted."
 GENERIC_FAILURE = "This document couldn't be processed. Try again."
 
 

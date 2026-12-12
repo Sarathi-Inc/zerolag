@@ -218,29 +218,22 @@ test.describe("signed out", () => {
     await page.getByLabel("Workspace URL").fill("acme");
     await page.getByRole("button", { name: "Create workspace" }).click();
 
-    await expect(page.getByRole("heading", { name: "What will you build first?" })).toBeVisible();
-    await expect(page.getByRole("radio")).toHaveCount(4);
-    await page.getByRole("radio", { name: /Customer FAQ assistant/ }).click();
-    await page.getByRole("button", { name: "Continue" }).click();
-
-    await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
-    await page.getByRole("link", { name: "Go to your workspace" }).click();
-    // the chosen starter begins a new agent with its prompt as the first message
-    await page.waitForURL(/\/agents\/new\/prj_[^/?]+$/);
-    await expect(page.getByRole("log", { name: "Conversation" }).getByText(/^Build a customer FAQ assistant/)).toBeVisible();
+    // no template step: the workspace name, then straight to Home
+    await expect(page).toHaveURL(/\/home$/);
     if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
     await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
   });
 
 });
 
-test("onboarding skip goes to Home without starting an agent", async ({ page }) => {
+test("onboarding has no template step and starts no agent", async ({ page }) => {
   await page.goto("/onboarding");
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByText("What will you build first?")).toHaveCount(0);
   await page.getByLabel("Workspace name").fill("Acme");
   await page.getByRole("button", { name: "Create workspace" }).click();
-  await page.getByRole("button", { name: "Skip" }).click();
-  await page.getByRole("link", { name: "Go to your workspace" }).click();
   await expect(page).toHaveURL(/\/home$/);
+  expect(await (await page.request.get("/api/projects")).json()).toHaveLength(0);
 });
 
 test("auth split hides the art panel below 900px", async ({ page }, info) => {

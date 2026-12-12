@@ -6,6 +6,9 @@ import { str } from "@/lib/assistant";
 import { ALREADY_HANDLED, CLOSE_QUESTION, DECLINE_CARD_LABEL, approveMemory, rejectMemory, undoMemory } from "@/lib/memory";
 import { Button } from "@/components/ui/button";
 
+const doneWord = (approved: boolean, keep: boolean) =>
+  keep ? (approved ? "Kept" : "Not kept") : approved ? "Approved" : "Rejected";
+
 /** Approve or reject a waiting memory (a save, or a removal): shared by the chat and the Memory page. */
 export function DecisionCard({
   memoryId,
@@ -16,6 +19,8 @@ export function DecisionCard({
   newer,
   fromDecline,
   onDone,
+  keep = false,
+  meta,
 }: {
   memoryId: string;
   text: string;
@@ -28,15 +33,21 @@ export function DecisionCard({
   /** The memory came from a declined action. */
   fromDecline?: boolean;
   onDone?: () => void;
+  /** The Memory page's words: Keep / Don't keep instead of Approve / Reject. */
+  keep?: boolean;
+  /** A small line under the text (the Memory page's kind and source). */
+  meta?: string;
 }) {
-  const [state, setState] = useState<"open" | "busy" | "Approved" | "Rejected" | typeof ALREADY_HANDLED>("open");
+  const [state, setState] = useState<"open" | "busy" | "done" | typeof ALREADY_HANDLED>("open");
+  const [approved, setApproved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function decide(approve: boolean) {
     setState("busy");
     setError(null);
     try {
       await (approve ? approveMemory(memoryId) : rejectMemory(memoryId));
-      setState(approve ? "Approved" : "Rejected");
+      setApproved(approve);
+      setState("done");
       onDone?.();
     } catch (e) {
       if (e instanceof ApiError && (e.status === 404 || e.status === 409)) {
@@ -72,18 +83,19 @@ export function DecisionCard({
         </>
       )}
       {was && !removal ? <p className="text-[13px] break-words text-muted">Replaces: {was}</p> : null}
+      {meta ? <p className="text-xs text-muted">{meta}</p> : null}
       {state === "open" || state === "busy" ? (
         <div className="flex gap-2">
           <Button size="sm" disabled={state === "busy"} onClick={() => void decide(true)}>
-            Approve
+            {keep ? "Keep" : "Approve"}
           </Button>
           <Button size="sm" variant="secondary" disabled={state === "busy"} onClick={() => void decide(false)}>
-            Reject
+            {keep ? "Don't keep" : "Reject"}
           </Button>
         </div>
       ) : (
         <p role="status" className="text-[13px] text-muted">
-          {state}
+          {state === "done" ? doneWord(approved, keep) : state}
         </p>
       )}
       {error ? (

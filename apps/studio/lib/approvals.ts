@@ -208,7 +208,7 @@ export const isLoginRequest = (item: Partial<Pick<ApprovalItem, "app" | "action"
   item.app === "browser" && item.action === "use_login";
 /** The item's heading: app and action, or what a browser item asks. */
 export function itemTitle(item: Pick<ApprovalItem, "app" | "action">): string {
-  if (isLoginRequest(item)) return "Browser · Use a saved login";
+  if (isLoginRequest(item)) return "Browser · Use a website login";
   if (isBrowserItem(item)) return "Browser · Commit a step";
   return `${appName(item.app)} · ${actionName(item.action)}`;
 }

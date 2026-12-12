@@ -20,10 +20,10 @@ describe("summary line", () => {
   it("counts only indexed documents and honours both switches", () => {
     const s = summarize(k());
     expect(s).toEqual({ used: 2, total: 5, bases: 2 });
-    expect(summaryLine(s)).toBe("Using 2 of 5 documents from 2 knowledge bases");
+    expect(summaryLine(s)).toBe("Using 2 of 5 documents from 2 collections");
   });
   it("uses singular forms", () => {
-    expect(summaryLine({ used: 1, total: 1, bases: 1 })).toBe("Using 1 of 1 document from 1 knowledge base");
+    expect(summaryLine({ used: 1, total: 1, bases: 1 })).toBe("Using 1 of 1 document from 1 collection");
   });
 });
 

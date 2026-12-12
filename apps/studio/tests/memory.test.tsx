@@ -14,10 +14,13 @@ import { MemoryList } from "@/components/studio/memory/memory-list";
 import { startThread, type Msg } from "@/lib/assistant";
 import { MemoryWaiting } from "@/components/studio/memory/memory-waiting";
 import {
+  FILTERS,
   FULL_WARNING,
   approveMemory,
+  countLine,
+  filterMemories,
+  sourceLine,
   kindLabel,
-  appliesLabel,
   notifyIfMemoryMessages,
   onMemoryChanged,
   rejectMemory,
@@ -102,12 +105,46 @@ describe("memory chat messages", () => {
 });
 
 describe("memory page", () => {
-  it("groups by kind and hides Waiting when empty", () => {
+  it("lists what it remembers with a group filter and the count, and hides Waiting when empty", () => {
     const out = page([row({ id: "a" }), row({ id: "b", kind: "person", text: "Sam is my manager" })]);
-    expect(out).toContain("What Zerolag remembers");
-    expect(out).toContain(kindLabel("preference"));
-    expect(out).toContain(kindLabel("person"));
+    expect(out).toContain("What it remembers");
+    expect(out).toContain("2 of 500");
+    for (const label of ["All", "How you like things", "People", "Facts", "Corrections"]) expect(out).toContain(`>${label}</button>`);
+    expect(out).toContain('aria-pressed="true"');
+    expect(out).toContain("Prefers short answers");
+    expect(out).toContain("Sam is my manager");
     expect(out).not.toContain("Waiting for you");
+    expect(out).not.toContain("Your company");
+  });
+  it("maps each stored kind to its group", () => {
+    expect(kindLabel("preference")).toBe("How you like things");
+    expect(kindLabel("person")).toBe("People");
+    expect(kindLabel("fact")).toBe("Facts");
+    expect(kindLabel("correction")).toBe("Corrections");
+    expect(FILTERS.map((f) => f.value)).toEqual(["all", "preference", "person", "fact", "correction"]);
+  });
+  it("filters to one group, pinned and locked first", () => {
+    const rows = [
+      row({ id: "a", kind: "fact" }),
+      row({ id: "b", kind: "person" }),
+      row({ id: "c", kind: "fact", locked: true, pinned: true }),
+      row({ id: "d", kind: "fact", status: "waiting" }),
+    ];
+    expect(filterMemories(rows, "all").map((r) => r.id)).toEqual(["c", "a", "b"]);
+    expect(filterMemories(rows, "fact").map((r) => r.id)).toEqual(["c", "a"]);
+    expect(filterMemories(rows, "correction")).toEqual([]);
+  });
+  it("says where each memory came from", () => {
+    const at = "2026-12-09T10:00:00Z";
+    expect(sourceLine(row({ source_kind: "owner", agent: "You", created_at: at }))).toBe("You added this · 9 Dec");
+    expect(sourceLine(row({ source_kind: "chat", agent: "Delegate", thread_id: "t1", created_at: at }))).toBe(
+      "Learned in a Delegate task · 9 Dec",
+    );
+    expect(sourceLine(row({ source_kind: "chat", agent: "Ava", agent_id: "prj_ava", thread_id: "t1", created_at: null }))).toBe(
+      "Learned by Ava",
+    );
+    expect(sourceLine(row({ source_kind: "decline", agent: null, created_at: null }))).toBe("From an action you declined");
+    expect(countLine(42)).toBe("42 of 500");
   });
   it("shows Waiting for you, with removals as Forget this?", () => {
     const out = page([row({ id: "w", status: "waiting" }), row({ id: "w2", status: "waiting", removes_id: "a" })]);
@@ -115,12 +152,23 @@ describe("memory page", () => {
     expect(out).toContain("Remember this?");
     expect(out).toContain("Forget this?");
   });
+  it("Waiting asks Keep or Don't keep for a new memory, with its group and source", () => {
+    const out = page([row({ id: "w", status: "waiting", agent: "Delegate", thread_id: "t1" })]);
+    expect(out).toContain("Not used until you keep them");
+    expect(out).toContain(">Keep</button>");
+    expect(out).toContain("Don&#x27;t keep");
+    expect(out).not.toContain(">Approve</button>");
+    expect(out).toContain("How you like things · Learned in a Delegate task");
+    const removal = page([row({ id: "w2", status: "waiting", removes_id: "a" })]);
+    expect(removal).toContain(">Approve</button>");
+  });
   it("Waiting shows the fact a replacement would close", () => {
     const out = page([row({ id: "w", status: "waiting", text: "Lives in Rome", replaces_text: "Lives in Paris" })]);
     expect(out).toContain("Replaces: Lives in Paris");
   });
-  it("shows history ranges", () => {
+  it("shows history ranges, folded under the list", () => {
     const out = page([row({ status: "closed", valid_to: "2026-12-05T10:00:00Z" })]);
+    expect(out).toContain("<details");
     expect(out).toContain("History");
     expect(out).toContain("from 2026-12-01 to 2026-12-05");
   });
@@ -136,7 +184,7 @@ describe("memory page", () => {
     expect(out).toContain("Inferred");
     expect(out).toContain("Learned by Mailer");
     expect(out).toContain('href="/delegate/t9"');
-    expect(out).toContain("Used 2026-12-04");
+    expect(out).toContain("Used 4 Dec");
     expect(out).toContain("Edit");
     expect(out).toContain("Delete");
   });
@@ -161,9 +209,6 @@ describe("memory page", () => {
     expect(own).not.toContain("Unpin");
     expect(own).not.toContain(">Pin<");
     expect(own).not.toMatch(/Pin\s*<\/button>/);
-  });
-  it("labels", () => {
-    expect(appliesLabel(row({ applies_label: "Everywhere" }))).toBe("Everywhere");
   });
 });
 
@@ -260,5 +305,27 @@ describe("plan 2: declines, close suggestions, badge events", () => {
     off();
     await rejectMemory("c1");
     expect(seen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the Memory page's side column", () => {
+  it("has on/off, sensitive topics, your data and what is kept elsewhere", async () => {
+    const { MemorySettingsView } = await import("@/components/studio/memory/memory-settings");
+    const out = renderToStaticMarkup(
+      createElement(MemorySettingsView, {
+        settings: { memory_enabled: true, memory_sensitive: false },
+        onChanged: () => {},
+        onDeleted: () => {},
+      }),
+    );
+    expect(out).toContain("Remember things about me");
+    expect(out).toContain("Include sensitive topics");
+    expect(out).toContain("Export (JSON)");
+    expect(out).toContain("Delete everything");
+    expect(out).toContain("Kept somewhere else");
+    expect(out).toContain('href="/knowledge"');
+    expect(out).toContain("Learning tab");
+    expect(out).toContain("Setup tab");
+    expect(out).not.toContain("Never remember");
   });
 });

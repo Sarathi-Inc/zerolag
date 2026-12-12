@@ -18,7 +18,6 @@ describe("paletteItems", () => {
       "Knowledge",
       "Memory",
       "Connections",
-      "Browser",
       "Usage",
       "Settings",
       "Helper One",
@@ -26,6 +25,8 @@ describe("paletteItems", () => {
     ]);
     expect(items[0]).toEqual({ label: "Home", hint: "Page", href: "/home" });
     expect(items.find((i) => i.label === "Connections")?.href).toBe("/connections");
+    // Browser runs live in the task or employee that ran them; its logins are in Connections.
+    expect(items.find((i) => i.label === "Browser")).toBeUndefined();
     expect(items.at(-1)).toEqual({ label: "Helper Two", hint: "Agent", href: "/agents/prj_b" });
     expect(items.find((i) => i.label === "Delegate")?.href).toBe("/delegate");
     expect(items.some((i) => i.startAgent !== undefined || i.delegate !== undefined)).toBe(false);

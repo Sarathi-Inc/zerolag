@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
+from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.http import require_json
 from zerolag.ids import new_id
 from zerolag.knowledge import jobs
@@ -66,7 +67,7 @@ NOT_FOUND = "That isn't in your knowledge."
 DOC_NOT_FOUND = "That document isn't in your knowledge."
 TOO_BIG = "This file is larger than 50 MB."
 TOO_LARGE_REQUEST = "This upload is too large."
-TOO_MANY = "This knowledge base already has 200 documents."
+TOO_MANY = "This collection already has 200 documents."
 BAD_TYPE = "Zerolag can't read this file type yet."
 TOO_MANY_FILES = "Upload up to 20 files at a time."
 NO_FILES = "Choose at least one file to upload."
@@ -273,9 +274,15 @@ async def list_bases(scope: Scope) -> list[dict]:
 
 async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     """Per base: indexed and queued counts, the latest document time, and how many of the
-    owner's agents have it connected and switched on."""
+    owner's agents have it connected and switched on, and which (`read_by`, by name)."""
     out = {
-        i: {"indexed_count": 0, "queued_count": 0, "updated_at": None, "connected_agents": 0}
+        i: {
+            "indexed_count": 0,
+            "queued_count": 0,
+            "updated_at": None,
+            "connected_agents": 0,
+            "read_by": [],
+        }
         for i in kb_ids
     }
     if not kb_ids:
@@ -318,6 +325,24 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     )
     for kb_id, n in agents.all():
         out[kb_id]["connected_agents"] = n
+    name = shown_name()
+    readers = await db.execute(
+        join_shown_name(
+            select(AgentConnection.kb_id, Project.id, name, Project.kind).join(
+                Project, Project.id == AgentConnection.agent_id
+            )
+        )
+        .where(
+            AgentConnection.kb_id.in_(kb_ids),
+            AgentConnection.enabled.is_(True),
+            Project.owner_id == scope.owner_id,
+        )
+        .order_by(name, Project.id)
+    )
+    for kb_id, agent_id, title, kind in readers.all():
+        # The owner's built-in Assistant is shown to people as Delegate.
+        shown = "Delegate" if kind == "assistant" else (title or "Agent")
+        out[kb_id]["read_by"].append({"agent_id": agent_id, "name": shown})
     return out
 
 

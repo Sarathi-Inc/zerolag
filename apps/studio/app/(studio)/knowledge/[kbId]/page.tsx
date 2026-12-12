@@ -1,5 +1,7 @@
-import { KbDetail } from "@/components/studio/knowledge/kb-detail";
+import { redirect } from "next/navigation";
 
-export default function Page() {
-  return <KbDetail />;
+/** Old links to one collection open it on the Knowledge page. */
+export default async function Page({ params }: { params: Promise<{ kbId: string }> }) {
+  const { kbId } = await params;
+  redirect(`/knowledge?kb=${encodeURIComponent(kbId)}`);
 }

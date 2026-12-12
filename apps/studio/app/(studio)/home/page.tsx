@@ -1,12 +1,8 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { Zap } from "lucide-react";
-import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
-import { startDraft } from "@/lib/data";
 import { countNewResults, listEmployees } from "@/lib/employees";
 import { HAND_OVER_HREF, getHome, greeting, needsHeadlineParts, type Home } from "@/lib/home";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -80,31 +76,11 @@ function Briefing({ home, newResults }: { home: Home; newResults: number }) {
 }
 
 function HomeContent() {
-  const router = useRouter();
-  const prompt = useSearchParams().get("prompt")?.trim() ?? "";
-  const [promptFailed, setPromptFailed] = useState(false);
-  const starting = useRef(false);
-  const starts = !!prompt && !promptFailed;
-
-  // Onboarding and old links send /home?prompt=…: start that agent straight away.
-  useEffect(() => {
-    if (!starts || starting.current) return;
-    starting.current = true;
-    startDraft(prompt).then(
-      (id) => router.replace(`/agents/new/${id}`),
-      (e) => {
-        toast(errorMessage(e, "Couldn't start that — try again."));
-        setPromptFailed(true);
-      },
-    );
-  }, [starts, prompt, router]);
-
   const [home, setHome] = useState<Home | null>(null);
   const [newResults, setNewResults] = useState(0);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (starts) return;
     let live = true;
     getHome().then(
       (h) => live && setHome(h),
@@ -118,7 +94,7 @@ function HomeContent() {
     return () => {
       live = false;
     };
-  }, [starts, attempt]);
+  }, [attempt]);
 
   function retry() {
     setFailed(false);
@@ -126,7 +102,6 @@ function HomeContent() {
     setAttempt((n) => n + 1);
   }
 
-  if (starts) return null;
   return (
     <div className="mx-auto w-full max-w-[1160px] pt-6 pb-16 md:pt-12">
       {failed ? (
@@ -147,9 +122,5 @@ function HomeContent() {
 }
 
 export default function Page() {
-  return (
-    <Suspense>
-      <HomeContent />
-    </Suspense>
-  );
+  return <HomeContent />;
 }

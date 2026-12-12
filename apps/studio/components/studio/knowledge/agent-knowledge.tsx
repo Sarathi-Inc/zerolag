@@ -170,7 +170,7 @@ export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
         <EmptyState
           icon={BookOpen}
           title="This agent has no knowledge yet"
-          body="Upload documents here for this agent alone, or add company knowledge shared with your other agents. Use the sections below."
+          body="Upload documents here for this agent alone, or add company collections shared with your other agents. Use the sections below."
         />
       ) : null}
 

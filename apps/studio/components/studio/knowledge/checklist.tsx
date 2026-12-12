@@ -51,7 +51,7 @@ function ConnectedBase({
       {open ? (
         <ul id={listId} className="border-t border-border">
           {kb.documents.length === 0 ? (
-            <li className="px-4 py-3 text-[14px] text-muted">This knowledge base has no documents yet.</li>
+            <li className="px-4 py-3 text-[14px] text-muted">This collection has no documents yet.</li>
           ) : (
             kb.documents.map((d) => {
               const chip = chipFor(d);
@@ -103,24 +103,24 @@ export function Checklist({
     <section aria-labelledby="company-knowledge-title">
       <div className="flex items-center justify-between gap-3">
         <Heading id="company-knowledge-title" className="text-xl font-semibold text-text">
-          Company knowledge
+          Company collections
         </Heading>
         <Button variant="secondary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          <Plus aria-hidden="true" /> Add company knowledge
+          <Plus aria-hidden="true" /> Add a collection
         </Button>
       </div>
       {adding ? (
         <div className="mt-3 rounded-card border border-border bg-surface p-4">
           {choices.length === 0 ? (
             <p className="text-[15px] text-muted">
-              There is no company knowledge to add yet.{" "}
+              There is no collection to add yet.{" "}
               <Link href="/knowledge" className="font-medium text-primary underline-offset-2 hover:underline">
-                Create a knowledge base
+                Create a collection
               </Link>
               .
             </p>
           ) : (
-            <ul aria-label="Company knowledge you can add" className="flex flex-col gap-2">
+            <ul aria-label="Collections you can add" className="flex flex-col gap-2">
               {choices.map((a) => (
                 <li key={a.id} className="flex items-center gap-3">
                   <span className="min-w-0 flex-1 truncate text-[15px] text-text">{a.name}</span>
@@ -144,7 +144,7 @@ export function Checklist({
         </div>
       ) : null}
       {connected.length === 0 ? (
-        <p className="mt-3 text-[15px] text-muted">No company knowledge is connected to this agent.</p>
+        <p className="mt-3 text-[15px] text-muted">No collection is connected to this agent.</p>
       ) : (
         <ul className="mt-3 flex flex-col gap-3">
           {connected.map((kb) => (

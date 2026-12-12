@@ -361,16 +361,16 @@ export function OntologyView() {
 
           <Section title="Draft from documents" note={DRAFT_NOTE}>
             {bases.length === 0 ? (
-              <p className="text-[14px] text-muted">Add a knowledge base with documents first.</p>
+              <p className="text-[14px] text-muted">Add a collection with documents first.</p>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <select
-                  aria-label="Knowledge base to draft from"
+                  aria-label="Collection to draft from"
                   className="h-10 rounded-input border border-input bg-surface px-2.5 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   value={kbId}
                   onChange={(e) => setKbId(e.target.value)}
                 >
-                  <option value="">Choose a knowledge base</option>
+                  <option value="">Choose a collection</option>
                   {bases.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}

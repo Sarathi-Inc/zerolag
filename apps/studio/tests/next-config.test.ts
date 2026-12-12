@@ -13,6 +13,7 @@ describe("next.config", () => {
       { source: "/templates", destination: "/agents/new", permanent: false },
       { source: "/assistant", destination: "/delegate", permanent: false },
       { source: "/assistant/:thread", destination: "/delegate/:thread", permanent: false },
+      { source: "/browser", destination: "/connections", permanent: false },
     ]);
   });
 

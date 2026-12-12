@@ -152,15 +152,16 @@ test("after the polling limit a calm line says it's still working", async ({ pag
   await expect(thinking(page)).toHaveCount(0);
 });
 
-test("a description queued from a ?prompt= link is still sent after a reload in the same tab", async ({ page }) => {
+test("a description queued from New agent is still sent after a reload in the same tab", async ({ page }) => {
   // hold the conversation page's first load, so the reload happens before the description is sent
   let held = true;
   await page.route(/\/api\/projects\/prj_[^/]+$/, async (route) => {
     if (held) return route.fulfill({ status: 500, json: { detail: "Unavailable" } });
     return route.continue();
   });
-  // onboarding's starter (and old links) queue the description through /home?prompt=
-  await page.goto("/home?prompt=" + encodeURIComponent("Build a ticket classifier for our inbox"));
+  // New agent queues the description, then opens the conversation that sends it
+  await page.goto("/agents/new?prompt=" + encodeURIComponent("Build a ticket classifier for our inbox"));
+  await page.getByRole("textbox", { name: "Describe the work" }).press("Enter");
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
   await expect(page.getByRole("heading", { name: "Can't reach Zerolag right now" })).toBeVisible();
   held = false;
@@ -194,18 +195,21 @@ test("text typed during a failed turn is kept; the failed message is offered to 
   await expect(sendButton(page)).toBeEnabled();
 });
 
-test("a failed ?prompt= start toasts the API's detail and stays on Home", async ({ page }) => {
+test("a failed New agent start toasts the API's detail and stays on New agent", async ({ page }) => {
   await page.route("**/api/projects", (route) =>
     route.request().method() === "POST"
       ? route.fulfill({ status: 500, json: { detail: "Zerolag is restarting. Try again in a minute." } })
       : route.continue(),
   );
-  await page.goto("/home?prompt=" + encodeURIComponent("Build a writing assistant"));
+  await page.goto("/agents/new?prompt=" + encodeURIComponent("Build a writing assistant"));
+  const box = page.getByRole("textbox", { name: "Describe the work" });
+  await box.press("Enter");
   await expect(page.getByText("Zerolag is restarting. Try again in a minute.")).toBeVisible();
-  await expect(page.getByText("Couldn't start that — try again")).toHaveCount(0);
-  // Home itself shows instead of a blank page
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(page).toHaveURL(/\/home\?prompt=/);
+  await expect(page.getByText("Couldn't start a new agent — try again")).toHaveCount(0);
+  // the page and the words stay, ready to try again
+  await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
+  await expect(box).toHaveValue("Build a writing assistant");
+  await expect(page).toHaveURL(/\/agents\/new\?prompt=/);
 });
 
 test("projects with no messages are not listed as agents", async ({ page }) => {

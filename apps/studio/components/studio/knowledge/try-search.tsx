@@ -9,19 +9,24 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { passageDate, passageSource, REFUSED } from "./doc-status";
 
-const NO_READY = "There are no ready documents in this knowledge base yet.";
+const NO_READY = "There are no ready documents in this collection yet.";
 
 /** Ask a question and see what would be found, with where it came from. No model reply. */
 export function TrySearch({
   search,
   hasReady,
   level = 2,
+  title = "Try it",
+  description = "Ask a question to see what Zerolag would find in these documents.",
 }: {
   search: (query: string) => Promise<SearchResult>;
   /** Its heading's level: 3 when it sits under a page section's h2 (an agent's Setup). */
   level?: 2 | 3;
   /** False when the base has no ready documents: an empty answer then says so. */
   hasReady?: boolean;
+  /** The heading (its region's name) and the line under it. */
+  title?: string;
+  description?: string;
 }) {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,9 +54,9 @@ export function TrySearch({
   return (
     <section aria-labelledby="try-it-title">
       <Heading id="try-it-title" className="text-xl font-semibold text-text">
-        Try it
+        {title}
       </Heading>
-      <p className="mt-1 text-[15px] text-muted">Ask a question to see what Zerolag would find in these documents.</p>
+      <p className="mt-1 text-[15px] text-muted">{description}</p>
       <form onSubmit={submit} className="mt-3 flex gap-2">
         <Input
           aria-label="Question"

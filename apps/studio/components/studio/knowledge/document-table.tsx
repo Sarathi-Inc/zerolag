@@ -18,7 +18,7 @@ export function DocumentTable({
   onChanged,
   toggle,
   kbId,
-  caption = "Documents in this knowledge base",
+  caption = "Documents in this collection",
 }: {
   documents: KnowledgeDocument[];
   onChanged: () => void;

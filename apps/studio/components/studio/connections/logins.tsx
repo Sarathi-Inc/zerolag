@@ -1,14 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
   EMPTY_LOGINS,
+  LOGINS_NOTE,
   LOGIN_HELP,
   createProfile,
   deleteProfile,
   listProfiles,
+  loginNote,
   normalizeStartUrl,
   startLoginSession,
   stopRun,
@@ -17,8 +19,9 @@ import {
 } from "@/lib/browser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
-import { LiveFrame } from "./run-detail";
+import { LiveFrame } from "@/components/studio/browser/run-detail";
 
 function AddLogin({ onSaved, onCancel }: { onSaved: () => void; onCancel: () => void }) {
   const [name, setName] = useState("");
@@ -127,47 +130,72 @@ export function Logins() {
   }, []);
 
   return (
-    <section aria-label="Saved logins" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xl font-semibold text-text">Saved logins</h2>
-        {!adding ? (
-          <Button variant="secondary" onClick={() => setAdding(true)}>
-            <Plus aria-hidden="true" /> Add login
-          </Button>
-        ) : null}
+    <section aria-labelledby="logins-h" className="mt-8">
+      <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="logins-h" className="text-[17px] font-bold tracking-tight text-text">
+          Website logins
+        </h2>
+        <span className="text-[13px] text-ink-3">{LOGINS_NOTE}</span>
       </div>
       {adding ? (
-        <AddLogin
-          onCancel={() => {
-            setAdding(false);
-            void load();
-          }}
-          onSaved={() => {
-            setAdding(false);
-            void load();
-          }}
-        />
+        <div className="mb-3">
+          <AddLogin
+            onCancel={() => {
+              setAdding(false);
+              void load();
+            }}
+            onSaved={() => {
+              setAdding(false);
+              void load();
+            }}
+          />
+        </div>
       ) : null}
       {error ? (
-        <p role="alert" className="text-[13px] text-danger">
+        <p role="alert" className="mb-3 text-[13px] text-danger">
           {error}
         </p>
       ) : null}
-      {profiles && profiles.length === 0 && !adding ? <p className="text-[13px] text-muted">{EMPTY_LOGINS}</p> : null}
-      <ul className="flex flex-col gap-2">
-        {(profiles ?? []).map((p) => (
-          <li key={p.id} className="flex items-center justify-between gap-3 rounded-card border border-border bg-surface px-4 py-3">
-            <span className="min-w-0 truncate text-[15px] font-medium text-text">{p.name}</span>
-            <Button variant="tertiary" size="icon" aria-label={`Delete ${p.name}`} onClick={() => setRemoving(p)}>
-              <Trash2 aria-hidden="true" />
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {!profiles ? (
+        <Skeleton className="h-16 rounded-card" />
+      ) : (
+        <div className="overflow-hidden rounded-card border border-border bg-surface">
+          {profiles.length > 0 ? (
+            <ul aria-labelledby="logins-h" className="divide-y divide-border">
+              {profiles.map((p) => (
+                <li key={p.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <span
+                    aria-hidden="true"
+                    className="flex size-9 shrink-0 items-center justify-center rounded-input bg-primary-soft text-primary"
+                  >
+                    <KeyRound className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-medium text-text">{p.name}</span>
+                    <span className="block text-[13px] text-muted">{loginNote(p)}</span>
+                  </span>
+                  <Button size="sm" variant="tertiary" aria-label={`Delete ${p.name}`} onClick={() => setRemoving(p)}>
+                    Delete
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : !adding ? (
+            <p className="px-4 py-3 text-[15px] text-muted">{EMPTY_LOGINS}</p>
+          ) : null}
+          {!adding ? (
+            <div className="border-t border-border px-4 py-3 first:border-t-0">
+              <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
+                <Plus aria-hidden="true" /> Add a website login
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      )}
       <ConfirmDialog
         open={!!removing}
         onOpenChange={(o) => !o && setRemoving(null)}
-        title="Delete this login?"
+        title={removing ? `Delete ${removing.name}?` : "Delete this login?"}
         description="Agents will no longer be able to use it. You can add it again later."
         confirmLabel="Delete"
         destructive

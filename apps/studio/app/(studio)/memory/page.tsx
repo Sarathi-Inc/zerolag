@@ -6,6 +6,7 @@ import { getMemorySettings, listMemories, type MemoryList as Listing, type Memor
 import { PageHeader } from "@/components/studio/page-header";
 import { MemoryList } from "@/components/studio/memory/memory-list";
 import { MemorySettingsView } from "@/components/studio/memory/memory-settings";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export default function Page() {
   const [list, setList] = useState<Listing | null>(null);
@@ -13,7 +14,7 @@ export default function Page() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    listMemories().then(setList, (e) => setError(errorMessage(e, "Memory couldn't load — try again.")));
+    listMemories().then(setList, (e) => setError(errorMessage(e, "Memory couldn't load. Try again.")));
   }, []);
   useEffect(() => {
     load();
@@ -24,15 +25,30 @@ export default function Page() {
   }, [load]);
 
   return (
-    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-8">
-      <PageHeader title="Memory" description="What Zerolag remembers about you, so agents don't have to ask twice." />
-      {error ? (
-        <p role="alert" className="text-[15px] text-danger">
-          {error}
-        </p>
-      ) : null}
-      {list ? <MemoryList memories={list.memories} count={list.count_active} onChanged={load} /> : error ? null : <p className="text-[15px] text-muted">Loading…</p>}
-      {settings ? <MemorySettingsView settings={settings} onChanged={setSettings} onDeleted={load} /> : null}
+    <div className="mx-auto w-full max-w-[1100px] pt-6 md:pt-8">
+      <PageHeader
+        title="Memory"
+        description="What Zerolag has learned about you and how you like things done. Delegate and your AI employees use it. Change or delete any of it here."
+      />
+      <div className="mt-8 grid items-start gap-8 min-[1120px]:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="min-w-0">
+          {error ? (
+            <p role="alert" className="text-[15px] text-danger">
+              {error}
+            </p>
+          ) : list ? (
+            <MemoryList memories={list.memories} count={list.count_active} onChanged={load} />
+          ) : (
+            <Skeleton className="h-60 rounded-card" />
+          )}
+        </div>
+        <aside
+          aria-label="Memory settings"
+          className="grid gap-3.5 min-[720px]:grid-cols-2 min-[1120px]:sticky min-[1120px]:top-6 min-[1120px]:grid-cols-1"
+        >
+          {settings ? <MemorySettingsView settings={settings} onChanged={setSettings} onDeleted={load} /> : null}
+        </aside>
+      </div>
     </div>
   );
 }

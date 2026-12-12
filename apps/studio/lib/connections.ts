@@ -14,6 +14,13 @@ export interface Connection {
   status: ConnectionStatus;
   has_secret: boolean;
   created_at: string | null;
+  /** The owner's agents allowed to use this app (only on the list; absent on older APIs). */
+  used_by?: AgentRef[];
+}
+
+export interface AgentRef {
+  agent_id: string;
+  name: string;
 }
 
 export interface CatalogApp {
@@ -92,6 +99,43 @@ export function statusChip(status: ConnectionStatus): { status: Status; label: s
 
 export function kindLabel(kind: ConnectionKind): string {
   return kind === "http" ? "API key" : kind === "mcp" ? "MCP server" : "App";
+}
+
+/** Expired or broken accounts go first, under "Needs attention". */
+export const needsAttention = (c: Pick<Connection, "status">) => c.status === "expired" || c.status === "error";
+
+/** "A", "A and B", "A, B and C". */
+export function nameList(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** What a Needs attention row says about the account. */
+export function attentionTitle(c: Pick<Connection, "label" | "status">): string {
+  return c.status === "expired" ? `${c.label}: sign-in expired` : `${c.label}: not working`;
+}
+
+/** Who has stopped because of it, or that nothing depends on it. */
+export function attentionText(c: Pick<Connection, "used_by" | "provider">): string {
+  const names = (c.used_by ?? []).map((u) => u.name);
+  const fix = c.provider === "composio" ? "Reconnect it to carry on." : "Remove it and add it again to carry on.";
+  if (names.length === 0) return `No agent uses it yet. ${fix}`;
+  return `${nameList(names)} can't use it until then. ${fix}`;
+}
+
+/** The confirm text on Disconnect, naming who would stop working. */
+export function disconnectText(c: Pick<Connection, "used_by">): string {
+  const names = (c.used_by ?? []).map((u) => u.name);
+  if (names.length === 0) return "No agent uses it. You can connect it again later.";
+  const verb = names.length === 1 ? "uses" : "use";
+  return `${nameList(names)} ${verb} it and will stop being able to. You can connect it again later.`;
+}
+
+/** The note beside "App accounts": "3 accounts in 2 apps". */
+export function accountsNote(list: Pick<Connection, "app">[]): string {
+  const n = list.length;
+  const apps = new Set(list.map((c) => c.app)).size;
+  return `${n} ${n === 1 ? "account" : "accounts"} in ${apps} ${apps === 1 ? "app" : "apps"}`;
 }
 
 /** Only apps connected through Composio can be signed in to again. */

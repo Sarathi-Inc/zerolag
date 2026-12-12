@@ -150,10 +150,10 @@ export function KnowledgeSection({
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[14px]">
         <dt className="text-muted">Own documents</dt>
         <dd>{knowledge.ownDocuments ? "Yes" : "No"}</dd>
-        <dt className="text-muted">Company knowledge</dt>
+        <dt className="text-muted">Company collections</dt>
         <dd>
           {knowledge.companyKnowledge.length ? (
-            <ul aria-label="Company knowledge" className="flex flex-col gap-1">
+            <ul aria-label="Company collections" className="flex flex-col gap-1">
               {knowledge.companyKnowledge.map((name) => (
                 <li key={name} className="flex flex-wrap items-center gap-2">
                   <span>{name}</span>

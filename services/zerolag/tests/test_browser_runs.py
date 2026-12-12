@@ -567,7 +567,7 @@ async def test_profiles_create_use_and_delete(app, world):
     run = await _ended(app, (await _start(app, plain, profile="Shop login"))["run_id"])
     assert world.provider.created_with == [ctx_id] and run.profile_id == profile["id"]
     out = await _start(app, plain, profile="Nope")
-    assert out == {"ok": False, "error": "That saved login wasn't found."}
+    assert out == {"ok": False, "error": "That website login wasn't found."}
     listed = (await owner.get("/api/browser/profiles")).json()
     assert listed[0]["last_used_at"] is not None
     r = await owner.delete(f"/api/browser/profiles/{profile['id']}")
@@ -615,7 +615,7 @@ async def test_an_agent_asks_before_using_a_saved_login(app, world):
         a = await s.get(Approval, out["approval_id"])
         [item] = a.items
         assert (item.app, item.action, item.risk) == ("browser", "use_login", "write")
-        assert item.label == "Let this agent use your saved login “Shop login”"
+        assert item.label == "Let this agent use your website login “Shop login”"
         assert a.agent_id == agent and a.token_id == tok.id
     # asking again while it waits is the same approval
     again = await _start(app, plain, profile="Shop login")
@@ -631,7 +631,7 @@ async def test_an_agent_asks_before_using_a_saved_login(app, world):
     # the permission is listed by name (never the id) and revoking it asks again
     listed = (await owner.get(f"/api/agents/{agent}/permissions")).json()["permissions"]
     assert [(p["app"], p["label"]) for p in listed] == [
-        ("browser", "Use your saved login “Shop login”")
+        ("browser", "Use your website login “Shop login”")
     ]
     action = listed[0]["action"]
     gone = await owner.delete(f"/api/agents/{agent}/permissions/browser/{action}")

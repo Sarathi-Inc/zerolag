@@ -122,10 +122,11 @@ test("Home that can't load says so and retries", async ({ page }) => {
   await expect(h1(page)).toContainText("Five things need you.");
 });
 
-test("onboarding's prompt still starts an agent", async ({ page }) => {
+test("Home ignores ?prompt: onboarding no longer hands one over, and nothing starts", async ({ page }) => {
   await page.goto("/home?prompt=Build%20a%20ticket%20classifier");
-  await page.waitForURL(/\/agents\/new\/prj_[^/?]+$/);
-  await expect(page.getByRole("log", { name: "Conversation" }).getByText("Build a ticket classifier")).toBeVisible();
+  await expect(h1(page)).toBeVisible();
+  await expect(page).toHaveURL(/\/home\?prompt=/);
+  expect(await (await page.request.get("/api/projects")).json()).toHaveLength(0);
 });
 
 for (const scheme of ["light", "dark"] as const) {
