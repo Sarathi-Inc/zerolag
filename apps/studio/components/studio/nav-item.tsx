@@ -11,9 +11,7 @@ export function NavItem({
   icon: Icon,
   active,
   collapsed,
-  primary,
   badge,
-  dot,
   onNavigate,
 }: {
   href: string;
@@ -21,11 +19,8 @@ export function NavItem({
   icon: LucideIcon;
   active: boolean;
   collapsed: boolean;
-  primary?: boolean;
-  /** a count shown beside the label (hidden when 0) */
+  /** a count beside the label (hidden when 0); a dot when collapsed */
   badge?: number;
-  /** something new to look at (an AI employee's results), when there's no count */
-  dot?: boolean;
   onNavigate?: () => void;
 }) {
   const link = (
@@ -35,34 +30,28 @@ export function NavItem({
       aria-label={collapsed ? label : undefined}
       onClick={onNavigate}
       className={cn(
-        "relative flex h-10 items-center gap-3 rounded-button px-3 text-[15px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",
+        "relative flex min-h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",
         collapsed && "justify-center px-0",
         active
-          ? "bg-primary-soft text-primary-ink"
-          : "text-text hover:bg-surface-muted",
-        primary && !active && "text-primary-ink",
+          ? "bg-surface font-semibold text-text shadow-[0_0_0_1px_var(--border),0_1px_2px_rgb(17_17_18/0.05)]"
+          : "font-medium text-muted hover:bg-surface-muted hover:text-text",
       )}
     >
       <Icon className="size-[18px] shrink-0" aria-hidden="true" />
-      {collapsed ? null : <span className="truncate">{label}</span>}
-      {badge ? (
-        <span
-          className={cn(
-            "ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary-solid px-1.5 text-xs font-semibold text-primary-foreground",
-            collapsed && "absolute top-1 right-1 ml-0 h-4 min-w-4 px-1 text-[10px]",
-          )}
-        >
+      {collapsed ? null : <span data-nav-label className="truncate">{label}</span>}
+      {badge && !collapsed ? (
+        <span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11.5px] font-bold text-primary-foreground">
           <span aria-hidden="true">{badge > 99 ? "99+" : badge}</span>
           <span className="sr-only">{badge} waiting</span>
         </span>
-      ) : dot ? (
+      ) : badge ? (
         <span
           className={cn(
-            "ml-auto size-2 shrink-0 rounded-full bg-primary-solid",
+            "ml-auto size-2 shrink-0 rounded-full bg-primary",
             collapsed && "absolute top-1.5 right-1.5 ml-0",
           )}
         >
-          <span className="sr-only">New results</span>
+          <span className="sr-only">{badge} waiting</span>
         </span>
       ) : null}
     </Link>

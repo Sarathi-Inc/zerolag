@@ -9,20 +9,25 @@ test.describe("sidebar", () => {
 
   test("sidebar order", async ({ page }) => {
     await page.goto("/home");
-    await expect(nav(page).getByRole("link")).toHaveText([
-      "New agent",
+    // the label spans, so badge digits don't count
+    await expect(nav(page).locator("[data-nav-label]")).toHaveText([
+      "Home",
+      "Assistant",
+      "Approvals",
       "Agents",
-      "Templates",
+      "Knowledge",
+      "Memory",
       "Connections",
-      "Usage",
-      "Settings",
     ]);
+    await expect(page.getByTestId("sidebar").getByText("Library", { exact: true })).toBeVisible();
   });
 
   test("active item", async ({ page }) => {
-    await page.goto("/usage");
-    await expect(nav(page).getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
+    await page.goto("/approvals");
+    await expect(nav(page).getByRole("link", { name: "Approvals" })).toHaveAttribute("aria-current", "page");
     await expect(nav(page).getByRole("link", { name: "Agents" })).not.toHaveAttribute("aria-current", "page");
+    await page.goto("/agents/new");
+    await expect(nav(page).getByRole("link", { name: "Agents" })).toHaveAttribute("aria-current", "page");
   });
 
   test("collapse persists", async ({ page }) => {
@@ -44,16 +49,39 @@ test.describe("sidebar", () => {
     await expect(page).toHaveURL(/\/home$/);
   });
 
-  test("workspace switcher and notifications", async ({ page }) => {
+  test("workspace switcher", async ({ page }) => {
     await page.goto("/home");
     await page.getByRole("button", { name: /Personal workspace/ }).click();
     await expect(page.getByRole("menuitemcheckbox", { name: "Personal workspace" })).toBeChecked();
     await expect(page.getByRole("menuitem", { name: "Teams — coming later" })).toHaveAttribute("aria-disabled", "true");
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Notifications" }).click();
-    // Level 1 sends no notifications: the popover says so rather than showing samples
-    await expect(page.getByRole("dialog")).toContainText("You're all caught up.");
-    await expect(page.getByRole("dialog").getByRole("listitem")).toHaveCount(0);
+  });
+
+  test("spend meter links to Usage", async ({ page }) => {
+    await page.goto("/home");
+    const meter = page.getByTestId("sidebar").getByRole("link", { name: /Today's model spend/ });
+    await expect(meter).toHaveAttribute("href", "/usage");
+    await expect(meter).toHaveAccessibleName(/\$\d/);
+  });
+
+  test("theme switch", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto("/home");
+    await page.getByTestId("sidebar").getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await page.reload();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await expect(page.getByTestId("sidebar").getByRole("button", { name: "Switch to light theme" })).toBeVisible();
+  });
+
+  test("Chittansh credit", async ({ page }) => {
+    await page.goto("/home");
+    await expect(page.getByRole("link", { name: "A Chittansh AI project" })).toHaveAttribute("href", "https://chittansh.com");
+  });
+
+  test("no notifications bell", async ({ page }) => {
+    await page.goto("/home");
+    await expect(page.getByTestId("sidebar")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Notifications" })).toHaveCount(0);
   });
 });
 
@@ -67,15 +95,12 @@ test("mobile drawer", async ({ page }, info) => {
   await expect(page.getByRole("dialog")).toBeHidden();
 });
 
-test("theme switch", async ({ page, account }) => {
+test("theme switch in the drawer", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "mobile only");
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/home");
-  const open = async () => {
-    if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
-    await page.getByRole("button", { name: new RegExp(account.email.slice(0, 12)) }).click();
-  };
-  await open();
-  await page.getByRole("menuitemradio", { name: "Dark" }).click();
+  await page.getByRole("button", { name: "Open menu" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Switch to dark theme" }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
   await page.reload();
   await expect(page.locator("html")).toHaveClass(/dark/);

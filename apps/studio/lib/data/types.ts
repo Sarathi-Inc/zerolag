@@ -171,14 +171,6 @@ export interface PlanVersion {
   build: { status: BuildStatus; finishedAt: string | null; casesPassed: number; casesTotal: number } | null;
 }
 
-export interface Notification {
-  id: string;
-  title: string;
-  body: string;
-  at: string;
-  read: boolean;
-}
-
 // --- Testing playground ----------------------------------------------------
 export interface TestReply {
   text: string;

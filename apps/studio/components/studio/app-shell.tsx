@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Menu } from "lucide-react";
-import { Notifications } from "./notifications";
 import { SidebarBody } from "./sidebar";
 import { Logo } from "./logo";
 import { Button } from "@/components/ui/button";
@@ -28,10 +27,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <SidebarBody collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-14 items-center gap-2 px-4 md:justify-end md:px-6 xl:px-8">
+        <div className="flex h-14 items-center gap-2 px-4 md:hidden">
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild>
-              <Button variant="tertiary" size="icon" aria-label="Open menu" className="md:hidden">
+              <Button variant="tertiary" size="icon" aria-label="Open menu">
                 <Menu />
               </Button>
             </SheetTrigger>
@@ -41,12 +40,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <SidebarBody onNavigate={() => setOpen(false)} />
             </SheetContent>
           </Sheet>
-          <Link href="/home" className="flex-1 rounded-button p-1 outline-none focus-visible:ring-2 focus-visible:ring-primary md:hidden">
+          <Link href="/home" className="flex-1 rounded-button p-1 outline-none focus-visible:ring-2 focus-visible:ring-primary">
             <Logo collapsed />
           </Link>
-          <Notifications />
         </div>
-        <main className="flex-1 px-4 pb-8 md:px-6 xl:px-8">{children}</main>
+        <main className="flex-1 px-4 pb-8 md:px-6 md:pt-14 xl:px-8">{children}</main>
       </div>
     </div>
   );

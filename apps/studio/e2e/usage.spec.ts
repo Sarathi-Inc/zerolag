@@ -92,8 +92,6 @@ test("no Prototype tag on any screen a real user reaches", async ({ page }) => {
     await expect(page.getByText(/prototype|sample data/i), path).toHaveCount(0);
     await expect(page.getByText("Arrives in the next update"), path).toHaveCount(0);
   }
-  // nor the sample notifications or a sample workspace
-  await page.getByRole("button", { name: "Notifications" }).click();
-  await expect(page.getByRole("dialog")).toContainText("You're all caught up.");
+  // nor a sample workspace
   await expect(page.getByText(/Aankit/)).toHaveCount(0);
 });
