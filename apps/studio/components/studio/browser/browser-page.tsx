@@ -6,7 +6,7 @@ import { errorMessage } from "@/lib/api";
 import { EMPTY_RUNS, POLL_EVERY_MS, duration, listRuns, stepsText, type BrowserRun } from "@/lib/browser";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Logins } from "./logins";
+import { Logins } from "@/components/studio/connections/logins";
 import { RunChip } from "./run-chip";
 import { RunDetail } from "./run-detail";
 

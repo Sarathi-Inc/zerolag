@@ -8,11 +8,15 @@ from sqlalchemy import select
 from test_builder_loop import PW
 from test_commit_before_response import ProbeOnResponse, _as, _signed_up
 
+from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantThread
+from zerolag.builder.models import Project
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.fake import FakeProvider
-from zerolag.connections.models import Connection
+from zerolag.connections.models import AgentAppPermission, Connection
 from zerolag.connections.provider import AppInfo
 from zerolag.connections.routes import read_state, sign_state
+from zerolag.employees.models import Employee
 
 JSON = {"Content-Type": "application/json"}
 
@@ -384,3 +388,51 @@ async def test_connect_is_committed_before_the_response(app, fake):
         assert probed.result == [r.json()["id"]]
     finally:
         await c.aclose()
+
+
+async def test_list_names_the_agents_that_use_each_app(app, fake):
+    """`used_by` names the owner's own agents per app (an AI employee by its chat title), never
+    another owner's agent or the built-in Delegate agent, and an unused app gets []."""
+    a = await _user(app, "a@example.com")
+    b = await _user(app, "b@example.com")
+    try:
+        await a.post("/api/connections/composio", json={"app": "gmail"})
+        await a.post("/api/connections/composio", json={"app": "app01"})
+        async with app.state.sessionmaker() as s:
+            owner_a = await s.scalar(select(User.id).where(User.email == "a@example.com"))
+            owner_b = await s.scalar(select(User.id).where(User.email == "b@example.com"))
+            mine = Project(owner_id=owner_a, title="Project title", prompt="", status="ready")
+            plain = Project(owner_id=owner_a, title="Another helper", prompt="", status="ready")
+            builtin = Project(owner_id=owner_a, kind="assistant", title="Delegate", prompt="")
+            theirs = Project(owner_id=owner_b, title="Not yours", prompt="", status="ready")
+            s.add_all([mine, plain, builtin, theirs])
+            await s.flush()
+            thread = AssistantThread(owner_id=owner_a, title="Chat title", agent_id=mine.id)
+            s.add(thread)
+            await s.flush()
+            s.add(
+                Employee(
+                    project_id=mine.id,
+                    owner_id=owner_a,
+                    prd_version=1,
+                    chat_thread_id=thread.id,
+                )
+            )
+            s.add_all(
+                [
+                    AgentAppPermission(agent_id=p.id, app="gmail")
+                    for p in (mine, plain, builtin, theirs)
+                ]
+            )
+            mine_id, plain_id = mine.id, plain.id
+            await s.commit()
+        rows = {c["app"]: c for c in (await a.get("/api/connections")).json()["connections"]}
+        assert rows["gmail"]["used_by"] == [
+            {"agent_id": plain_id, "name": "Another helper"},
+            {"agent_id": mine_id, "name": "Chat title"},
+        ]
+        assert rows["app01"]["used_by"] == []
+        assert (await b.get("/api/connections")).json()["connections"] == []
+    finally:
+        await a.aclose()
+        await b.aclose()

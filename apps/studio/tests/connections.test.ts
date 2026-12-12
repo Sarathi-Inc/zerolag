@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  accountsNote,
   addCustom,
+  attentionText,
+  attentionTitle,
   canReconnect,
   catalogPath,
   connectApp,
   customBody,
   disconnectConnection,
+  disconnectText,
   flashFor,
   kindLabel,
   listConnections,
+  nameList,
+  needsAttention,
   refreshConnection,
   searchCatalog,
   statusChip,
@@ -98,6 +104,47 @@ describe("status mapping", () => {
   });
   it("labels the kinds", () => {
     expect([kindLabel("composio"), kindLabel("http"), kindLabel("mcp")]).toEqual(["App", "API key", "MCP server"]);
+  });
+});
+
+describe("the Connections page's words", () => {
+  const one = [{ agent_id: "prj_1", name: "First helper" }];
+  const three = [...one, { agent_id: "prj_2", name: "Second" }, { agent_id: "prj_3", name: "Third" }];
+
+  it("puts expired and broken accounts under Needs attention", () => {
+    expect(needsAttention(conn({ status: "expired" }))).toBe(true);
+    expect(needsAttention(conn({ status: "error" }))).toBe(true);
+    expect(needsAttention(conn({ status: "active" }))).toBe(false);
+    expect(needsAttention(conn({ status: "pending" }))).toBe(false);
+  });
+  it("joins names in plain English", () => {
+    expect(nameList([])).toBe("");
+    expect(nameList(["A"])).toBe("A");
+    expect(nameList(["A", "B"])).toBe("A and B");
+    expect(nameList(["A", "B", "C"])).toBe("A, B and C");
+  });
+  it("says what is wrong and who is waiting on it", () => {
+    expect(attentionTitle(conn({ status: "expired" }))).toBe("Gmail: sign-in expired");
+    expect(attentionTitle(conn({ status: "error" }))).toBe("Gmail: not working");
+    expect(attentionText(conn({ used_by: one }))).toBe("First helper can't use it until then. Reconnect it to carry on.");
+    expect(attentionText(conn({}))).toBe("No agent uses it yet. Reconnect it to carry on.");
+    expect(attentionText(conn({ provider: "http", used_by: [] }))).toBe(
+      "No agent uses it yet. Remove it and add it again to carry on.",
+    );
+  });
+  it("names who would stop working on Disconnect", () => {
+    expect(disconnectText(conn({ used_by: one }))).toBe(
+      "First helper uses it and will stop being able to. You can connect it again later.",
+    );
+    expect(disconnectText(conn({ used_by: three }))).toBe(
+      "First helper, Second and Third use it and will stop being able to. You can connect it again later.",
+    );
+    expect(disconnectText(conn({ used_by: [] }))).toBe("No agent uses it. You can connect it again later.");
+    expect(disconnectText(conn({}))).toBe("No agent uses it. You can connect it again later.");
+  });
+  it("counts accounts and apps", () => {
+    expect(accountsNote([conn({})])).toBe("1 account in 1 app");
+    expect(accountsNote([conn({}), conn({ id: "con_2" }), conn({ id: "con_3", app: "slack" })])).toBe("3 accounts in 2 apps");
   });
 });
 

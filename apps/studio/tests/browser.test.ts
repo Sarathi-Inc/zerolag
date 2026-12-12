@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   TAKE_OVER_TEXT,
   isActive,
+  loginNote,
   normalizeStartUrl,
   resultText,
   safeFrameUrl,
@@ -98,5 +99,13 @@ describe("saved-login requests and permissions", () => {
     const login = { app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your saved login “Shop”" };
     expect(permissionText(login)).toBe("Use your saved login “Shop”");
     expect(permissionText({ app: "gmail", action: "send_email", created_at: null })).toBe("Gmail · Send email");
+  });
+});
+
+describe("website logins (on Connections)", () => {
+  it("says when a login was last used", () => {
+    expect(loginNote({ last_used_at: null })).toBe("Not used yet");
+    expect(loginNote({ last_used_at: "not a date" })).toBe("Not used yet");
+    expect(loginNote({ last_used_at: "2026-12-09T10:00:00Z" })).toMatch(/^Last used .+/);
   });
 });

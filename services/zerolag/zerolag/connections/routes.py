@@ -15,14 +15,17 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from zerolag.accounts.deps import Db, current_user
+from zerolag.assistant.models import AssistantThread
+from zerolag.builder.models import Project
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.custom import CustomError, build_connection
-from zerolag.connections.models import Connection
+from zerolag.connections.models import AgentAppPermission, Connection
 from zerolag.connections.provider import ConnectionProvider
 from zerolag.connections.service import provider_for, providers
+from zerolag.employees.models import Employee
 from zerolag.http import require_json
 from zerolag.ids import new_id
 from zerolag.scoped import OwnerScope, owner_scope
@@ -106,10 +109,35 @@ def _callback_url(request: Request, connection_id: str) -> str:
 # --- routes ---------------------------------------------------------------------------------
 
 
+async def _used_by(scope: OwnerScope) -> dict[str, list[dict]]:
+    """Which of the owner's agents may use each app, keyed by app slug, in one query. Only
+    the owner's own agents count; Delegate (the built-in agent that may use every connected
+    app) is left out, so the list names the agents a disconnect would really stop."""
+    name = func.coalesce(func.nullif(AssistantThread.title, ""), Project.title)
+    rows = await scope.db.execute(
+        select(AgentAppPermission.app, Project.id, name)
+        .join(Project, Project.id == AgentAppPermission.agent_id)
+        .outerjoin(Employee, Employee.project_id == Project.id)
+        .outerjoin(AssistantThread, AssistantThread.id == Employee.chat_thread_id)
+        .where(Project.owner_id == scope.owner_id, Project.kind == "agent")
+        .order_by(name, Project.id)
+    )
+    out: dict[str, list[dict]] = {}
+    for app, agent_id, agent_name in rows.all():
+        users = out.setdefault(app, [])
+        if all(u["agent_id"] != agent_id for u in users):
+            users.append({"agent_id": agent_id, "name": agent_name or "Agent"})
+    return out
+
+
 @router.get("")
 async def list_connections(request: Request, scope: Scope) -> dict:
     rows = await scope.list(Connection, order_by=Connection.created_at.desc())
-    return {"configured": _composio(request) is not None, "connections": [_dto(c) for c in rows]}
+    used_by = await _used_by(scope) if rows else {}
+    return {
+        "configured": _composio(request) is not None,
+        "connections": [{**_dto(c), "used_by": used_by.get(c.app, [])} for c in rows],
+    }
 
 
 @router.get("/catalog")

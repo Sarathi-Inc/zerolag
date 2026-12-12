@@ -21,10 +21,22 @@ for (const path of ["/usage", "/settings", "/connections"]) {
   test(`a11y ${path}`, async ({ page }) => {
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByText(/No model calls yet|No model tokens yet|Your connections/).first()).toBeVisible();
+    await expect(page.getByText(/No model calls yet|No model tokens yet|App accounts/).first()).toBeVisible();
     await expectNoA11yViolations(page);
   });
 }
+
+test("Connections: app accounts first, Connect an app opens the catalogue", async ({ page }) => {
+  await page.goto("/connections");
+  await expect(page.getByRole("heading", { level: 2, name: "App accounts" })).toBeVisible();
+  // Needs attention shows only when an account has expired or broken.
+  await expect(page.getByRole("heading", { level: 2, name: "Needs attention" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Connect an app" }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect an app" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Add a custom connection" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a custom connection" })).toBeVisible();
+});
 
 // Old addresses redirect: Connections moved, Templates became New agent's start, and the UI kit
 // lives outside the signed-in shell.

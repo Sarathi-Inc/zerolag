@@ -51,7 +51,16 @@ export const startLoginSession = (profileId: string, startUrl: string) =>
 export const POLL_EVERY_MS = 3000;
 export const TAKE_OVER_TEXT = "I need you to take over in the live view.";
 export const EMPTY_RUNS = "No browser jobs yet.";
-export const EMPTY_LOGINS = "No saved logins yet.";
+export const EMPTY_LOGINS = "No website logins yet.";
+export const LOGINS_NOTE = "For sites with no app connection. The browser signs in with these.";
+
+/** The line under a website login: when an agent last signed in with it. */
+export function loginNote(p: Pick<BrowserProfile, "last_used_at">): string {
+  if (!p.last_used_at) return "Not used yet";
+  const d = new Date(p.last_used_at);
+  if (Number.isNaN(d.getTime())) return "Not used yet";
+  return `Last used ${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })}`;
+}
 export const LOGIN_HELP = "Log in on the page below, then save the login. Zerolag never sees your password.";
 
 // --- display ---------------------------------------------------------------------------------
