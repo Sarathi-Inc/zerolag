@@ -306,10 +306,13 @@ async def test_employee_revert_pins_rules(app, _no_deploy):
         await s.commit()
     item = await _item(app, pid, oid, None, status="live", number=2)
     assert GOOD["rules"] in await _prompt(app, employee)
+    before = (await c.get(f"/api/projects/{pid}/changes")).json()
+    assert before["currentRules"] == GOOD["rules"]
 
     r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
     assert r.status_code == 200, r.text
     body = r.json()
+    assert GOOD["rules"] not in (body["currentRules"] or "")
     assert body["current"] == 1
     assert "Reverted to v1." in [ch["summary"] for ch in body["changes"]]
     assert (await _status(app, item)).status == "reverted"

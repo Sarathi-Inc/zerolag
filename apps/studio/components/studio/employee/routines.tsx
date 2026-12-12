@@ -1,22 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import type { EmployeePlan } from "@/lib/data";
 import {
   NO_ROUTINES,
-  NO_RUNS,
   getEmployee,
   lastRunText,
   routineSchedule,
-  runHref,
   runRoutine,
-  runWords,
   setRoutineEnabled,
-  whenWords,
   type EmployeeDetail,
   type Routine,
 } from "@/lib/employees";
@@ -44,10 +39,10 @@ export function RoutineCard({
 }) {
   const switchId = `routine-on-${routine.key}`;
   return (
-    <li className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5">
+    <li className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <h3 className="text-[17px] font-semibold text-text">{routine.name}</h3>
+          <h3 className="text-[15px] font-semibold text-text">{routine.name}</h3>
           <p className="mt-0.5 text-[14px] text-muted">{routineSchedule(routine)}</p>
         </div>
         <div className="flex shrink-0 items-center gap-4">
@@ -66,7 +61,7 @@ export function RoutineCard({
           </Button>
         </div>
       </div>
-      {instructions ? <p className="text-[15px] whitespace-pre-line text-text">{instructions}</p> : null}
+      {instructions ? <p className="text-[14px] whitespace-pre-line text-muted">{instructions}</p> : null}
       <p className="text-[13px] text-muted">
         <span className="font-medium text-text">Last run: </span>
         {lastRunText(routine)}
@@ -75,86 +70,51 @@ export function RoutineCard({
   );
 }
 
-export function RunList({ projectId, runs }: { projectId: string; runs: EmployeeDetail["runs"] }) {
-  if (runs.length === 0) return <p className="rounded-card border border-border bg-surface p-5 text-[15px] text-muted">{NO_RUNS}</p>;
-  return (
-    <ul aria-label="Recent runs" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
-      {runs.map((r) => (
-        <li key={r.job_id}>
-          <Link
-            href={runHref(projectId, r)}
-            className="flex items-center gap-3 px-4 py-3 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset"
-          >
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-medium text-text">{r.routine_name}</span>
-              <span className="block truncate text-[13px] text-muted">
-                {whenWords(r.started_at)}
-                {r.error ? ` · ${r.error}` : ""}
-              </span>
-            </span>
-            <span className="shrink-0 text-[13px] text-muted">{runWords(r.status)}</span>
-          </Link>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** The Routines tab, from the employee's detail: each routine with its switch and Run now, then the last 20 runs. */
+/** Role's routines, from the employee's detail: each routine with its switch, Run now and last run.
+ *  Its runs show in Work. */
 export function RoutinesView({
-  projectId,
   detail,
   plan,
+  paused = detail.status === "paused",
   pending,
   onToggle,
   onRun,
 }: {
-  projectId: string;
-  detail: EmployeeDetail;
+  detail: Pick<EmployeeDetail, "status" | "routines">;
   plan?: EmployeePlan | null;
+  /** the employee's status as the workspace knows it (it updates before the next poll) */
+  paused?: boolean;
   pending: string | null;
   onToggle: (r: Routine, enabled: boolean) => void;
   onRun: (r: Routine) => void;
 }) {
-  const paused = detail.status === "paused";
   const instructions = (r: Routine) => plan?.routines.find((p) => p.key === r.key)?.instructions;
   return (
-    <div className="flex flex-col gap-10">
-      <section aria-labelledby="routines-h" className="flex flex-col gap-4">
-        <h2 id="routines-h" className="text-xl font-semibold text-text">
-          Routines
-        </h2>
-        {paused ? <p className="text-[14px] text-muted">{PAUSED_RUN_HINT}</p> : null}
-        {detail.routines.length === 0 ? (
-          <p className="rounded-card border border-border bg-surface p-5 text-[15px] text-muted">{NO_ROUTINES}</p>
-        ) : (
-          <ul className="flex flex-col gap-3">
-            {detail.routines.map((r) => (
-              <RoutineCard
-                key={r.id}
-                routine={r}
-                instructions={instructions(r)}
-                paused={paused}
-                pending={pending === r.id}
-                onToggle={(on) => onToggle(r, on)}
-                onRun={() => onRun(r)}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-      <section aria-labelledby="runs-h" className="flex flex-col gap-4">
-        <h2 id="runs-h" className="text-xl font-semibold text-text">
-          Recent runs
-        </h2>
-        <RunList projectId={projectId} runs={detail.runs} />
-      </section>
+    <div className="flex flex-col gap-3">
+      {paused ? <p className="text-[14px] text-muted">{PAUSED_RUN_HINT}</p> : null}
+      {detail.routines.length === 0 ? (
+        <p className="text-muted">{NO_ROUTINES}</p>
+      ) : (
+        <ul aria-label="Routines" className="flex flex-col divide-y divide-border">
+          {detail.routines.map((r) => (
+            <RoutineCard
+              key={r.id}
+              routine={r}
+              instructions={instructions(r)}
+              paused={paused}
+              pending={pending === r.id}
+              onToggle={(on) => onToggle(r, on)}
+              onRun={() => onRun(r)}
+            />
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
 
 /** Loads the employee and handles the switch and Run now. */
-export function Routines({ projectId, employeeId, plan }: { projectId: string; employeeId: string; plan?: EmployeePlan | null }) {
+export function Routines({ employeeId, plan, paused }: { employeeId: string; plan?: EmployeePlan | null; paused?: boolean }) {
   const [detail, setDetail] = useState<EmployeeDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
@@ -207,12 +167,12 @@ export function Routines({ projectId, employeeId, plan }: { projectId: string; e
         {error}
       </p>
     );
-  if (!detail) return <Skeleton className="h-60 rounded-card" />;
+  if (!detail) return <Skeleton className="h-24 w-full" />;
   return (
     <RoutinesView
-      projectId={projectId}
       detail={detail}
       plan={plan}
+      paused={paused}
       pending={pending}
       onToggle={(r, on) => void toggle(r, on)}
       onRun={(r) => void run(r)}

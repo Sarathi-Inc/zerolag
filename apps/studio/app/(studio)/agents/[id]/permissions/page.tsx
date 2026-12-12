@@ -1,10 +1,5 @@
-"use client";
-
-import { useProject } from "@/components/studio/agent-context";
-import { PermissionsView } from "@/components/studio/employee/role";
-
+// An AI employee's old Permissions tab: its apps are in Role and "Always allowed" is in
+// Approvals. The agent layout redirects this URL; nothing renders here.
 export default function Page() {
-  const project = useProject();
-  if (!project) return null;
-  return <PermissionsView agentId={project.draft.id} plan={project.draft.prd?.employee} />;
+  return null;
 }
