@@ -88,7 +88,7 @@ async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
         select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.account_id == owner_id)
     )
     if kb is None:
-        raise LookupError("That knowledge base doesn't exist.")
+        raise LookupError("That collection doesn't exist.")
     doc_ids = list(await db.scalars(select(Document.id).where(Document.kb_id == kb_id)))
     for doc_id in doc_ids:
         await delete_document(db, doc_id, commit=False)
@@ -105,7 +105,7 @@ async def delete_kb(db: AsyncSession, kb_id: str, owner_id: str) -> None:
     await db.execute(
         update(IngestJob)
         .where(IngestJob.kb_id == kb_id, IngestJob.status == "running")
-        .values(status="failed", error="The knowledge base was deleted.")
+        .values(status="failed", error="The collection was deleted.")
     )
     await db.flush()
 

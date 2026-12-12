@@ -104,7 +104,7 @@ describe("validateFiles", () => {
     const { valid, invalid } = validateFiles([file("new.txt"), file("old.txt")], 200, ["old.txt"]);
     expect(valid.map((f) => f.name)).toEqual(["old.txt"]);
     expect(invalid[0].message).toBe(TOO_MANY_DOCS);
-    expect(TOO_MANY_DOCS).toBe("This knowledge base already has 200 documents.");
+    expect(TOO_MANY_DOCS).toBe("This collection already has 200 documents.");
   });
 });
 
@@ -114,6 +114,17 @@ describe("deleteWarning", () => {
     expect(deleteWarning({ name: "Policies", connected_agents: 0 })).toContain("No agents are using it.");
     expect(deleteWarning({ name: "Policies", connected_agents: 1 })).toContain("1 agent uses it");
     expect(deleteWarning({ name: "Policies", connected_agents: 3 })).toContain("3 agents use it");
+  });
+  it("names the agents that read it", async () => {
+    const { deleteWarning } = await import("@/components/studio/knowledge/kb-list");
+    const r = (name: string) => ({ agent_id: `prj_${name}`, name });
+    expect(deleteWarning({ name: "Policies", connected_agents: 1, read_by: [r("First")] })).toContain(
+      "First reads it and will stop finding these documents.",
+    );
+    expect(deleteWarning({ name: "Policies", connected_agents: 3, read_by: [r("A"), r("B"), r("C")] })).toContain(
+      "A, B and C read it",
+    );
+    expect(deleteWarning({ name: "Policies", connected_agents: 0, read_by: [] })).toContain("No agents are using it.");
   });
 });
 

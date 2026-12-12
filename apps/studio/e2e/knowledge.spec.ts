@@ -35,7 +35,7 @@ test.describe("Knowledge end to end", () => {
     await expect(page.getByRole("heading", { level: 2, name: kbName })).toBeVisible();
     await expect(page).toHaveURL(/\/knowledge\?kb=kb_/);
     const kbId = new URL(page.url()).searchParams.get("kb")!;
-    const collections = page.getByRole("navigation", { name: "Collections" });
+    const collections = page.getByRole("region", { name: "Collections" });
     await expect(collections.getByRole("button", { name: new RegExp(kbName) })).toHaveAttribute("aria-current", "true");
     await expect(collections.getByRole("button", { name: new RegExp(kbName) })).toContainText("No agent reads it yet");
 
@@ -66,10 +66,10 @@ test.describe("Knowledge end to end", () => {
     await tryIt.getByRole("button", { name: "Search" }).click();
     await expect(tryIt).toContainText("45 days");
 
-    // The agent's Setup: connect the knowledge base.
+    // The agent's Setup: connect the collection.
     await page.goto(`/agents/${agentId}/setup`);
-    const company = page.getByRole("region", { name: "Company knowledge" });
-    await company.getByRole("button", { name: "Add company knowledge" }).click();
+    const company = page.getByRole("region", { name: "Company collections" });
+    await company.getByRole("button", { name: "Add a collection" }).click();
     await company.getByRole("button", { name: `Add ${kbName}` }).click();
     await company.getByRole("button", { name: `Show documents in ${kbName}` }).click();
     await expect(company.getByRole("switch", { name: "Use Refunds", exact: true })).toBeChecked();
@@ -93,20 +93,20 @@ test.describe("Knowledge end to end", () => {
 
     // It stays off after a reload.
     await page.reload();
-    const again = page.getByRole("region", { name: "Company knowledge" });
+    const again = page.getByRole("region", { name: "Company collections" });
     await again.getByRole("button", { name: `Show documents in ${kbName}` }).click();
     await expect(again.getByRole("switch", { name: "Use Refunds", exact: true })).not.toBeChecked();
 
     // Knowledge names the agent that reads it. Then delete it: the agent no longer lists it.
     await page.goto(`/knowledge?kb=${kbId}`);
-    const list = page.getByRole("navigation", { name: "Collections" });
+    const list = page.getByRole("region", { name: "Collections" });
     await expect(list.getByRole("button", { name: new RegExp(kbName) })).toContainText("Read by");
     await page.getByRole("button", { name: `More for ${kbName}` }).click();
     await page.getByRole("menuitem", { name: "Delete collection" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
     await expect(page.getByRole("button", { name: new RegExp(kbName) })).toHaveCount(0);
     await page.goto(`/agents/${agentId}/setup`);
-    await expect(page.getByRole("heading", { name: "Company knowledge" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Company collections" })).toBeVisible();
     await expect(page.getByText(kbName)).toHaveCount(0);
 
     // An ontology: upload, make it active, and its types show.

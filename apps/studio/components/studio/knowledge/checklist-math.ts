@@ -27,7 +27,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 export function summaryLine(s: Summary): string {
   if (s.total === 0) return "No documents are ready yet";
-  return `Using ${s.used} of ${plural(s.total, "document", "documents")} from ${plural(s.bases, "knowledge base", "knowledge bases")}`;
+  return `Using ${s.used} of ${plural(s.total, "document", "documents")} from ${plural(s.bases, "collection", "collections")}`;
 }
 
 export function withDocument(k: AgentKnowledge, id: string, enabled: boolean): AgentKnowledge {

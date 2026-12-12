@@ -15,9 +15,17 @@ import {
 } from "@/components/ui/dialog";
 import { plural } from "./collections";
 
-/** The sentence that names how many agents lose a collection when it is deleted. */
-export function deleteWarning(kb: Pick<KnowledgeBase, "name" | "connected_agents">): string {
+/** "A", "A and B", "A, B and C". */
+const andList = (names: string[]) =>
+  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** The sentence that names the agents that lose a collection when it is deleted. */
+export function deleteWarning(kb: Pick<KnowledgeBase, "name" | "connected_agents"> & Partial<Pick<KnowledgeBase, "read_by">>): string {
   const base = `This removes ${kb.name} and every document in it.`;
+  const names = (kb.read_by ?? []).map((r) => r.name);
+  if (names.length) {
+    return `${base} ${andList(names)} ${names.length === 1 ? "reads" : "read"} it and will stop finding these documents.`;
+  }
   if (kb.connected_agents === 0) return `${base} No agents are using it.`;
   return `${base} ${plural(kb.connected_agents, "agent")} ${kb.connected_agents === 1 ? "uses" : "use"} it and will stop finding these documents.`;
 }

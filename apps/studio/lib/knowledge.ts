@@ -137,7 +137,7 @@ export const ALLOWED_EXTENSIONS = ["pdf", "docx", "xlsx", "csv", "md", "html", "
 
 export const TOO_BIG = "This file is larger than 50 MB.";
 export const BAD_TYPE = "Zerolag can't read this file type yet.";
-export const TOO_MANY_DOCS = "This knowledge base already has 200 documents.";
+export const TOO_MANY_DOCS = "This collection already has 200 documents.";
 export const TOO_MANY_FILES = "Upload up to 20 files at a time.";
 
 export interface FileProblem {

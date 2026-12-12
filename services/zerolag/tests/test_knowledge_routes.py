@@ -192,7 +192,7 @@ async def test_upload_limits_and_filenames(kapp, monkeypatch) -> None:
         r = await _upload(c, url, "three.txt", "hello")
         assert (r.status_code, r.json()["detail"]) == (
             409,
-            "This knowledge base already has 200 documents.",
+            "This collection already has 200 documents.",
         )
         assert (await c.post(url, json={})).status_code == 415
     finally:

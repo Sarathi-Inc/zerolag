@@ -30,13 +30,13 @@ function CollectionList({
   onNew: () => void;
 }) {
   return (
-    <nav
-      aria-label="Collections"
+    <section
+      aria-labelledby="kb-cols-h"
       className="flex flex-col gap-0.5 rounded-card border border-border bg-surface p-2.5 min-[900px]:sticky min-[900px]:top-6"
     >
-      <p aria-hidden="true" className="px-2.5 pt-1.5 pb-2 font-mono text-[11.5px] font-bold tracking-[0.08em] text-ink-3 uppercase">
+      <h2 id="kb-cols-h" className="px-2.5 pt-1.5 pb-2 font-mono text-[11.5px] font-bold tracking-[0.08em] text-ink-3 uppercase">
         Collections
-      </p>
+      </h2>
       <ul className="flex flex-col gap-0.5">
         {bases.map((kb) => {
           const current = kb.id === selected;
@@ -72,7 +72,7 @@ function CollectionList({
       >
         <Plus className="size-4" aria-hidden="true" /> New collection
       </button>
-    </nav>
+    </section>
   );
 }
 

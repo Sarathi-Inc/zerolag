@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { passageDate, passageSource, REFUSED } from "./doc-status";
 
-const NO_READY = "There are no ready documents in this knowledge base yet.";
+const NO_READY = "There are no ready documents in this collection yet.";
 
 /** Ask a question and see what would be found, with where it came from. No model reply. */
 export function TrySearch({
