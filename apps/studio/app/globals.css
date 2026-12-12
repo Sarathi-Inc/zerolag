@@ -56,49 +56,63 @@
   }
 }
 
+/* Palette and type are the landing page's (docs/superpowers/specs/assets/2026-12-12-studio-redesign-prototype.html). */
 :root {
-  --primary: #7566d8;
-  --primary-soft: #f1edff;
-  --background: #fafaf8;
+  --primary: #3b30e6;
+  --primary-soft: #eeedff;
+  --background: #fcfcfc;
   --surface: #ffffff;
-  --surface-muted: #f7f7f5;
-  --border: #eaeae6;
-  --text: #1f2027;
-  --muted: #687080;
-  --success: #169b61;
-  --warning: #c58a32;
-  --danger: #c65353;
-  --input: #7d8595;
-  --primary-solid: #7566d8;
-  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 88%, black);
-  --primary-foreground: #ffffff;
+  --surface-muted: #f3f4f5;
+  --border: #e7e8ea;
+  --text: #111112;
+  --muted: #55575b;
+  --ink-3: #6c6f74;
+  --success: #097a5d;
+  --warning: #a35400;
+  --danger: #b42318;
+  --input: #6c6f74;
+  --primary-solid: #111112;
+  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 86%, var(--background));
+  --primary-foreground: #fcfcfc;
   --danger-solid: color-mix(in srgb, var(--danger) 70%, black);
   --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
   --danger-foreground: #ffffff;
-  --shadow-float-value: 0 8px 24px -4px rgb(31 32 39 / 0.12), 0 2px 6px rgb(31 32 39 / 0.06);
+  --deep: #0e1630;
+  --deep-fg: #f3f3ff;
+  --deep-muted: #b9bed6;
+  --deep-line: #263060;
+  --deep-accent: #9c96ff;
+  --deep-ok: #45d1a8;
+  --saffron: #ff8a00;
+  --check: #0fa37f;
+  --shadow-float-value: 0 1px 2px rgb(17 17 18 / 0.04), 0 24px 56px -28px rgb(17 17 18 / 0.22);
   color-scheme: light;
 }
 
 .dark {
-  --primary: #8b7fe8;
-  --primary-soft: #2a2550;
-  --background: #141416;
-  --surface: #1b1b1f;
-  --surface-muted: #202025;
-  --border: #2c2c33;
-  --text: #ececee;
-  --muted: #9a9aa6;
-  --success: #3dbe86;
-  --warning: #d9a24e;
-  --danger: #e07070;
-  --input: #7a7a86;
-  --primary-solid: #7566d8;
-  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 88%, black);
-  --primary-foreground: #ffffff;
+  --primary: #a8a3ff;
+  --primary-soft: #25234b;
+  --background: #17171a;
+  --surface: #1d1d20;
+  --surface-muted: #202024;
+  --border: #2c2d31;
+  --text: #f3f3f4;
+  --muted: #b0b3b8;
+  --ink-3: #8f9297;
+  --success: #45d1a8;
+  --warning: #ffb15c;
+  --danger: #ff9a8f;
+  --input: #8f9297;
+  --primary-solid: #f3f3f4;
+  --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 86%, var(--background));
+  --primary-foreground: #111112;
   --danger-solid: color-mix(in srgb, var(--danger) 70%, black);
   --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
   --danger-foreground: #ffffff;
-  --shadow-float-value: 0 8px 24px -4px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  --deep: #0b1126;
+  --deep-line: #232c58;
+  --check: #2fd3a2;
+  --shadow-float-value: 0 1px 2px rgb(0 0 0 / 0.4), 0 24px 56px -28px rgb(0 0 0 / 0.8);
   color-scheme: dark;
 }
 
@@ -111,6 +125,14 @@
   --color-border: var(--border);
   --color-text: var(--text);
   --color-muted: var(--muted);
+  --color-ink-3: var(--ink-3);
+  --color-deep: var(--deep);
+  --color-deep-fg: var(--deep-fg);
+  --color-deep-muted: var(--deep-muted);
+  --color-deep-line: var(--deep-line);
+  --color-deep-accent: var(--deep-accent);
+  --color-deep-ok: var(--deep-ok);
+  --color-saffron: var(--saffron);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
@@ -134,13 +156,13 @@
   --color-danger-foreground: var(--danger-foreground);
   --color-primary-ink: color-mix(in srgb, var(--primary) 70%, var(--text));
 
-  --font-sans: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
-  --font-serif: var(--font-geist-serif), "Times New Roman", serif;
+  --font-sans: var(--font-zl-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-zl-serif), Georgia, serif;
+  --font-mono: var(--font-zl-mono), ui-monospace, monospace;
 
-  --radius-card: 14px;
-  --radius-input: 12px;
-  --radius-button: 10px;
+  --radius-card: 20px;
+  --radius-input: 14px;
+  --radius-button: 999px;
 
   --shadow-float: var(--shadow-float-value);
 }
@@ -148,9 +170,18 @@
 body {
   background: var(--background);
   color: var(--text);
-  font-family: var(--font-geist-sans), Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.5;
+}
+
+/* the landing page styles its own em */
+:where(h1, h2) em:not(.zl-landing *) {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  color: var(--primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
