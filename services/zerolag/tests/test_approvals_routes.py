@@ -397,3 +397,80 @@ async def test_executor_never_flips_a_swept_item_back(app, fake, monkeypatch):
     assert (item.status, item.error) == ("error", MSG_STOPPED)
     assert item.result_json is None
     assert item.started_at is not None
+
+
+# --- Delegate's OKs and the one "Always allowed" list --------------------------------------------
+
+
+async def _assistant(app, owner_id) -> str:
+    async with app.state.sessionmaker() as s:
+        p = Project(owner_id=owner_id, kind="assistant", title="Assistant", prompt="")
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+async def test_list_and_count_skip_delegate_approvals(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner, "Mailer")
+    delegate = await _assistant(app, owner)
+    named = await _make(app, owner, agent)
+    dev = await _make(app, owner, None, to="z@b.co")
+    theirs = await _make(app, owner, delegate, to="d@b.co")
+    try:
+        assert (await c.get("/api/approvals/count")).json() == {"pending": 2}
+        for url in ("/api/approvals", "/api/approvals?status=all"):
+            listed = (await c.get(url)).json()["approvals"]
+            assert {a["id"] for a in listed} == {named.id, dev.id}
+        # Delegate's chat still opens its own approval card.
+        assert (await c.get(f"/api/approvals/{theirs.id}")).status_code == 200
+    finally:
+        await c.aclose()
+
+
+async def _allow(app, owner_id, agent_id, action, created=None) -> None:
+    async with app.state.sessionmaker() as s:
+        row = StandingPermission(owner_id=owner_id, agent_id=agent_id, app="gmail", action=action)
+        if created:
+            row.created_at = created
+        s.add(row)
+        await s.commit()
+
+
+async def test_permissions_lists_every_agent_including_delegate(app, fake):
+    c, owner = await _user(app)
+    agent = await _project(app, owner, "Mailer")
+    delegate = await _assistant(app, owner)
+    await _allow(app, owner, agent, SEND)
+    await _allow(app, owner, delegate, SEND)
+    await _allow(app, owner, "prj_gone", SEND)  # its agent was deleted: not listed
+    try:
+        r = await c.get("/api/permissions")
+        assert r.status_code == 200
+        listed = r.json()["permissions"]
+        assert sorted((p["agent_id"], p["agent_name"], p["app"], p["action"]) for p in listed) == (
+            sorted([(agent, "Mailer", "gmail", SEND), (delegate, "Delegate", "gmail", SEND)])
+        )
+        assert all(p["created_at"] for p in listed)
+        # revoking keeps using the per-agent route
+        gone = await c.delete(f"/api/agents/{delegate}/permissions/gmail/{SEND}")
+        assert gone.status_code == 204
+        left = (await c.get("/api/permissions")).json()["permissions"]
+        assert [p["agent_id"] for p in left] == [agent]
+    finally:
+        await c.aclose()
+
+
+async def test_permissions_owner_scoped(app, fake):
+    a_client, a_owner = await _user(app, "a@example.com")
+    b_client, _ = await _user(app, "b@example.com")
+    agent = await _project(app, a_owner)
+    await _allow(app, a_owner, agent, SEND)
+    try:
+        assert (await b_client.get("/api/permissions")).json() == {"permissions": []}
+        assert len((await a_client.get("/api/permissions")).json()["permissions"]) == 1
+        r = await a_client.get("/api/permissions", headers={"x-api-key": "zlm_x"})
+        assert r.status_code == 403
+    finally:
+        await a_client.aclose()
+        await b_client.aclose()

@@ -281,7 +281,7 @@ async def test_week_counts(app):
     }
 
 
-async def test_week_counts_only_ai_employees_jobs(app):
+async def test_week_counts_employees_jobs_and_delegate_tasks(app):
     c, owner = await _user(app)
     employee = await _employee(app, owner)
     # The hidden Assistant project: an agent row with no Employee row.
@@ -295,8 +295,9 @@ async def test_week_counts_only_ai_employees_jobs(app):
         _job(owner, thread, employee, "done", created=now, ended=now),
     )
     body = await _home(c)
-    assert body["week"]["jobs_done"] == 1
-    assert [i["kind"] for i in body["feed"]] == ["job_done"]
+    # the employee's job, and the Delegate task the Assistant's job finished
+    assert body["week"]["jobs_done"] == 2
+    assert sorted(i["kind"] for i in body["feed"]) == ["delegate_done", "job_done"]
 
 
 async def test_feed_since_yesterday_newest_first(app):
@@ -473,3 +474,88 @@ async def test_feed_shows_an_approved_proposal_when_it_reached_review(app):
     assert [(f["kind"], f["at"]) for f in feed] == [
         ("proposal", reviewed.isoformat().replace("+00:00", "Z"))
     ]
+
+
+# --- Delegate: its OKs, its receipts, its tasks ---------------------------------------------------
+
+
+async def _assistant(app, owner) -> str:
+    p = Project(owner_id=owner, kind="assistant", title="Assistant", prompt="")
+    await _add(app, p)
+    return p.id
+
+
+async def _delegate_thread(app, owner, title="Plan a trip") -> str:
+    t = AssistantThread(owner_id=owner, title=title)
+    await _add(app, t)
+    return t.id
+
+
+async def test_needs_has_delegate_row(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    delegate = await _assistant(app, owner)
+    await _add(
+        app,
+        _approval(owner, agent=agent),
+        _approval(owner, agent=delegate),
+        _approval(owner, agent=delegate),
+        _memory(owner),
+    )
+    needs = (await _home(c))["needs"]
+    assert [(n["kind"], n["count"]) for n in needs] == [
+        ("approvals", 1),
+        ("delegate", 2),
+        ("memories", 1),
+    ]
+    # only Delegate's OKs waiting: no approvals row
+    c2, owner2 = await _user(app, "b@example.com")
+    await _add(app, _approval(owner2, agent=await _assistant(app, owner2)))
+    assert [(n["kind"], n["count"]) for n in (await _home(c2))["needs"]] == [("delegate", 1)]
+
+
+async def test_feed_has_one_receipt_per_delegate_task(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    trip = await _delegate_thread(app, owner, "Plan a trip")
+    broke = await _delegate_thread(app, owner, "Broke")
+    old = await _delegate_thread(app, owner, "Old")
+    now = datetime.now(UTC)
+    earlier, later = now - timedelta(hours=2), now - timedelta(minutes=5)
+    long_ago = now - timedelta(days=3)
+    await _add(
+        app,
+        _job(owner, trip, delegate, "done", created=earlier, ended=earlier),
+        _job(owner, trip, delegate, "done", created=later, ended=later),  # a reply
+        _job(owner, broke, delegate, "done", created=earlier, ended=earlier),
+        _job(owner, broke, delegate, "error", created=later, ended=later),
+        _job(owner, old, delegate, "done", created=long_ago, ended=long_ago),
+        _approval(owner, status="done", agent=delegate, decided=now - timedelta(minutes=1)),
+    )
+    feed = (await _home(c))["feed"]
+    receipts = [f for f in feed if f["kind"] == "delegate_done"]
+    assert [(f["thread_id"], f["title"], f["at"]) for f in receipts] == [
+        (trip, "Plan a trip", later.isoformat().replace("+00:00", "Z"))
+    ]
+    (approved,) = [f for f in feed if f["kind"] == "approval_approved"]
+    assert approved["agent_name"] == "Delegate"
+    assert (approved["thread_id"], approved["title"]) == (None, None)
+
+
+async def test_week_counts_delegate_tasks(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner)
+    delegate = await _assistant(app, owner)
+    employee_thread = await _thread(app, owner)
+    one, two = await _delegate_thread(app, owner), await _delegate_thread(app, owner)
+    now = datetime.now(UTC)
+    last_week = _monday_utc(now) - timedelta(days=1)
+    await _add(
+        app,
+        _job(owner, employee_thread, agent, "done", created=now, ended=now),
+        _job(owner, one, delegate, "done", created=now, ended=now),
+        _job(owner, one, delegate, "done", created=now, ended=now),  # same task
+        _job(owner, two, delegate, "error", created=now, ended=now),
+        _job(owner, two, delegate, "done", created=last_week, ended=last_week),
+    )
+    assert (await _home(c))["week"]["jobs_done"] == 2

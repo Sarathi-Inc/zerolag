@@ -11,12 +11,15 @@ from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import case, func, literal, select, union_all
+from sqlalchemy import String, case, false, func, literal, select, true, union_all
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
-from zerolag.assistant.models import AssistantJob
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import SHOWN_NAME as DELEGATE
+from zerolag.assistant.identity import assistant_project_id
+from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.connections.approvals import DECIDED
@@ -75,17 +78,28 @@ async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
     return [(pid, title) for pid, title in rows.all()]
 
 
-async def _needs(db: Db, owner: User, stopped: list[tuple[str, str]]) -> list[dict[str, Any]]:
+async def _needs(
+    db: Db, owner: User, stopped: list[tuple[str, str]], delegate: str | None
+) -> list[dict[str, Any]]:
     needs: list[dict[str, Any]] = []
-    approvals = await db.scalar(
-        select(func.count())
-        .select_from(Approval)
-        .where(Approval.owner_id == owner.id, Approval.status == "pending")
-    )
+    # Delegate's (the Assistant's) OKs get their own row: they are answered in its chat.
+    # No Assistant yet: every OK is on Approvals (a None here would compare as IS NULL).
+    is_delegate = Approval.agent_id == delegate if delegate else false()
+    not_delegate = Approval.agent_id.is_distinct_from(delegate) if delegate else true()
+    approvals, delegate_oks = (
+        await db.execute(
+            select(
+                func.count().filter(not_delegate),
+                func.count().filter(is_delegate),
+            ).where(Approval.owner_id == owner.id, Approval.status == "pending")
+        )
+    ).one()
     if approvals:
         needs.append(
             {"kind": "approvals", "count": approvals, "agent_id": None, "agent_name": None}
         )
+    if delegate_oks:
+        needs.append({"kind": "delegate", "count": delegate_oks})
     proposals = await db.execute(
         select(
             Improvement.project_id,
@@ -169,9 +183,19 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
     }
 
 
-async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
-    # AI employees' finished jobs only (the Assistant's own turns are not "jobs"), joined
-    # the way the feed joins them so the card and the feed agree.
+async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> dict[str, Any]:
+    # AI employees' finished jobs, joined the way the feed joins them so the card and the
+    # feed agree, plus Delegate's tasks: a task is a thread (a reply is another job in it).
+    tasks_done = 0
+    if delegate:
+        tasks_done = await db.scalar(
+            select(func.count(func.distinct(AssistantJob.thread_id))).where(
+                AssistantJob.owner_id == owner.id,
+                AssistantJob.agent_id == delegate,
+                AssistantJob.status == "done",
+                AssistantJob.ended_at >= since,
+            )
+        )
     jobs_done = await db.scalar(
         select(func.count())
         .select_from(AssistantJob)
@@ -215,7 +239,7 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
     return {
         "since": _iso(since),
         "since_date": since.date().isoformat(),
-        "jobs_done": jobs_done or 0,
+        "jobs_done": (jobs_done or 0) + (tasks_done or 0),
         "tests_passed": int(passed),
         "tests_total": int(total),
         "versions_approved": changes.get("version", 0),
@@ -223,13 +247,33 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
     }
 
 
-async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
-    """Newest first: employee runs, proposals, versions and reverts, approvals decided."""
+async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> list[dict[str, Any]]:
+    """Newest first: employee runs, Delegate's finished tasks, proposals, versions and
+    reverts, approvals decided. Only a Delegate task's rows carry its thread and title."""
+    none = literal(None, String)
+    # Each Delegate task's (thread's) latest job: a receipt when it finished `done`.
+    latest = (
+        select(
+            AssistantJob.thread_id,
+            AssistantJob.status,
+            AssistantJob.ended_at,
+            AssistantJob.agent_id,
+        )
+        .where(
+            AssistantJob.owner_id == owner.id,
+            AssistantJob.agent_id == delegate if delegate else false(),
+        )
+        .ext(distinct_on(AssistantJob.thread_id))
+        .order_by(AssistantJob.thread_id, AssistantJob.created_at.desc(), AssistantJob.id.desc())
+        .subquery()
+    )
     events = union_all(
         select(
             AssistantJob.ended_at.label("at"),
             case((AssistantJob.status == "done", "job_done"), else_="job_error").label("kind"),
             AssistantJob.agent_id.label("agent_id"),
+            none.label("thread_id"),
+            none.label("title"),
         )
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
         .where(
@@ -238,12 +282,27 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
             AssistantJob.status.in_(("done", "error")),
             AssistantJob.ended_at >= since,
         ),
-        select(Improvement.finished_at, literal("proposal"), Improvement.project_id).where(
+        select(
+            latest.c.ended_at,
+            literal("delegate_done"),
+            latest.c.agent_id,
+            AssistantThread.id,
+            AssistantThread.title,
+        )
+        .join(AssistantThread, AssistantThread.id == latest.c.thread_id)
+        .where(
+            AssistantThread.owner_id == owner.id,
+            latest.c.status == "done",
+            latest.c.ended_at >= since,
+        ),
+        select(
+            Improvement.finished_at, literal("proposal"), Improvement.project_id, none, none
+        ).where(
             Improvement.owner_id == owner.id,
             Improvement.status.in_(PROPOSED),
             Improvement.finished_at >= since,
         ),
-        select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id).where(
+        select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id, none, none).where(
             AgentChange.owner_id == owner.id,
             AgentChange.kind.in_(("version", "revert")),
             AgentChange.created_at >= since,
@@ -252,21 +311,38 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
             Approval.decided_at,
             case((Approval.status == "rejected", "approval_rejected"), else_="approval_approved"),
             Approval.agent_id,
+            none,
+            none,
         ).where(
             Approval.owner_id == owner.id,
             Approval.status.in_(DECIDED),
             Approval.decided_at >= since,
         ),
     ).subquery()
+    name = case((Project.kind == ASSISTANT_KIND, DELEGATE), else_=Project.title)
     rows = await db.execute(
-        select(events.c.at, events.c.kind, events.c.agent_id, Project.title)
+        select(
+            events.c.at,
+            events.c.kind,
+            events.c.agent_id,
+            name,
+            events.c.thread_id,
+            events.c.title,
+        )
         .outerjoin(Project, (Project.id == events.c.agent_id) & (Project.owner_id == owner.id))
         .order_by(events.c.at.desc(), events.c.kind)
         .limit(FEED_SHOWN)
     )
     return [
-        {"at": _iso(at), "kind": kind, "agent_id": agent_id, "agent_name": title}
-        for at, kind, agent_id, title in rows.all()
+        {
+            "at": _iso(at),
+            "kind": kind,
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "thread_id": thread_id,
+            "title": title,
+        }
+        for at, kind, agent_id, agent_name, thread_id, title in rows.all()
     ]
 
 
@@ -274,9 +350,10 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
 async def home(db: Db, owner: Owner) -> dict[str, Any]:
     week_start, yesterday = _bounds(owner.timezone, datetime.now(UTC))
     stopped = await _stopped(db, owner)
+    delegate = await assistant_project_id(db, owner.id)
     return {
-        "needs": await _needs(db, owner, stopped),
+        "needs": await _needs(db, owner, stopped, delegate),
         "team": await _team(db, owner, stopped),
-        "week": await _week(db, owner, week_start),
-        "feed": await _feed(db, owner, yesterday),
+        "week": await _week(db, owner, week_start, delegate),
+        "feed": await _feed(db, owner, yesterday, delegate),
     }

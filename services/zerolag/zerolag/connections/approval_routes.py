@@ -18,6 +18,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import SHOWN_NAME as DELEGATE
+from zerolag.assistant.identity import assistant_project_id
 from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
 from zerolag.builder.models import Project
 from zerolag.config import Settings
@@ -76,9 +79,11 @@ async def _agent_names(db: AsyncSession, owner_id: str, approvals_: list[Approva
     if not ids:
         return {}
     rows = await db.execute(
-        select(Project.id, Project.title).where(Project.owner_id == owner_id, Project.id.in_(ids))
+        select(Project.id, Project.title, Project.kind).where(
+            Project.owner_id == owner_id, Project.id.in_(ids)
+        )
     )
-    return {pid: title for pid, title in rows.all()}
+    return {pid: DELEGATE if kind == ASSISTANT_KIND else title for pid, title, kind in rows.all()}
 
 
 async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approval]) -> set[str]:
@@ -168,12 +173,22 @@ async def _expire_now(db: AsyncSession) -> None:
 # --- routes ----------------------------------------------------------------------------------
 
 
+async def _listed(db: AsyncSession, owner_id: str) -> list:
+    """The owner's approvals as the Approvals page lists them: Delegate's (the Assistant's)
+    are answered in its own chat and counted on Home, so they are left out here."""
+    where = [Approval.owner_id == owner_id]
+    delegate = await assistant_project_id(db, owner_id)
+    if delegate is not None:
+        where.append(Approval.agent_id.is_distinct_from(delegate))
+    return where
+
+
 @router.get("/approvals")
 async def list_approvals(
     request: Request, db: Db, user: Owner, status: Literal["pending", "all"] = "pending"
 ) -> dict:
     await _expire_now(db)
-    stmt = select(Approval).where(Approval.owner_id == user.id)
+    stmt = select(Approval).where(*await _listed(db, user.id))
     if status == "pending":
         stmt = stmt.where(Approval.status == "pending")
     rows = list((await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(200))).all())
@@ -189,7 +204,7 @@ async def count_pending(db: Db, user: Owner) -> dict:
     n = await db.scalar(
         select(func.count())
         .select_from(Approval)
-        .where(Approval.owner_id == user.id, Approval.status == "pending")
+        .where(*await _listed(db, user.id), Approval.status == "pending")
     )
     return {"pending": n or 0}
 
@@ -317,6 +332,17 @@ async def _own_agent(db: AsyncSession, owner_id: str, agent_id: str) -> None:
         raise HTTPException(status_code=404, detail=MSG_NOT_YOURS)
 
 
+def _permission(r: StandingPermission, logins: dict[str, str]) -> dict[str, Any]:
+    p: dict[str, Any] = {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)}
+    if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":"):
+        # Studio shows this sentence, never the saved login's id.
+        name = logins.get(r.action.split(":", 1)[1])
+        p["label"] = (
+            f"Use your saved login “{name}”" if name else "Use a saved login that was deleted"
+        )
+    return p
+
+
 @router.get("/agents/{agent_id}/permissions")
 async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
     await _own_agent(db, user.id, agent_id)
@@ -328,16 +354,34 @@ async def list_permissions(agent_id: str, db: Db, user: Owner) -> dict:
         )
     ).all()
     logins = await _login_names(db, user.id, rows)
-    out = []
-    for r in rows:
-        p: dict[str, Any] = {"app": r.app, "action": r.action, "created_at": _iso(r.created_at)}
-        if r.app == approvals.BROWSER_APP and r.action.startswith(approvals.USE_LOGIN + ":"):
-            # Studio shows this sentence, never the saved login's id.
-            name = logins.get(r.action.split(":", 1)[1])
-            p["label"] = (
-                f"Use your saved login “{name}”" if name else "Use a saved login that was deleted"
+    return {"permissions": [_permission(r, logins) for r in rows]}
+
+
+@router.get("/permissions")
+async def list_all_permissions(db: Db, user: Owner) -> dict:
+    """Every "always allow" of the owner's agents, Delegate's (the Assistant's) included, in
+    one list. Revoking stays per agent: `DELETE /api/agents/{agent_id}/permissions/...`."""
+    found = (
+        await db.execute(
+            select(StandingPermission, Project.title, Project.kind)
+            .join(
+                Project,
+                (Project.id == StandingPermission.agent_id) & (Project.owner_id == user.id),
             )
-        out.append(p)
+            .where(StandingPermission.owner_id == user.id)
+            .order_by(
+                Project.title,
+                StandingPermission.agent_id,
+                StandingPermission.app,
+                StandingPermission.action,
+            )
+        )
+    ).all()
+    logins = await _login_names(db, user.id, [r for r, _, _ in found])
+    out = []
+    for r, title, kind in found:
+        name = DELEGATE if kind == ASSISTANT_KIND else title
+        out.append({"agent_id": r.agent_id, "agent_name": name, **_permission(r, logins)})
     return {"permissions": out}
 
 

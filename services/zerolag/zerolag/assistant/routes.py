@@ -18,7 +18,7 @@ from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import steps as step_words
-from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import assistant_project_id
 from zerolag.assistant.models import (
     ACTIVE,
     AssistantJob,
@@ -27,7 +27,6 @@ from zerolag.assistant.models import (
     AssistantThread,
     message_text,
 )
-from zerolag.builder.models import Project
 from zerolag.http import require_json
 
 MSG_SESSION_ONLY = "Only you can use the Assistant."
@@ -220,10 +219,7 @@ async def _start(
 async def identity(db: Db, owner: Owner) -> dict[str, str | None]:
     """The owner's Assistant agent id, so Studio can list and revoke its standing
     permissions with the agents' permissions API. None until the Assistant first runs."""
-    agent_id = await db.scalar(
-        select(Project.id).where(Project.owner_id == owner.id, Project.kind == ASSISTANT_KIND)
-    )
-    return {"agent_id": agent_id}
+    return {"agent_id": await assistant_project_id(db, owner.id)}
 
 
 @router.get("/threads")
