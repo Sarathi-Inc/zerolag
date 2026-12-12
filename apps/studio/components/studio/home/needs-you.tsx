@@ -12,8 +12,9 @@ const ICON: Record<Need["kind"], { icon: LucideIcon; tint: string }> = {
   stopped: { icon: CircleAlert, tint: "bg-danger/10 text-danger" },
 };
 
+// the index too: two connections can share an app and label
 const key = (n: Need, i: number) =>
-  `${n.kind}-${"agent_id" in n && n.agent_id ? n.agent_id : "app" in n ? `${n.app}-${n.label ?? ""}` : i}`;
+  `${n.kind}-${"agent_id" in n && n.agent_id ? n.agent_id : "app" in n ? `${n.app}-${n.label ?? ""}` : ""}-${i}`;
 
 /** What needs the person now: one row per thing, each linking to where it is handled. */
 export function NeedsYou({ needs }: { needs: Need[] }) {
