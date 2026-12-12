@@ -219,6 +219,8 @@ def test_the_system_prompt_covers_the_rules():
     assert "waits for the person's approval" in p
     assert "prefer app_propose" in p
     assert "propose_employee" in p and "every day" in p
+    assert "# Asking" in p and "call ask_person" in p
+    assert "Never ask a question in plain text, and never ask a second time" in p
 
 
 async def test_tools_offered_and_the_browser_only_when_set_up(running):
@@ -241,6 +243,7 @@ async def test_tools_offered_and_the_browser_only_when_set_up(running):
         "share_plan",
         "progress",
         "propose_employee",
+        "ask_person",
         "final_answer",
         "remember",
         "forget",
@@ -731,4 +734,107 @@ async def test_a_reply_links_a_page_an_earlier_job_in_the_task_read(running, mon
     assert result["sources"] == [
         {"n": 1, "title": "Tents guide", "url": page},
         {"n": 2, "title": "Other", "url": None},
+    ]
+
+
+# --- asking the person a question ---------------------------------------------------------------
+
+
+async def test_ask_person_posts_a_question_and_ends_done(running):
+    app = running
+    owner, thread = await _owner(app)
+    model = Script(app, [use("ask_person", {"question": "Which city?"})])
+    job_id = await _start(app, owner, thread, "Plan the offsite.")
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    # a question, not a result, and nothing else
+    assert await _messages(app, job_id) == [("question", {"text": "Which city?"})]
+    assert len(model.seen) == 1  # the job ended with the question
+    async with app.state.sessionmaker() as db:
+        # the title comes from the request, never the question
+        assert (await db.get(AssistantThread, thread)).title == "Plan the offsite."
+    # the steps list leaves it out like the other bookkeeping tools
+    from zerolag.assistant.routes import BOOKKEEPING
+
+    assert brain.ASK_PERSON in BOOKKEEPING
+
+
+async def test_ask_person_refused_the_second_time(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    await _ended(app, await _start(app, owner, thread, "Plan the offsite."))
+    model = Script(
+        app,
+        [use("ask_person", {"question": "And which month?"})],
+        [PLAN],
+        [use("final_answer", {"text": "Lisbon it is."}, 2)],
+    )
+    job_id = await _start(app, owner, thread, "Lisbon.")
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    (refusal,) = _last_results(model.seen[1])
+    assert brain.ASKED_ALREADY in refusal and "from Zerolag" in refusal
+    assert brain.ASKED_ALREADY == (
+        "You already asked a question in this task. Make a sensible assumption, say it in "
+        "your answer, and carry on."
+    )
+    # the job carried on to its result; no second question was posted
+    assert [k for k, _ in await _messages(app, job_id)] == ["plan", "result"]
+
+
+def test_ask_person_not_offered_to_employees(app):
+    from zerolag.employees import replay
+    from zerolag.employees import spec as employee_spec
+
+    assert brain.ASK_PERSON in {t.name for t in brain.base_tools(app)}
+    assert brain.ASK_PERSON in employee_spec.NOT_OFFERED
+    assert brain.ASK_PERSON not in {t.name for t in replay.offered_tools(app)}
+    (tool,) = [t for t in brain.base_tools(app) if t.name == brain.ASK_PERSON]
+    assert tool.input_schema == {
+        "type": "object",
+        "properties": {"question": {"type": "string", "minLength": 1, "maxLength": 500}},
+        "required": ["question"],
+        "additionalProperties": False,
+    }
+    assert tool.description == (
+        "Ask the person one short question when the request is genuinely unclear and no "
+        "sensible assumption exists. Ask before share_plan and before any other tool. At most "
+        "once per task."
+    )
+
+
+async def test_question_is_replayed_into_the_next_job_context(running):
+    app = running
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/auth/signup", json={"email": "ask@example.com", "password": "correct-horse-1"}
+        )
+        assert r.status_code == 201, r.text
+        r = await c.post("/api/assistant/threads", json={"message": "Plan the offsite."})
+        assert r.status_code == 201, r.text
+        started = r.json()
+        await _ended(app, started["job_id"])
+        done = [use("final_answer", {"text": "Lisbon it is."})]
+        model = Script(app, done, done)  # the earlier question counts as an assistant turn
+        r = await c.post(
+            f"/api/assistant/threads/{started['thread_id']}/messages", json={"message": "Lisbon"}
+        )
+        assert r.status_code == 200, r.text
+        assert (await _ended(app, r.json()["job_id"])).status == "done"
+        r = await c.get(f"/api/assistant/threads/{started['thread_id']}")
+        shown = [(m["role"], m["kind"], m["body"]) for m in r.json()["messages"]]
+    assert model.seen[0] == [
+        {"role": "user", "content": "Plan the offsite."},
+        {"role": "assistant", "content": "Which city?"},
+        {"role": "user", "content": "Lisbon"},
+    ]
+    assert shown == [
+        ("user", "text", {"text": "Plan the offsite."}),
+        ("assistant", "question", {"text": "Which city?"}),
+        ("user", "text", {"text": "Lisbon"}),
+        ("assistant", "result", {"text": "Lisbon it is."}),
     ]

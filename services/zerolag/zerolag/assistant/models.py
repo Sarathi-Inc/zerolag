@@ -31,7 +31,16 @@ from zerolag.ids import new_id
 
 MessageRole = Literal["user", "assistant"]
 MessageKind = Literal[
-    "text", "plan", "progress", "approval", "browser", "employee", "memory", "result", "error"
+    "text",
+    "plan",
+    "progress",
+    "approval",
+    "browser",
+    "employee",
+    "memory",
+    "question",
+    "result",
+    "error",
 ]
 MESSAGE_KINDS = (
     "text",
@@ -41,6 +50,7 @@ MESSAGE_KINDS = (
     "browser",
     "employee",
     "memory",
+    "question",
     "result",
     "error",
 )
@@ -107,7 +117,7 @@ class AssistantMessage(Base):
         CheckConstraint("role IN ('user','assistant')", name="ck_assistant_messages_role"),
         CheckConstraint(
             "kind IN ('text','plan','progress','approval','browser','employee','memory',"
-            "'result','error')",
+            "'question','result','error')",
             name="ck_assistant_messages_kind",
         ),
         Index("ix_assistant_messages_thread_id_created_at", "thread_id", "created_at"),

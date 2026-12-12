@@ -752,3 +752,55 @@ def test_0033_backfills_employee_versions() -> None:
     assert asyncio.run(run("SELECT project_id FROM agent_versions")) == [("p2",)]
     assert asyncio.run(run("SELECT id FROM agent_changes")) == []
     command.upgrade(cfg, "head")
+
+
+def test_0034_question_kind_upgrade_downgrade() -> None:
+    """0034 lets a message be a `question`; the downgrade removes question rows first."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    def message(mid: str, kind: str) -> str:
+        return (
+            "INSERT INTO assistant_messages (id, thread_id, role, kind, body_json, created_at) "
+            f"VALUES ('{mid}', 't1', 'assistant', '{kind}', 'x', now())"
+        )
+
+    command.upgrade(cfg, "0033")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO assistant_threads (id, owner_id, title, created_at, updated_at) "
+            "VALUES ('t1', 'u1', '', now(), now())"
+        )
+    )
+    with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it before 0034
+        asyncio.run(run(message("m0", "question")))
+    command.upgrade(cfg, "0034")
+    asyncio.run(run(message("m1", "question")))
+    asyncio.run(run(message("m2", "result")))
+    with pytest.raises(Exception):  # noqa: B017 - still a closed list
+        asyncio.run(run(message("m3", "nope")))
+    command.downgrade(cfg, "0033")
+    kinds = asyncio.run(run("SELECT kind FROM assistant_messages ORDER BY id"))
+    assert [k for (k,) in kinds] == ["result"]
+    with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it again
+        asyncio.run(run(message("m4", "question")))
+    command.upgrade(cfg, "head")

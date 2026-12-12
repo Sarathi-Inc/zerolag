@@ -8,7 +8,12 @@ import httpx
 from test_builder_loop import PW
 
 from zerolag.accounts.models import User
-from zerolag.assistant.models import AssistantJob, AssistantStep, AssistantThread
+from zerolag.assistant.models import (
+    AssistantJob,
+    AssistantMessage,
+    AssistantStep,
+    AssistantThread,
+)
 from zerolag.builder.models import Project
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -608,3 +613,92 @@ async def test_week_counts_delegate_tasks(app):
         _job(owner, two, delegate, "done", created=last_week, ended=last_week),
     )
     assert (await _home(c))["week"]["jobs_done"] == 2
+
+
+def _said(thread, kind, *, job=None, role="assistant", at=None) -> AssistantMessage:
+    """A message row (its body is never read by Home)."""
+    return AssistantMessage(
+        thread_id=thread,
+        job_id=job,
+        role=role,
+        kind=kind,
+        body_json="",
+        created_at=at or datetime.now(UTC),
+    )
+
+
+async def test_question_task_is_not_a_receipt_or_counted_done(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    asking = await _delegate_thread(app, owner, "Plan the offsite")
+    answered = await _delegate_thread(app, owner, "Plan a trip")
+    now = datetime.now(UTC)
+    earlier, later = now - timedelta(minutes=10), now - timedelta(minutes=2)
+    ask_job = _job(owner, asking, delegate, "done", created=earlier, ended=earlier)
+    # a task that asked, was answered, then finished: one receipt, at its last job
+    first = _job(owner, answered, delegate, "done", created=earlier, ended=earlier)
+    second = _job(owner, answered, delegate, "done", created=later, ended=later)
+    await _add(app, ask_job, first, second)
+    await _add(
+        app,
+        _said(asking, "text", role="user", at=earlier - timedelta(seconds=5)),
+        _said(asking, "question", job=ask_job.id, at=earlier),
+        _said(answered, "question", job=first.id, at=earlier),
+        _said(answered, "text", role="user", at=later - timedelta(seconds=5)),
+        _said(answered, "result", job=second.id, at=later),
+    )
+    body = await _home(c)
+    receipts = [(f["thread_id"], f["at"]) for f in body["feed"] if f["kind"] == "delegate_done"]
+    assert receipts == [(answered, later.isoformat().replace("+00:00", "Z"))]
+    assert body["week"]["jobs_done"] == 1
+
+
+async def test_needs_delegate_counts_open_questions(app):
+    c, owner = await _user(app)
+    delegate = await _assistant(app, owner)
+    now = datetime.now(UTC)
+    # only an open question
+    asking = await _delegate_thread(app, owner, "Plan the offsite")
+    ask_job = _job(owner, asking, delegate, "done", created=now, ended=now)
+    await _add(app, ask_job)
+    await _add(
+        app,
+        _said(asking, "text", role="user", at=now - timedelta(minutes=9)),
+        _said(asking, "question", job=ask_job.id, at=now - timedelta(minutes=5)),
+    )
+    # an answered question is not open
+    answered = await _delegate_thread(app, owner, "Answered")
+    await _add(
+        app,
+        _said(answered, "question", at=now - timedelta(minutes=8)),
+        _said(answered, "text", role="user", at=now - timedelta(minutes=7)),
+    )
+    (need,) = (await _home(c))["needs"]
+    assert (need["kind"], need["count"], need["asks"], need["oks"], need["thread_id"]) == (
+        "delegate",
+        1,
+        1,
+        0,
+        asking,
+    )
+    # an OK waiting too: one row, the newest of either
+    waiting = await _delegate_thread(app, owner, "Waiting for OK")
+    wait_job = _job(owner, waiting, delegate, "waiting", created=now)
+    ok = _approval(owner, agent=delegate)
+    ok.created_at = now - timedelta(minutes=1)
+    await _add(app, wait_job, ok)
+    await _add(
+        app, AssistantStep(job_id=wait_job.id, seq=1, kind="tool", name="x", approval_id=ok.id)
+    )
+    (need,) = (await _home(c))["needs"]
+    assert (need["count"], need["asks"], need["oks"], need["thread_id"]) == (2, 1, 1, waiting)
+    # a newer question wins the link
+    newer = await _delegate_thread(app, owner, "Newer")
+    await _add(app, _said(newer, "question", at=now - timedelta(seconds=10)))
+    (need,) = (await _home(c))["needs"]
+    assert (need["count"], need["asks"], need["oks"], need["thread_id"]) == (3, 2, 1, newer)
+    # only OKs: asks is 0
+    c2, owner2 = await _user(app, "b@example.com")
+    await _add(app, _approval(owner2, agent=await _assistant(app, owner2)))
+    (need,) = (await _home(c2))["needs"]
+    assert (need["count"], need["asks"], need["oks"]) == (1, 0, 1)

@@ -125,7 +125,7 @@ async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
 
 
 async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str]]:
-    """The thread's earlier text, plan and result messages as (role, text) turns: the
+    """The thread's earlier text, plan, question and result messages as (role, text) turns: the
     person's own messages are `user`, everything the Assistant wrote is `assistant`, so text
     an earlier job wrote never reads as the person's words. The newest are kept within
     CONTEXT_CAP characters (the oldest kept one cut from its start)."""
@@ -134,7 +134,7 @@ async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str
             select(AssistantMessage)
             .where(
                 AssistantMessage.thread_id == thread_id,
-                AssistantMessage.kind.in_(("text", "plan", "result")),
+                AssistantMessage.kind.in_(("text", "plan", "question", "result")),
             )
             .order_by(AssistantMessage.created_at, AssistantMessage.id)
         )
@@ -356,8 +356,8 @@ async def events(
 
 
 # Zerolag's own bookkeeping tools: the chat already shows them as the plan, its progress and
-# the result, so the step list leaves them out.
-BOOKKEEPING = ("share_plan", "progress", "final_answer")
+# the result (or its question), so the step list leaves them out.
+BOOKKEEPING = ("share_plan", "progress", "ask_person", "final_answer")
 
 
 @router.get("/jobs/{job_id}/steps")
