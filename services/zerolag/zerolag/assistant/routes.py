@@ -11,7 +11,8 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import distinct_on
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -222,39 +223,80 @@ async def identity(db: Db, owner: Owner) -> dict[str, str | None]:
     return {"agent_id": await assistant_project_id(db, owner.id)}
 
 
+def asked(job_id: Any) -> Any:
+    """The job ended with a question (it waits for the person's answer), not a result."""
+    return exists().where(AssistantMessage.job_id == job_id, AssistantMessage.kind == "question")
+
+
+def _state(status: str | None, asked_question: bool) -> str:
+    """A task's state from its latest job: `asking` when it ended `done` with a question."""
+    if status is None:
+        return "idle"
+    if status == "running":
+        return "working"
+    if status == "done":
+        return "asking" if asked_question else "done"
+    return status  # waiting (an OK pending), stopped, error
+
+
+def _like(q: str) -> str:
+    """`q` as a literal substring pattern: `%`, `_` and the escape character match themselves."""
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 @router.get("/threads")
-async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
+async def list_threads(
+    db: Db,
+    owner: Owner,
+    page: Annotated[int, Query(ge=1)] = 1,
+    per: Annotated[int, Query(ge=1, le=100)] = 25,
+    q: Annotated[str, Query(max_length=200)] = "",
+) -> dict[str, Any]:
+    """The Assistant's own threads (AI employees' show in their workspace), newest first, a
+    page at a time, archived ones included; `q` matches titles, case-insensitively."""
+    where = [AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None)]
+    q = q.strip()
+    if q:
+        where.append(AssistantThread.title.ilike(_like(q), escape="\\"))
+    total = await db.scalar(select(func.count()).select_from(AssistantThread).where(*where))
     rows = (
         await db.scalars(
             select(AssistantThread)
-            # The Assistant's own threads: AI employees' threads show in their workspace.
-            .where(AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None))
-            .order_by(AssistantThread.updated_at.desc())
-            .limit(100)
+            .where(*where)
+            .order_by(AssistantThread.updated_at.desc(), AssistantThread.id.desc())
+            .offset((page - 1) * per)
+            .limit(per)
         )
     ).all()
-    active = set(
-        (
-            await db.scalars(
-                select(AssistantJob.thread_id).where(
-                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
-                )
+    latest: dict[str, tuple[str, bool]] = {}
+    if rows:
+        # Each thread's latest job, and whether it ended asking a question. An active job is
+        # always a thread's latest (one at a time per thread).
+        found = await db.execute(
+            select(AssistantJob.thread_id, AssistantJob.status, asked(AssistantJob.id))
+            .where(AssistantJob.thread_id.in_([t.id for t in rows]))
+            .ext(distinct_on(AssistantJob.thread_id))
+            .order_by(
+                AssistantJob.thread_id, AssistantJob.created_at.desc(), AssistantJob.id.desc()
             )
-        ).all()
-    )
-    return {
-        "threads": [
+        )
+        latest = {tid: (status, bool(flag)) for tid, status, flag in found.all()}
+    threads = []
+    for t in rows:
+        status, asked_question = latest.get(t.id, (None, False))
+        threads.append(
             {
                 "id": t.id,
                 "title": t.title,
+                "created_at": _iso(t.created_at),
                 "updated_at": _iso(t.updated_at),
-                "active": t.id in active,
+                "active": status in ACTIVE,
+                "state": _state(status, asked_question),
                 "private": t.private,
                 "read_outside_data": t.read_outside_data,
             }
-            for t in rows
-        ]
-    }
+        )
+    return {"threads": threads, "total": total or 0, "page": page, "per": per}
 
 
 @router.post("/threads", status_code=201)

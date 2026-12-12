@@ -15,7 +15,6 @@ from sqlalchemy import (
     String,
     and_,
     case,
-    exists,
     false,
     func,
     literal,
@@ -37,6 +36,7 @@ from zerolag.assistant.models import (
     AssistantStep,
     AssistantThread,
 )
+from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.connections.approvals import DECIDED
@@ -116,11 +116,6 @@ def _delegate_latest_jobs(owner: User, delegate: str | None) -> Any:
         .order_by(AssistantJob.thread_id, AssistantJob.created_at.desc(), AssistantJob.id.desc())
         .subquery()
     )
-
-
-def _asked(job_id: Any) -> Any:
-    """The job ended with a question (it waits for the person's answer), not a result."""
-    return exists().where(AssistantMessage.job_id == job_id, AssistantMessage.kind == "question")
 
 
 def _finished(latest: Any) -> Any:

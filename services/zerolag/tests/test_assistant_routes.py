@@ -541,3 +541,156 @@ async def test_steps_endpoint_summarises_tool_steps(app, rt):
     finally:
         await a.aclose()
         await b.aclose()
+
+
+# --- History: the thread list, a page at a time --------------------------------------------------
+
+
+async def _owner_id(app, email: str = "a@example.com") -> str:
+    async with app.state.sessionmaker() as db:
+        return await db.scalar(select(User.id).where(User.email == email))
+
+
+async def _threads(app, owner_id: str, titles: list[str]) -> list[str]:
+    """Threads with these titles, the first the newest (each a minute older than the last)."""
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as db:
+        rows = [
+            AssistantThread(
+                owner_id=owner_id,
+                title=title,
+                created_at=now - timedelta(minutes=i),
+                updated_at=now - timedelta(minutes=i),
+            )
+            for i, title in enumerate(titles)
+        ]
+        db.add_all(rows)
+        await db.commit()
+        return [r.id for r in rows]
+
+
+async def _job_row(app, owner_id: str, thread_id: str, status: str, at: datetime) -> str:
+    async with app.state.sessionmaker() as db:
+        job = AssistantJob(
+            thread_id=thread_id,
+            owner_id=owner_id,
+            agent_id="agt",
+            kind="assistant",
+            model="m",
+            max_steps=1,
+            max_usd=Decimal(1),
+            max_seconds=1,
+            input_json="x",
+            status=status,
+            created_at=at,
+        )
+        db.add(job)
+        await db.commit()
+        return job.id
+
+
+async def test_threads_paginate_newest_first(app, rt):
+    c = await _user(app)
+    try:
+        ids = await _threads(app, await _owner_id(app), [f"Task {i}" for i in range(30)])
+        first = (await c.get("/api/assistant/threads")).json()
+        assert (first["total"], first["page"], first["per"]) == (30, 1, 25)
+        assert [t["id"] for t in first["threads"]] == ids[:25]
+        second = (await c.get("/api/assistant/threads?page=2&per=25")).json()
+        assert [t["id"] for t in second["threads"]] == ids[25:]
+        assert second["total"] == 30 and second["page"] == 2
+        t = second["threads"][0]
+        assert set(t) >= {
+            "id",
+            "title",
+            "created_at",
+            "updated_at",
+            "active",
+            "state",
+            "private",
+            "read_outside_data",
+        }
+        assert t["state"] == "idle" and t["active"] is False
+        past = (await c.get("/api/assistant/threads?page=3")).json()
+        assert past["threads"] == [] and past["total"] == 30
+    finally:
+        await c.aclose()
+
+
+async def test_threads_search_by_title(app, rt):
+    c = await _user(app)
+    try:
+        await _threads(
+            app, await _owner_id(app), ["Weekly REPORT", "invoices", "100% done", "1000 done"]
+        )
+        r = (await c.get("/api/assistant/threads", params={"q": "  report "})).json()
+        assert [t["title"] for t in r["threads"]] == ["Weekly REPORT"] and r["total"] == 1
+        # `%` and `_` are literal, not wildcards
+        r = (await c.get("/api/assistant/threads", params={"q": "100%"})).json()
+        assert [t["title"] for t in r["threads"]] == ["100% done"]
+        r = (await c.get("/api/assistant/threads", params={"q": "_"})).json()
+        assert r["threads"] == [] and r["total"] == 0
+        assert (await c.get("/api/assistant/threads", params={"q": "x" * 201})).status_code == 422
+    finally:
+        await c.aclose()
+
+
+async def test_threads_state_reflects_latest_job(app, rt):
+    c = await _user(app)
+    try:
+        owner = await _owner_id(app)
+        done, asking, waiting, error, working = await _threads(
+            app, owner, ["done", "asking", "waiting", "error", "working"]
+        )
+        old = datetime.now(UTC) - timedelta(hours=1)
+        new = datetime.now(UTC)
+        # each thread's earlier job differs from its latest: only the latest counts
+        for tid in (done, asking, waiting, error, working):
+            await _job_row(app, owner, tid, "error" if tid != error else "done", old)
+        await _job_row(app, owner, done, "done", new)
+        asked = await _job_row(app, owner, asking, "done", new)
+        async with app.state.sessionmaker() as db:
+            await jobs.post_message(
+                db, app.state.settings, asking, "question", {"text": "Which city?"}, job_id=asked
+            )
+            await db.commit()
+        await _job_row(app, owner, waiting, "waiting", new)
+        await _job_row(app, owner, error, "error", new)
+        await _job_row(app, owner, working, "running", new)
+        listed = (await c.get("/api/assistant/threads")).json()["threads"]
+        got = {t["title"]: (t["state"], t["active"]) for t in listed}
+        assert got == {
+            "done": ("done", False),
+            "asking": ("asking", False),
+            "waiting": ("waiting", True),
+            "error": ("error", False),
+            "working": ("working", True),
+        }
+    finally:
+        await c.aclose()
+
+
+async def test_threads_per_is_capped(app, rt):
+    c = await _user(app)
+    try:
+        assert (await c.get("/api/assistant/threads?per=500")).status_code == 422
+        assert (await c.get("/api/assistant/threads?per=0")).status_code == 422
+        assert (await c.get("/api/assistant/threads?page=0")).status_code == 422
+        assert (await c.get("/api/assistant/threads?per=100")).json()["per"] == 100
+    finally:
+        await c.aclose()
+
+
+async def test_threads_owner_scoped(app, rt):
+    a, b = await _user(app), await _user(app, "b@example.com")
+    try:
+        mine = await _threads(app, await _owner_id(app), ["mine"])
+        await _threads(app, await _owner_id(app, "b@example.com"), ["theirs", "also theirs"])
+        r = (await a.get("/api/assistant/threads", params={"q": "theirs"})).json()
+        assert r == {"threads": [], "total": 0, "page": 1, "per": 25}
+        r = (await a.get("/api/assistant/threads")).json()
+        assert [t["id"] for t in r["threads"]] == mine and r["total"] == 1
+        assert (await b.get("/api/assistant/threads")).json()["total"] == 2
+    finally:
+        await a.aclose()
+        await b.aclose()
