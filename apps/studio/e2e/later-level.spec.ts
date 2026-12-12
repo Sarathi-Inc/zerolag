@@ -45,7 +45,7 @@ test("the composer's + menu lists what comes later, and does nothing", async ({ 
   await expect(box).toBeFocused();
   const tips: Record<string, string> = {
     // documents are built (Level 4): these two point to where documents go
-    Attach: "Add files in your agent's Knowledge tab once it's planned.",
+    Attach: "Add files in your agent's Setup once it's planned.",
     Knowledge: "Company documents live on the Knowledge page.",
     Browser: "to plan an AI employee",
     Skills: "Skills arrive in Level 9",

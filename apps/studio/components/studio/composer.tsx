@@ -15,8 +15,8 @@ import {
 const LINE_HEIGHT = 24;
 const MAX_LINES = 8;
 
-/** Documents aren't attached in chat: they go in an agent's Knowledge tab or the Knowledge page. */
-export const ATTACH_TIP = "Add files in your agent's Knowledge tab once it's planned.";
+/** Documents aren't attached in chat: they go in an agent's Setup or the Knowledge page. */
+export const ATTACH_TIP = "Add files in your agent's Setup once it's planned.";
 /** Schedules are AI employees' routines: described in words, not picked from a menu. */
 export const SCHEDULE_TIP = "Say when in your message, like “every Monday at 8”, to plan an AI employee.";
 /** Browser work is an AI employee's too: described in words. */

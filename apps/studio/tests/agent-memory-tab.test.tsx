@@ -9,11 +9,13 @@ vi.mock("next/link", () => ({
 
 import { AgentMemoryView } from "@/components/studio/agent-memory";
 
-describe("the agent Memory tab", () => {
+describe("Setup's Remembers each of its users", () => {
   it("shows the plan's memory section and the three endpoints", () => {
     const out = renderToStaticMarkup(
       createElement(AgentMemoryView, { memory: { remember: ["Preferred name", "Open orders"], retentionDays: 90 } }),
     );
+    expect(out).toContain("Remembers each of its users");
+    expect(out).not.toContain(">Memory<");
     expect(out).toContain("Preferred name");
     expect(out).toContain("Open orders");
     expect(out).toContain("Kept for 90 days");

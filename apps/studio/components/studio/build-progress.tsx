@@ -13,7 +13,7 @@ export const READY_TEXT = "Your agent is ready — every test case passed.";
 /** Ready, with document checks still waiting for documents (Level 4 knowledge agents). */
 export const READY_WAITING_TEXT = "Your agent is ready. Its document checks run once it has documents.";
 /** A document check skipped because the agent has no ready documents yet. */
-export const NEEDS_DOCUMENTS_TEXT = "Add documents in the Knowledge tab to run this check.";
+export const NEEDS_DOCUMENTS_TEXT = "Add documents in the agent's Setup to run this check.";
 
 const STAGE_ICON: Record<BuildStageStatus, { icon: LucideIcon; className: string }> = {
   waiting: { icon: Circle, className: "text-muted" },
