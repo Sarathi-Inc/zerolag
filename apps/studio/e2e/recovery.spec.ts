@@ -105,6 +105,8 @@ test("a send cut off by the proxy (502) after reaching the server shows Thinking
 }) => {
   const MESSAGE = "Build a writing assistant";
   const id = await emptyConversation(page);
+  // the page has read the real project before its GET is faked below
+  await expect(chatBox(page)).toBeEditable();
   const before = await (await page.request.get(`/api/projects/${id}`)).json();
   let served: Promise<APIResponse> | null = null;
   let cutOff = false;
