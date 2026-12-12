@@ -54,7 +54,13 @@ import {
   tabsFor,
 } from "@/components/studio/agent-tabs";
 import { PAUSED_RUN_HINT, RoutineCard, RoutinesView } from "@/components/studio/employee/routines";
-import { EmployeeHeaderView, PausedBanner, changeLabel } from "@/components/studio/employee/employee-header";
+import {
+  EmployeeHeaderView,
+  PausedBanner,
+  changeLabel,
+  toggleLabel,
+  type HeaderNumbers,
+} from "@/components/studio/employee/employee-header";
 import {
   EmployeeMessages,
   EmployeeThreadList,
@@ -234,32 +240,41 @@ describe("routine switch and Run now", () => {
   });
 });
 
-describe("the paused banner", () => {
+describe("the employee header", () => {
   const agent: Agent = { id: "prj_1", name: "Inbox helper", description: "d", status: "active", template: "employee", model: "", updatedAt: "2026-12-05T10:00:00Z" };
   const project = (status: ProjectAgent["draft"]["status"] = "ready") =>
     ({ draft: { id: "prj_1", status, prd: { template: "employee", employee: plan } }, build: null }) as unknown as ProjectAgent;
-  const header = (e: EmployeeSummary, status?: ProjectAgent["draft"]["status"]) =>
-    html(createElement(EmployeeHeaderView, { agent, project: project(status), employee: e, busy: false, onToggle: () => {} }));
+  const header = (e: EmployeeSummary, numbers: HeaderNumbers | null = null) =>
+    html(createElement(EmployeeHeaderView, { agent, project: project(), employee: e, numbers }));
 
-  it("shows while paused, with Resume", () => {
+  it("shows the paused banner while paused", () => {
     const out = header(employee({ status: "paused" }));
     expect(out).toContain(esc(PAUSED_BANNER));
-    expect(out).toContain("Resume");
     expect(out).toContain("Paused");
     expect(out).toContain(EMPLOYEE_BADGE);
   });
-  it("is gone while active, with Pause and Change", () => {
+  it("has no Pause, Resume or Change: they live in Role", () => {
     const out = header(employee());
     expect(out).not.toContain(esc(PAUSED_BANNER));
-    expect(out).toContain("Pause");
     expect(out).toContain(">Active<");
-    expect(out).toContain('href="/agents/new/prj_1"');
-    expect(out).toContain("Change");
+    expect(out).toContain("Keep my inbox short");
+    expect(out).not.toContain(">Pause<");
+    expect(out).not.toContain("Resume");
+    expect(out).not.toContain('href="/agents/new/prj_1"');
     expect(html(createElement(PausedBanner, { paused: false }))).toBe("");
+  });
+  it("links its saved tests and version to Learning", () => {
+    const out = header(employee(), { version: 3, tests_passed: 4, tests_total: 5 });
+    expect(out).toContain("4/5 tests");
+    expect(out).toContain("v3");
+    expect(out.match(/href="\/agents\/prj_1\/learning"/g)).toHaveLength(2);
+    expect(header(employee(), { version: undefined, tests_passed: undefined, tests_total: undefined })).not.toContain("tests<");
   });
   it("offers Review change while a new plan waits", () => {
     expect(changeLabel(project("prd"))).toBe("Review change");
-    expect(changeLabel(project("ready"))).toBe("Change");
+    expect(changeLabel(project("ready"))).toBe("Change its role");
+    expect(toggleLabel({ status: "paused" })).toBe("Resume");
+    expect(toggleLabel({ status: "active" })).toBe("Pause");
   });
 });
 
@@ -268,7 +283,7 @@ describe("the employee view picks the chat by default", () => {
     expect(overviewView(true, true)).toBe("chat");
     expect(overviewView(true, false)).toBe("project");
     expect(overviewView(false, false)).toBe("sample");
-    expect(EMPLOYEE_TABS[0]).toMatchObject({ slug: "overview", label: "Chat", path: "" });
+    expect(EMPLOYEE_TABS[0]).toMatchObject({ slug: "overview", label: "Work", path: "" });
     expect(landingTab(true, "schedule")).toBe("overview");
     expect(landingTab(false, "test")).toBe("test");
     expect(landingTab(false, "role")).toBe("overview");
@@ -320,14 +335,18 @@ describe("the Deploy tab is hidden for an employee", () => {
     expect(tabPath("deploy", false)).toBe("/deploy");
     const out = html(createElement(AgentTabs, { agentId: "prj_1", active: "overview", tabs: tabsFor(true) }));
     expect(out).not.toContain("Deploy");
-    expect(out).toContain("Routines");
-    expect(out).toContain("Chat");
+    expect(out).toContain("Work");
+    expect(out).toContain("Learning");
   });
 
-  it("has Changes and Feedback, before Settings", () => {
-    expect(tabsFor(true).map((t) => t.slug)).toEqual(["overview", "role", "schedule", "permissions", "changes", "feedback", "settings"]);
-    expect(tabPath("changes", true)).toBe("/changes");
-    expect(tabPath("feedback", true)).toBe("/feedback");
+  it("has Work, Role and Learning, and nothing else", () => {
+    expect(tabsFor(true).map((t) => [t.label, t.path])).toEqual([
+      ["Work", ""],
+      ["Role", "/role"],
+      ["Learning", "/learning"],
+    ]);
+    for (const old of ["schedule", "changes", "feedback"] as const) expect(tabPath(old, true)).toBeNull();
+    expect(tabsFor(true).some((t) => t.label === "Settings")).toBe(false);
   });
 });
 

@@ -93,12 +93,14 @@ export function RosterHead({ second }: { second: string }) {
   );
 }
 
-function Avatar({ name, tone }: { name: string; tone: "employee" | "deployed" }) {
+/** An agent's initials in a circle; `lg` in an AI employee's workspace header. */
+export function Avatar({ name, tone, size = "md" }: { name: string; tone: "employee" | "deployed"; size?: "md" | "lg" }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "grid size-10 shrink-0 place-items-center rounded-full text-[13px] font-bold",
+        "grid shrink-0 place-items-center rounded-full font-bold",
+        size === "lg" ? "size-14 text-[17px]" : "size-10 text-[13px]",
         tone === "employee" ? "bg-primary-soft text-primary-ink" : "bg-surface-muted text-text",
       )}
     >

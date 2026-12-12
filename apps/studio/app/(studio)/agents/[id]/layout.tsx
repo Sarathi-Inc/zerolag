@@ -123,7 +123,7 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
       ) : agent && ready ? (
         <AgentProvider value={{ agent, project, employee, refresh }}>
           {employee && project ? (
-            <EmployeeHeader agent={agent} project={project} employee={employee} onChange={setEmployee} />
+            <EmployeeHeader agent={agent} project={project} employee={employee} />
           ) : project ? (
             <ProjectAgentHeader agent={agent} project={project} />
           ) : (

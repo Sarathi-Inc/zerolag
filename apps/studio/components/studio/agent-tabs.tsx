@@ -21,18 +21,15 @@ export const AGENT_TABS = [
 ] as const;
 
 /**
- * An AI employee's workspace: its chat is the default view (the Overview path), and it has no
- * Deploy tab, since an employee has no endpoints. Changes and Feedback work as for agents: rate
- * its answers, improve its learned rules, revert.
+ * An AI employee's workspace: Work (its chat with every routine run, the default view), Role
+ * (what it does: its job, routines, apps, what it asks first, its rules and knowledge) and
+ * Learning (a waiting proposal, versions with Go back, saved tests and the feedback inbox). It
+ * has no Deploy tab, since an employee has no endpoints.
  */
 export const EMPLOYEE_TABS = [
-  { slug: "overview", label: "Chat", path: "" },
+  { slug: "overview", label: "Work", path: "" },
   { slug: "role", label: "Role", path: "/role" },
-  { slug: "schedule", label: "Routines", path: "/schedule" },
-  { slug: "permissions", label: "Permissions", path: "/permissions" },
-  { slug: "changes", label: "Changes", path: "/changes" },
-  { slug: "feedback", label: "Feedback", path: "/feedback" },
-  { slug: "settings", label: "Settings", path: "/settings" },
+  { slug: "learning", label: "Learning", path: "/learning" },
 ] as const;
 
 export type AgentTabSlug = (typeof AGENT_TABS)[number]["slug"] | (typeof EMPLOYEE_TABS)[number]["slug"];
