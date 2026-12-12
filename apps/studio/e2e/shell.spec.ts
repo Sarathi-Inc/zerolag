@@ -218,21 +218,24 @@ test("onboarding skip leaves the composer empty", async ({ page }) => {
   await expect(page).toHaveURL(/\/home$/);
 });
 
-test("auth split hides left panel on mobile", async ({ page }, info) => {
-  test.skip(info.project.name !== "mobile", "mobile only");
+test("auth split hides the art panel below 900px", async ({ page }, info) => {
+  test.skip(info.project.name === "desktop", "narrow viewports only");
   await page.goto("/sign-in");
   await formReady(page);
   await expect(page.getByTestId("auth-panel")).toBeHidden();
   const box = await page.getByRole("form", { name: "Sign in" }).boundingBox();
-  expect(box!.width).toBeGreaterThan(390 - 2 * 24 - 1);
+  expect(box!.width).toBeGreaterThan(Math.min(392, page.viewportSize()!.width - 2 * 20) - 1);
 });
 
-test("auth split shows left panel from tablet up", async ({ page }, info) => {
-  test.skip(info.project.name === "mobile", "not mobile");
+test("auth split shows the art panel on desktop", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
   await page.goto("/sign-up");
   await formReady(page);
-  await expect(page.getByTestId("auth-panel")).toBeVisible();
-  await expect(page.getByText("No credit card required")).toBeVisible();
+  const panel = page.getByTestId("auth-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Work you can hand over and stop checking." })).toBeVisible();
+  await expect(panel.getByText("While you were away")).toBeVisible();
+  await expect(panel.getByText("Undo any time")).toBeVisible();
 });
 
 test("mobile top-bar logo goes home", async ({ page }, info) => {

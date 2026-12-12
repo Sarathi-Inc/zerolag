@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
-import { ApiError } from "@/lib/api";
+import { signOutAndLeave } from "@/lib/api";
 import { signOut } from "@/lib/data/auth";
 import { useStudio } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -31,22 +31,11 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
   const router = useRouter();
   const { id, email } = useSession();
   const fullName = useStudio((s) => s.fullNames[id]);
-  const clearFullNames = useStudio((s) => s.clearFullNames);
   const label = fullName || email;
   const initials = initialsOf(fullName, email);
 
   async function leave() {
-    try {
-      await signOut();
-    } catch (err) {
-      // 401 means the session was already gone; anything else keeps the user here.
-      if (!(err instanceof ApiError && err.status === 401)) {
-        toast("Couldn't sign out. Try again.");
-        return;
-      }
-    }
-    clearFullNames();
-    router.push("/sign-in");
+    if (!(await signOutAndLeave(signOut))) toast("Couldn't sign out. Try again.");
   }
   const trigger = (
     <DropdownMenuTrigger asChild>

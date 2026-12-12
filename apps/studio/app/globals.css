@@ -184,6 +184,13 @@ body {
   color: var(--primary);
 }
 
+@keyframes zl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

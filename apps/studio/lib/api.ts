@@ -34,8 +34,31 @@ export function errorMessage(e: unknown, fallback = "Something went wrong — tr
   return e.status >= 500 && !e.fromApi ? fallback : e.detail;
 }
 
+// Set while the person signs out: the 401s that pages' polls get meanwhile must not race the
+// sign-out's own navigation with a sign-in link that would bring them back.
+let signingOut = false;
+
+/** Signs out by full-page navigation: in-memory state and every poll go with the page. */
+export async function signOutAndLeave(signOut: () => Promise<unknown>): Promise<boolean> {
+  signingOut = true;
+  try {
+    await signOut();
+  } catch (err) {
+    // 401 means the session was already gone; anything else keeps the user here.
+    if (!(err instanceof ApiError && err.status === 401)) {
+      signingOut = false;
+      return false;
+    }
+  }
+  useStudio.getState().clearFullNames();
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+  window.location.assign("/sign-in");
+  return true;
+}
+
 /** Full-page navigation (drops in-memory state) to sign-in, remembering where the user was. */
 export function redirectToSignIn() {
+  if (signingOut) return;
   useStudio.getState().clearFullNames();
   const here = window.location.pathname + window.location.search;
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination

@@ -22,7 +22,7 @@ test("signup lands on onboarding; me shows the email", async ({ page, account })
   if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
   await expect(page.getByRole("button", { name: /Test Person/ })).toBeVisible();
   await page.getByRole("button", { name: /Test Person/ }).click();
-  await expect(page.getByText(account.email)).toBeVisible();
+  await expect(page.getByRole("menu").getByText(account.email)).toBeVisible();
 });
 
 test("signing up twice with the same email shows the duplicate error", async ({ page, account }) => {
@@ -73,14 +73,31 @@ test("an unauthenticated deep link keeps its query through sign-in", async ({ pa
   await expect(page).toHaveURL(/\/sign-in\?next=%2Fagents%3Fx%3D1$/);
 });
 
-test("google and github buttons show the coming-later toast", async ({ page }) => {
+test("no forgot-password link", async ({ page }) => {
   await page.goto("/sign-in");
   await formReady(page);
-  await page.getByRole("button", { name: "Continue with Google" }).click();
-  await expect(page.getByText("Google sign-in is coming in a later release")).toBeVisible();
-  await expect(page).toHaveURL(/\/sign-in$/);
-  await page.getByRole("button", { name: "Continue with GitHub" }).click();
-  await expect(page.getByText("GitHub sign-in is coming in a later release")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("link", { name: /forgot/i })).toHaveCount(0);
+  // sign-in with Google or GitHub was dropped: no buttons for it
+  await expect(page.getByRole("button", { name: /Continue with/ })).toHaveCount(0);
+});
+
+test("sign-up shows the invite line", async ({ page }) => {
+  await page.goto("/sign-up");
+  await formReady(page);
+  await expect(page.getByText("Zerolag is invite-only for now.")).toBeVisible();
+  const link = page.getByRole("link", { name: "Book a call with the founders" });
+  await expect(link).toHaveAttribute("href", "https://cal.com/sirisha-pudota/intro");
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(page.getByRole("button", { name: /Continue with/ })).toHaveCount(0);
+});
+
+test("the maker's credit links out on both pages", async ({ page }) => {
+  for (const path of ["/sign-in", "/sign-up"]) {
+    await page.goto(path);
+    await formReady(page);
+    await expect(page.getByRole("link", { name: "A Chittansh AI project" })).toHaveAttribute("href", "https://chittansh.com");
+  }
 });
 
 test("sign-in honours a non-default ?next=", async ({ page, account }) => {
