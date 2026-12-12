@@ -173,7 +173,10 @@ test("agents filter and search", async ({ page }) => {
   await page.getByRole("radio", { name: "Drafts" }).click();
   await expect(rows).toHaveCount(2);
   await page.getByRole("radio", { name: "All" }).click();
+  // search reads names and jobs: the planned draft's job mentions a "support team"
   await page.getByRole("searchbox", { name: "Search agents" }).fill("support");
+  await expect(rows).toHaveCount(2);
+  await page.getByRole("searchbox", { name: "Search agents" }).fill("support agent");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Build a support agent");
   await page.getByRole("searchbox", { name: "Search agents" }).fill("zzz");
