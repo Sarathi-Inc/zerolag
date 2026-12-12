@@ -86,9 +86,6 @@ export const showTakeover = (run: Pick<BrowserRun, "status">) => run.status === 
 export const showLiveView = (run: Pick<BrowserRunDetail, "status" | "live_view_url">) =>
   isActive(run.status) && !!run.live_view_url;
 
-/** Sidebar item: only when browser use is configured. */
-export const showBrowserNav = (enabled: boolean | null | undefined) => enabled === true;
-
 export function duration(run: Pick<BrowserRun, "minutes">): string {
   const m = run.minutes;
   if (m < 1) return "Under a minute";

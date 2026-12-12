@@ -5,7 +5,6 @@ import {
   normalizeStartUrl,
   resultText,
   safeFrameUrl,
-  showBrowserNav,
   showLiveView,
   showTakeover,
   statusChip,
@@ -56,14 +55,6 @@ describe("take over and live view", () => {
     expect(normalizeStartUrl("example.com/login")).toBe("https://example.com/login");
     expect(normalizeStartUrl("javascript:alert(1)")).toBeNull();
     expect(normalizeStartUrl("  ")).toBeNull();
-  });
-});
-
-describe("sidebar item", () => {
-  it("is hidden unless browser use is configured", () => {
-    expect(showBrowserNav(false)).toBe(false);
-    expect(showBrowserNav(null)).toBe(false);
-    expect(showBrowserNav(true)).toBe(true);
   });
 });
 

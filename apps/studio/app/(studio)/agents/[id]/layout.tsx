@@ -11,7 +11,7 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { Button } from "@/components/ui/button";
 import { AgentTabs, landingTab, tabFromPath, tabPath, tabsFor } from "@/components/studio/agent-tabs";
 import { EmployeeHeader } from "@/components/studio/employee/employee-header";
-import { employeeFor, listEmployees, markOpened, type EmployeeSummary } from "@/lib/employees";
+import { employeeFor, listEmployees, type EmployeeSummary } from "@/lib/employees";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export default function AgentLayout({ children }: { children: ReactNode }) {
@@ -87,14 +87,6 @@ export default function AgentLayout({ children }: { children: ReactNode }) {
     setEmployee(e);
     setAgent(p ? agentFromProject(p) : null);
   }, [id]);
-
-  // Opening an employee clears its "new results" dot in the sidebar; so does leaving it.
-  const employeeId = employee?.id;
-  useEffect(() => {
-    if (!employeeId) return;
-    markOpened(employeeId);
-    return () => markOpened(employeeId);
-  }, [employeeId]);
 
   useEffect(() => {
     if (ready) setLastTab(id, active);

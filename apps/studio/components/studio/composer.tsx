@@ -5,7 +5,6 @@ import { ArrowUp, BookOpen, CalendarClock, Globe, Layers, Paperclip, Plus, type 
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { LATER_LEVELS } from "@/lib/later-levels";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,7 +33,6 @@ const CHIPS: { label: string; tip: string; icon: LucideIcon }[] = [
 
 export interface ComposerProps {
   placeholder: string;
-  chips?: boolean;
   /** Resolve to keep going; return false to get the text back, or reject to get it back with a generic error toast. */
   onSubmit: (text: string) => void | boolean | Promise<void | boolean>;
   autoFocus?: boolean;
@@ -51,7 +49,6 @@ export interface ComposerProps {
 
 export function Composer({
   placeholder,
-  chips = false,
   onSubmit,
   autoFocus,
   disabled,
@@ -199,27 +196,7 @@ export function Composer({
         {placeholder}
       </label>
       {textarea}
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap gap-1.5">
-          {chips
-            ? CHIPS.map(({ label, tip, icon: Icon }) => (
-                <Tooltip key={label}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-disabled="true"
-                      onClick={(e) => e.preventDefault()}
-                      className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-button border border-border bg-surface px-2.5 text-[13px] text-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-                    >
-                      <Icon className="size-3.5" aria-hidden="true" />
-                      {label}
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>{tip}</TooltipContent>
-                </Tooltip>
-              ))
-            : null}
-        </div>
+      <div className="mt-3 flex items-center justify-end gap-3">
         {sendButton}
       </div>
     </div>
