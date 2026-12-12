@@ -1,6 +1,6 @@
 // How the creation flow recovers: reloads mid-turn, a description queued from
 // Home, failed sends while the person keeps typing, and API errors on Home.
-import { test, expect } from "./fixtures";
+import { test, expect, emptyConversation } from "./fixtures";
 import type { APIResponse, Page } from "@playwright/test";
 
 const conversation = (page: Page) => page.getByRole("log", { name: "Conversation" });
@@ -104,9 +104,7 @@ test("a send cut off by the proxy (502) after reaching the server shows Thinking
   page,
 }) => {
   const MESSAGE = "Build a writing assistant";
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const id = page.url().split("/").pop()!;
+  const id = await emptyConversation(page);
   const before = await (await page.request.get(`/api/projects/${id}`)).json();
   let served: Promise<APIResponse> | null = null;
   let cutOff = false;
@@ -175,8 +173,7 @@ test("a description queued from a ?prompt= link is still sent after a reload in 
 });
 
 test("text typed during a failed turn is kept; the failed message is offered to copy", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   await page.route("**/api/projects/*/messages", async (route) => {

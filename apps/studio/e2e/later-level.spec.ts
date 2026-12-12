@@ -1,4 +1,4 @@
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+import { test, expect, emptyConversation, expectNoA11yViolations } from "./fixtures";
 import { LATER_LEVELS } from "../lib/later-levels";
 
 const SUPPORT = "/agents/customer-support-agent";
@@ -40,8 +40,7 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 test("the composer's + menu lists what comes later, and does nothing", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   const box = page.getByPlaceholder("Message Zerolag…");
   await expect(box).toBeFocused();
   const tips: Record<string, string> = {
@@ -120,8 +119,7 @@ test("levels on panels, overview cards and the composer's + menu match /api/capa
       `${f.feature} are coming in ${levelOf(f.capability)}`,
     );
   }
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await page.getByRole("button", { name: "Add context" }).click();
   for (const [item, area] of [
     ["Skills", "skills"],

@@ -1,6 +1,15 @@
 // The creation conversation against the real Zerolag API, with the scripted
 // Anthropic mock (e2e/mock-anthropic.mjs) standing in for the model.
-import { test, expect, expectNoA11yViolations, formReady, uniqueEmail, PASSWORD } from "./fixtures";
+import {
+  test,
+  expect,
+  describeNewAgent,
+  emptyConversation,
+  expectNoA11yViolations,
+  formReady,
+  uniqueEmail,
+  PASSWORD,
+} from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const SUPPORT_PROMPT = "Build a customer support agent that answers questions about orders and returns.";
@@ -44,14 +53,9 @@ async function waitForStatus(page: Page, id: string, status: string) {
     .toBe(status);
 }
 
-/** /agents/new → empty project → send the support prompt. */
+/** New agent → describe the support agent → its conversation sends it. */
 async function startSupport(page: Page, prompt = SUPPORT_PROMPT) {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag…");
-  await expect(box).toBeFocused();
-  await box.fill(prompt);
-  await box.press("Enter");
+  await describeNewAgent(page, prompt);
   await expect(conversation(page).getByText(prompt)).toBeVisible();
   await expect(toneQuestion(page)).toBeVisible();
 }
@@ -87,11 +91,7 @@ test.describe("signed out", () => {
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(page).toHaveURL(/\/onboarding$/);
 
-    await page.goto("/agents/new");
-    await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-    const box = page.getByPlaceholder("Message Zerolag…");
-    await box.fill(SUPPORT_PROMPT);
-    await box.press("Enter");
+    await describeNewAgent(page, SUPPORT_PROMPT);
 
     const log = conversation(page);
     await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
@@ -141,8 +141,7 @@ test.describe("signed out", () => {
 });
 
 test("a request beyond the current level gets the decline, and no plan", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "Build a team of agents: a researcher and a writer, with one coordinating the other");
   const log = conversation(page);
   const caps: { can_build: string } = await (await page.request.get("/api/capabilities")).json();
@@ -158,8 +157,7 @@ test("a request beyond the current level gets the decline, and no plan", async (
 });
 
 test("while a turn runs the composer is busy and Thinking… shows", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   await page.route("**/api/projects/*/messages", async (route) => {
@@ -180,8 +178,7 @@ test("while a turn runs the composer is busy and Thinking… shows", async ({ pa
 });
 
 test("a model error keeps the message and leaves the composer usable", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "MOCK_500");
   const log = conversation(page);
   await expect(log.getByText("Something went wrong on my side — try again.")).toBeVisible();
@@ -194,8 +191,7 @@ test("a model error keeps the message and leaves the composer usable", async ({ 
 });
 
 test("an API error shows its detail as a toast; the text comes back and the composer re-enables", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   for (const [status, detail] of [
     [500, "Zerolag hit a problem. Try again."],
     [409, "The builder is still working on your last message."],
@@ -216,8 +212,7 @@ test("an API error shows its detail as a toast; the text comes back and the comp
 });
 
 test("the daily cap during a turn is a plain message", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await send(page, "MOCK_CAP");
   // under the cap, a provider 429 reads as the generic error; either way, no crash
   await expect(conversation(page).getByText(/spend limit|Something went wrong on my side/)).toBeVisible();
@@ -302,8 +297,7 @@ test("another person's project is a 404", async ({ page, browser }) => {
 });
 
 test("composer keys", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await emptyConversation(page);
   await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to agents" })).toHaveAttribute("href", "/agents");
   const box = chatBox(page);
@@ -468,18 +462,34 @@ test("the draft page fits the viewport", async ({ page }) => {
   await expect(chatBox(page)).toBeInViewport();
 });
 
-test("leaving /agents/new before the project exists stays put", async ({ page }, info) => {
-  test.skip(info.project.name !== "desktop", "uses the sidebar link");
-  await page.route("**/api/projects", async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    await new Promise((r) => setTimeout(r, 1500));
-    await route.continue();
-  });
+test("New agent: templates fill the box, ?prompt pre-fills it, and starting opens the conversation", async ({ page }) => {
   await page.goto("/agents/new");
-  await page.getByTestId("sidebar").getByRole("link", { name: "Agents", exact: true }).click();
-  await expect(page).toHaveURL(/\/agents$/);
-  await page.waitForTimeout(2000);
-  await expect(page).toHaveURL(/\/agents$/);
+  await expect(page.getByRole("heading", { level: 1, name: "New agent" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Agents" })).toHaveAttribute(
+    "href",
+    "/agents",
+  );
+  await expect(page.getByText(/^Describe work that repeats\./)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What Zerolag builds" })).toBeVisible();
+  await expect(page.getByText("An AI employee", { exact: true })).toBeVisible();
+  await expect(page.getByText("A deployed agent", { exact: true })).toBeVisible();
+  // opening the page makes nothing
+  expect(await (await page.request.get("/api/projects")).json()).toHaveLength(0);
+
+  const box = page.getByRole("textbox", { name: "Describe the work" });
+  const template = page.getByRole("region", { name: "Start from a template" }).getByRole("button").first();
+  await template.click();
+  await expect(box).not.toHaveValue("");
+  await expect(box).toBeFocused();
+  // a template only fills the box: nothing starts until Enter
+  await expect(page).toHaveURL(/\/agents\/new$/);
+
+  await page.goto(`/agents/new?prompt=${encodeURIComponent(SUPPORT_PROMPT)}`);
+  await expect(box).toHaveValue(SUPPORT_PROMPT);
+  await box.press("Enter");
+  await page.waitForURL(/\/agents\/new\/[^/?]+$/);
+  await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expectNoA11yViolations(page);
 });
 
 test.describe("the build", () => {

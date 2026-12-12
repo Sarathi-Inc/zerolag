@@ -2,7 +2,7 @@
 // the tool trace (used_tool, cites_url, max_tool_calls), and the Test tab answers with a
 // source. The mock (e2e/mock-anthropic.mjs) plays the builder, the agent and SearXNG, so
 // web_search runs through the real tool gateway without leaving this machine.
-import { test, expect } from "./fixtures";
+import { test, expect, describeNewAgent } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const RESEARCH_PROMPT = "Build a research agent that answers questions about recent open-source AI agent frameworks, with sources.";
@@ -20,11 +20,7 @@ test("a research agent: the plan shows its tools, the build passes tool checks, 
   page,
 }, info) => {
   test.skip(info.project.name !== "desktop", "one viewport is enough for this flow");
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  const box = page.getByPlaceholder("Message Zerolag…");
-  await box.fill(`${RESEARCH_PROMPT} ${mark()}`);
-  await box.press("Enter");
+  await describeNewAgent(page, `${RESEARCH_PROMPT} ${mark()}`);
 
   const prd = panel(page);
   await expect(prd).toBeVisible();

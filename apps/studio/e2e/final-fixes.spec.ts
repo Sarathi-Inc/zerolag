@@ -1,4 +1,4 @@
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+import { test, expect, emptyConversation, expectNoA11yViolations } from "./fixtures";
 
 const RESEARCH = "/agents/research-assistant";
 const SUPPORT = "/agents/customer-support-agent";
@@ -47,8 +47,7 @@ test("deploy update uses the current version; first version cannot roll back", a
 });
 
 test("a double Enter on a new agent sends one message", async ({ page }) => {
-  await page.goto("/agents/new");
-  await page.waitForURL(/\/agents\/new\/[^/]+$/);
+  await emptyConversation(page);
   const box = page.getByPlaceholder("Message Zerolag…");
   await box.fill("A research helper");
   await box.press("Enter");

@@ -2,7 +2,7 @@
 // runs whole tasks (one with a restart), and the Test tab runs tasks on the preview with live
 // progress, Stop and "Simulate a restart". The mock (e2e/mock-anthropic.mjs) plays the builder,
 // the agent's turns (update_plan → web_search → write_note → finish) and SearXNG.
-import { test, expect, expectNoA11yViolations } from "./fixtures";
+import { test, expect, describeNewAgent, expectNoA11yViolations } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const TASK_PROMPT =
@@ -29,11 +29,7 @@ test(
   "a long-running agent: live progress, a cited report, Stop, leaving and coming back, and a restart",
   { tag: "@long-running" },
   async ({ page }) => {
-    await page.goto("/agents/new");
-    await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-    const box = page.getByPlaceholder("Message Zerolag…");
-    await box.fill(`${TASK_PROMPT} ${mark()}`);
-    await box.press("Enter");
+    await describeNewAgent(page, `${TASK_PROMPT} ${mark()}`);
 
     const prd = page.getByTestId("prd-panel");
     await expect(prd.getByRole("heading", { name: NAME })).toBeVisible();

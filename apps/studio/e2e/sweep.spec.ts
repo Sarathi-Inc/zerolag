@@ -97,7 +97,6 @@ for (const theme of ["light", "dark"] as const) {
     test(`sweep ${route} (${theme})`, async ({ page }, info) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       await page.goto(target(route));
-      if (route === "/agents/new") await page.waitForURL(/\/agents\/new\/[^/]+$/);
       if (route === PROJECT) {
         await expect(page.getByTestId("prd-panel")).toBeVisible();
         // entrance animations done, so contrast is measured on final colours
