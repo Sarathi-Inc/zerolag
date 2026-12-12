@@ -461,6 +461,20 @@ async def test_permissions_lists_every_agent_including_delegate(app, fake):
         await c.aclose()
 
 
+async def test_permissions_sort_by_the_shown_name(app, fake):
+    c, owner = await _user(app)
+    mailer = await _project(app, owner, "Mailer")
+    beacon = await _project(app, owner, "Beacon")
+    delegate = await _assistant(app, owner)  # stored as "Assistant", shown as "Delegate"
+    for agent in (mailer, beacon, delegate):
+        await _allow(app, owner, agent, SEND)
+    try:
+        listed = (await c.get("/api/permissions")).json()["permissions"]
+        assert [p["agent_name"] for p in listed] == ["Beacon", "Delegate", "Mailer"]
+    finally:
+        await c.aclose()
+
+
 async def test_permissions_owner_scoped(app, fake):
     a_client, a_owner = await _user(app, "a@example.com")
     b_client, _ = await _user(app, "b@example.com")

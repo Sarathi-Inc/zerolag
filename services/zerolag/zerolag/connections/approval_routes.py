@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import Db, current_user
@@ -370,7 +370,8 @@ async def list_all_permissions(db: Db, user: Owner) -> dict:
             )
             .where(StandingPermission.owner_id == user.id)
             .order_by(
-                Project.title,
+                # by the name shown, so Delegate sorts as "Delegate", not as its stored title
+                case((Project.kind == ASSISTANT_KIND, DELEGATE), else_=Project.title),
                 StandingPermission.agent_id,
                 StandingPermission.app,
                 StandingPermission.action,
