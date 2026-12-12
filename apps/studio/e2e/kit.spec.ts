@@ -24,15 +24,15 @@ test("kit shows all button variants", async ({ page }) => {
     await expect(scope.getByRole("button", { name, exact: true })).toBeVisible();
   }
   const primary = scope.getByRole("button", { name: "Primary", exact: true });
-  await expect(primary).toHaveCSS("background-color", "rgb(117, 102, 216)");
-  await expect(primary).toHaveCSS("border-radius", "10px");
+  await expect(primary).toHaveCSS("background-color", "rgb(17, 17, 18)");
+  await expect(primary).toHaveCSS("border-radius", "999px");
 });
 
-test("dark primary button is white text on lavender", async ({ page }) => {
+test("dark primary button is ink text on paper", async ({ page }) => {
   await page.goto("/kit");
   const primary = page.getByTestId("kit-dark").getByRole("button", { name: "Primary", exact: true });
-  await expect(primary).toHaveCSS("color", "rgb(255, 255, 255)");
-  await expect(primary).toHaveCSS("background-color", "rgb(117, 102, 216)");
+  await expect(primary).toHaveCSS("color", "rgb(17, 17, 18)");
+  await expect(primary).toHaveCSS("background-color", "rgb(243, 243, 244)");
 });
 
 function parse(rgb: string): [number, number, number] {

@@ -106,8 +106,8 @@
   --primary-solid: #f3f3f4;
   --primary-solid-hover: color-mix(in srgb, var(--primary-solid) 86%, var(--background));
   --primary-foreground: #111112;
-  --danger-solid: color-mix(in srgb, var(--danger) 70%, black);
-  --danger-solid-hover: color-mix(in srgb, var(--danger) 58%, black);
+  --danger-solid: #b42318;
+  --danger-solid-hover: color-mix(in srgb, #b42318 86%, black);
   --danger-foreground: #ffffff;
   --deep: #0b1126;
   --deep-line: #232c58;
