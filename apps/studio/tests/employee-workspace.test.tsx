@@ -240,7 +240,7 @@ describe("the employee header", () => {
     expect(out).not.toContain(esc(PAUSED_BANNER));
     expect(out).toContain(">Active<");
     expect(out).toContain("Keep my inbox short");
-    expect(out).not.toContain(">Pause<");
+    expect(out).not.toMatch(/>\s*Pause</);
     expect(out).not.toContain("Resume");
     expect(out).not.toContain('href="/agents/new/prj_1"');
     expect(html(createElement(PausedBanner, { paused: false }))).toBe("");
@@ -415,7 +415,7 @@ describe("role and the Agents list badge", () => {
     expect(out).toContain("Keep my inbox short");
     expect(out).toContain('href="/agents/new/prj_1"');
     expect(out).toContain("Change its role");
-    expect(out).toContain(">Pause<");
+    expect(out).toMatch(/>\s*Pause<\/button>/);
     expect(out).toContain("routine list");
     expect(out).toContain("Sending email waits for your approval.");
     expect(out).toContain("Answer in one line.");
