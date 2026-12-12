@@ -67,7 +67,7 @@ function useWaitingMemories(): number {
   return n;
 }
 
-/** How many things need the person (Home's briefing), refreshed every 30 seconds. */
+/** How many things need the person (Home's briefing), refreshed every 30 seconds and when memories change. */
 function useHomeNeeds(): number {
   const [n, setN] = useState(0);
   useEffect(() => {
@@ -75,9 +75,12 @@ function useHomeNeeds(): number {
     const tick = () => getHome().then((h) => live && setN(h.needs.length), () => {});
     void tick();
     const t = window.setInterval(tick, 30_000);
+    // memories are one of Home's needs, so keep pace with the Memory badge
+    const off = onMemoryChanged(tick);
     return () => {
       live = false;
       window.clearInterval(t);
+      off();
     };
   }, []);
   return n;
