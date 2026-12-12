@@ -54,7 +54,7 @@ test.describe("the Test tab", () => {
       if (route.request().method() === "POST") await new Promise((r) => setTimeout(r, 800));
       await route.fallback();
     });
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
 
     const cases = page.getByRole("region", { name: "Test cases" });
     await expect(cases).toContainText("3 of 3 passed");
@@ -97,7 +97,7 @@ test.describe("the Test tab", () => {
 
   test("a session that ends elsewhere says so, and starts again", async ({ page }) => {
     const id = await builtProject(page);
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     await startButton(page).click();
     await expect(chatBox(page)).toBeVisible({ timeout: 30_000 });
     // ended from another tab (or by the 15-minute cap)
@@ -114,7 +114,7 @@ test.describe("the Test tab", () => {
 
   test("an io agent: input → JSON output with the run's details", async ({ page }) => {
     const id = await builtProject(page, "io");
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     await startButton(page).click();
     const input = page.getByRole("textbox", { name: "Input" });
     await expect(input).toBeVisible({ timeout: 30_000 });
@@ -139,7 +139,7 @@ test.describe("the Test tab", () => {
       const r = await route.fetch();
       await route.fulfill({ response: r, json: { ...(await r.json()), input_tokens: null, output_tokens: null } });
     });
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     await startButton(page).click();
     const input = page.getByRole("textbox", { name: "Input" });
     await expect(input).toBeVisible({ timeout: 30_000 });
@@ -152,7 +152,7 @@ test.describe("the Test tab", () => {
 
   test("ending again clears the last end's error first", async ({ page }) => {
     const id = await builtProject(page);
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     await startButton(page).click();
     await expect(chatBox(page)).toBeVisible({ timeout: 30_000 });
     let calls = 0;
@@ -176,7 +176,7 @@ test.describe("the Test tab", () => {
 
   test("an agent that isn't ready keeps the placeholder", async ({ page }) => {
     const id = await builtProject(page, "fail-once", "build_failed");
-    await page.goto(`/agents/${id}/test`);
+    await page.goto(`/agents/${id}/try`);
     await expect(page.getByRole("heading", { name: "Your agent isn't ready to test yet" })).toBeVisible();
     await expect(startButton(page)).toHaveCount(0);
     await expect(page.getByRole("link", { name: "See the build" })).toHaveAttribute("href", `/agents/new/${id}`);
@@ -186,7 +186,7 @@ test.describe("the Test tab", () => {
     test(`a running session passes axe (${theme})`, async ({ page }) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       const id = await builtProject(page);
-      await page.goto(`/agents/${id}/test`);
+      await page.goto(`/agents/${id}/try`);
       await expect(startButton(page)).toBeVisible();
       await expectNoA11yViolations(page);
       await startButton(page).click();

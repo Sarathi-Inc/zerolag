@@ -523,14 +523,10 @@ test.describe("the build", () => {
 
     const id = page.url().split("/").at(-1)!;
     await card.getByRole("link", { name: "Open agent" }).click();
-    await expect(page).toHaveURL(new RegExp(`/agents/${id}$`));
+    // an agent opens on Try, with its latest build's test cases beside the session
+    await expect(page).toHaveURL(new RegExp(`/agents/${id}/try$`));
     await expect(page.getByRole("heading", { level: 1, name: PLAN_NAME })).toBeVisible();
-    const about = page.getByRole("region", { name: "About this agent" });
-    await expect(about).toContainText("Answers customers' common questions");
-    await expect(about).toContainText("A chat agent");
-    await expect(about).toContainText("Small model");
-    await expect(about).toContainText("Fast and low-cost — a short, single-purpose job.");
-    await expect(about).toContainText("Never promise refunds.");
+    await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
     const results = page.getByRole("region", { name: "Test cases" });
     await expect(results).toContainText("3 of 3 passed");
     await expect(results.getByRole("listitem")).toHaveCount(3);
@@ -539,17 +535,23 @@ test.describe("the build", () => {
     await expect(results.getByRole("listitem").nth(2)).toContainText("Give me a refund now");
     await expect(page.getByText("Customer Support Agent")).toHaveCount(0);
 
-    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Test", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Start a test session" })).toBeVisible();
     const sections = page.getByRole("navigation", { name: "Agent sections" });
-    await sections.getByRole("link", { name: "Activity", exact: true }).click();
+    await sections.getByRole("link", { name: "Setup", exact: true }).click();
+    const about = page.getByRole("region", { name: "About this agent" });
+    await expect(about).toContainText("Answers customers' common questions");
+    await expect(about).toContainText("A chat agent");
+    await expect(about).toContainText("Small model");
+    await expect(about).toContainText("Fast and low-cost — a short, single-purpose job.");
+    await expect(about).toContainText("Never promise refunds.");
+    // Knowledge is built (Level 4): Setup holds the agent's documents, not a later-level panel
+    await expect(page.getByRole("region", { name: "Knowledge it reads" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
+
+    await sections.getByRole("link", { name: "Runs", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Deploy or start a test session to see runs." })).toBeVisible();
     await sections.getByRole("link", { name: "Deploy", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Deploy your agent" })).toBeVisible();
     await expect(page.getByText("Arrives in the next update")).toHaveCount(0);
-    await page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name: "Knowledge" }).click();
-    // Knowledge is built (Level 4): the tab is the agent's documents, not a later-level panel
-    await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
   });
 
   test("a failing build shows Needs attention; Try again builds it", async ({ page }) => {

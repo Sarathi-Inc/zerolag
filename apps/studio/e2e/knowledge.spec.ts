@@ -54,8 +54,8 @@ test.describe("Knowledge end to end", () => {
     await tryIt.getByRole("button", { name: "Search" }).click();
     await expect(tryIt).toContainText("45 days");
 
-    // The agent's Knowledge tab: connect the knowledge base.
-    await page.goto(`/agents/${agentId}/knowledge`);
+    // The agent's Setup: connect the knowledge base.
+    await page.goto(`/agents/${agentId}/setup`);
     const company = page.getByRole("region", { name: "Company knowledge" });
     await company.getByRole("button", { name: "Add company knowledge" }).click();
     await company.getByRole("button", { name: `Add ${kbName}` }).click();
@@ -91,7 +91,7 @@ test.describe("Knowledge end to end", () => {
     await page.getByRole("menuitem", { name: "Delete" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
     await expect(page.getByRole("link", { name: new RegExp(kbName) })).toHaveCount(0);
-    await page.goto(`/agents/${agentId}/knowledge`);
+    await page.goto(`/agents/${agentId}/setup`);
     await expect(page.getByRole("heading", { name: "Company knowledge" })).toBeVisible();
     await expect(page.getByText(kbName)).toHaveCount(0);
 

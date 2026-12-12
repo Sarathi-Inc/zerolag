@@ -14,9 +14,6 @@ vi.mock("@/components/studio/approvals/approval-card", () => ({
 vi.mock("@/components/studio/browser/run-detail", () => ({
   RunDetail: () => createElement("div", null, "browser run"),
 }));
-vi.mock("@/components/studio/approvals/permissions", () => ({
-  Permissions: ({ agentId }: { agentId: string }) => createElement("section", { "data-agent": agentId }, "Always allowed"),
-}));
 vi.mock("@/components/studio/agent-header", () => ({
   BackToAgents: () => createElement("a", { href: "/agents" }, "back"),
   AgentTitle: ({ name, chip, description }: { name: string; chip: ReactNode; description: string }) =>

@@ -1,5 +1,5 @@
 // A knowledge agent end to end: a company knowledge base, a builder plan that connects it, the build
-// (its citation cases run once the documents are ready), then a cited answer in the Test tab and a
+// (its citation cases run once the documents are ready), then a cited answer in Try and a
 // "doesn't know" answer once the document is switched off. The model is the scripted mock
 // (e2e/mock-anthropic.mjs); the deploy and download parts are covered by the live smoke instead.
 import { test, expect } from "./fixtures";
@@ -12,7 +12,7 @@ const REFUNDS = "# Refunds\n\nCustomers may return a Zephyrium blender within 45
 test.describe("a knowledge agent", () => {
   test.setTimeout(240_000);
 
-  test("build, cited answer in the Test tab, then the document is switched off", async ({ page }) => {
+  test("build, cited answer in Try, then the document is switched off", async ({ page }) => {
     // the company knowledge base, with one ready document
     const base = await page.request.post("/api/knowledge/bases", { data: { name: KB } });
     expect(base.status()).toBe(201);
@@ -50,8 +50,8 @@ test.describe("a knowledge agent", () => {
       expect(c.passed).toBe(true);
     }
 
-    // the Test tab: a cited answer
-    await page.goto(`/agents/${id}/test`);
+    // Try: a cited answer
+    await page.goto(`/agents/${id}/try`);
     await page.getByRole("button", { name: /^(Start a test session|Start again)$/ }).click();
     const box = page.getByRole("textbox", { name: `Message ${NAME}…` });
     await expect(box).toBeVisible({ timeout: 60_000 });

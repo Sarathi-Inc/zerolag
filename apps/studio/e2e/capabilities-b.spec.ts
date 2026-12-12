@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 
 const SUPPORT = "/agents/customer-support-agent";
 const RESEARCH = "/agents/research-assistant";
-const TABS = ["activity", "versions", "deploy"] as const;
+const TABS = ["runs", "learning", "setup", "deploy"] as const;
 
 const overflow = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -72,7 +72,7 @@ test("metrics", async ({ page }) => {
 });
 
 test("version restore confirms", async ({ page }) => {
-  await page.goto(`${SUPPORT}/versions`);
+  await page.goto(`${SUPPORT}/learning`);
   const list = page.getByRole("list", { name: "Versions" });
   await expect(list.getByRole("listitem")).toHaveCount(3);
   await list.getByRole("listitem").filter({ hasText: "v2" }).getByRole("button", { name: "Restore" }).click();
@@ -87,11 +87,11 @@ test("version restore confirms", async ({ page }) => {
   await expect(list.getByRole("listitem").first()).toContainText("v4");
 });
 
-test("activity filter", async ({ page }) => {
-  await page.goto(`${SUPPORT}/activity`);
-  const list = page.getByRole("list", { name: "Activity" });
+test("runs filter", async ({ page }) => {
+  await page.goto(`${SUPPORT}/runs`);
+  const list = page.getByRole("list", { name: "Runs" });
   await expect(list.getByRole("listitem")).toHaveCount(5);
-  await expect(page.getByRole("group", { name: "Filter activity" }).getByRole("button")).toHaveText([
+  await expect(page.getByRole("group", { name: "Filter runs" }).getByRole("button")).toHaveText([
     "All", "Runs", "Tools", "Browser", "Schedules", "Errors",
   ]);
   await page.getByRole("button", { name: "Errors" }).click();
@@ -108,14 +108,14 @@ const goTab = async (page: Page, name: string) =>
   page.getByRole("navigation", { name: "Agent sections" }).getByRole("link", { name, exact: true }).click();
 
 test("restored version survives a tab switch", async ({ page }) => {
-  await page.goto(`${SUPPORT}/versions`);
+  await page.goto(`${SUPPORT}/learning`);
   const list = page.getByRole("list", { name: "Versions" });
   await list.getByRole("listitem").filter({ hasText: "v2" }).getByRole("button", { name: "Restore" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Restore version" }).click();
   await expect(list.getByRole("listitem")).toHaveCount(4);
   await goTab(page, "Deploy");
   await expect(page.getByRole("region", { name: "Deployment" })).toBeVisible();
-  await goTab(page, "Versions");
+  await goTab(page, "Learning");
   await expect(list.getByRole("listitem")).toHaveCount(4);
   await expect(list.getByRole("listitem").first()).toContainText("v4");
 });
