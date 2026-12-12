@@ -1,63 +1,111 @@
 import { test, expect, expectNoA11yViolations } from "./fixtures";
+import type { Page } from "@playwright/test";
 
 /** The four Level 1 starter prompts (Global Constraints), in order. */
 const TEMPLATES = ["Customer FAQ assistant", "Writing assistant", "Ticket classifier", "Meeting-notes summarizer"];
-const FAQ_PROMPT_START = /^Build a customer FAQ assistant/;
 
-test("home matches the board copy", async ({ page }) => {
+const now = new Date().toISOString();
+
+/** One Needs-you row of each kind, a busy week and one feed item. Real aggregation is pytest's job. */
+const STUB = {
+  needs: [
+    { kind: "approvals", count: 1, agent_id: null, agent_name: null },
+    { kind: "proposal", count: 1, agent_id: "prj_one", agent_name: "Helper One", passed: 5, total: 6 },
+    { kind: "connection", count: 1, app: "gmail", label: "work" },
+    { kind: "memories", count: 2 },
+    { kind: "stopped", count: 1, agent_id: "prj_two", agent_name: "Helper Two" },
+  ],
+  team: { employees: 2, working: 1, paused: 0, needs_you: 1, deployed: 1 },
+  week: { since: now, jobs_done: 7, tests_passed: 5, tests_total: 6, versions_approved: 1, reverts: 0 },
+  feed: [{ at: now, kind: "job_done", agent_id: "prj_one", agent_name: "Helper One" }],
+};
+
+const ROWS = [
+  { title: "1 approval waiting", cta: "Review", href: "/approvals" },
+  { title: "Helper One has an improvement ready", cta: "Review", href: "/agents/prj_one/changes" },
+  { title: "Gmail needs signing in again", cta: "Open Connections", href: "/integrations" },
+  { title: "2 new memories to check", cta: "Open Memory", href: "/memory" },
+  { title: "Helper Two stopped", cta: "Open", href: "/agents/prj_two" },
+];
+
+async function stubHome(page: Page) {
+  await page.route("**/api/home", (route) => route.fulfill({ json: STUB }));
+}
+
+const h1 = (page: Page) => page.getByRole("heading", { level: 1 });
+const needs = (page: Page) => page.getByRole("list", { name: "Needs you" }).getByRole("listitem");
+
+test("a new account is all caught up", async ({ page }) => {
   await page.goto("/home");
-  await expect(page.getByText("AI EMPLOYEE BUILDER", { exact: true })).toBeVisible();
+  await expect(h1(page)).toContainText("You're all caught up.");
+  await expect(h1(page).locator("em")).toHaveCSS("font-style", "italic");
+  await expect(needs(page)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No agents yet.");
+  await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveAttribute("href", "/agents");
   await expect(
-    page.getByRole("heading", { level: 1, name: "Build intelligent employees for your business" }),
+    page.getByRole("region", { name: "Since yesterday" }).getByText("Nothing yet. What your team does shows up here."),
   ).toBeVisible();
-  await expect(
-    page.getByText(
-      "Describe what you need in plain English. I'll design, build, and deploy a production-ready AI employee for you.",
-    ),
-  ).toBeVisible();
-  await expect(page.getByPlaceholder("What would you like to build?")).toBeVisible();
-  for (const chip of ["Attach", "Knowledge", "Browser", "Skills", "Schedule"]) {
-    await expect(page.getByRole("button", { name: chip, exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Hand something over" })).toHaveAttribute("href", "/assistant");
+});
+
+test("every Needs-you row links to where it is handled", async ({ page }) => {
+  await stubHome(page);
+  await page.goto("/home");
+  await expect(h1(page)).toContainText("Five things need you.");
+  await expect(h1(page).locator("em")).toHaveText("Five things");
+  await expect(h1(page).locator("em")).toHaveCSS("font-style", "italic");
+  await expect(needs(page)).toHaveCount(ROWS.length);
+  for (const [i, row] of ROWS.entries()) {
+    const item = needs(page).nth(i);
+    await expect(item).toContainText(row.title);
+    await expect(item.getByRole("link", { name: row.cta, exact: true })).toHaveAttribute("href", row.href);
   }
-  await expect(page.getByRole("heading", { name: "Get started with a template" })).toBeVisible();
-  await expect(page.getByRole("link", { name: /View all/ })).toHaveAttribute("href", "/templates");
-  const cards = page.getByRole("region", { name: "Get started with a template" }).getByRole("button");
-  await expect(cards).toHaveCount(4);
-  for (const [i, t] of TEMPLATES.entries()) await expect(cards.nth(i)).toContainText(t);
-  await expect(page.getByRole("heading", { name: "Recent agents" })).toBeVisible();
-  // a new account has no projects: no sample agents
-  await expect(page.getByText("No agents yet — describe one above.")).toBeVisible();
-  await expect(page.getByRole("link", { name: /Customer Support Agent/ })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText(
+    "2 AI employees · 1 working · 1 needs you · and 1 deployed agent",
+  );
+  const week = page.getByRole("region", { name: /This week/ });
+  await expect(week).toContainText("7");
+  await expect(week).toContainText("5 / 6");
+  const feed = page.getByRole("region", { name: "Since yesterday" });
+  await expect(feed.getByRole("link", { name: "Helper One finished a job." })).toHaveAttribute(
+    "href",
+    "/agents/prj_one",
+  );
 });
 
-test("recent agents are the person's projects, newest first", async ({ page }) => {
-  const a = await (await page.request.post("/api/projects", { data: { prompt: "Build a writing assistant for emails" } })).json();
-  const b = await (await page.request.post("/api/projects", { data: { prompt: "Build a ticket classifier" } })).json();
+test("Home that can't load says so and retries", async ({ page }) => {
+  let fail = true;
+  await page.route("**/api/home", (route) =>
+    fail ? route.fulfill({ status: 500, json: { detail: "down" } }) : route.fulfill({ json: STUB }),
+  );
   await page.goto("/home");
-  const rows = page.getByRole("list", { name: "Recent agents" }).getByRole("link");
-  await expect(rows).toHaveCount(2);
-  await expect(rows.nth(0)).toContainText("Build a ticket classifier");
-  await expect(rows.nth(0)).toContainText("Draft");
-  await expect(rows.nth(0)).toHaveAttribute("href", `/agents/new/${b.id}`);
-  await expect(rows.nth(1)).toHaveAttribute("href", `/agents/new/${a.id}`);
-  await rows.nth(1).click();
-  await expect(page).toHaveURL(`/agents/new/${a.id}`);
-  await expect(page.getByRole("log", { name: "Conversation" }).getByText("Build a writing assistant for emails")).toBeVisible();
+  await expect(page.getByText("Home couldn't load. Try again.")).toBeVisible();
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(h1(page)).toContainText("Five things need you.");
 });
 
-test("composer is the focal point", async ({ page }) => {
-  await page.goto("/home");
-  const box = await page.getByPlaceholder("What would you like to build?").boundingBox();
-  const vh = page.viewportSize()!.height;
-  expect(box).not.toBeNull();
-  expect(box!.y + box!.height).toBeLessThan(vh);
+test("onboarding's prompt still starts an agent", async ({ page }) => {
+  await page.goto("/home?prompt=Build%20a%20ticket%20classifier");
+  await page.waitForURL(/\/agents\/new\/prj_[^/?]+$/);
+  await expect(page.getByRole("log", { name: "Conversation" }).getByText("Build a ticket classifier")).toBeVisible();
 });
 
-test("template card fills the composer", async ({ page }) => {
-  await page.goto("/home");
-  await page.getByRole("button", { name: /Meeting-notes summarizer/ }).click();
-  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/meeting-notes summarizer/i);
-});
+for (const scheme of ["light", "dark"] as const) {
+  test(`home has no serious a11y violations (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/home");
+    await expect(h1(page)).toContainText("You're all caught up.");
+    await expectNoA11yViolations(page);
+    await stubHome(page);
+    await page.reload();
+    await expect(needs(page)).toHaveCount(ROWS.length);
+    await expectNoA11yViolations(page);
+  });
+}
+
+// Templates and Agents had their cases here before Home became a briefing; they stay until
+// those pages move (Task 6 sends /templates to /agents/new).
 
 test("the Templates page shows the four Level 1 prompts", async ({ page }) => {
   await page.goto("/templates");
@@ -69,59 +117,6 @@ test("the Templates page shows the four Level 1 prompts", async ({ page }) => {
   for (const old of ["Research assistant", "Sales automation", "Report scheduler"]) {
     await expect(page.getByText(old)).toHaveCount(0);
   }
-});
-
-test("template fills the composer", async ({ page }) => {
-  await page.goto("/templates");
-  const card = page.getByRole("listitem").filter({ hasText: "Customer FAQ assistant" });
-  await card.getByRole("link", { name: "Use template" }).click();
-  await expect(page).toHaveURL(/\/home\?prompt=/);
-  await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(FAQ_PROMPT_START);
-});
-
-test("submit starts a creation draft", async ({ page }) => {
-  await page.goto("/home");
-  const box = page.getByPlaceholder("What would you like to build?");
-  await box.fill("An agent that triages my inbox");
-  await box.press("Enter");
-  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
-  await expect(page.getByRole("log", { name: "Conversation" }).getByText("An agent that triages my inbox")).toBeVisible();
-});
-
-test("composer keyboard rules", async ({ page }) => {
-  await page.goto("/home");
-  const box = page.getByPlaceholder("What would you like to build?");
-  const send = page.getByRole("button", { name: "Send", exact: true });
-  await expect(send).toBeDisabled();
-  await box.fill("   ");
-  await expect(send).toBeDisabled();
-  await box.press("Enter");
-  await page.waitForTimeout(300);
-  await expect(page).toHaveURL(/\/home$/);
-  await expect(box).toHaveValue("   ");
-
-  await box.fill("line one");
-  await box.press("Shift+Enter");
-  await box.pressSequentially("line two");
-  await expect(box).toHaveValue("line one\nline two");
-  await expect(page).toHaveURL(/\/home$/);
-  await expect(send).toBeEnabled();
-
-  // Enter during IME composition must not send.
-  await box.evaluate((el) => {
-    const ev = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true });
-    el.dispatchEvent(ev);
-  });
-  await page.waitForTimeout(300);
-  await expect(page).toHaveURL(/\/home$/);
-  await expect(box).toHaveValue("line one\nline two");
-
-  // Auto-grow: many lines grow the box, capped at 8 lines.
-  const h1 = (await box.boundingBox())!.height;
-  await box.fill(Array.from({ length: 20 }, (_, i) => `l${i}`).join("\n"));
-  const h2 = (await box.boundingBox())!.height;
-  expect(h2).toBeGreaterThan(h1);
-  expect(h2).toBeLessThanOrEqual(200);
 });
 
 test("agents list starts empty, with no sample agents", async ({ page }) => {
@@ -156,20 +151,10 @@ test("agents filter and search", async ({ page }) => {
   await expect(page.getByText("No agents match")).toBeVisible();
 });
 
-for (const path of ["/home", "/templates", "/agents"]) {
+for (const path of ["/templates", "/agents"]) {
   test(`a11y ${path}`, async ({ page }) => {
     await page.goto(path);
     await page.getByRole("heading", { level: 1 }).waitFor();
     await expectNoA11yViolations(page);
   });
 }
-
-test("H1 breaks as on the board", async ({ page }, info) => {
-  test.skip(info.project.name !== "desktop", "desktop wrap only");
-  await page.goto("/home");
-  const a = await page.getByTestId("h1-first").boundingBox();
-  const b = await page.getByTestId("h1-for").boundingBox();
-  const h1 = await page.getByRole("heading", { level: 1 }).boundingBox();
-  expect(b!.y).toBeGreaterThan(a!.y + 20);
-  expect(h1!.height).toBeLessThan(44 * 1.1 * 2 + 8);
-});

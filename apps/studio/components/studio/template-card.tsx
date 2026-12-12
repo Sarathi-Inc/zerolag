@@ -9,9 +9,6 @@ const ICONS: Record<Template["icon"], LucideIcon> = {
   notes: NotebookText,
 };
 
-const CARD =
-  "group flex h-full w-full flex-col gap-3 rounded-card border border-border bg-surface p-4 text-left transition-colors duration-150 hover:border-primary/50 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
-
 function Body({ template, cta }: { template: Template; cta?: string }) {
   const Icon = ICONS[template.icon];
   return (
@@ -25,15 +22,6 @@ function Body({ template, cta }: { template: Template; cta?: string }) {
       </span>
       {cta ? <span className="mt-auto text-[13px] font-medium text-primary">{cta}</span> : null}
     </>
-  );
-}
-
-/** Compact card on Home: fills the composer. */
-export function TemplateCard({ template, onSelect }: { template: Template; onSelect: (t: Template) => void }) {
-  return (
-    <button type="button" className={CARD} onClick={() => onSelect(template)}>
-      <Body template={template} />
-    </button>
   );
 }
 
