@@ -1,0 +1,25 @@
+# Studio redesign, stage 4: Library — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
+
+**Goal:** Knowledge, Memory and Connections become the one home for their things, Settings is tidied, website logins move from Browser to Connections, and onboarding loses its template step.
+
+**Architecture:** Reshape existing pages and components (`components/studio/knowledge/*`, `memory/*`, `connections/*`, `browser/logins.tsx`, settings page). No new capabilities; API changes only where a view needs data it lacks (for example "who uses this account").
+
+**Spec:** `docs/superpowers/specs/2026-12-12-studio-redesign-design.md` — "Knowledge, Memory, Connections", "Usage and Settings", stage 4 line, and "Calls made after the builder check" (Memory groups map stored kinds; "Never remember" stays the single "Include sensitive topics" switch). Visual reference: the prototype's `#knowledge`, `#memory`, `#connections`.
+
+## Global Constraints
+- One home per thing: documents and company terms only in Knowledge (agents' Setup/Role only pick collections); memories only in Memory; app accounts and website logins only in Connections; profile, time zone, developer keys only in Settings; theme only the sidebar switch.
+- No new capabilities: Memory uses today's kinds and today's sensitive-topics switch; no topic list.
+- No example names from the prototype. Light/dark, 390px, plain-sentence errors.
+- **Testing (user): write tests, don't run them.** Only `npm run typecheck && npm run lint` and `uv run ruff check services && uv run ruff format --check services`. The full test pass (plus builder evals) runs after this stage.
+
+### Batch A — Knowledge and Memory
+**A1. Knowledge (`/knowledge`).** Two-pane: left a card listing collections (name, document count, "Read by <agent names>" or "No agent reads it yet" in warning colour, selected state); "New collection" at its foot (existing create dialog). Right: the selected collection — name, "N documents, M still being read · Read by <avatars>", Rename (existing), the documents table (name, pages, status chip Ready/Reading/Failed, added), the upload drop zone (existing UploadZone), then "Try a search" (existing TrySearch) showing passages with source and page. Selection lives in the URL (`?kb=<id>`); `/knowledge/[kbId]` redirects to `/knowledge?kb=<id>`. Below the panes: "Company terms" card (today's ontology: active version count, a few term chips, suggestions count with "Review" → `/knowledge/ontology`, which stays as the detail page). Below 900px the panes stack.
+**A2. Memory (`/memory`).** "Waiting for you" first (existing approve/reject = Keep / Don't keep), then "What it remembers" with a group filter (All · How you like things · People · Facts · Corrections, mapping preference/person/fact/correction), each item with its source line ("Learned in a Delegate task · 9 Dec", "Learned by <employee>", "You added this"), Pin, Edit, Delete and the existing link to its source; a count "N of CAP". Side column: Memory on/off (existing), "Include sensitive topics" (existing switch, same behaviour), Your data (Export, Delete everything — existing), and a "Kept somewhere else" card: documents → Knowledge; corrections to an AI employee → its Learning tab; a deployed chat agent remembering its users → its Setup tab. History (existing) stays, collapsed under the list.
+
+### Batch B — Connections, Settings, onboarding, Browser
+**B1. Connections (`/connections`).** "Needs attention" first: accounts with status expired or error, each with Reconnect (existing refresh). "App accounts": every connected account — app, account label, "Used by <agents>" (from the plans' app lists / AgentAppPermission; add an optional `used_by: [{agent_id, name}]` to `GET /api/connections` items if no endpoint gives it), status chip, Disconnect (existing confirm, which names who would stop working). "Website logins": moved from the Browser page (`components/studio/browser/logins.tsx` — add login, delete), with the note "For sites with no app connection. The browser signs in with these." "Connect an app" (existing catalogue/search and custom connection dialog) as the header button opening the existing flow.
+**B2. Browser.** `/browser` redirects to `/connections` (next.config redirect). Browser runs keep showing inside the Delegate task or employee Work that ran them (RunDetail stays). Delete the Browser page component when nothing imports it; keep `run-detail.tsx`, `run-chip.tsx`, `logins.tsx`.
+**B3. Settings (`/settings`).** Sections: Profile (name, email), Time zone (the one time zone for every agent), "For developers" (model tokens: create/revoke, the gateway address and snippets). Remove Appearance (the sidebar switch is the theme).
+**B4. Onboarding (`/onboarding`).** Drop the template step: workspace name, then straight to Home (or to New agent with nothing pre-filled). Its `/home?prompt=` hand-off goes away with the step; keep Home's `?prompt` handling only if anything else still uses it (grep), else remove it.
