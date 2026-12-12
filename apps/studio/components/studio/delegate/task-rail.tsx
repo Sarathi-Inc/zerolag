@@ -9,6 +9,7 @@ const CHIP: Record<TaskStatus, { label: string; className: string }> = {
   idle: { label: "Ready", className: "bg-surface-muted text-muted" },
   working: { label: "Working", className: "bg-primary-soft text-primary-ink" },
   waiting: { label: "Waiting for you", className: "bg-warning/15 text-text" },
+  asking: { label: "Needs your answer", className: "bg-warning/15 text-text" },
   done: { label: "Done", className: "bg-success/15 text-text" },
   stopped: { label: "Stopped", className: "bg-surface-muted text-muted" },
   error: { label: "Stopped", className: "bg-danger/10 text-danger" },

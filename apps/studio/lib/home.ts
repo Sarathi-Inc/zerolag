@@ -4,8 +4,17 @@ import { appName } from "./approvals";
 
 export type Need =
   | { kind: "approvals"; count: number; agent_id?: null; agent_name?: null }
-  /** Delegate's own OKs, which Approvals doesn't list; `thread_id` is the task of the newest. */
-  | { kind: "delegate"; count: number; thread_id?: string | null; agent_id?: null; agent_name?: null }
+  /** Delegate's own OKs, which Approvals doesn't list, and its questions waiting for an
+   *  answer: `count` is both, `oks` and `asks` each; `thread_id` is the task of the newest. */
+  | {
+      kind: "delegate";
+      count: number;
+      thread_id?: string | null;
+      oks?: number;
+      asks?: number;
+      agent_id?: null;
+      agent_name?: null;
+    }
   | {
       kind: "proposal";
       count: number;
@@ -92,13 +101,16 @@ export function needLink(need: Need): { title: string; detail: string; href: str
         href: "/approvals",
         cta: "Review",
       };
-    case "delegate":
-      return {
-        title: "Delegate is waiting for your OK",
-        detail: "It won't go on until you say so.",
-        href: need.thread_id ? `/delegate/${need.thread_id}` : "/delegate",
-        cta: "Open",
-      };
+    case "delegate": {
+      const href = need.thread_id ? `/delegate/${need.thread_id}` : "/delegate";
+      const asks = need.asks ?? 0;
+      const oks = need.oks ?? (asks ? 0 : need.count);
+      if (asks > 0 && oks > 0)
+        return { title: "Delegate needs you", detail: "It has a question and an OK waiting for you.", href, cta: "Open" };
+      if (asks > 0)
+        return { title: "Delegate has a question for you", detail: "It carries on once you answer.", href, cta: "Open" };
+      return { title: "Delegate is waiting for your OK", detail: "It won't go on until you say so.", href, cta: "Open" };
+    }
     case "proposal":
       return {
         title: `${need.agent_name} has an improvement ready`,

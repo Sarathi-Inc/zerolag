@@ -35,6 +35,11 @@ describe("message rendering", () => {
     expect(b).toContain("browser run");
     expect(html(msg("7", "plan", { steps: ["Read", "Count"] }))).toContain("Count");
   });
+  it("renders a question as plain assistant text", () => {
+    const out = html(msg("q", "question", { text: "Which city?" }));
+    expect(out).toContain("Which city?");
+    expect(out).not.toContain("Delegate asks");
+  });
   it("employee card title and details", () => {
     const out = html(msg("8", "employee", { name: "Inbox summariser", why: "Runs weekly", request: "x" }));
     expect(out).toContain("Create an AI employee for this");

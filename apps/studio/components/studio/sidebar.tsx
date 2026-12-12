@@ -31,7 +31,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
 import { listThreads, getThread } from "@/lib/assistant";
-import { DOT_LABEL, delegateDot, readSeen, type DotState } from "@/lib/delegate";
+import { DOT_LABEL, delegateDot, isAsking, readSeen, type DotState } from "@/lib/delegate";
 import { getHome, type Need } from "@/lib/home";
 import { onMemoryChanged, waitingCount } from "@/lib/memory";
 
@@ -90,10 +90,10 @@ function useHomeNeeds(): Need[] {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The Delegate dot: amber while one of its OKs waits, the accent while a task works, green
- *  when a task finished and wasn't opened here. Refreshed every 30 seconds and on navigation
- *  (opening a finished task marks it seen). */
-function useDelegateDot(oksWaiting: number, pathname: string): DotState | null {
+/** The Delegate dot: amber while one of its OKs or questions waits, the accent while a task
+ *  works, green when a task finished and wasn't opened here. Refreshed every 30 seconds and on
+ *  navigation (opening a finished task marks it seen). */
+function useDelegateDot(oksWaiting: number, asksWaiting: number, pathname: string): DotState | null {
   const [state, setState] = useState<DotState | null>(null);
   useEffect(() => {
     let live = true;
@@ -101,11 +101,11 @@ function useDelegateDot(oksWaiting: number, pathname: string): DotState | null {
       try {
         const threads = await listThreads();
         const since = new Date(Date.now() - DAY_MS).toISOString();
-        const d = delegateDot(threads, oksWaiting, readSeen(), since);
+        const d = delegateDot(threads, oksWaiting, readSeen(), since, asksWaiting);
         let next: DotState | null = null;
         if (d?.state === "unseen" && d.threadId) {
           const t = await getThread(d.threadId);
-          next = t.job?.status === "done" ? "done" : null;
+          next = t.job?.status === "done" && !isAsking(t.job, t.messages) ? "done" : null;
         } else if (d) {
           next = d.state === "unseen" ? null : d.state;
         }
@@ -120,13 +120,14 @@ function useDelegateDot(oksWaiting: number, pathname: string): DotState | null {
       live = false;
       window.clearInterval(t);
     };
-  }, [oksWaiting, pathname]);
+  }, [oksWaiting, asksWaiting, pathname]);
   return state;
 }
 
 const DOT_TONE: Record<DotState, "accent" | "warning" | "success"> = {
   working: "accent",
   waiting: "warning",
+  asking: "warning",
   done: "success",
 };
 
@@ -190,8 +191,10 @@ export function SidebarBody({
 }) {
   const pathname = usePathname();
   const needs = useHomeNeeds();
-  const oksWaiting = needs.find((n) => n.kind === "delegate")?.count ?? 0;
-  const dot = useDelegateDot(oksWaiting, pathname);
+  const delegateNeed = needs.find((n) => n.kind === "delegate");
+  const asksWaiting = delegateNeed?.kind === "delegate" ? (delegateNeed.asks ?? 0) : 0;
+  const oksWaiting = delegateNeed?.kind === "delegate" ? (delegateNeed.oks ?? delegateNeed.count - asksWaiting) : 0;
+  const dot = useDelegateDot(oksWaiting, asksWaiting, pathname);
   const pending = usePendingApprovals();
   const waitingMemories = useWaitingMemories();
   const item = (href: string, label: string, icon: LucideIcon, badge?: number, dotState?: DotState | null) => (

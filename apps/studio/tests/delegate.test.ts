@@ -255,3 +255,30 @@ describe("resultLinks", () => {
     expect([...links]).toEqual(["https://a.example/x"]);
   });
 });
+
+describe("a task that asks a question", () => {
+  const question = msg("q", "question", { text: "Which city?" });
+  const answer = msg("a", "text", { text: "Lisbon" });
+  it("is asking while its latest job ended with the question", () => {
+    expect(taskStatus(job("done"), false, [plan, question])).toBe("asking");
+    expect(taskStatus(job("done"), false, [question])).toBe("asking");
+    // answered and finished: done again
+    const result = msg("r", "result", { text: "Lisbon it is." });
+    expect(taskStatus(job("done"), false, [question, answer, result])).toBe("done");
+    // the answer's job runs: working
+    expect(taskStatus(job("running"), false, [question, answer])).toBe("working");
+  });
+  it("has no receipt", () => {
+    expect(receipt(job("done"), task, [plan, question])).toBeNull();
+  });
+  it("does not tick its plan done", () => {
+    const v = planView([plan, progress(1, "2026-12-12T10:00:05Z"), question], job("done"));
+    expect(v?.steps.map((s) => s.state)).not.toContain("done");
+  });
+  it("makes the sidebar dot amber, saying it has a question", () => {
+    expect(delegateDot([], 0, {}, undefined, 1)).toEqual({ state: "asking", threadId: null });
+    // an OK waiting still comes first
+    expect(delegateDot([], 1, {}, undefined, 1)).toEqual({ state: "waiting", threadId: null });
+    expect(DOT_LABEL.asking).toBe("has a question for you");
+  });
+});

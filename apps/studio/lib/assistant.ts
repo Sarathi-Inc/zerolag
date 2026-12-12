@@ -3,7 +3,17 @@ import { api } from "./api";
 /** Typed client for /api/assistant (the chat that does things with your apps, the web and a browser). */
 
 export type JobStatus = "running" | "waiting" | "done" | "error" | "stopped";
-export type MsgKind = "text" | "plan" | "progress" | "approval" | "browser" | "employee" | "memory" | "result" | "error";
+export type MsgKind =
+  | "text"
+  | "plan"
+  | "progress"
+  | "approval"
+  | "browser"
+  | "employee"
+  | "memory"
+  | "question"
+  | "result"
+  | "error";
 
 export interface Msg {
   id: string;

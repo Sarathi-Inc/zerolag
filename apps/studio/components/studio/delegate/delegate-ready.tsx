@@ -7,7 +7,7 @@ import { ArrowUp, Brain, CalendarDays, Check, MessagesSquare, Search, Mail, type
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { getThread, listThreads, startThread, threadHref } from "@/lib/assistant";
-import { readSeen, unseenFinished } from "@/lib/delegate";
+import { isAsking, readSeen, unseenFinished } from "@/lib/delegate";
 import { getMemorySettings, listMemories } from "@/lib/memory";
 import { Switch } from "@/components/ui/switch";
 import { RunningPill, type Pill } from "./running-pill";
@@ -285,26 +285,40 @@ export function DelegateReadyView({ text, onText, onSend, isPrivate, onPrivate, 
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Every task that is running or waiting, those waiting for an OK first (so a waiting OK is
- *  never hidden behind a second task); with none, the latest one that finished and wasn't
- *  opened. */
+/** How many of the newest ended tasks are checked for a question waiting on the person. */
+const ASKING_CHECKED = 3;
+
+/** Every task that is running, waiting for an OK, or asking a question (from the newest few
+ *  that ended in the last day), those waiting on the person first (so a waiting OK or
+ *  question is never hidden behind a second task); with none, the latest one that finished
+ *  and wasn't opened. */
 export async function findPills(): Promise<Pill[]> {
   const threads = await listThreads();
+  const since = new Date(Date.now() - DAY_MS).toISOString();
   const active = threads.filter((t) => t.active);
-  if (active.length) {
-    const pills = await Promise.all(
+  const ended = threads
+    .filter((t) => !t.active && Date.parse(t.updated_at) >= Date.parse(since))
+    .slice(0, ASKING_CHECKED);
+  const [running, asking] = await Promise.all([
+    Promise.all(
       active.map(async (a): Promise<Pill> => {
         const t = await getThread(a.id);
         return { id: a.id, title: a.title, state: t.job?.status === "waiting" ? "waiting" : "working" };
       }),
-    );
-    return [...pills.filter((p) => p.state === "waiting"), ...pills.filter((p) => p.state !== "waiting")];
-  }
-  const since = new Date(Date.now() - DAY_MS).toISOString();
+    ),
+    Promise.all(
+      ended.map(async (e): Promise<Pill | null> => {
+        const t = await getThread(e.id);
+        return isAsking(t.job, t.messages) ? { id: e.id, title: e.title, state: "asking" } : null;
+      }),
+    ).then((ps) => ps.filter((p): p is Pill => !!p)),
+  ]);
+  const pills = [...running.filter((p) => p.state === "waiting"), ...asking, ...running.filter((p) => p.state !== "waiting")];
+  if (pills.length) return pills;
   const recent = unseenFinished(threads, readSeen(), since);
   if (!recent) return [];
   const t = await getThread(recent.id);
-  return t.job?.status === "done" ? [{ id: recent.id, title: recent.title, state: "done" }] : [];
+  return t.job?.status === "done" && !isAsking(t.job, t.messages) ? [{ id: recent.id, title: recent.title, state: "done" }] : [];
 }
 
 /** Delegate's ready page: starting a task opens it on its own page. */

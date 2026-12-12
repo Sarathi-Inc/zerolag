@@ -162,6 +162,9 @@ export function MessageView({ msg, all, rate }: { msg: Msg; all: Msg[]; rate?: R
           {str(msg.body.text)}
         </p>
       );
+    case "question":
+      // Only Delegate asks; an AI employee's chat shows one as plain text all the same.
+      return <Markdown text={str(msg.body.text)} />;
     case "result": {
       const runId = rate ? finalAnswerJob(msg, all, rate.job) : null;
       const text = (

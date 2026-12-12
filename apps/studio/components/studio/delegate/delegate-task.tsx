@@ -40,6 +40,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TaskAsk } from "./task-ask";
 import { TaskPlan } from "./task-plan";
+import { TaskQuestion } from "./task-question";
 import { TaskRail } from "./task-rail";
 import { TaskReceipt } from "./task-receipt";
 import { TaskResult } from "./task-result";
@@ -48,6 +49,7 @@ const EYEBROW: Record<TaskStatus, string> = {
   idle: "Delegate",
   working: "Delegate · working",
   waiting: "Delegate · waiting for you",
+  asking: "Delegate · needs your answer",
   done: "Delegate · done",
   stopped: "Delegate · stopped",
   error: "Delegate · stopped",
@@ -81,6 +83,8 @@ function TaskMessage({ msg, all, isPrivate }: { msg: Msg; all: Msg[]; isPrivate:
       return <EmployeeCard msg={msg} title="Make it an AI employee" />;
     case "result":
       return <TaskResult msg={msg} isPrivate={isPrivate} />;
+    case "question":
+      return <TaskQuestion msg={msg} />;
     case "progress":
       return <p className="px-1 font-mono text-[12.5px] text-ink-3">{str(msg.body.text)}</p>;
     default:
@@ -108,7 +112,7 @@ export function DelegateTaskView({
   onStop,
   onNew,
 }: TaskViewProps) {
-  const status = taskStatus(job, false);
+  const status = taskStatus(job, false, messages);
   const active = isActiveJob(job);
   const firstUser = messages.find((m) => m.role === "user");
   const plan = planView(messages, job);
@@ -172,7 +176,8 @@ export function DelegateTaskView({
               locked={composerLocked(job)}
               onSend={onSend}
               onStop={onStop}
-              placeholder="Ask for a change, or answer its question…"
+              placeholder={status === "asking" ? "Answer its question…" : "Ask for a change, or answer its question…"}
+              focus={status === "asking"}
             />
             <p className="px-1 text-[12.5px] text-ink-3">
               Starting a new task clears this page; the receipt stays on Home.
@@ -220,7 +225,8 @@ export function DelegateTask({ threadId }: { threadId: string }) {
   const last = useRef<string | undefined>(undefined);
   const fetched = useRef(new Set<string>());
   const secondsNow = useRef(0);
-  // Messages already on the page: only an approval or result that arrives later scrolls into view.
+  // Messages already on the page: only an approval, question or result that arrives later
+  // scrolls into view.
   const known = useRef(new Set<string>());
   const [scrollTo, setScrollTo] = useState<string | null>(null);
 
@@ -257,7 +263,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
         (ev) => {
           notifyIfMemoryMessages(ev.messages);
           const fresh = ev.messages.filter(
-            (m) => !known.current.has(m.id) && (m.kind === "approval" || m.kind === "result"),
+            (m) => !known.current.has(m.id) && (m.kind === "approval" || m.kind === "question" || m.kind === "result"),
           );
           for (const m of ev.messages) known.current.add(m.id);
           if (fresh.length) setScrollTo(fresh[fresh.length - 1].id);

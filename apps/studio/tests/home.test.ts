@@ -92,6 +92,22 @@ describe("needLink", () => {
     expect(l.cta).toBe("Open");
   });
 
+  it("delegate says whether it waits for an OK, an answer, or both", () => {
+    expect(needLink({ kind: "delegate", count: 2, oks: 2, asks: 0 }).title).toBe("Delegate is waiting for your OK");
+    expect(needLink({ kind: "delegate", count: 1, oks: 0, asks: 1 }).title).toBe("Delegate has a question for you");
+    expect(needLink({ kind: "delegate", count: 3, oks: 1, asks: 2 }).title).toBe("Delegate needs you");
+    for (const n of [
+      { oks: 2, asks: 0 },
+      { oks: 0, asks: 1 },
+      { oks: 1, asks: 1 },
+    ]) {
+      const l = needLink({ kind: "delegate", count: n.oks + n.asks, thread_id: "thr_q", ...n });
+      expect(l.href).toBe("/delegate/thr_q");
+      expect(l.detail).toMatch(/\.$/);
+    }
+    expect(needLink({ kind: "delegate", count: 1, oks: 0, asks: 1, thread_id: null }).href).toBe("/delegate");
+  });
+
   it("delegate opens the task whose OK waits, when the API names it", () => {
     expect(needLink({ kind: "delegate", count: 2, thread_id: "thr_w" }).href).toBe("/delegate/thr_w");
     expect(needLink({ kind: "delegate", count: 2, thread_id: null }).href).toBe("/delegate");

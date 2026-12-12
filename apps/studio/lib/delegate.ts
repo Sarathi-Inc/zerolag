@@ -8,13 +8,21 @@ export type TaskSummary = { spent_usd: string; seconds: number; jobs: number };
 export type StepSummary = { seq: number; tool: string; summary: string; status: string; at: string };
 export type Source = { n: number; title: string; url: string | null };
 export type PlanState = "done" | "now" | "todo";
-export type TaskStatus = "idle" | "working" | "waiting" | "done" | "stopped" | "error";
+export type TaskStatus = "idle" | "working" | "waiting" | "asking" | "done" | "stopped" | "error";
 
 /** A job's tool steps in words, oldest first (built from each step's input, never its result). */
 export const getSteps = (jobId: string) =>
   api<{ steps: StepSummary[] }>(`/api/assistant/jobs/${jobId}/steps`).then((r) => r.steps);
 
 const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+
+/** The latest job ended by asking the person a question (`ask_person`): it is done, and the
+ *  latest message Delegate wrote is a `question`. The person's answer starts the next job. */
+export function isAsking(job: Job | null, msgs: Msg[]): boolean {
+  if (job?.status !== "done") return false;
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "assistant") return msgs[i].kind === "question";
+  return false;
+}
 
 function latestPlan(msgs: Msg[]): Msg | null {
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].kind === "plan") return msgs[i];
@@ -23,8 +31,9 @@ function latestPlan(msgs: Msg[]): Msg | null {
 
 /**
  * The latest plan's steps with their state: before the step the latest progress names `done`,
- * that step `now`, the rest `todo`. Every step is `done` once the latest job is done, and
- * while a later job (a follow-up that shared no plan of its own) runs.
+ * that step `now`, the rest `todo`. Every step is `done` once the latest job is done (unless it
+ * ended asking a question), and while a later job (a follow-up that shared no plan of its own)
+ * runs.
  * `job_id` is the job that shared the plan, whose tool steps list under it.
  */
 export function planView(
@@ -36,7 +45,7 @@ export function planView(
   const texts = planSteps(plan);
   if (!texts.length) return null;
   const earlier = !!job && !!plan.job_id && plan.job_id !== job.id;
-  const finished = job?.status === "done" || earlier;
+  const finished = (job?.status === "done" && !isAsking(job, msgs)) || earlier;
   const current = currentStep(msgs, plan);
   return {
     job_id: plan.job_id ?? null,
@@ -99,13 +108,14 @@ export function latestResult(msgs: Msg[]): Msg | null {
   return null;
 }
 
-/** What the "done" receipt shows; null unless the latest job finished `done`. */
+/** What the "done" receipt shows; null unless the latest job finished `done` with a result
+ *  (not a question). */
 export function receipt(
   job: Job | null,
   task: TaskSummary,
   msgs: Msg[],
 ): { seconds: number; steps: number; sources: number; spent: string } | null {
-  if (job?.status !== "done") return null;
+  if (job?.status !== "done" || isAsking(job, msgs)) return null;
   const result = latestResult(msgs);
   return {
     seconds: Math.round(task.seconds),
@@ -127,10 +137,10 @@ export function clock(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export function taskStatus(job: Job | null, pendingOk: boolean): TaskStatus {
+export function taskStatus(job: Job | null, pendingOk: boolean, msgs: Msg[] = []): TaskStatus {
   if (!job) return "idle";
   if (isActiveJob(job)) return pendingOk || job.status === "waiting" ? "waiting" : "working";
-  if (job.status === "done") return "done";
+  if (job.status === "done") return isAsking(job, msgs) ? "asking" : "done";
   if (job.status === "stopped") return "stopped";
   return "error";
 }
@@ -218,26 +228,30 @@ export function unseenFinished(threads: ThreadSummary[], seen: Seen, since?: str
   return null;
 }
 
-export type DotState = "working" | "waiting" | "done";
+export type DotState = "working" | "waiting" | "asking" | "done";
 /** The sidebar dot's words, after "Delegate, ". */
 export const DOT_LABEL: Record<DotState, string> = {
   working: "working",
   waiting: "waiting for your OK",
+  asking: "has a question for you",
   done: "finished",
 };
 
 /**
- * The sidebar's Delegate dot: `waiting` while a Delegate OK waits (Home's `delegate` need),
- * `working` while a task is active, `unseen` for the newest task that ended after it was last
- * seen here (the caller checks it finished `done` before showing it), else null.
+ * The sidebar's Delegate dot: `waiting` while a Delegate OK waits and `asking` while one of
+ * its questions waits for an answer (Home's `delegate` need), `working` while a task is
+ * active, `unseen` for the newest task that ended after it was last seen here (the caller
+ * checks it finished `done` with a result before showing it), else null.
  */
 export function delegateDot(
   threads: ThreadSummary[],
   oksWaiting: number,
   seen: Seen,
   since?: string,
-): { state: "waiting" | "working" | "unseen"; threadId: string | null } | null {
+  asksWaiting = 0,
+): { state: "waiting" | "asking" | "working" | "unseen"; threadId: string | null } | null {
   if (oksWaiting > 0) return { state: "waiting", threadId: null };
+  if (asksWaiting > 0) return { state: "asking", threadId: null };
   const active = threads.find((t) => t.active);
   if (active) return { state: "working", threadId: active.id };
   const recent = unseenFinished(threads, seen, since);

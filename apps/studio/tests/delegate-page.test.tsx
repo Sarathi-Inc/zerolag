@@ -105,13 +105,14 @@ describe("ready", () => {
 });
 
 describe("running pill", () => {
-  const pill = (state: "working" | "waiting" | "done") =>
+  const pill = (state: "working" | "waiting" | "asking" | "done") =>
     renderToStaticMarkup(createElement(RunningPill, { pill: { id: "t1", title: "Weekly report", state } }));
   it("says what the task is doing and links to it", () => {
     expect(pill("working")).toContain("Still working on");
     expect(pill("waiting")).toContain("Waiting for your OK on");
     expect(pill("done")).toContain("Finished:");
-    for (const s of ["working", "waiting", "done"] as const) {
+    expect(pill("asking")).toMatch(/Has a question:<\/span><b[^>]*>Weekly report<\/b>/);
+    for (const s of ["working", "waiting", "asking", "done"] as const) {
       expect(pill(s)).toContain("Weekly report");
       expect(pill(s)).toContain('href="/delegate/t1"');
     }
@@ -236,5 +237,36 @@ describe("result", () => {
     expect(out).toContain("C pricing");
     expect(out.match(/href="https?:/g)).toHaveLength(1);
     expect(out).toContain("Copy");
+  });
+});
+
+describe("a task that asks a question", () => {
+  const question = msg("q", "question", { text: "Which city?" });
+  const asking = () => task({ messages: [first, plan, question], job: job("done") });
+  it("shows the question as a card to answer below", () => {
+    const out = asking();
+    expect(out).toContain('aria-label="Delegate asks"');
+    expect(out).toContain(">Delegate asks</p>");
+    expect(out).toContain("Which city?");
+    expect(out).toContain("Answer below, and it carries on.");
+  });
+  it("says it needs an answer, with no receipt", () => {
+    const out = asking();
+    expect(out).toContain("Delegate · needs your answer");
+    expect(out).not.toContain("Delegate · done");
+    expect(out).not.toContain("Finished in");
+    expect(out).toContain("Needs your answer");
+  });
+  it("asks for the answer in the box", () => {
+    const out = asking();
+    expect(out).not.toMatch(/<textarea[^>]* disabled=""/);
+    expect(out).toContain('placeholder="Answer its question…"');
+    expect(task()).not.toContain('placeholder="Answer its question…"');
+  });
+  it("the rail chip reads Needs your answer", () => {
+    const out = renderToStaticMarkup(
+      createElement(TaskRail, { status: "asking", seconds: 3, spent: 0, used: [], isPrivate: false }),
+    );
+    expect(out).toContain("Needs your answer");
   });
 });
