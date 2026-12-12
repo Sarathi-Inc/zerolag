@@ -15,17 +15,16 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
-from zerolag.assistant.models import AssistantThread
 from zerolag.builder.models import Project
 from zerolag.connections.composio import ComposioError
 from zerolag.connections.custom import CustomError, build_connection
 from zerolag.connections.models import AgentAppPermission, Connection
 from zerolag.connections.provider import ConnectionProvider
 from zerolag.connections.service import provider_for, providers
-from zerolag.employees.models import Employee
+from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.http import require_json
 from zerolag.ids import new_id
 from zerolag.scoped import OwnerScope, owner_scope
@@ -113,12 +112,13 @@ async def _used_by(scope: OwnerScope) -> dict[str, list[dict]]:
     """Which of the owner's agents may use each app, keyed by app slug, in one query. Only
     the owner's own agents count; Delegate (the built-in agent that may use every connected
     app) is left out, so the list names the agents a disconnect would really stop."""
-    name = func.coalesce(func.nullif(AssistantThread.title, ""), Project.title)
+    name = shown_name()
     rows = await scope.db.execute(
-        select(AgentAppPermission.app, Project.id, name)
-        .join(Project, Project.id == AgentAppPermission.agent_id)
-        .outerjoin(Employee, Employee.project_id == Project.id)
-        .outerjoin(AssistantThread, AssistantThread.id == Employee.chat_thread_id)
+        join_shown_name(
+            select(AgentAppPermission.app, Project.id, name).join(
+                Project, Project.id == AgentAppPermission.agent_id
+            )
+        )
         .where(Project.owner_id == scope.owner_id, Project.kind == "agent")
         .order_by(name, Project.id)
     )

@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
 from zerolag.builder.models import Project
+from zerolag.employees.names import join_shown_name, shown_name
 from zerolag.http import require_json
 from zerolag.ids import new_id
 from zerolag.knowledge import jobs
@@ -324,20 +325,24 @@ async def _list_extras(scope: OwnerScope, kb_ids: list[str]) -> dict[str, dict]:
     )
     for kb_id, n in agents.all():
         out[kb_id]["connected_agents"] = n
+    name = shown_name()
     readers = await db.execute(
-        select(AgentConnection.kb_id, Project.id, Project.title, Project.kind)
-        .join(Project, Project.id == AgentConnection.agent_id)
+        join_shown_name(
+            select(AgentConnection.kb_id, Project.id, name, Project.kind).join(
+                Project, Project.id == AgentConnection.agent_id
+            )
+        )
         .where(
             AgentConnection.kb_id.in_(kb_ids),
             AgentConnection.enabled.is_(True),
             Project.owner_id == scope.owner_id,
         )
-        .order_by(Project.title, Project.id)
+        .order_by(name, Project.id)
     )
     for kb_id, agent_id, title, kind in readers.all():
         # The owner's built-in Assistant is shown to people as Delegate.
-        name = "Delegate" if kind == "assistant" else title
-        out[kb_id]["read_by"].append({"agent_id": agent_id, "name": name})
+        shown = "Delegate" if kind == "assistant" else (title or "Agent")
+        out[kb_id]["read_by"].append({"agent_id": agent_id, "name": shown})
     return out
 
 

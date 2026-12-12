@@ -19,9 +19,9 @@ from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
 from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
-from zerolag.builder.models import Project
 from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
+from zerolag.employees.names import employee_name
 from zerolag.http import require_json
 
 MSG_NOT_FOUND = "That wasn't found."
@@ -52,14 +52,7 @@ async def _employee(db: Db, owner: User, employee_id: str, lock: bool = False) -
 
 
 async def _name(db: Db, employee: Employee) -> str:
-    title = None
-    if employee.chat_thread_id:
-        title = await db.scalar(
-            select(AssistantThread.title).where(AssistantThread.id == employee.chat_thread_id)
-        )
-    if not title:
-        title = await db.scalar(select(Project.title).where(Project.id == employee.project_id))
-    return title or "AI employee"
+    return await employee_name(db, employee)
 
 
 def _summary(employee: Employee, name: str, busy: bool) -> dict[str, Any]:
