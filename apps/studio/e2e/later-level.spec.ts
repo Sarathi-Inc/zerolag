@@ -39,9 +39,11 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("composer chips are disabled with tooltips but focusable", async ({ page }) => {
-  await page.goto("/home");
-  const box = page.getByPlaceholder("What would you like to build?");
+test("the composer's + menu lists what comes later, and does nothing", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  const box = page.getByPlaceholder("Message Zerolag…");
+  await expect(box).toBeFocused();
   const tips: Record<string, string> = {
     // documents are built (Level 4): these two point to where documents go
     Attach: "Add files in your agent's Knowledge tab once it's planned.",
@@ -50,17 +52,19 @@ test("composer chips are disabled with tooltips but focusable", async ({ page })
     Skills: "Skills arrive in Level 9",
     Schedule: "to plan an AI employee",
   };
+  await page.getByRole("button", { name: "Add context" }).click();
+  const menu = page.getByRole("menu");
   for (const [name, tip] of Object.entries(tips)) {
-    const chip = page.getByRole("button", { name, exact: true });
-    await expect(chip).toHaveAttribute("aria-disabled", "true");
-    await chip.focus();
-    await expect(page.getByRole("tooltip").first()).toContainText(tip);
-    await chip.click({ force: true });
-    await expect(box).toHaveValue("");
+    const item = menu.getByRole("menuitem", { name: new RegExp(`^${name}`) });
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    await expect(item).toContainText(tip);
   }
-  await expect(page.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0); // tools are live
-  await box.fill("A research helper");
-  await expect(box).toHaveValue("A research helper");
+  await expect(menu.getByRole("menuitem", { name: /^Tools/ })).toHaveCount(0); // tools are live
+  await menu.getByRole("menuitem", { name: /^Skills/ }).click({ force: true });
+  await expect(menu).toBeVisible(); // selecting a later item keeps the menu open and changes nothing
+  await page.keyboard.press("Escape");
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue("");
 });
 
 test("overview cards say later level, except Tools, Knowledge and Memory", async ({ page }) => {
@@ -84,7 +88,7 @@ test("the Tools tab of an agent without tools says so", async ({ page }) => {
   await expect(page.getByRole("heading", { name: /are coming in/ })).toHaveCount(0);
 });
 
-test("levels on panels, overview cards and composer chips match /api/capabilities", async ({ page, request }) => {
+test("levels on panels, overview cards and the composer's + menu match /api/capabilities", async ({ page, request }) => {
   const caps: { not_yet: { feature: string; level: string }[] } = await (await request.get("/api/capabilities")).json();
   const levelOf = (capability: string) => {
     const entry = caps.not_yet.find((n) => n.feature === capability);
@@ -116,12 +120,15 @@ test("levels on panels, overview cards and composer chips match /api/capabilitie
       `${f.feature} are coming in ${levelOf(f.capability)}`,
     );
   }
-  await page.goto("/home");
-  for (const [chip, area] of [
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+  await page.getByRole("button", { name: "Add context" }).click();
+  for (const [item, area] of [
     ["Skills", "skills"],
   ] as const) {
-    await page.getByRole("button", { name: chip, exact: true }).focus();
-    await expect(page.getByRole("tooltip").first()).toContainText(levelOf(LATER_LEVELS[area].capability));
+    await expect(page.getByRole("menu").getByRole("menuitem", { name: new RegExp(`^${item}`) })).toContainText(
+      levelOf(LATER_LEVELS[area].capability),
+    );
   }
 });
 

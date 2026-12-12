@@ -23,7 +23,7 @@ PUBLIC = {
     ("POST", "/api/auth/signup"),
     ("POST", "/api/auth/login"),
     ("GET", "/api/capabilities"),
-    # Signed out it redirects to /integrations?failed=connection (tested in
+    # Signed out it redirects to /connections?failed=connection (tested in
     # test_connections_routes) instead of answering 401, since a browser lands here.
     ("GET", "/api/connections/callback"),
 }

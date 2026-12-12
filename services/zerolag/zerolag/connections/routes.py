@@ -256,19 +256,19 @@ async def callback(request: Request, db: Db, state: str = "") -> RedirectRespons
     try:
         user = await current_user(request, db)
     except HTTPException:
-        return RedirectResponse("/integrations?failed=connection", status_code=303)
+        return RedirectResponse("/connections?failed=connection", status_code=303)
     scope = OwnerScope(db, user.id)
     cid = read_state(request, state)
     conn = await scope.db.get(Connection, cid) if cid else None
     if conn is None or conn.owner_id != scope.owner_id:
-        return RedirectResponse("/integrations?failed=connection", status_code=303)
+        return RedirectResponse("/connections?failed=connection", status_code=303)
     app_slug = quote(conn.app)
     try:
         await _refresh(request, scope, conn)
     except HTTPException:
-        return RedirectResponse(f"/integrations?failed={app_slug}", status_code=303)
+        return RedirectResponse(f"/connections?failed={app_slug}", status_code=303)
     key = "connected" if conn.status == "active" else "failed"
-    return RedirectResponse(f"/integrations?{key}={app_slug}", status_code=303)
+    return RedirectResponse(f"/connections?{key}={app_slug}", status_code=303)
 
 
 @router.post("/{connection_id}/refresh")

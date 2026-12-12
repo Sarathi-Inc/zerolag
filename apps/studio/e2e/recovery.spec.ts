@@ -154,17 +154,15 @@ test("after the polling limit a calm line says it's still working", async ({ pag
   await expect(thinking(page)).toHaveCount(0);
 });
 
-test("a description queued on Home is still sent after a reload in the same tab", async ({ page }) => {
+test("a description queued from a ?prompt= link is still sent after a reload in the same tab", async ({ page }) => {
   // hold the conversation page's first load, so the reload happens before the description is sent
   let held = true;
   await page.route(/\/api\/projects\/prj_[^/]+$/, async (route) => {
     if (held) return route.fulfill({ status: 500, json: { detail: "Unavailable" } });
     return route.continue();
   });
-  await page.goto("/home");
-  const home = page.getByPlaceholder("What would you like to build?");
-  await home.fill("Build a ticket classifier for our inbox");
-  await home.press("Enter");
+  // onboarding's starter (and old links) queue the description through /home?prompt=
+  await page.goto("/home?prompt=" + encodeURIComponent("Build a ticket classifier for our inbox"));
   await page.waitForURL(/\/agents\/new\/[\w-]+$/);
   await expect(page.getByRole("heading", { name: "Can't reach Zerolag right now" })).toBeVisible();
   held = false;
@@ -199,20 +197,18 @@ test("text typed during a failed turn is kept; the failed message is offered to 
   await expect(sendButton(page)).toBeEnabled();
 });
 
-test("a Home submit error toasts the API's detail and keeps the text", async ({ page }) => {
+test("a failed ?prompt= start toasts the API's detail and stays on Home", async ({ page }) => {
   await page.route("**/api/projects", (route) =>
     route.request().method() === "POST"
       ? route.fulfill({ status: 500, json: { detail: "Zerolag is restarting. Try again in a minute." } })
       : route.continue(),
   );
-  await page.goto("/home");
-  const home = page.getByPlaceholder("What would you like to build?");
-  await home.fill("Build a writing assistant");
-  await home.press("Enter");
+  await page.goto("/home?prompt=" + encodeURIComponent("Build a writing assistant"));
   await expect(page.getByText("Zerolag is restarting. Try again in a minute.")).toBeVisible();
   await expect(page.getByText("Couldn't start that — try again")).toHaveCount(0);
-  await expect(home).toHaveValue("Build a writing assistant");
-  await expect(page).toHaveURL(/\/home$/);
+  // Home itself shows instead of a blank page
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/\/home\?prompt=/);
 });
 
 test("projects with no messages are not listed as agents", async ({ page }) => {
@@ -223,14 +219,21 @@ test("projects with no messages are not listed as agents", async ({ page }) => {
   const rows = page.getByRole("list", { name: "Agents" }).getByRole("link");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("Build a ticket classifier");
+  await expect(rows.first()).not.toContainText("New agent");
+  // the palette's agent list hides them too
   await page.goto("/home");
-  const recent = page.getByRole("list", { name: "Recent agents" }).getByRole("link");
-  await expect(recent).toHaveCount(1);
-  await expect(recent.first()).not.toContainText("New agent");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Search or hand over" });
+  await dialog.getByRole("combobox").fill("ticket classifier");
+  await expect(dialog.getByRole("option", { name: /Build a ticket classifier/ })).toHaveCount(1);
+  await dialog.getByRole("combobox").fill("New agent");
+  await expect(dialog.getByRole("option", { name: /^New agent$/ })).toHaveCount(0);
 });
 
 test("with only empty projects, Agents shows its empty state", async ({ page }) => {
   await page.request.post("/api/projects", { data: {} });
   await page.goto("/agents");
-  await expect(page.getByText("No agents yet — describe one on Home")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No agents yet" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("link", { name: "New agent" }).last()).toHaveAttribute("href", "/agents/new");
 });

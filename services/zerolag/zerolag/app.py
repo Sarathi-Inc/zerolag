@@ -26,6 +26,7 @@ from zerolag.feedback import sync as _feedback_sync  # noqa: F401  (registers th
 from zerolag.feedback.routes import router as feedback_router
 from zerolag.generate.build import recover_interrupted, stop_builds
 from zerolag.generate.routes import router as builds_router
+from zerolag.home.routes import router as home_router
 from zerolag.improve import run as improve_run
 from zerolag.improve.routes import router as improve_router
 from zerolag.knowledge.agent_routes import router as knowledge_agent_router
@@ -226,6 +227,7 @@ def create_app(
     app.include_router(proxy_router, prefix=GATEWAY_PREFIX)
     app.include_router(proxy_router, prefix=LEGACY_PREFIX, include_in_schema=False)
     app.include_router(usage_router)
+    app.include_router(home_router)
     app.include_router(models_router)
     app.include_router(capabilities_router)
     app.include_router(projects_router)

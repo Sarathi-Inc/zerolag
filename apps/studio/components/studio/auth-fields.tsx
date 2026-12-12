@@ -29,15 +29,12 @@ export function PasswordField({
   error,
   autoComplete,
   label = "Password",
-  below,
 }: {
   value: string;
   onChange: (v: string) => void;
   error?: string;
   autoComplete: "current-password" | "new-password";
   label?: string;
-  /** extra content under the field (e.g. the forgot-password link) */
-  below?: React.ReactNode;
 }) {
   const id = useId();
   const [show, setShow] = useState(false);
@@ -66,7 +63,6 @@ export function PasswordField({
         </button>
       </div>
       {error ? <FieldError id={errId}>{error}</FieldError> : null}
-      {below}
     </div>
   );
 }

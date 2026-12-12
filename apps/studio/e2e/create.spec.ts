@@ -87,11 +87,11 @@ test.describe("signed out", () => {
     await page.getByRole("button", { name: "Create account" }).click();
     await expect(page).toHaveURL(/\/onboarding$/);
 
-    await page.goto("/home");
-    const home = page.getByPlaceholder("What would you like to build?");
-    await home.fill(SUPPORT_PROMPT);
-    await home.press("Enter");
+    await page.goto("/agents/new");
     await page.waitForURL(/\/agents\/new\/[\w-]+$/);
+    const box = page.getByPlaceholder("Message Zerolag…");
+    await box.fill(SUPPORT_PROMPT);
+    await box.press("Enter");
 
     const log = conversation(page);
     await expect(log.getByText(SUPPORT_PROMPT)).toBeVisible();
@@ -646,10 +646,5 @@ test.describe("the build", () => {
       await expect(rows).toHaveCount(1);
       await expect(rows.first()).toContainText(label);
     }
-
-    await page.goto("/home");
-    const home = page.getByRole("list", { name: "Recent agents" }).getByRole("link");
-    await expect(home.filter({ hasText: "Needs attention" })).toHaveCount(1);
-    await expect(home.filter({ hasText: "Ready" })).toHaveCount(1);
   });
 });

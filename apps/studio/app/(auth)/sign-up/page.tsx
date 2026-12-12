@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { KeyRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { PasswordField, useHydrated, validateEmail } from "@/components/studio/auth-fields";
-import { AuthSplit, OrDivider, ProviderButtons } from "@/components/studio/auth-split";
+import { AuthLayout, authHeading } from "@/components/studio/auth-art";
+import { BOOK_A_CALL_URL, ExternalLink } from "@/components/landing/links";
 import { FieldError } from "@/components/studio/field-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,19 +45,14 @@ export default function SignUpPage() {
   }
 
   return (
-    <AuthSplit
-      headline="Get started with Zerolag"
-      ticks={["Create your first AI employee in minutes", "No credit card required", "Free tier to explore"]}
-    >
-      <h1 className="text-[28px] leading-tight font-semibold text-balance text-text">Create your account</h1>
-      <p className="mt-1 mb-6 text-[15px] text-muted">Start building AI employees today</p>
-      <ProviderButtons />
-      <div className="my-5">
-        <OrDivider />
-      </div>
+    <AuthLayout>
+      <h1 className={authHeading}>
+        Join the <em>preview.</em>
+      </h1>
+      <p className="mt-2.5 mb-8 text-[15.5px] text-muted">Use the email address your invite went to.</p>
       <form aria-label="Create account" data-hydrated={hydrated || undefined} noValidate onSubmit={submit} className="flex flex-col gap-4">
         <div>
-          <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-text">Full name</label>
+          <label htmlFor="name" className="mb-1.5 block text-[13px] font-semibold text-text">Full name</label>
           <Input
             id="name"
             autoComplete="name"
@@ -67,7 +64,7 @@ export default function SignUpPage() {
           {errors.name ? <FieldError id="name-error">{errors.name}</FieldError> : null}
         </div>
         <div>
-          <label htmlFor="email" className="mb-1.5 block text-[13px] font-medium text-text">Work email</label>
+          <label htmlFor="email" className="mb-1.5 block text-[13px] font-semibold text-text">Work email</label>
           <Input
             id="email"
             type="email"
@@ -82,17 +79,27 @@ export default function SignUpPage() {
         </div>
         <PasswordField value={password} onChange={setPassword} error={errors.password} autoComplete="new-password" />
         {errors.form ? <FieldError id="form-error">{errors.form}</FieldError> : null}
-        <Button type="submit" disabled={busy} className="w-full">Create account</Button>
+        <Button type="submit" size="lg" disabled={busy} className="mt-1.5 w-full">Create account</Button>
       </form>
+      <div className="mt-6 flex gap-3 rounded-2xl bg-primary-soft px-4 py-3.5 text-[13.5px] leading-normal text-text">
+        <KeyRound className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+        <p>
+          Zerolag is invite-only for now. No invite?{" "}
+          <ExternalLink href={BOOK_A_CALL_URL} className="font-semibold text-primary-ink underline underline-offset-[3px]">
+            Book a call with the founders
+          </ExternalLink>
+          .
+        </p>
+      </div>
       <p className="mt-4 text-center text-[13px] text-muted">
         By creating an account, you agree to our{" "}
         <Link href="#" className="font-medium text-primary-ink hover:underline">Terms of Service</Link> and{" "}
         <Link href="#" className="font-medium text-primary-ink hover:underline">Privacy Policy</Link>.
       </p>
-      <p className="mt-6 text-center text-[13px] text-muted">
+      <p className="mt-6 text-center text-[14px] text-muted">
         Already have an account?{" "}
-        <Link href="/sign-in" className="font-medium text-primary-ink hover:underline">Sign in</Link>
+        <Link href="/sign-in" className="font-semibold text-text underline-offset-[3px] hover:underline">Sign in</Link>
       </p>
-    </AuthSplit>
+    </AuthLayout>
   );
 }

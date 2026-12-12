@@ -29,7 +29,6 @@ import {
   ROUTINE_THREAD_NOTE,
   canMessage,
   dividerName,
-  hasNewResults,
   isActiveEmployeePlan,
   lastRunText,
   pauseEmployee,
@@ -353,13 +352,7 @@ describe("role, permissions and the Agents list badge", () => {
   });
 });
 
-describe("notices and time zone", () => {
-  it("marks an employee with results since it was last opened", () => {
-    expect(hasNewResults({ last_result_at: null }, null)).toBe(false);
-    expect(hasNewResults({ last_result_at: "2026-12-05T10:00:00Z" }, null)).toBe(true);
-    expect(hasNewResults({ last_result_at: "2026-12-05T10:00:00Z" }, "2026-12-05T11:00:00Z")).toBe(false);
-    expect(hasNewResults({ last_result_at: "2026-12-05T12:00:00Z" }, "2026-12-05T11:00:00Z")).toBe(true);
-  });
+describe("time zone", () => {
   it("sets the browser's zone only while the account has none", () => {
     expect(zoneToSet({ timezone: null }, "Asia/Kolkata")).toBe("Asia/Kolkata");
     expect(zoneToSet({ timezone: "Europe/Paris" }, "Asia/Kolkata")).toBeNull();

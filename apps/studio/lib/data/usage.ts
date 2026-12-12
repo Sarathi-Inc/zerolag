@@ -1,6 +1,6 @@
 import { api } from "../api";
 import { formatUsd } from "../money";
-import type { Notification, UsageReport } from "./types";
+import type { UsageReport } from "./types";
 
 /** Spend and calls over the last `days` UTC days (1–90), from the gateway's metering. */
 export async function getUsageReport(days = 30): Promise<UsageReport> {
@@ -10,11 +10,6 @@ export async function getUsageReport(days = 30): Promise<UsageReport> {
 /** The same report, limited to one agent's calls. */
 export async function getProjectUsage(id: string, days = 30): Promise<UsageReport> {
   return api<UsageReport>(`/api/projects/${encodeURIComponent(id)}/usage?days=${days}`);
-}
-
-/** Level 1 sends no notifications yet: the bell is honest and empty. */
-export async function listNotifications(): Promise<Notification[]> {
-  return [];
 }
 
 /** Today's spend against the cap (GET /api/usage/today; amounts are decimal strings). */

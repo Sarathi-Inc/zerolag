@@ -1,0 +1,475 @@
+"""GET /api/home: the briefing's needs, team, week and feed, for the signed-in owner only."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import httpx
+from test_builder_loop import PW
+
+from zerolag.accounts.models import User
+from zerolag.assistant.models import AssistantJob, AssistantThread
+from zerolag.builder.models import Project
+from zerolag.connections.models import Approval, Connection
+from zerolag.employees.models import Employee
+from zerolag.improve.models import Improvement
+from zerolag.memory.models import Memory
+from zerolag.runtime.models import AgentRuntime
+from zerolag.versions.models import AgentChange, AgentVersion, CaseRun
+
+CALM_TEAM = {"employees": 0, "working": 0, "paused": 0, "needs_you": 0, "deployed": 0}
+
+
+def _http(app) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _user(app, email="a@example.com") -> tuple[httpx.AsyncClient, str]:
+    c = _http(app)
+    r = await c.post("/api/auth/signup", json={"email": email, "password": PW})
+    assert r.status_code == 201
+    return c, r.json()["id"]
+
+
+async def _home(c: httpx.AsyncClient) -> dict:
+    r = await c.get("/api/home")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _monday_utc(now: datetime) -> datetime:
+    day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return day - timedelta(days=day.weekday())
+
+
+async def _add(app, *rows) -> None:
+    async with app.state.sessionmaker() as s:
+        for row in rows:
+            s.add(row)
+            await s.flush()
+        await s.commit()
+
+
+async def _project(app, owner, title="Mailer") -> str:
+    p = Project(owner_id=owner, title=title, prompt="x")
+    await _add(app, p)
+    return p.id
+
+
+async def _employee(app, owner, title="Ava", status="active") -> str:
+    pid = await _project(app, owner, title)
+    await _add(app, Employee(project_id=pid, owner_id=owner, prd_version=1, status=status))
+    return pid
+
+
+async def _thread(app, owner) -> str:
+    t = AssistantThread(owner_id=owner, title="t")
+    await _add(app, t)
+    return t.id
+
+
+def _job(owner, thread, agent, status, *, created=None, ended=None) -> AssistantJob:
+    return AssistantJob(
+        thread_id=thread,
+        owner_id=owner,
+        agent_id=agent,
+        kind="employee",
+        model="m",
+        status=status,
+        max_steps=1,
+        max_usd=Decimal(1),
+        max_seconds=1,
+        input_json="",
+        created_at=created or datetime.now(UTC),
+        ended_at=ended,
+    )
+
+
+def _approval(owner, status="pending", agent=None, decided=None) -> Approval:
+    now = datetime.now(UTC)
+    return Approval(
+        owner_id=owner,
+        agent_id=agent,
+        status=status,
+        dedupe_key=f"k-{status}-{now.timestamp()}",
+        expires_at=now + timedelta(hours=1),
+        decided_at=decided,
+    )
+
+
+def _memory(owner, status="waiting") -> Memory:
+    return Memory(
+        owner_id=owner,
+        text="Prefers mornings",
+        kind="preference",
+        basis="stated",
+        source_kind="chat",
+        status=status,
+        text_hash="h",
+    )
+
+
+async def _version(app, pid, owner) -> str:
+    v = AgentVersion(
+        project_id=pid,
+        owner_id=owner,
+        number=1,
+        kind="plan",
+        summary="v1",
+        rules="",
+        prd_version=1,
+    )
+    await _add(app, v)
+    return v.id
+
+
+async def test_new_account_is_calm(app):
+    c, _ = await _user(app)
+    body = await _home(c)
+    assert body["needs"] == []
+    assert body["feed"] == []
+    assert body["team"] == CALM_TEAM
+    assert body["week"]["jobs_done"] == 0
+
+
+async def test_needs_lists_each_kind(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    thread = await _thread(app, owner)
+    v = await _version(app, agent, owner)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _approval(owner),
+        _approval(owner),
+        _approval(owner, status="expired"),
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status="review",
+            candidate_passed=18,
+            candidate_total=18,
+        ),
+        Connection(owner_id=owner, provider="composio", app="gmail", status="expired"),
+        Connection(owner_id=owner, provider="composio", app="slack", status="active"),
+        _memory(owner),
+        _memory(owner),
+        _memory(owner, status="active"),
+        _job(owner, thread, agent, "done", created=now - timedelta(hours=2), ended=now),
+        _job(owner, thread, agent, "error", created=now - timedelta(hours=1), ended=now),
+    )
+    needs = (await _home(c))["needs"]
+    assert [n["kind"] for n in needs] == [
+        "approvals",
+        "proposal",
+        "connection",
+        "memories",
+        "stopped",
+    ]
+    assert [n["count"] for n in needs] == [2, 1, 1, 2, 1]
+    proposal = needs[1]
+    assert (proposal["agent_id"], proposal["agent_name"]) == (agent, "Ava")
+    assert (proposal["passed"], proposal["total"]) == (18, 18)
+    assert needs[2]["app"] == "gmail"
+    assert (needs[4]["agent_id"], needs[4]["agent_name"]) == (agent, "Ava")
+
+
+async def test_a_later_good_run_clears_stopped(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner)
+    thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _job(owner, thread, agent, "error", created=now - timedelta(hours=2), ended=now),
+        _job(owner, thread, agent, "done", created=now - timedelta(hours=1), ended=now),
+    )
+    assert (await _home(c))["needs"] == []
+
+
+async def test_team_counts(app):
+    c, owner = await _user(app)
+    await _employee(app, owner, "Paused", status="paused")
+    busy = await _employee(app, owner, "Busy")
+    thread = await _thread(app, owner)
+    deployed = await _project(app, owner, "Deployed")
+    await _add(
+        app,
+        _job(owner, thread, busy, "running"),
+        AgentRuntime(project_id=deployed, owner_id=owner, slug="dep", deployed_status="running"),
+    )
+    team = (await _home(c))["team"]
+    assert team == {"employees": 2, "working": 1, "paused": 1, "needs_you": 0, "deployed": 1}
+
+
+async def test_team_needs_you_counts_employees_waiting_on_you(app):
+    c, owner = await _user(app)
+    asking = await _employee(app, owner, "Asking")
+    stopped = await _employee(app, owner, "Stopped")
+    await _employee(app, owner, "Fine")
+    thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _approval(owner, agent=asking),
+        _approval(owner, agent=asking),
+        _job(owner, thread, stopped, "error", ended=now),
+    )
+    assert (await _home(c))["team"]["needs_you"] == 2
+
+
+async def test_week_counts(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner)
+    other = await _project(app, owner, "Other")
+    thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    since = _monday_utc(now)
+    last_week = since - timedelta(days=1)
+    await _add(
+        app,
+        _job(owner, thread, agent, "done", created=since, ended=now),
+        _job(owner, thread, agent, "done", created=since, ended=now),
+        _job(owner, thread, agent, "error", created=since, ended=now),
+        _job(owner, thread, agent, "done", created=last_week, ended=last_week),
+        CaseRun(
+            project_id=agent,
+            owner_id=owner,
+            version_number=1,
+            status="done",
+            passed=3,
+            total=5,
+            created_at=now - timedelta(hours=2),
+        ),
+        CaseRun(
+            project_id=agent,
+            owner_id=owner,
+            version_number=2,
+            status="done",
+            passed=5,
+            total=5,
+            created_at=now - timedelta(hours=1),
+        ),
+        CaseRun(
+            project_id=agent,
+            owner_id=owner,
+            version_number=3,
+            status="running",
+            created_at=now,
+        ),
+        CaseRun(
+            project_id=other, owner_id=owner, version_number=1, status="done", passed=2, total=3
+        ),
+        AgentChange(project_id=agent, owner_id=owner, kind="version", summary="v2"),
+        AgentChange(project_id=agent, owner_id=owner, kind="version", summary="v3"),
+        AgentChange(project_id=agent, owner_id=owner, kind="revert", summary="back"),
+        AgentChange(project_id=agent, owner_id=owner, kind="case_added", summary="case"),
+        AgentChange(
+            project_id=agent, owner_id=owner, kind="version", summary="old", created_at=last_week
+        ),
+    )
+    week = (await _home(c))["week"]
+    assert week == {
+        "since": since.isoformat().replace("+00:00", "Z"),
+        "since_date": since.date().isoformat(),
+        "jobs_done": 2,
+        "tests_passed": 7,
+        "tests_total": 8,
+        "versions_approved": 2,
+        "reverts": 1,
+    }
+
+
+async def test_week_counts_only_ai_employees_jobs(app):
+    c, owner = await _user(app)
+    employee = await _employee(app, owner)
+    # The hidden Assistant project: an agent row with no Employee row.
+    assistant = Project(owner_id=owner, kind="assistant", title="Assistant", prompt="")
+    await _add(app, assistant)
+    thread = await _thread(app, owner)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _job(owner, thread, assistant.id, "done", created=now, ended=now),
+        _job(owner, thread, employee, "done", created=now, ended=now),
+    )
+    body = await _home(c)
+    assert body["week"]["jobs_done"] == 1
+    assert [i["kind"] for i in body["feed"]] == ["job_done"]
+
+
+async def test_feed_since_yesterday_newest_first(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    thread = await _thread(app, owner)
+    v = await _version(app, agent, owner)
+    now = datetime.now(UTC)
+    yesterday = now - timedelta(days=1)
+    old = now - timedelta(days=3)
+    await _add(
+        app,
+        _job(owner, thread, agent, "done", created=old, ended=old),
+        _job(owner, thread, agent, "error", created=yesterday, ended=yesterday),
+        _job(owner, thread, agent, "done", created=now, ended=now - timedelta(minutes=1)),
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status="review",
+            created_at=now - timedelta(minutes=30),
+            finished_at=now - timedelta(minutes=20),
+        ),
+        AgentChange(
+            project_id=agent,
+            owner_id=owner,
+            kind="version",
+            summary="v2",
+            created_at=now - timedelta(minutes=10),
+        ),
+        AgentChange(
+            project_id=agent,
+            owner_id=owner,
+            kind="revert",
+            summary="back",
+            created_at=now - timedelta(minutes=5),
+        ),
+        _approval(owner, status="done", agent=agent, decided=now - timedelta(minutes=3)),
+        _approval(owner, status="rejected", agent=agent, decided=now - timedelta(minutes=2)),
+        _approval(owner, status="expired", agent=agent, decided=now - timedelta(minutes=2)),
+    )
+    feed = (await _home(c))["feed"]
+    assert [f["kind"] for f in feed] == [
+        "job_done",
+        "approval_rejected",
+        "approval_approved",
+        "revert",
+        "version",
+        "proposal",
+        "job_error",
+    ]
+    assert all((f["agent_id"], f["agent_name"]) == (agent, "Ava") for f in feed)
+    assert feed[0]["at"] == (now - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+
+    await _add(app, *(_job(owner, thread, agent, "done", ended=now) for _ in range(25)))
+    assert len((await _home(c))["feed"]) == 20
+
+
+async def test_home_is_owner_scoped(app):
+    c, _ = await _user(app)
+    other_c, other = await _user(app, "b@example.com")
+    agent = await _employee(app, other, "Theirs")
+    thread = await _thread(app, other)
+    now = datetime.now(UTC)
+    await _add(
+        app,
+        _approval(other),
+        _approval(other, status="done", agent=agent, decided=now),
+        _memory(other),
+        Connection(owner_id=other, provider="composio", app="gmail", status="error"),
+        _job(owner=other, thread=thread, agent=agent, status="done", ended=now),
+        _job(owner=other, thread=thread, agent=agent, status="error", ended=now),
+        AgentRuntime(project_id=agent, owner_id=other, slug="theirs", deployed_status="running"),
+        CaseRun(
+            project_id=agent, owner_id=other, version_number=1, status="done", passed=1, total=1
+        ),
+        AgentChange(project_id=agent, owner_id=other, kind="version", summary="v2"),
+    )
+    body = await _home(c)
+    assert body["needs"] == []
+    assert body["feed"] == []
+    assert body["team"] == CALM_TEAM
+    week = body["week"]
+    assert (week["jobs_done"], week["tests_total"], week["versions_approved"]) == (0, 0, 0)
+    theirs = await _home(other_c)
+    assert theirs["week"]["jobs_done"] == 1
+    assert theirs["team"]["employees"] == 1
+
+
+async def test_week_bounds_fall_back_to_utc(app):
+    c, owner = await _user(app)
+    async with app.state.sessionmaker() as s:
+        (await s.get(User, owner)).timezone = "Not/AZone"
+        await s.commit()
+    week = (await _home(c))["week"]
+    monday = _monday_utc(datetime.now(UTC))
+    assert week["since"] == monday.isoformat().replace("+00:00", "Z")
+    assert week["since_date"] == monday.date().isoformat()
+
+
+async def test_week_starts_monday_in_the_persons_zone(app):
+    c, owner = await _user(app)
+    async with app.state.sessionmaker() as s:
+        (await s.get(User, owner)).timezone = "Asia/Kolkata"
+        await s.commit()
+    week = (await _home(c))["week"]
+    local = datetime.fromisoformat(week["since"]).astimezone(ZoneInfo("Asia/Kolkata"))
+    assert (local.weekday(), local.hour, local.minute) == (0, 0, 0)
+    # The local date, not the UTC one (Monday 00:00 IST is Sunday in UTC).
+    assert week["since_date"] == local.date().isoformat()
+
+
+async def test_needs_session(app):
+    c, _ = await _user(app)
+    for headers in ({"Authorization": "Bearer zlm_x"}, {"X-Api-Key": "x"}):
+        r = await c.get("/api/home", headers=headers)
+        assert r.status_code == 403
+
+
+async def _improvement(app, owner, status, *, created, finished, **kw) -> None:
+    agent = await _employee(app, owner, "Ava")
+    v = await _version(app, agent, owner)
+    await _add(
+        app,
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status=status,
+            created_at=created,
+            finished_at=finished,
+            **kw,
+        ),
+    )
+
+
+async def test_feed_leaves_out_a_proposal_discarded_today(app):
+    c, owner = await _user(app)
+    now = datetime.now(UTC)
+    # Made two days ago, discarded today: discarding rewrites finished_at to now.
+    await _improvement(app, owner, "discarded", created=now - timedelta(days=2), finished=now)
+    assert (await _home(c))["feed"] == []
+
+
+async def test_feed_leaves_out_a_failed_then_discarded_run(app):
+    c, owner = await _user(app)
+    now = datetime.now(UTC)
+    hour_ago = now - timedelta(hours=1)
+    await _improvement(
+        app, owner, "discarded", created=hour_ago, finished=now, error="It didn't finish."
+    )
+    assert (await _home(c))["feed"] == []
+
+
+async def test_feed_shows_an_approved_proposal_when_it_reached_review(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    v = await _version(app, agent, owner)
+    now = datetime.now(UTC)
+    reviewed = now - timedelta(hours=3)
+    await _add(
+        app,
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status="approved",
+            created_at=now - timedelta(hours=4),
+            finished_at=reviewed,
+            approved_at=now,
+        ),
+    )
+    feed = (await _home(c))["feed"]
+    assert [(f["kind"], f["at"]) for f in feed] == [
+        ("proposal", reviewed.isoformat().replace("+00:00", "Z"))
+    ]

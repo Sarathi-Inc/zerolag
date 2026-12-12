@@ -1,3 +1,4 @@
+import { notFound } from "next/navigation";
 import { BookOpen, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -289,6 +290,8 @@ function KitSection({ theme }: { theme: "light" | "dark" }) {
 }
 
 export default function KitPage() {
+  // The component kit is a development tool: production answers 404.
+  if (process.env.NODE_ENV === "production") notFound();
   return (
     <main className="mx-auto w-full max-w-[1400px] space-y-6 p-4 md:p-6 lg:p-8">
       <PageHeader title="Component kit" description="Every primitive, light and dark side by side." />

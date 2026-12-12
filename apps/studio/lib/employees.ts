@@ -216,32 +216,6 @@ export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "
 export const canMessage = (threadId: string | null | undefined, chatThreadId: string | null | undefined) =>
   !!threadId && threadId === chatThreadId;
 
-// "Last opened" is kept in this browser only (a per-viewer convenience).
-const SEEN_KEY = "zl-employee-opened:";
-
-export function lastOpened(employeeId: string): string | null {
-  try {
-    return window.localStorage.getItem(SEEN_KEY + employeeId);
-  } catch {
-    return null;
-  }
-}
-
-export function markOpened(employeeId: string, now = new Date()): void {
-  try {
-    window.localStorage.setItem(SEEN_KEY + employeeId, now.toISOString());
-  } catch {
-    /* storage blocked: the dot just stays */
-  }
-}
-
-/** Whether the employee finished work since the person last opened it. */
-export function hasNewResults(e: Pick<EmployeeSummary, "last_result_at">, opened: string | null): boolean {
-  if (!e.last_result_at) return false;
-  if (!opened) return true;
-  return new Date(e.last_result_at).getTime() > new Date(opened).getTime();
-}
-
 /** An approved AI employee's plan in the builder: still open to a change (a new plan version;
  *  approving it re-activates the employee). Nothing is built for an employee. */
 export const isActiveEmployeePlan = (d: { status: string; prd: { template: string } | null }) =>

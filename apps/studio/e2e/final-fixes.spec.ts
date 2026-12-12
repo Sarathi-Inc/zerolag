@@ -46,14 +46,16 @@ test("deploy update uses the current version; first version cannot roll back", a
   await expect(page.getByRole("main")).toContainText("Sample agent — not connected to a live API.");
 });
 
-test("a double Enter on home creates one draft", async ({ page }) => {
-  await page.goto("/home");
-  const box = page.getByPlaceholder("What would you like to build?");
+test("a double Enter on a new agent sends one message", async ({ page }) => {
+  await page.goto("/agents/new");
+  await page.waitForURL(/\/agents\/new\/[^/]+$/);
+  const box = page.getByPlaceholder("Message Zerolag…");
   await box.fill("A research helper");
   await box.press("Enter");
   await box.press("Enter").catch(() => {});
-  await page.waitForURL(/\/agents\/new\/[^/]+$/);
-  await expect(page.getByRole("log", { name: "Conversation" }).getByText("A research helper")).toBeVisible();
+  const log = page.getByRole("log", { name: "Conversation" });
+  await expect(log.getByText("A research helper")).toBeVisible();
+  await expect(log.locator('[data-testid="message"][data-role="user"]')).toHaveCount(1);
   const projects = await (await page.request.get("/api/projects")).json();
   expect(projects).toHaveLength(1);
 });

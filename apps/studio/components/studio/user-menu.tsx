@@ -1,47 +1,41 @@
 "use client";
 
 import { ChevronsUpDown, LogOut, User } from "lucide-react";
-import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { toast } from "sonner";
-import { ApiError } from "@/lib/api";
+import { signOutAndLeave } from "@/lib/api";
 import { signOut } from "@/lib/data/auth";
 import { useStudio } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { useSession } from "./session";
 
+/** Up to two initials: from the full name when there is one, else the email's first letter. */
+export function initialsOf(fullName: string | undefined, email: string): string {
+  const words = (fullName ?? "").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[words.length - 1][0]).toUpperCase();
+  if (words.length === 1) return words[0][0].toUpperCase();
+  return (email[0] ?? "?").toUpperCase();
+}
+
+/** The person in the sidebar's footer: who's signed in, Profile (Settings) and Sign out. */
 export function UserMenu({ collapsed }: { collapsed: boolean }) {
   const router = useRouter();
-  const { theme, setTheme } = useTheme();
   const { id, email } = useSession();
   const fullName = useStudio((s) => s.fullNames[id]);
-  const clearFullNames = useStudio((s) => s.clearFullNames);
   const label = fullName || email;
-  const initial = (label[0] ?? "?").toUpperCase();
+  const initials = initialsOf(fullName, email);
 
   async function leave() {
-    try {
-      await signOut();
-    } catch (err) {
-      // 401 means the session was already gone; anything else keeps the user here.
-      if (!(err instanceof ApiError && err.status === 401)) {
-        toast("Couldn't sign out. Try again.");
-        return;
-      }
-    }
-    clearFullNames();
-    router.push("/sign-in");
+    if (!(await signOutAndLeave(signOut))) toast("Couldn't sign out. Try again.");
   }
   const trigger = (
     <DropdownMenuTrigger asChild>
@@ -49,17 +43,20 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
         type="button"
         aria-label={collapsed ? label : undefined}
         className={cn(
-          "flex h-12 w-full items-center gap-2.5 rounded-button px-2 text-[15px] font-medium text-text outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary aria-expanded:bg-surface-muted",
-          collapsed && "justify-center px-0",
+          "flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-[12px] px-1.5 text-text outline-none transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary aria-expanded:bg-surface-muted",
+          collapsed && "flex-none justify-center px-0",
         )}
       >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[13px] font-semibold text-primary-ink">
-          {initial}
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[12.5px] font-semibold text-primary-ink">
+          {initials}
         </span>
         {collapsed ? null : (
           <>
-            <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-            <ChevronsUpDown className="size-4 shrink-0 text-muted" aria-hidden="true" />
+            <span className="grid min-w-0 flex-1 text-left leading-tight">
+              <b className="truncate text-[13.5px] font-semibold">{label}</b>
+              {fullName ? <small className="truncate text-[12px] text-ink-3">{email}</small> : null}
+            </span>
+            <ChevronsUpDown className="size-4 shrink-0 text-ink-3" aria-hidden="true" />
           </>
         )}
       </button>
@@ -80,13 +77,6 @@ export function UserMenu({ collapsed }: { collapsed: boolean }) {
         <DropdownMenuItem onSelect={() => router.push("/settings")}>
           <User /> Profile
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Theme</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={setTheme}>
-          <DropdownMenuRadioItem value="light">Light</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark">Dark</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system">System</DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={leave}>
           <LogOut /> Sign out

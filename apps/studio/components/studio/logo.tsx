@@ -10,8 +10,9 @@ import { cn } from "@/lib/utils";
  *   as the landing page.
  */
 export function LogoMark({ className, variant = "tile" }: { className?: string; variant?: "tile" | "bare" }) {
-  const ring = variant === "tile" ? "text-white" : "text-[#3b30e6] dark:text-[#9c96ff]";
-  const check = variant === "tile" ? "text-[#2fd3a2]" : "text-[#0fa37f] dark:text-[#2fd3a2]";
+  const ring = variant === "tile" ? "text-white" : "text-primary dark:text-deep-accent";
+  // The tile is the app icon: its colours are fixed so it matches `app/icon.svg` in both themes.
+  const check = variant === "tile" ? "text-[#2fd3a2]" : "text-check";
   const mark = (
     <g transform="translate(-3 3)" fill="none" strokeLinecap="round" strokeLinejoin="round">
       <path className={ring} d="M65 24.02A30 30 0 1 0 78.98 57.76" stroke="currentColor" strokeWidth="14" />

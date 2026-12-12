@@ -116,11 +116,11 @@ export default function Page() {
         ) : projects!.length === 0 ? (
           <EmptyState
             icon={Bot}
-            title="No agents yet — describe one on Home"
+            title="No agents yet"
             body="Tell Zerolag what you need in plain English. It asks a few questions, then shows you the plan."
             action={
-              <Link href="/home" className={buttonVariants()}>
-                Go to Home
+              <Link href="/agents/new" className={buttonVariants()}>
+                New agent
               </Link>
             }
           />
