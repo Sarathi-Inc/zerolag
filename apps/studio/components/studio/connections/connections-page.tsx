@@ -246,7 +246,8 @@ function AttentionRow({ c, busy, onReconnect, onDisconnect }: { c: Connection; b
   );
 }
 
-function AccountRow({ c, busy, onReconnect, onDisconnect }: { c: Connection; busy: boolean; onReconnect: () => void; onDisconnect: () => void }) {
+/** Reconnect lives only under Needs attention; a row here can only be disconnected. */
+function AccountRow({ c, busy, onDisconnect }: { c: Connection; busy: boolean; onDisconnect: () => void }) {
   const chip = statusChip(c.status);
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
@@ -261,11 +262,6 @@ function AccountRow({ c, busy, onReconnect, onDisconnect }: { c: Connection; bus
         <UsedBy agents={c.used_by ?? []} />
       </span>
       <StatusChip status={chip.status} label={chip.label} />
-      {canReconnect(c) ? (
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Reconnect ${c.label}`} onClick={onReconnect}>
-          Reconnect
-        </Button>
-      ) : null}
       <Button size="sm" variant="tertiary" disabled={busy} aria-label={`Disconnect ${c.label}`} onClick={onDisconnect}>
         Disconnect
       </Button>
@@ -432,7 +428,7 @@ function Content() {
               <div className="overflow-hidden rounded-card border border-border bg-surface">
                 <ul aria-labelledby="accounts-h" className="divide-y divide-border">
                   {accounts.map((c) => (
-                    <AccountRow key={c.id} c={c} busy={busyId === c.id} onReconnect={() => reconnect(c)} onDisconnect={() => setLeaving(c)} />
+                    <AccountRow key={c.id} c={c} busy={busyId === c.id} onDisconnect={() => setLeaving(c)} />
                   ))}
                 </ul>
               </div>
