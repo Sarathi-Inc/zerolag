@@ -17,6 +17,7 @@ describe("paletteItems", () => {
       "Knowledge",
       "Memory",
       "Connections",
+      "Browser",
       "Usage",
       "Settings",
       "Helper One",
