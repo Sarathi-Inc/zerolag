@@ -92,7 +92,7 @@ export function MemoryItem({
         {m.agent && m.agent !== "You" ? <span>Learned by {m.agent}</span> : null}
         {m.thread_id ? (
           <Link href={threadHref(m.thread_id)} className="font-medium text-primary-ink hover:underline">
-            Open the chat
+            Open the task
           </Link>
         ) : null}
         {m.last_used_at ? <span>Used {day(m.last_used_at)}</span> : null}

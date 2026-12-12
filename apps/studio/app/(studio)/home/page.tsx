@@ -7,7 +7,7 @@ import { Zap } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { startDraft } from "@/lib/data";
-import { getHome, greeting, needsHeadlineParts, type Home } from "@/lib/home";
+import { HAND_OVER_HREF, getHome, greeting, needsHeadlineParts, type Home } from "@/lib/home";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NeedsYou } from "@/components/studio/home/needs-you";
@@ -58,7 +58,7 @@ function Briefing({ home }: { home: Home }) {
           </h1>
           <p className="mt-3 max-w-[62ch] text-[16.5px] text-pretty text-muted">{lede(home)}</p>
         </div>
-        <Link href="/assistant" className={buttonVariants({ variant: "primary" })}>
+        <Link href={HAND_OVER_HREF} className={buttonVariants({ variant: "primary" })}>
           <Zap aria-hidden="true" />
           Hand something over
         </Link>

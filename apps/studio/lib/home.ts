@@ -56,6 +56,9 @@ export interface Home {
   feed: FeedItem[];
 }
 
+/** Where "Hand something over" goes. */
+export const HAND_OVER_HREF = "/delegate";
+
 export const getHome = () => api<Home>("/api/home");
 
 export function greeting(hour: number): "Good morning." | "Good afternoon." | "Good evening." {

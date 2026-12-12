@@ -73,8 +73,8 @@ export const createEmployee = (messageId: string) =>
 
 export const POLL_EVERY_MS = 2000;
 export const EMPLOYEE_TITLE = "Create an AI employee for this";
-/** Introduces the request the builder will start from, so it reads as the Assistant's words. */
-export const EMPLOYEE_SUGGESTS = "The Assistant suggests:";
+/** Introduces the request the builder will start from, so it reads as Delegate's words. */
+export const EMPLOYEE_SUGGESTS = "Delegate suggests:";
 
 /** A job is active while it runs or waits on the person. */
 export const isActiveJob = (job: Job | null | undefined) => job?.status === "running" || job?.status === "waiting";

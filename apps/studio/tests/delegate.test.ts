@@ -3,6 +3,8 @@ import { threadHref, type Job, type Msg, type ThreadSummary } from "@/lib/assist
 import {
   SEEN_KEY,
   clock,
+  delegateDot,
+  DOT_LABEL,
   finishedIn,
   getSteps,
   liveTotals,
@@ -197,5 +199,26 @@ describe("seen tasks", () => {
 describe("thread links", () => {
   it("open in Delegate", () => {
     expect(threadHref("t9")).toBe("/delegate/t9");
+  });
+});
+
+describe("delegateDot", () => {
+  const t = (id: string, updated_at: string, active = false): ThreadSummary => ({ id, title: id, updated_at, active });
+  const old = t("t0", "2026-12-12T08:00:00Z");
+  it("is amber while a Delegate OK waits, before anything else", () => {
+    expect(delegateDot([t("t1", "2026-12-12T10:00:00Z", true)], 1, {})).toEqual({ state: "waiting", threadId: null });
+  });
+  it("is the accent while a task works", () => {
+    expect(delegateDot([t("t1", "2026-12-12T10:00:00Z", true), old], 0, {})).toEqual({ state: "working", threadId: "t1" });
+  });
+  it("points at a task that ended and wasn't seen, for the caller to check it finished", () => {
+    expect(delegateDot([old], 0, {})).toEqual({ state: "unseen", threadId: "t0" });
+    expect(delegateDot([old], 0, { t0: "2026-12-12T08:01:00Z" })).toBeNull();
+    expect(delegateDot([old], 0, {}, "2026-12-12T09:00:00Z")).toBeNull();
+  });
+  it("names each state for people who can't see the dot", () => {
+    expect(DOT_LABEL.working).toBe("working");
+    expect(DOT_LABEL.waiting).toBe("waiting for your OK");
+    expect(DOT_LABEL.done).toBe("finished");
   });
 });

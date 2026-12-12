@@ -203,3 +203,29 @@ export function unseenFinished(threads: ThreadSummary[], seen: Seen, since?: str
   }
   return null;
 }
+
+export type DotState = "working" | "waiting" | "done";
+/** The sidebar dot's words, after "Delegate, ". */
+export const DOT_LABEL: Record<DotState, string> = {
+  working: "working",
+  waiting: "waiting for your OK",
+  done: "finished",
+};
+
+/**
+ * The sidebar's Delegate dot: `waiting` while a Delegate OK waits (Home's `delegate` need),
+ * `working` while a task is active, `unseen` for the newest task that ended after it was last
+ * seen here (the caller checks it finished `done` before showing it), else null.
+ */
+export function delegateDot(
+  threads: ThreadSummary[],
+  oksWaiting: number,
+  seen: Seen,
+  since?: string,
+): { state: "waiting" | "working" | "unseen"; threadId: string | null } | null {
+  if (oksWaiting > 0) return { state: "waiting", threadId: null };
+  const active = threads.find((t) => t.active);
+  if (active) return { state: "working", threadId: active.id };
+  const recent = unseenFinished(threads, seen, since);
+  return recent ? { state: "unseen", threadId: recent.id } : null;
+}

@@ -5,7 +5,7 @@ const RUNGS = [
   {
     n: "01",
     title: "Ask",
-    text: "Ask for anything in plain words. The Assistant uses your apps, the web and a browser.",
+    text: "Ask for anything in plain words. Delegate uses your apps, the web and a browser.",
     style: { "--h": "64px", "--i": 0, "--c-soft": "var(--sun-soft)", "--c-ink": "var(--warn)" },
   },
   {

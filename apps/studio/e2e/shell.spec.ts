@@ -12,7 +12,7 @@ test.describe("sidebar", () => {
     // the label spans, so badge digits don't count
     await expect(nav(page).locator("[data-nav-label]")).toHaveText([
       "Home",
-      "Assistant",
+      "Delegate",
       "Approvals",
       "Agents",
       "Knowledge",

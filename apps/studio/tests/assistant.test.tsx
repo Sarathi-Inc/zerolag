@@ -85,9 +85,9 @@ describe("employee card", () => {
     expect(employeeButton(body, true).disabled).toBe(true);
     expect(view(body, true)).toMatch(/<button[^>]*disabled[^>]*>Creating/);
   });
-  it("shows the request as plain text, attributed to the Assistant", () => {
+  it("shows the request as plain text, attributed to Delegate", () => {
     const out = view({ ...body, request: "Every Monday <b>email</b> me a summary" }, false);
-    expect(out).toContain("The Assistant suggests:");
+    expect(out).toContain("Delegate suggests:");
     expect(out).toContain("Every Monday &lt;b&gt;email&lt;/b&gt; me a summary");
     expect(out).not.toContain("<b>");
   });

@@ -36,7 +36,7 @@ const TEAM = [
     initials: "WR",
     name: "Weekly sales report",
     note: "You asked for this 3 times this month",
-    meta: "from the Assistant",
+    meta: "from Delegate",
     chip: { kind: "neu", label: "Suggested" },
     action: { kind: "btn-ghost", label: "Set it up" },
     tint: tint("--rose-soft", "--rose"),

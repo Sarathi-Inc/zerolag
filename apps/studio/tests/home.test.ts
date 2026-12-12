@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  HAND_OVER_HREF,
   feedHref,
   feedText,
   greeting,
@@ -154,5 +155,11 @@ describe("feedHref", () => {
     expect(feedHref(feed({ kind: "approval_approved" }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "approval_rejected", agent_id: null }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "job_done", agent_id: null }))).toBe("/agents");
+  });
+});
+
+describe("hand something over", () => {
+  it("opens Delegate", () => {
+    expect(HAND_OVER_HREF).toBe("/delegate");
   });
 });

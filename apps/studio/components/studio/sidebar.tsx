@@ -10,13 +10,13 @@ import {
   Bot,
   Brain,
   House,
-  MessageSquare,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   ShieldCheck,
   Sun,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { Logo, LogoMark } from "./logo";
@@ -30,7 +30,9 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { pendingCount } from "@/lib/approvals";
-import { getHome } from "@/lib/home";
+import { listThreads, getThread } from "@/lib/assistant";
+import { DOT_LABEL, delegateDot, readSeen, type DotState } from "@/lib/delegate";
+import { getHome, type Need } from "@/lib/home";
 import { onMemoryChanged, waitingCount } from "@/lib/memory";
 
 /** How many approvals are waiting, refreshed every 30 seconds. */
@@ -67,12 +69,12 @@ function useWaitingMemories(): number {
   return n;
 }
 
-/** How many things need the person (Home's briefing), refreshed every 30 seconds and when memories change. */
-function useHomeNeeds(): number {
-  const [n, setN] = useState(0);
+/** What needs the person (Home's briefing), refreshed every 30 seconds and when memories change. */
+function useHomeNeeds(): Need[] {
+  const [needs, setNeeds] = useState<Need[]>([]);
   useEffect(() => {
     let live = true;
-    const tick = () => getHome().then((h) => live && setN(h.needs.length), () => {});
+    const tick = () => getHome().then((h) => live && setNeeds(h.needs), () => {});
     void tick();
     const t = window.setInterval(tick, 30_000);
     // memories are one of Home's needs, so keep pace with the Memory badge
@@ -83,8 +85,50 @@ function useHomeNeeds(): number {
       off();
     };
   }, []);
-  return n;
+  return needs;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The Delegate dot: amber while one of its OKs waits, the accent while a task works, green
+ *  when a task finished and wasn't opened here. Refreshed every 30 seconds and on navigation
+ *  (opening a finished task marks it seen). */
+function useDelegateDot(oksWaiting: number, pathname: string): DotState | null {
+  const [state, setState] = useState<DotState | null>(null);
+  useEffect(() => {
+    let live = true;
+    const tick = async () => {
+      try {
+        const threads = await listThreads();
+        const since = new Date(Date.now() - DAY_MS).toISOString();
+        const d = delegateDot(threads, oksWaiting, readSeen(), since);
+        let next: DotState | null = null;
+        if (d?.state === "unseen" && d.threadId) {
+          const t = await getThread(d.threadId);
+          next = t.job?.status === "done" ? "done" : null;
+        } else if (d) {
+          next = d.state === "unseen" ? null : d.state;
+        }
+        if (live) setState(next);
+      } catch {
+        // the dot is a hint: keep what it showed
+      }
+    };
+    void tick();
+    const t = window.setInterval(() => void tick(), 30_000);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, [oksWaiting, pathname]);
+  return state;
+}
+
+const DOT_TONE: Record<DotState, "accent" | "warning" | "success"> = {
+  working: "accent",
+  waiting: "warning",
+  done: "success",
+};
 
 /** Light ↔ dark; the label names what the click does. */
 function ThemeSwitch({ collapsed }: { collapsed: boolean }) {
@@ -146,9 +190,11 @@ export function SidebarBody({
 }) {
   const pathname = usePathname();
   const needs = useHomeNeeds();
+  const oksWaiting = needs.find((n) => n.kind === "delegate")?.count ?? 0;
+  const dot = useDelegateDot(oksWaiting, pathname);
   const pending = usePendingApprovals();
   const waitingMemories = useWaitingMemories();
-  const item = (href: string, label: string, icon: LucideIcon, badge?: number) => (
+  const item = (href: string, label: string, icon: LucideIcon, badge?: number, dotState?: DotState | null) => (
     <NavItem
       href={href}
       label={label}
@@ -156,6 +202,7 @@ export function SidebarBody({
       active={isActive(pathname, href)}
       collapsed={collapsed}
       badge={badge}
+      dot={dotState ? { tone: DOT_TONE[dotState], label: DOT_LABEL[dotState] } : null}
       onNavigate={onNavigate}
     />
   );
@@ -214,8 +261,8 @@ export function SidebarBody({
         search
       )}
       <nav aria-label="Main" className="flex flex-col gap-0.5">
-        {item("/home", "Home", House, needs)}
-        {item("/assistant", "Assistant", MessageSquare)}
+        {item("/home", "Home", House, needs.length)}
+        {item("/delegate", "Delegate", Zap, undefined, dot)}
         {item("/approvals", "Approvals", ShieldCheck, pending)}
         {item("/agents", "Agents", Bot)}
         {collapsed ? (

@@ -20,7 +20,7 @@ const SOURCES: { source: UsageSource; label: string; hint: string }[] = [
   { source: "api", label: "Your API tokens", hint: "Your own code, through the gateway" },
   { source: "tools", label: "Tools", hint: "Web search, page reads and other built-in tools" },
   { source: "knowledge", label: "Knowledge (adding documents)", hint: "Reading and indexing the documents you upload" },
-  { source: "assistant", label: "Assistant", hint: "One-off jobs you asked the Assistant to do" },
+  { source: "assistant", label: "Delegate", hint: "Tasks you handed to Delegate" },
   { source: "employees", label: "AI employees", hint: "Routine runs and chats with your AI employees" },
 ];
 

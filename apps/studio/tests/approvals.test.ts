@@ -6,6 +6,7 @@ import {
   approveButton,
   canAlwaysAllow,
   decide,
+  groupByAgent,
   isExpired,
   isOpen,
   isRunning,
@@ -150,5 +151,30 @@ describe("client", () => {
     expect(JSON.parse(init.body as string)).toEqual({ approve: true, selected: ["i1"], always_allow: ["i1"] });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
     await revokePermission("p1", "gmail", "send_email");
+  });
+});
+
+describe("groupByAgent", () => {
+  const perm = (agent_id: string, agent_name: string | null, action: string) => ({
+    agent_id,
+    agent_name,
+    app: "gmail",
+    action,
+    created_at: null,
+  });
+  it("groups the permissions by agent, keeping the API's order", () => {
+    const groups = groupByAgent([
+      perm("prj_a", "Delegate", "send_email"),
+      perm("prj_a", "Delegate", "create_draft"),
+      perm("prj_b", "Support", "send_email"),
+    ]);
+    expect(groups.map((g) => [g.agent_id, g.agent_name, g.permissions.map((p) => p.action)])).toEqual([
+      ["prj_a", "Delegate", ["send_email", "create_draft"]],
+      ["prj_b", "Support", ["send_email"]],
+    ]);
+  });
+  it("names an untitled agent", () => {
+    expect(groupByAgent([perm("prj_c", null, "x")])[0].agent_name).toBe("Untitled agent");
+    expect(groupByAgent([])).toEqual([]);
   });
 });
