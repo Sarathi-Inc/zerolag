@@ -20,13 +20,15 @@ const nextConfig: NextConfig = {
   experimental: { proxyTimeout: 180_000 },
   // Old addresses keep working: Connections moved from /integrations (the query, such as an
   // OAuth return's ?connected=gmail, carries over), Templates became New agent's start, and the
-  // Assistant became Delegate (memory items and bookmarks link to its tasks).
+  // Assistant became Delegate (memory items and bookmarks link to its tasks), and the Browser
+  // page went: its logins are in Connections, its runs show in the task or employee that ran them.
   async redirects() {
     return [
       { source: "/integrations/:path*", destination: "/connections/:path*", permanent: false },
       { source: "/templates", destination: "/agents/new", permanent: false },
       { source: "/assistant", destination: "/delegate", permanent: false },
       { source: "/assistant/:thread", destination: "/delegate/:thread", permanent: false },
+      { source: "/browser", destination: "/connections", permanent: false },
     ];
   },
   async rewrites() {

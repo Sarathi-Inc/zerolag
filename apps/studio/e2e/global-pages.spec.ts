@@ -58,6 +58,12 @@ test("/integrations keeps an OAuth return's query", async ({ page }) => {
   await expect(page).toHaveURL(/\/connections$/);
 });
 
+test("/browser goes to /connections, where website logins live", async ({ page }) => {
+  await page.goto("/browser");
+  await expect(page).toHaveURL(/\/connections$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Connections" })).toBeVisible();
+});
+
 test("/kit loads without the sidebar", async ({ page }) => {
   await page.goto("/kit");
   await expect(page.getByRole("heading", { level: 1, name: "Component kit" })).toBeVisible();
