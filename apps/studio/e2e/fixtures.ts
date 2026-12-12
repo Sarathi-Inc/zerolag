@@ -42,6 +42,14 @@ export const test = base.extend<{ signedIn: boolean; account: { email: string; p
 export { expect };
 
 export async function expectNoA11yViolations(page: Page) {
+  // entrance animations and colour transitions (a theme switch) done, so contrast is measured on
+  // final colours; looping animations never end, so they're left out
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+      .every((a) => a.playState !== "running"),
+  );
   const results = await new AxeBuilder({ page }).analyze();
   const bad = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

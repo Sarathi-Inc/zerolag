@@ -576,7 +576,7 @@ async def test_feed_has_one_receipt_per_delegate_task(app):
     old = await _delegate_thread(app, owner, "Old")
     now = datetime.now(UTC)
     earlier, later = now - timedelta(hours=2), now - timedelta(minutes=5)
-    long_ago = now - timedelta(days=3)
+    long_ago = now - timedelta(days=7, minutes=5)  # past the feed window
     await _add(
         app,
         _job(owner, trip, delegate, "done", created=earlier, ended=earlier),

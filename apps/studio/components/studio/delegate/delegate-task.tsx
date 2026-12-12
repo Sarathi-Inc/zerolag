@@ -16,6 +16,7 @@ import {
   sendMessage,
   stopJob,
   str,
+  takeJustStarted,
   type Job,
   type Msg,
 } from "@/lib/assistant";
@@ -246,6 +247,11 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       (t) => {
         if (!live) return;
         known.current = new Set(t.messages.map((m) => m.id));
+        // A task just started here: a question already waiting arrived live, so it takes focus.
+        if (takeJustStarted(threadId)) {
+          const asked = t.messages.filter((m) => m.kind === "question").at(-1);
+          if (asked) setAskedLive(asked.id);
+        }
         setMessages(t.messages);
         setJob(t.job);
         setIsPrivate(!!t.private);

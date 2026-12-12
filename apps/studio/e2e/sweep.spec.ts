@@ -83,12 +83,15 @@ for (const theme of ["light", "dark"] as const) {
     test(`sweep ${route} (${theme})`, async ({ page }, info) => {
       await page.addInitScript((t) => localStorage.setItem("zl-theme", t), theme);
       await page.goto(target(route));
-      if (route === PROJECT) {
-        await expect(page.getByTestId("prd-panel")).toBeVisible();
-        // entrance animations done, so contrast is measured on final colours
-        await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
-      }
+      if (route === PROJECT) await expect(page.getByTestId("prd-panel")).toBeVisible();
       await expect(page.locator("h1").first()).toBeVisible();
+      // entrance animations done (looping ones never end), so contrast is measured on final colours
+      await page.waitForFunction(() =>
+        document
+          .getAnimations()
+          .filter((a) => a.effect?.getComputedTiming().endTime !== Infinity)
+          .every((a) => a.playState !== "running"),
+      );
       await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
 
       const overflow = await page.evaluate(() => {

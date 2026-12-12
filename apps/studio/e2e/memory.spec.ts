@@ -7,7 +7,7 @@ test.describe("Memory", () => {
     const text = `Replies in plain sentences ${Date.now().toString(36)}`;
     await page.goto("/memory");
     await expect(page.getByRole("heading", { level: 2, name: "What it remembers" })).toBeVisible();
-    await expect(page.getByText(/^\d+ of 500$/)).toBeVisible();
+    await expect(page.getByText(/^Memories kept: \d+ of 500$/)).toBeVisible();
 
     // Add one as "How you like things".
     const form = page.getByRole("form", { name: "Add a memory" });
@@ -28,6 +28,10 @@ test.describe("Memory", () => {
     await show.getByRole("button", { name: "How you like things" }).click();
     await expect(item).toBeVisible();
     await show.getByRole("button", { name: "All" }).click();
+
+    // One you wrote is locked: it is always used, so it has no Pin.
+    await expect(item.getByText("Locked (you wrote it)")).toHaveCount(1);
+    await expect(item.getByRole("button", { name: /Pin/ })).toHaveCount(0);
 
     // Edit it in place.
     await item.getByRole("button", { name: "Edit" }).click();

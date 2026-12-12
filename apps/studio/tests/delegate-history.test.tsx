@@ -149,12 +149,16 @@ describe("HistoryListView", () => {
   });
   it("pages: Page X of Y, Previous and Next disabled at the ends", () => {
     const first = view({ data: pageOf([t("a", at(0))], 30, 1) });
-    expect(first).toContain("Page <!-- -->1<!-- --> of <!-- -->2");
-    expect(first).toMatch(/<button[^>]*disabled=""[^>]*>.*?Previous/);
-    expect(first).not.toMatch(/<button[^>]*disabled=""[^>]*>.*?Next/);
+    expect(first).toContain("Page 1 of 2");
+    // Each pager button's opening tag, by its label.
+    const button = (out: string, label: string) =>
+      [...out.matchAll(/<button([^>]*)>((?:(?!<\/button>).)*)<\/button>/g)].find((m) => m[2].includes(label))?.[1] ?? "";
+    expect(button(first, "Previous")).toContain('disabled=""');
+    expect(button(first, "Next")).not.toContain('disabled=""');
     const last = view({ data: pageOf([t("a", at(0))], 30, 2) });
-    expect(last).toContain("Page <!-- -->2<!-- --> of <!-- -->2");
-    expect(last).toMatch(/<button[^>]*disabled=""[^>]*>Next/);
+    expect(last).toContain("Page 2 of 2");
+    expect(button(last, "Previous")).not.toContain('disabled=""');
+    expect(button(last, "Next")).toContain('disabled=""');
   });
   it("says so when there are no tasks, or none match", () => {
     const none = view({ data: pageOf([]) });

@@ -490,6 +490,8 @@ test("New agent: templates fill the box, ?prompt pre-fills it, and starting open
   await box.press("Enter");
   await page.waitForURL(/\/agents\/new\/[^/?]+$/);
   await expect(conversation(page).getByText(SUPPORT_PROMPT)).toBeVisible();
+  await expect(toneQuestion(page)).toBeVisible();
+  await settle(page);
   await expectNoA11yViolations(page);
 });
 
@@ -647,8 +649,9 @@ test.describe("the build", () => {
     await expect(deployed).toHaveCount(1);
     await expect(deployed.first()).toHaveAttribute("href", `/agents/${ready}`);
     await expect(deployed.first()).toContainText("Not deployed");
-    // its saved tests from the build, and its first version
-    await expect(deployed.first()).toContainText(/\d+\/\d+/);
+    // its first version; no saved-test score until its saved tests have been run
+    await expect(deployed.first()).toContainText("Saved tests: —");
+    await expect(deployed.first()).not.toContainText(/\d+\/\d+/);
     await expect(deployed.first()).toContainText("v1");
     await expect(progress).toHaveCount(2);
     await expect(progress.nth(0)).toContainText("Building");

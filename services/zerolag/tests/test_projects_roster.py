@@ -20,8 +20,15 @@ async def _listed(c) -> dict[str, dict]:
 
 
 def _version(pid, owner, number) -> AgentVersion:
+    # An unbuilt (employee-style) version: a plan version and its learned rules, no build.
     return AgentVersion(
-        project_id=pid, owner_id=owner, number=number, kind="plan", summary=f"v{number}"
+        project_id=pid,
+        owner_id=owner,
+        number=number,
+        prd_version=number,
+        rules="",
+        kind="plan",
+        summary=f"v{number}",
     )
 
 

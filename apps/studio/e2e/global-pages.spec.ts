@@ -7,7 +7,7 @@ test("settings sections: profile, time zone, for developers; the theme is the si
   for (const name of ["Profile", "Time zone", "For developers"]) {
     await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
   }
-  await expect(page.getByRole("heading", { level: 3, name: "Model tokens" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 3, name: "Model tokens", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { level: 3, name: "Use the gateway" })).toBeVisible();
   await expect(page.getByText("http://localhost:8000/gateway").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy gateway URL" })).toBeVisible();
