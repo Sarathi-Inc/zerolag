@@ -6,21 +6,24 @@ Writes are committed before a job starts and before the response is sent.
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
+from zerolag.assistant import steps as step_words
 from zerolag.assistant.identity import KIND as ASSISTANT_KIND
 from zerolag.assistant.models import (
     ACTIVE,
     AssistantJob,
     AssistantMessage,
+    AssistantStep,
     AssistantThread,
     message_text,
 )
@@ -82,10 +85,22 @@ def _msg(row: AssistantMessage, settings: Any) -> dict[str, Any]:
     }
 
 
+def _usd(value: Decimal | None) -> str:
+    return f"{Decimal(value or 0):.2f}"
+
+
 def _job(job: AssistantJob | None) -> dict[str, Any] | None:
     if job is None:
         return None
-    out: dict[str, Any] = {"id": job.id, "status": job.status, "steps": job.steps}
+    out: dict[str, Any] = {
+        "id": job.id,
+        "status": job.status,
+        "steps": job.steps,
+        "spent_usd": _usd(job.spent_usd),
+        "active_seconds": job.active_seconds or 0.0,
+        "started_at": _iso(job.created_at),
+        "ended_at": _iso(job.ended_at) if job.ended_at else None,
+    }
     if job.error:
         out["error"] = job.error
     return out
@@ -266,9 +281,22 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
             .order_by(AssistantMessage.created_at, AssistantMessage.id)
         )
     ).all()
+    # A task's spend and time are its jobs' (a reply starts another job in the same thread).
+    spent, seconds, count = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(AssistantJob.spent_usd), 0),
+                func.coalesce(func.sum(AssistantJob.active_seconds), 0.0),
+                func.count(AssistantJob.id),
+            ).where(AssistantJob.thread_id == thread.id)
+        )
+    ).one()
     return {
         "id": thread.id,
         "title": thread.title,
+        "spent_usd": _usd(spent),
+        "seconds": float(seconds),
+        "jobs": count,
         "private": thread.private,
         "read_outside_data": thread.read_outside_data,
         "messages": [_msg(r, settings) for r in rows],
@@ -329,6 +357,48 @@ async def events(
         "messages": [_msg(r, settings) for r in rows],
         "job": _job(await _latest_job(db, thread.id)),
     }
+
+
+# Zerolag's own bookkeeping tools: the chat already shows them as the plan, its progress and
+# the result, so the step list leaves them out.
+BOOKKEEPING = ("share_plan", "progress", "final_answer")
+
+
+@router.get("/jobs/{job_id}/steps")
+async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """The job's tool steps in words, oldest first. Each summary is built from the step's
+    input only, never its result."""
+    found = await db.scalar(
+        select(AssistantJob.id).where(AssistantJob.id == job_id, AssistantJob.owner_id == owner.id)
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    rows = (
+        await db.scalars(
+            select(AssistantStep)
+            .where(
+                AssistantStep.job_id == job_id,
+                AssistantStep.kind == "tool",
+                AssistantStep.name.not_in(BOOKKEEPING),
+            )
+            .order_by(AssistantStep.seq)
+        )
+    ).all()
+    settings = request.app.state.settings
+    out = []
+    for r in rows:
+        body = jobs.unseal(r.body_json, settings) or {}
+        data = body.get("input") if isinstance(body, dict) else None
+        out.append(
+            {
+                "seq": r.seq,
+                "tool": r.name,
+                "summary": step_words.summary(r.name, data),
+                "status": r.status,
+                "at": _iso(r.created_at),
+            }
+        )
+    return {"steps": out}
 
 
 @router.post("/jobs/{job_id}/stop", status_code=204)

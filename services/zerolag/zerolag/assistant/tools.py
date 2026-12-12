@@ -12,7 +12,8 @@ chat isn't private (`memory/tools.py`), plus four of Zerolag's own:
   the model starts that step. The model calls it explicitly, often alongside the step's first
   tool. Neither it nor `share_plan` counts toward the job's step limit.
 - `propose_employee {name, why, request}` posts an `employee` message; it creates nothing.
-- `final_answer {text}` ends the job: a `result` message, the job `done`.
+- `final_answer {text, sources?}` ends the job: a `result` message `{text, sources?}` (its
+  numbered sources; a URL no tool step of the job saw is kept as plain text), the job `done`.
 
 Waits:
 - A gateway tool answering `approval_required` posts an `approval` message `{approval_id}`
@@ -34,6 +35,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from zerolag.assistant import runtime as jobs
+from zerolag.assistant import sources
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantStep, AssistantThread
 from zerolag.assistant.prompt import MAX_PLAN_STEPS, system_prompt
 from zerolag.browser import runs as browser_runs
@@ -135,10 +137,28 @@ def _own_schemas() -> dict[str, tuple[str, dict]]:
             },
         ),
         FINAL_ANSWER: (
-            "Finish the job with its result for the person, in plain sentences.",
+            (
+                "Finish the job with its result for the person, in plain sentences. List the "
+                "sources the text cites as [n], in order, in sources."
+            ),
             {
                 "type": "object",
-                "properties": {"text": {**_STRING, "maxLength": 20_000}},
+                "properties": {
+                    "text": {**_STRING, "maxLength": 20_000},
+                    "sources": {
+                        "type": "array",
+                        "maxItems": sources.MAX_SOURCES,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {**_STRING, "maxLength": sources.TITLE_MAX},
+                                "url": {"type": "string", "maxLength": sources.URL_MAX},
+                            },
+                            "required": ["title"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
                 "required": ["text"],
                 "additionalProperties": False,
             },
@@ -228,7 +248,21 @@ def _first_request(messages: Any) -> str:
 async def final_answer(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     text = data.get("text")
     text = text.strip() if isinstance(text, str) else ""
+    cited: list[dict] = []
     async with ctx.app.state.sessionmaker() as db:
+        if data.get("sources"):
+            # Only URLs this job's own tool steps saw are kept as links.
+            rows = (
+                await db.execute(
+                    select(AssistantStep.name, AssistantStep.body_json).where(
+                        AssistantStep.job_id == ctx.job_id, AssistantStep.kind == "tool"
+                    )
+                )
+            ).all()
+            seen = sources.seen_urls(
+                [(name, jobs.unseal(body, ctx.settings) or {}) for name, body in rows]
+            )
+            cited = sources.validate(data.get("sources"), seen)
         # A thread without a title takes it from the job's first request.
         job = await db.get(AssistantJob, ctx.job_id)
         if job is not None:
@@ -240,7 +274,7 @@ async def final_answer(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
                     .values(title=title)
                 )
                 await db.commit()
-    return jobs.ToolOutcome({"ok": True}, final=text or "Done.")
+    return jobs.ToolOutcome({"ok": True}, final=text or "Done.", sources=cited or None)
 
 
 # --- around every tool: plan first, approvals and browser jobs become waits --------------------

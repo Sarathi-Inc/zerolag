@@ -119,6 +119,7 @@ class Wait:
 class ToolOutcome:
     result: dict
     final: str | None = None  # the job's result: the job ends `done` with it
+    sources: list[dict] | None = None  # the result's numbered sources (`final_answer`)
     wait: Wait | None = None  # the tool's real result comes from the waiter
     cost_usd: Decimal = Decimal(0)
 
@@ -914,9 +915,10 @@ async def tool_call(job_id: str, seq: int) -> str:
                 .values(status="waiting")
             )
         if outcome.final is not None:
-            await post_message(
-                db, settings, ctx.thread_id, "result", {"text": outcome.final}, job_id=job_id
-            )
+            result: dict = {"text": outcome.final}
+            if outcome.sources:
+                result["sources"] = outcome.sources
+            await post_message(db, settings, ctx.thread_id, "result", result, job_id=job_id)
         await db.commit()
     return flag
 

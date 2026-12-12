@@ -635,3 +635,54 @@ async def test_assistant_spend_counts_toward_the_cap_but_not_the_agents_share(ap
         assert await limits.spend_refusal(db, assistant, user, settings, now) is not None
         count = await db.scalar(select(func.count()).select_from(ModelToken))
     assert count == 2
+
+
+# --- numbered sources on the final answer -------------------------------------------------------
+
+
+async def test_final_answer_stores_sources(running, monkeypatch):
+    from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult
+
+    async def search(data, ctx):
+        return ToolResult(
+            ok=True,
+            result={"results": [{"title": "Tents", "url": "https://tents.example/best"}]},
+        )
+
+    real = REGISTRY["web_search"]
+    monkeypatch.setitem(
+        REGISTRY, "web_search", ToolDef("web_search", real.description, real.input_schema, search)
+    )
+    app = running
+    owner, thread = await _owner(app)
+    cited = [
+        {"title": "Best tents", "url": "https://tents.example/best"},
+        {"title": "Made up", "url": "https://elsewhere.example/"},
+    ]
+    Script(
+        app,
+        [PLAN],
+        [use("web_search", {"query": "tents"}, 1)],
+        [use("final_answer", {"text": "Get the X [1] [2].", "sources": cited}, 2)],
+    )
+    job_id = await _start(app, owner, thread)
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result == {
+        "text": "Get the X [1] [2].",
+        "sources": [
+            {"n": 1, "title": "Best tents", "url": "https://tents.example/best"},
+            {"n": 2, "title": "Made up", "url": None},
+        ],
+    }
+
+
+async def test_final_answer_without_sources_still_works(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("final_answer", {"text": "Hi."})])
+    job_id = await _start(app, owner, thread)
+    await _ended(app, job_id)
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result == {"text": "Hi."}

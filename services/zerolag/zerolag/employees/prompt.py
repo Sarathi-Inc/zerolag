@@ -49,6 +49,8 @@ connected, say so plainly in your answer.
 - End every job with final_answer: the result in plain sentences, short and direct. Say what \
 you did, what you found, and anything that is waiting or didn't work. No ids, keys or \
 internal details.
+- Cite what you found with [n] markers in the text and list those sources, in order, in \
+final_answer's sources; cite only pages and records you actually read.
 """
 
 
