@@ -201,15 +201,16 @@ test.describe("signed out", () => {
 
     await expect(page.getByRole("heading", { name: "You're all set" })).toBeVisible();
     await page.getByRole("link", { name: "Go to your workspace" }).click();
-    await expect(page).toHaveURL(/\/home\?prompt=Build%20a%20customer%20FAQ%20assistant/);
-    await expect(page.getByPlaceholder("What would you like to build?")).toHaveValue(/^Build a customer FAQ assistant/);
+    // the chosen starter begins a new agent with its prompt as the first message
+    await page.waitForURL(/\/agents\/new\/prj_[^/?]+$/);
+    await expect(page.getByRole("log", { name: "Conversation" }).getByText(/^Build a customer FAQ assistant/)).toBeVisible();
     if (page.viewportSize()!.width < 768) await page.getByRole("button", { name: "Open menu" }).click();
     await expect(page.getByRole("button", { name: /Acme/ })).toBeVisible();
   });
 
 });
 
-test("onboarding skip leaves the composer empty", async ({ page }) => {
+test("onboarding skip goes to Home without starting an agent", async ({ page }) => {
   await page.goto("/onboarding");
   await page.getByLabel("Workspace name").fill("Acme");
   await page.getByRole("button", { name: "Create workspace" }).click();

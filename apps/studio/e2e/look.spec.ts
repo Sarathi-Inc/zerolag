@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { expectNoA11yViolations, test, expect } from "./fixtures";
 
 // The Studio wears the landing page's palette and type (stage 1 of the redesign).
 for (const [scheme, background, color] of [
@@ -19,4 +19,25 @@ test("type is the landing's", async ({ page }) => {
   const font = await page.locator("body").evaluate((el) => getComputedStyle(el).fontFamily);
   expect(font).not.toContain("Geist");
   expect(font).toContain("landingSans");
+});
+
+const MAIN_PAGES = ["/home", "/agents", "/approvals", "/knowledge", "/memory", "/connections", "/usage", "/settings"];
+
+test.describe("main pages pass axe in both themes", () => {
+  for (const scheme of ["light", "dark"] as const) {
+    for (const path of MAIN_PAGES) {
+      test(`${path} (${scheme})`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.goto(path);
+        await expect(page.locator("main h1").first()).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await expectNoA11yViolations(page);
+        // and nothing scrolls sideways on a phone
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect
+          .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+          .toBe(true);
+      });
+    }
+  }
 });
