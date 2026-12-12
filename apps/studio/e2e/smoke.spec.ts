@@ -42,8 +42,10 @@ test("stored dark theme survives with app scripts blocked", async ({ page }) => 
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(23, 23, 26)");
 });
 
+// Axe scrolls through the landing page, so its sections start fading in mid-check (the
+// scroll reveal): the a11y checks run with reduced motion, which turns the reveal off.
 test("system dark preference renders dark with no stored theme", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "dark" });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await page.goto("/");
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(23, 23, 26)");
@@ -51,6 +53,7 @@ test("system dark preference renders dark with no stored theme", async ({ page }
 });
 
 test("no a11y violations on home", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await expectNoA11yViolations(page);
 });
