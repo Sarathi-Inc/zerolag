@@ -391,3 +391,62 @@ async def test_needs_session(app):
     for headers in ({"Authorization": "Bearer zlm_x"}, {"X-Api-Key": "x"}):
         r = await c.get("/api/home", headers=headers)
         assert r.status_code == 403
+
+
+async def _improvement(app, owner, status, *, created, finished, **kw) -> None:
+    agent = await _employee(app, owner, "Ava")
+    v = await _version(app, agent, owner)
+    await _add(
+        app,
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status=status,
+            created_at=created,
+            finished_at=finished,
+            **kw,
+        ),
+    )
+
+
+async def test_feed_leaves_out_a_proposal_discarded_today(app):
+    c, owner = await _user(app)
+    now = datetime.now(UTC)
+    # Made two days ago, discarded today: discarding rewrites finished_at to now.
+    await _improvement(app, owner, "discarded", created=now - timedelta(days=2), finished=now)
+    assert (await _home(c))["feed"] == []
+
+
+async def test_feed_leaves_out_a_failed_then_discarded_run(app):
+    c, owner = await _user(app)
+    now = datetime.now(UTC)
+    hour_ago = now - timedelta(hours=1)
+    await _improvement(
+        app, owner, "discarded", created=hour_ago, finished=now, error="It didn't finish."
+    )
+    assert (await _home(c))["feed"] == []
+
+
+async def test_feed_shows_an_approved_proposal_when_it_reached_review(app):
+    c, owner = await _user(app)
+    agent = await _employee(app, owner, "Ava")
+    v = await _version(app, agent, owner)
+    now = datetime.now(UTC)
+    reviewed = now - timedelta(hours=3)
+    await _add(
+        app,
+        Improvement(
+            project_id=agent,
+            owner_id=owner,
+            base_version_id=v,
+            status="approved",
+            created_at=now - timedelta(hours=4),
+            finished_at=reviewed,
+            approved_at=now,
+        ),
+    )
+    feed = (await _home(c))["feed"]
+    assert [(f["kind"], f["at"]) for f in feed] == [
+        ("proposal", reviewed.isoformat().replace("+00:00", "Z"))
+    ]

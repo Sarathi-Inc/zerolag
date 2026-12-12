@@ -30,7 +30,10 @@ from zerolag.versions.models import AgentChange, CaseRun
 
 FEED_SHOWN = 20
 BROKEN = ("expired", "error")  # a connection that needs reconnecting
-PROPOSED = ("review", "approved", "discarded")  # an improvement that reached a proposal
+# An improvement that is or was a proposal. Its `finished_at` is when it reached review and
+# approving leaves it alone; discarding rewrites it (and a failed run can be discarded), so
+# discarded rows are left out rather than shown at the wrong time.
+PROPOSED = ("review", "approved")
 
 router = APIRouter(prefix="/api/home", tags=["home"], dependencies=[Depends(session_only)])
 Owner = Annotated[User, Depends(current_user)]
@@ -215,7 +218,6 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
 
 async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
     """Newest first: employee runs, proposals, versions and reverts, approvals decided."""
-    proposal_at = func.coalesce(Improvement.finished_at, Improvement.created_at)
     events = union_all(
         select(
             AssistantJob.ended_at.label("at"),
@@ -229,10 +231,10 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
             AssistantJob.status.in_(("done", "error")),
             AssistantJob.ended_at >= since,
         ),
-        select(proposal_at, literal("proposal"), Improvement.project_id).where(
+        select(Improvement.finished_at, literal("proposal"), Improvement.project_id).where(
             Improvement.owner_id == owner.id,
             Improvement.status.in_(PROPOSED),
-            proposal_at >= since,
+            Improvement.finished_at >= since,
         ),
         select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id).where(
             AgentChange.owner_id == owner.id,
