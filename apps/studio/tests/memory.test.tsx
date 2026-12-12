@@ -135,10 +135,20 @@ describe("memory page", () => {
     const out = page([row({ basis: "inferred", locked: true, thread_id: "t9", agent: "Mailer", last_used_at: "2026-12-04T09:00:00Z" })]);
     expect(out).toContain("Inferred");
     expect(out).toContain("Learned by Mailer");
-    expect(out).toContain('href="/assistant/t9"');
+    expect(out).toContain('href="/delegate/t9"');
     expect(out).toContain("Used 2026-12-04");
     expect(out).toContain("Edit");
     expect(out).toContain("Delete");
+  });
+  it("an AI employee's memory opens its conversation, not a Delegate task", () => {
+    const out = page([row({ thread_id: "t9", agent: "Ava", agent_id: "prj_ava" })]);
+    expect(out).toContain('href="/agents/prj_ava"');
+    expect(out).toContain("Open the conversation");
+    expect(out).not.toContain("/delegate/t9");
+    expect(out).not.toContain("Open the task");
+    const delegate = page([row({ thread_id: "t9", agent: "Delegate", agent_id: null })]);
+    expect(delegate).toContain('href="/delegate/t9"');
+    expect(delegate).toContain("Open the task");
   });
   it("pin states: Pin, Unpin, or locked with no button", () => {
     const free = page([row({})]);

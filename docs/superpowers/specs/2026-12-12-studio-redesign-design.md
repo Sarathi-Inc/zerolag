@@ -35,7 +35,7 @@ workspace) follow the same rules and the descriptions below.
 |---|---|---|
 | What needs you now | Home | Count beside Home in the sidebar |
 | The team's feed and this week's results | Home | — |
-| A one-off task: plan, OK, result | Delegate | A dot on Delegate in the sidebar; a receipt line in Home's feed |
+| A one-off task: plan, OK, result | Delegate; every past task in Delegate › History | A dot on Delegate in the sidebar; a receipt line in Home's feed |
 | OKs from AI employees and agents; "Always allowed" | Approvals | Count in the sidebar; a link in the conversation that asked |
 | The list of AI employees and deployed agents | Agents | One status line on Home; ⌘K finds any of them |
 | Creating an agent; templates | Agents › New agent | "Make it an AI employee" at the end of a Delegate task |
@@ -48,7 +48,7 @@ workspace) follow the same rules and the descriptions below.
 | Model spend and the daily cap | Usage | Today's meter in the sidebar |
 | Profile, time zone, developer keys and gateway | Settings | — |
 
-Removed: Home's two composers; the Assistant's thread list; the sidebar's employee sub-list and
+Removed: Home's two composers; the sidebar's employee sub-list and
 "New agent"; the Templates page (and template cards on Home and in onboarding); the Browser page; the
 notifications bell (always empty today); "Always allowed" on the Assistant page, the Tools tab and the
 Permissions tab; the employee Settings tab; the deployed agent's Overview, Knowledge, Tools, Browser,
@@ -103,10 +103,9 @@ sources, Copy / Email it to me / Save to Drive, "Correct this" (saves to Memory,
 existing "create an AI employee" offer (opens New agent with the request filled in), and "New task",
 which clears the page. A receipt line goes to Home's feed.
 
-"No history" is a presentation rule: threads keep being stored (memory items link to their source,
-and the person may delete what a chat taught), but the Studio shows no thread list. Running and
-unseen-finished tasks are reachable from the pill; once seen and replaced, a task is reachable only
-through its receipt on Home.
+By the user's decision (2026-12-12), Delegate has a History page: every past task, searchable by
+title, paginated, each one reopenable and continuable. Running and unseen-finished tasks are also
+reachable from the pill, and finished ones through their receipt on Home.
 
 ### Approvals
 
@@ -207,7 +206,7 @@ agent), and a "For developers" section with model tokens and the gateway snippet
    until then `/templates` redirects to `/agents/new`, which keeps today's builder start); redirects;
    sign-in and sign-up in the new look (the prototype's split screen). Browser stays reachable by URL
    until stage 4.
-2. **Delegate.** The Delegate page over the existing Assistant API; the thread list goes; Home
+2. **Delegate.** The Delegate page over the existing Assistant API; a History page of past tasks; Home
    receipts; per-task spend; numbered sources in results.
 3. **Agents.** New agent with templates; the AI employee's Work/Role/Learning; the deployed agent's
    five tabs; "Always allowed" moves to Approvals.
@@ -254,8 +253,10 @@ agent), and a "For developers" section with model tokens and the gateway snippet
 - **Private tasks stay:** today's private option (no memory read or saved) becomes a small "Private"
   toggle under the Delegate box.
 
-Open until the stage 2 plan: whether a Delegate task takes replies (a clarifying answer, "make it
-shorter") within the same task. Recommended: yes, one thread per task until "New task".
+- **Replies stay in the task (user's decision, 2026-12-12).** A Delegate task is one thread: a
+  clarifying question shows as a card the person answers in place, and after the result an "Ask for a
+  change" box sends a follow-up into the same task. "New task" starts a new thread and clears the page.
+  A task's spend is the sum of its jobs.
 
 ## Left to the builder
 

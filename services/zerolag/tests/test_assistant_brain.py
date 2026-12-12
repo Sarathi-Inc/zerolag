@@ -219,6 +219,8 @@ def test_the_system_prompt_covers_the_rules():
     assert "waits for the person's approval" in p
     assert "prefer app_propose" in p
     assert "propose_employee" in p and "every day" in p
+    assert "# Asking" in p and "call ask_person" in p
+    assert "Never ask a question in plain text, and never ask a second time" in p
 
 
 async def test_tools_offered_and_the_browser_only_when_set_up(running):
@@ -241,6 +243,7 @@ async def test_tools_offered_and_the_browser_only_when_set_up(running):
         "share_plan",
         "progress",
         "propose_employee",
+        "ask_person",
         "final_answer",
         "remember",
         "forget",
@@ -635,3 +638,219 @@ async def test_assistant_spend_counts_toward_the_cap_but_not_the_agents_share(ap
         assert await limits.spend_refusal(db, assistant, user, settings, now) is not None
         count = await db.scalar(select(func.count()).select_from(ModelToken))
     assert count == 2
+
+
+# --- numbered sources on the final answer -------------------------------------------------------
+
+
+async def test_final_answer_stores_sources(running, monkeypatch):
+    from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult
+
+    async def search(data, ctx):
+        return ToolResult(
+            ok=True,
+            result={"results": [{"title": "Tents", "url": "https://tents.example/best"}]},
+        )
+
+    real = REGISTRY["web_search"]
+    monkeypatch.setitem(
+        REGISTRY, "web_search", ToolDef("web_search", real.description, real.input_schema, search)
+    )
+    app = running
+    owner, thread = await _owner(app)
+    cited = [
+        {"title": "Best tents", "url": "https://tents.example/best"},
+        {"title": "Made up", "url": "https://elsewhere.example/"},
+    ]
+    Script(
+        app,
+        [PLAN],
+        [use("web_search", {"query": "tents"}, 1)],
+        [use("final_answer", {"text": "Get the X [1] [2].", "sources": cited}, 2)],
+    )
+    job_id = await _start(app, owner, thread)
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result == {
+        "text": "Get the X [1] [2].",
+        "sources": [
+            {"n": 1, "title": "Best tents", "url": "https://tents.example/best"},
+            {"n": 2, "title": "Made up", "url": None},
+        ],
+    }
+
+
+async def test_final_answer_without_sources_still_works(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("final_answer", {"text": "Hi."})])
+    job_id = await _start(app, owner, thread)
+    await _ended(app, job_id)
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result == {"text": "Hi."}
+
+
+async def test_a_reply_links_a_page_an_earlier_job_in_the_task_read(running, monkeypatch):
+    from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult
+
+    async def read(data, ctx):
+        return ToolResult(ok=True, result={"url": data["url"], "final_url": data["url"]})
+
+    real = REGISTRY["read_page"]
+    monkeypatch.setitem(
+        REGISTRY, "read_page", ToolDef("read_page", real.description, real.input_schema, read)
+    )
+    app = running
+    owner, thread = await _owner(app)
+    page = "https://guide.example/tents"
+    Script(
+        app,
+        [PLAN],
+        [use("read_page", {"url": page}, 1)],
+        [use("final_answer", {"text": "Read it."}, 2)],
+    )
+    await _ended(app, await _start(app, owner, thread))
+    # A different thread of the same owner read another page: not linkable here.
+    async with app.state.sessionmaker() as db:
+        other = AssistantThread(owner_id=owner)
+        db.add(other)
+        await db.commit()
+        other_id = other.id
+    elsewhere = "https://other.example/page"
+    Script(
+        app,
+        [PLAN],
+        [use("read_page", {"url": elsewhere}, 1)],
+        [use("final_answer", {"text": "Other."}, 2)],
+    )
+    await _ended(app, await _start(app, owner, other_id))
+    # The reply in the first task cites both pages without reading either again.
+    cited = [{"title": "Tents guide", "url": page}, {"title": "Other", "url": elsewhere}]
+    Script(app, [use("final_answer", {"text": "Shorter [1] [2].", "sources": cited})])
+    job_id = await _start(app, owner, thread, "Make it shorter.")
+    assert (await _ended(app, job_id)).status == "done"
+    (result,) = [b for k, b in await _messages(app, job_id) if k == "result"]
+    assert result["sources"] == [
+        {"n": 1, "title": "Tents guide", "url": page},
+        {"n": 2, "title": "Other", "url": None},
+    ]
+
+
+# --- asking the person a question ---------------------------------------------------------------
+
+
+async def test_ask_person_posts_a_question_and_ends_done(running):
+    app = running
+    owner, thread = await _owner(app)
+    model = Script(app, [use("ask_person", {"question": "Which city?"})])
+    job_id = await _start(app, owner, thread, "Plan the offsite.")
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    # a question, not a result, and nothing else
+    assert await _messages(app, job_id) == [("question", {"text": "Which city?"})]
+    assert len(model.seen) == 1  # the job ended with the question
+    async with app.state.sessionmaker() as db:
+        # the title comes from the request, never the question
+        assert (await db.get(AssistantThread, thread)).title == "Plan the offsite."
+    # the steps list leaves it out like the other bookkeeping tools
+    from zerolag.assistant.routes import BOOKKEEPING
+
+    assert brain.ASK_PERSON in BOOKKEEPING
+
+
+async def test_ask_person_refused_the_second_time(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    await _ended(app, await _start(app, owner, thread, "Plan the offsite."))
+    model = Script(
+        app,
+        [use("ask_person", {"question": "And which month?"})],
+        [PLAN],
+        [use("final_answer", {"text": "Lisbon it is."}, 2)],
+    )
+    job_id = await _start(app, owner, thread, "Lisbon.")
+    job = await _ended(app, job_id)
+    assert (job.status, job.error) == ("done", None)
+    (refusal,) = _last_results(model.seen[1])
+    assert brain.ASKED_ALREADY in refusal and "from Zerolag" in refusal
+    assert brain.ASKED_ALREADY == (
+        "You already asked a question in this task. Make a sensible assumption, say it in "
+        "your answer, and carry on."
+    )
+    # the job carried on to its result; no second question was posted
+    assert [k for k, _ in await _messages(app, job_id)] == ["plan", "result"]
+
+
+def test_ask_person_not_offered_to_employees(app):
+    from zerolag.employees import replay
+    from zerolag.employees import spec as employee_spec
+
+    assert brain.ASK_PERSON in {t.name for t in brain.base_tools(app)}
+    assert brain.ASK_PERSON in employee_spec.NOT_OFFERED
+    assert brain.ASK_PERSON not in {t.name for t in replay.offered_tools(app)}
+    (tool,) = [t for t in brain.base_tools(app) if t.name == brain.ASK_PERSON]
+    assert tool.input_schema == {
+        "type": "object",
+        "properties": {"question": {"type": "string", "minLength": 1, "maxLength": 500}},
+        "required": ["question"],
+        "additionalProperties": False,
+    }
+    assert tool.description == (
+        "Ask the person one short question when the request is genuinely unclear and no "
+        "sensible assumption exists. Ask before share_plan and before any other tool. At most "
+        "once per task."
+    )
+
+
+async def test_question_is_replayed_into_the_next_job_context(running):
+    app = running
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/auth/signup", json={"email": "ask@example.com", "password": "correct-horse-1"}
+        )
+        assert r.status_code == 201, r.text
+        r = await c.post("/api/assistant/threads", json={"message": "Plan the offsite."})
+        assert r.status_code == 201, r.text
+        started = r.json()
+        await _ended(app, started["job_id"])
+        done = [use("final_answer", {"text": "Lisbon it is."})]
+        model = Script(app, done, done)  # the earlier question counts as an assistant turn
+        r = await c.post(
+            f"/api/assistant/threads/{started['thread_id']}/messages", json={"message": "Lisbon"}
+        )
+        assert r.status_code == 200, r.text
+        assert (await _ended(app, r.json()["job_id"])).status == "done"
+        r = await c.get(f"/api/assistant/threads/{started['thread_id']}")
+        shown = [(m["role"], m["kind"], m["body"]) for m in r.json()["messages"]]
+    assert model.seen[0] == [
+        {"role": "user", "content": "Plan the offsite."},
+        {"role": "assistant", "content": "Which city?"},
+        {"role": "user", "content": "Lisbon"},
+    ]
+    assert shown == [
+        ("user", "text", {"text": "Plan the offsite."}),
+        ("assistant", "question", {"text": "Which city?"}),
+        ("user", "text", {"text": "Lisbon"}),
+        ("assistant", "result", {"text": "Lisbon it is."}),
+    ]
+
+
+async def test_asking_never_marks_the_task_as_having_read_outside_data(running):
+    app = running
+    owner, thread = await _owner(app)
+    Script(app, [use("ask_person", {"question": "Which city?"})])
+    asked = await _start(app, owner, thread, "Plan the offsite.")
+    await _ended(app, asked)
+    Script(app, [use("final_answer", {"text": "Lisbon it is."})])
+    answered = await _start(app, owner, thread, "Lisbon.")
+    assert (await _ended(app, answered)).status == "done"
+    # a question is Zerolag's own bookkeeping: memory saves later in the task needn't wait
+    assert not (await _job(app, asked)).read_outside_data
+    assert not (await _job(app, answered)).read_outside_data
+    async with app.state.sessionmaker() as db:
+        assert not (await db.get(AssistantThread, thread)).read_outside_data

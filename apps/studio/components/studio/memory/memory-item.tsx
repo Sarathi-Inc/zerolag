@@ -90,9 +90,14 @@ export function MemoryItem({
       <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
         {history ? <span>{`from ${day(m.valid_from)} to ${day(m.valid_to)}`}</span> : <span>{appliesLabel(m)}</span>}
         {m.agent && m.agent !== "You" ? <span>Learned by {m.agent}</span> : null}
-        {m.thread_id ? (
+        {m.agent_id ? (
+          // an AI employee's thread is its conversation, not a Delegate task
+          <Link href={`/agents/${m.agent_id}`} className="font-medium text-primary-ink hover:underline">
+            Open the conversation
+          </Link>
+        ) : m.thread_id ? (
           <Link href={threadHref(m.thread_id)} className="font-medium text-primary-ink hover:underline">
-            Open the chat
+            Open the task
           </Link>
         ) : null}
         {m.last_used_at ? <span>Used {day(m.last_used_at)}</span> : null}

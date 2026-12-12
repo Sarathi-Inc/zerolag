@@ -55,7 +55,7 @@ test("a new account is all caught up", async ({ page }) => {
   await expect(
     page.getByRole("region", { name: "Since yesterday" }).getByText("Nothing yet. What your team does shows up here."),
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: "Hand something over" })).toHaveAttribute("href", "/assistant");
+  await expect(page.getByRole("link", { name: "Hand something over" })).toHaveAttribute("href", "/delegate");
 });
 
 test("every Needs-you row links to where it is handled", async ({ page }) => {

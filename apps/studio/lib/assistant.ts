@@ -3,7 +3,17 @@ import { api } from "./api";
 /** Typed client for /api/assistant (the chat that does things with your apps, the web and a browser). */
 
 export type JobStatus = "running" | "waiting" | "done" | "error" | "stopped";
-export type MsgKind = "text" | "plan" | "progress" | "approval" | "browser" | "employee" | "memory" | "result" | "error";
+export type MsgKind =
+  | "text"
+  | "plan"
+  | "progress"
+  | "approval"
+  | "browser"
+  | "employee"
+  | "memory"
+  | "question"
+  | "result"
+  | "error";
 
 export interface Msg {
   id: string;
@@ -19,13 +29,37 @@ export interface Job {
   status: JobStatus;
   steps?: number;
   error?: string | null;
+  /** model spend so far, USD as a decimal string ("0.12") */
+  spent_usd?: string;
+  /** time spent working, waits excluded */
+  active_seconds?: number;
+  started_at?: string;
+  ended_at?: string | null;
 }
+/** A task's state from its latest job: `asking` when it ended with a question, `waiting` when an
+ *  OK is pending, `idle` before any job. */
+export type ThreadState = "idle" | "working" | "waiting" | "asking" | "done" | "stopped" | "error";
 export interface ThreadSummary {
   id: string;
   title: string;
   updated_at: string;
   active: boolean;
   private?: boolean;
+  created_at?: string;
+  state?: ThreadState;
+}
+/** One page of Delegate's tasks, newest first. */
+export interface ThreadPage {
+  threads: ThreadSummary[];
+  total: number;
+  page: number;
+  per: number;
+}
+export interface ThreadQuery {
+  page?: number;
+  per?: number;
+  /** a case-insensitive title match */
+  q?: string;
 }
 export interface Thread {
   id: string;
@@ -33,6 +67,10 @@ export interface Thread {
   messages: Msg[];
   job: Job | null;
   private?: boolean;
+  /** the task's (thread's) jobs together: spend as a decimal string, working time, how many */
+  spent_usd?: string;
+  seconds?: number;
+  jobs?: number;
 }
 export interface Events {
   messages: Msg[];
@@ -47,7 +85,20 @@ export interface EmployeeBody {
 
 const B = "/api/assistant";
 
-export const listThreads = () => api<{ threads: ThreadSummary[] }>(`${B}/threads`).then((r) => r.threads);
+/** The list's query string: only what's set (page 1, the default per and an empty search are left out). */
+export function threadsQuery({ page, per, q }: ThreadQuery = {}): string {
+  const p = new URLSearchParams();
+  if (page && page > 1) p.set("page", String(page));
+  if (per) p.set("per", String(per));
+  const query = q?.trim();
+  if (query) p.set("q", query);
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+/** A page of Delegate's tasks (25 by default, at most 100), newest first. */
+export const listThreads = (opts: ThreadQuery = {}) => api<ThreadPage>(`${B}/threads${threadsQuery(opts)}`);
+/** The newest 100 tasks: enough for what runs, waits or finished lately (the dot and the pills). */
+export const RECENT_THREADS = 100;
 export const startThread = (message: string, isPrivate = false) =>
   api<{ thread_id: string; job_id: string }>(`${B}/threads`, { method: "POST", body: { message, private: isPrivate } });
 export const getThread = (id: string) => api<Thread>(`${B}/threads/${id}`);
@@ -62,15 +113,9 @@ export const createEmployee = (messageId: string) =>
   api<{ project_id: string }>(`${B}/messages/${messageId}/create-employee`, { method: "POST" });
 
 export const POLL_EVERY_MS = 2000;
-export const EMPTY_TEXT = "Ask me to do something — I can use your apps, the web and a browser.";
-export const EXAMPLES = [
-  "Look at my 20 most recent emails and tell me which 3 people I hear from most.",
-  "Find the main heading on example.com using the browser.",
-  "Draft an email to a colleague saying the report is ready.",
-];
 export const EMPLOYEE_TITLE = "Create an AI employee for this";
-/** Introduces the request the builder will start from, so it reads as the Assistant's words. */
-export const EMPLOYEE_SUGGESTS = "The Assistant suggests:";
+/** Introduces the request the builder will start from, so it reads as Delegate's words. */
+export const EMPLOYEE_SUGGESTS = "Delegate suggests:";
 
 /** A job is active while it runs or waits on the person. */
 export const isActiveJob = (job: Job | null | undefined) => job?.status === "running" || job?.status === "waiting";
@@ -109,7 +154,8 @@ export function employeeButton(body: EmployeeBody, creating: boolean): { label: 
 
 /** Where a created AI employee opens. */
 export const projectHref = (projectId: string) => `/agents/${projectId}`;
-export const threadHref = (id: string) => `/assistant/${id}`;
+/** A Delegate task (an Assistant thread). */
+export const threadHref = (id: string) => `/delegate/${id}`;
 
 /**
  * The job whose final answer `msg` is, when it can be rated: an assistant `result` that is the

@@ -10,15 +10,16 @@ import {
   Bot,
   Brain,
   House,
-  MessageSquare,
   Search,
   Settings,
   ShieldCheck,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
+import { startThread, threadHref } from "@/lib/assistant";
 import { listProjects } from "@/lib/data/agents";
 import { startDraft } from "@/lib/data/creation";
 import { employeeFor, listEmployees } from "@/lib/employees";
@@ -27,7 +28,7 @@ import { cn } from "@/lib/utils";
 
 const PAGE_ICONS: Record<string, LucideIcon> = {
   "/home": House,
-  "/assistant": MessageSquare,
+  "/delegate": Zap,
   "/approvals": ShieldCheck,
   "/agents": Bot,
   "/knowledge": BookOpen,
@@ -38,6 +39,7 @@ const PAGE_ICONS: Record<string, LucideIcon> = {
 };
 
 function iconFor(item: PaletteItem): LucideIcon {
+  if (item.delegate !== undefined) return Zap;
   if (item.startAgent !== undefined) return ArrowUpRight;
   return (item.href && PAGE_ICONS[item.href]) || Bot;
 }
@@ -86,6 +88,13 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
     onClose();
     if (item.href) {
       router.push(item.href);
+      return;
+    }
+    if (item.delegate !== undefined) {
+      startThread(item.delegate).then(
+        (r) => router.push(threadHref(r.thread_id)),
+        (e) => toast(errorMessage(e, "Couldn't start that — try again.")),
+      );
       return;
     }
     if (item.startAgent !== undefined) {
@@ -149,7 +158,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
           const Icon = iconFor(item);
           return (
             <li
-              key={`${item.hint}-${item.href ?? "start"}-${item.label}`}
+              key={`${item.hint}-${item.href ?? (item.delegate !== undefined ? "delegate" : "start")}-${item.label}`}
               id={optionId(i)}
               role="option"
               aria-selected={i === sel}
@@ -177,7 +186,7 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** ⌘K: find any page or agent, or hand the typed words over as a new agent. */
+/** ⌘K: find any page or agent, or hand the typed words over to Delegate or as a new agent. */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   // There is no DialogTrigger (the sidebar button, the mobile search button and ⌘K all open it),
   // so Radix has nothing to return focus to: remember what had focus and return it ourselves.

@@ -86,6 +86,7 @@ async def test_list_and_filters(mapp):
         "locked",
         "source_kind",
         "agent",
+        "agent_id",
         "thread_id",
         "created_at",
         "valid_from",
@@ -550,4 +551,43 @@ async def test_waiting_replacement_shows_and_checks_what_it_replaces(mapp):
     assert (await c.post(f"/api/memory/{w3}/approve", json={})).status_code == 200
     assert (await _row(mapp, w3)).status == "active"
     assert (await _row(mapp, old3)).status == "closed"
+    await c.aclose()
+
+
+async def test_the_assistant_shows_as_delegate(mapp):
+    from zerolag.builder.models import Project
+
+    c, owner = await _signup(mapp, "dg@example.com")
+    async with mapp.state.sessionmaker() as s:
+        p = Project(owner_id=owner, kind="assistant", title="Assistant", prompt="")
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    m = await _put(mapp, owner, "Likes tea", source_agent_id=pid)
+    async with mapp.state.sessionmaker() as s:
+        s.add(MemoryUse(memory_id=m, job_id="job_none", how="block"))
+        await s.commit()
+    body = (await c.get("/api/memory")).json()
+    row = next(x for x in body["memories"] if x["id"] == m)
+    assert row["agent"] == "Delegate"
+    assert row["agent_id"] is None  # Delegate's memories open as a task
+    assert row["used_by"][0]["agent"] == "Delegate"
+    await c.aclose()
+
+
+async def test_an_employees_memory_carries_its_agent_id(mapp):
+    from zerolag.builder.models import Project
+
+    c, owner = await _signup(mapp, "em@example.com")
+    async with mapp.state.sessionmaker() as s:
+        p = Project(owner_id=owner, title="Ava", prompt="x")
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    m = await _put(mapp, owner, "Likes tea", source_agent_id=pid, source_thread_id="thr_e")
+    other = await _put(mapp, owner, "Likes coffee", source_agent_id="prj_someone_elses")
+    body = (await c.get("/api/memory")).json()
+    by_id = {x["id"]: x for x in body["memories"]}
+    assert (by_id[m]["agent"], by_id[m]["agent_id"], by_id[m]["thread_id"]) == ("Ava", pid, "thr_e")
+    assert by_id[other]["agent_id"] is None  # not the owner's agent: never linked
     await c.aclose()

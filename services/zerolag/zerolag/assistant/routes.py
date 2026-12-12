@@ -6,28 +6,31 @@ Writes are committed before a job starts and before the response is sent.
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import distinct_on
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant import handoff
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant import steps as step_words
+from zerolag.assistant.identity import assistant_project_id
 from zerolag.assistant.models import (
     ACTIVE,
     AssistantJob,
     AssistantMessage,
+    AssistantStep,
     AssistantThread,
     message_text,
 )
-from zerolag.builder.models import Project
 from zerolag.http import require_json
 
-MSG_SESSION_ONLY = "Only you can use the Assistant."
+MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
@@ -82,10 +85,22 @@ def _msg(row: AssistantMessage, settings: Any) -> dict[str, Any]:
     }
 
 
+def _usd(value: Decimal | None) -> str:
+    return f"{Decimal(value or 0):.2f}"
+
+
 def _job(job: AssistantJob | None) -> dict[str, Any] | None:
     if job is None:
         return None
-    out: dict[str, Any] = {"id": job.id, "status": job.status, "steps": job.steps}
+    out: dict[str, Any] = {
+        "id": job.id,
+        "status": job.status,
+        "steps": job.steps,
+        "spent_usd": _usd(job.spent_usd),
+        "active_seconds": job.active_seconds or 0.0,
+        "started_at": _iso(job.created_at),
+        "ended_at": _iso(job.ended_at) if job.ended_at else None,
+    }
     if job.error:
         out["error"] = job.error
     return out
@@ -111,7 +126,7 @@ async def _latest_job(db: Db, thread_id: str) -> AssistantJob | None:
 
 
 async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str]]:
-    """The thread's earlier text, plan and result messages as (role, text) turns: the
+    """The thread's earlier text, plan, question and result messages as (role, text) turns: the
     person's own messages are `user`, everything the Assistant wrote is `assistant`, so text
     an earlier job wrote never reads as the person's words. The newest are kept within
     CONTEXT_CAP characters (the oldest kept one cut from its start)."""
@@ -120,7 +135,7 @@ async def _context(db: Db, settings: Any, thread_id: str) -> list[tuple[str, str
             select(AssistantMessage)
             .where(
                 AssistantMessage.thread_id == thread_id,
-                AssistantMessage.kind.in_(("text", "plan", "result")),
+                AssistantMessage.kind.in_(("text", "plan", "question", "result")),
             )
             .order_by(AssistantMessage.created_at, AssistantMessage.id)
         )
@@ -205,45 +220,83 @@ async def _start(
 async def identity(db: Db, owner: Owner) -> dict[str, str | None]:
     """The owner's Assistant agent id, so Studio can list and revoke its standing
     permissions with the agents' permissions API. None until the Assistant first runs."""
-    agent_id = await db.scalar(
-        select(Project.id).where(Project.owner_id == owner.id, Project.kind == ASSISTANT_KIND)
-    )
-    return {"agent_id": agent_id}
+    return {"agent_id": await assistant_project_id(db, owner.id)}
+
+
+def asked(job_id: Any) -> Any:
+    """The job ended with a question (it waits for the person's answer), not a result."""
+    return exists().where(AssistantMessage.job_id == job_id, AssistantMessage.kind == "question")
+
+
+def _state(status: str | None, asked_question: bool) -> str:
+    """A task's state from its latest job: `asking` when it ended `done` with a question."""
+    if status is None:
+        return "idle"
+    if status == "running":
+        return "working"
+    if status == "done":
+        return "asking" if asked_question else "done"
+    return status  # waiting (an OK pending), stopped, error
+
+
+def _like(q: str) -> str:
+    """`q` as a literal substring pattern: `%`, `_` and the escape character match themselves."""
+    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 @router.get("/threads")
-async def list_threads(db: Db, owner: Owner) -> dict[str, Any]:
+async def list_threads(
+    db: Db,
+    owner: Owner,
+    page: Annotated[int, Query(ge=1)] = 1,
+    per: Annotated[int, Query(ge=1, le=100)] = 25,
+    q: Annotated[str, Query(max_length=200)] = "",
+) -> dict[str, Any]:
+    """The Assistant's own threads (AI employees' show in their workspace), newest first, a
+    page at a time, archived ones included; `q` matches titles, case-insensitively."""
+    where = [AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None)]
+    q = q.strip()
+    if q:
+        where.append(AssistantThread.title.ilike(_like(q), escape="\\"))
+    total = await db.scalar(select(func.count()).select_from(AssistantThread).where(*where))
     rows = (
         await db.scalars(
             select(AssistantThread)
-            # The Assistant's own threads: AI employees' threads show in their workspace.
-            .where(AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None))
-            .order_by(AssistantThread.updated_at.desc())
-            .limit(100)
+            .where(*where)
+            .order_by(AssistantThread.updated_at.desc(), AssistantThread.id.desc())
+            .offset((page - 1) * per)
+            .limit(per)
         )
     ).all()
-    active = set(
-        (
-            await db.scalars(
-                select(AssistantJob.thread_id).where(
-                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
-                )
+    latest: dict[str, tuple[str, bool]] = {}
+    if rows:
+        # Each thread's latest job, and whether it ended asking a question. An active job is
+        # always a thread's latest (one at a time per thread).
+        found = await db.execute(
+            select(AssistantJob.thread_id, AssistantJob.status, asked(AssistantJob.id))
+            .where(AssistantJob.thread_id.in_([t.id for t in rows]))
+            .ext(distinct_on(AssistantJob.thread_id))
+            .order_by(
+                AssistantJob.thread_id, AssistantJob.created_at.desc(), AssistantJob.id.desc()
             )
-        ).all()
-    )
-    return {
-        "threads": [
+        )
+        latest = {tid: (status, bool(flag)) for tid, status, flag in found.all()}
+    threads = []
+    for t in rows:
+        status, asked_question = latest.get(t.id, (None, False))
+        threads.append(
             {
                 "id": t.id,
                 "title": t.title,
+                "created_at": _iso(t.created_at),
                 "updated_at": _iso(t.updated_at),
-                "active": t.id in active,
+                "active": status in ACTIVE,
+                "state": _state(status, asked_question),
                 "private": t.private,
                 "read_outside_data": t.read_outside_data,
             }
-            for t in rows
-        ]
-    }
+        )
+    return {"threads": threads, "total": total or 0, "page": page, "per": per}
 
 
 @router.post("/threads", status_code=201)
@@ -266,9 +319,22 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
             .order_by(AssistantMessage.created_at, AssistantMessage.id)
         )
     ).all()
+    # A task's spend and time are its jobs' (a reply starts another job in the same thread).
+    spent, seconds, count = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(AssistantJob.spent_usd), 0),
+                func.coalesce(func.sum(AssistantJob.active_seconds), 0.0),
+                func.count(AssistantJob.id),
+            ).where(AssistantJob.thread_id == thread.id)
+        )
+    ).one()
     return {
         "id": thread.id,
         "title": thread.title,
+        "spent_usd": _usd(spent),
+        "seconds": float(seconds),
+        "jobs": count,
         "private": thread.private,
         "read_outside_data": thread.read_outside_data,
         "messages": [_msg(r, settings) for r in rows],
@@ -329,6 +395,48 @@ async def events(
         "messages": [_msg(r, settings) for r in rows],
         "job": _job(await _latest_job(db, thread.id)),
     }
+
+
+# Zerolag's own bookkeeping tools: the chat already shows them as the plan, its progress and
+# the result (or its question), so the step list leaves them out.
+BOOKKEEPING = ("share_plan", "progress", "ask_person", "final_answer")
+
+
+@router.get("/jobs/{job_id}/steps")
+async def job_steps(job_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """The job's tool steps in words, oldest first. Each summary is built from the step's
+    input only, never its result."""
+    found = await db.scalar(
+        select(AssistantJob.id).where(AssistantJob.id == job_id, AssistantJob.owner_id == owner.id)
+    )
+    if found is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    rows = (
+        await db.scalars(
+            select(AssistantStep)
+            .where(
+                AssistantStep.job_id == job_id,
+                AssistantStep.kind == "tool",
+                AssistantStep.name.not_in(BOOKKEEPING),
+            )
+            .order_by(AssistantStep.seq)
+        )
+    ).all()
+    settings = request.app.state.settings
+    out = []
+    for r in rows:
+        body = jobs.unseal(r.body_json, settings) or {}
+        data = body.get("input") if isinstance(body, dict) else None
+        out.append(
+            {
+                "seq": r.seq,
+                "tool": r.name,
+                "summary": step_words.summary(r.name, data),
+                "status": r.status,
+                "at": _iso(r.created_at),
+            }
+        )
+    return {"steps": out}
 
 
 @router.post("/jobs/{job_id}/stop", status_code=204)

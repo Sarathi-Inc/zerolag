@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 from pydantic import Field, ValidationError, model_validator
 
-from zerolag.assistant.tools import FINAL_ANSWER, PROGRESS, SHARE_PLAN
+from zerolag.assistant.tools import ASK_PERSON, FINAL_ANSWER, PROGRESS, SHARE_PLAN
 from zerolag.generate.cases import (
     MAX_CHECKS,
     Contains,
@@ -31,7 +31,7 @@ MAX_ROUTINE_CHARS = 80
 MAX_RECORDED = 40
 MAX_RESULT_CHARS = 20_000  # one recorded result, as JSON
 MAX_RECORDED_CHARS = 200_000  # every recorded call (tool, input and result), as JSON
-BOOKKEEPING = (SHARE_PLAN, PROGRESS, FINAL_ANSWER)
+BOOKKEEPING = (SHARE_PLAN, PROGRESS, ASK_PERSON, FINAL_ANSWER)
 ALLOWED_KINDS = (
     "contains",
     "not_contains",

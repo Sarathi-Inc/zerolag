@@ -52,3 +52,10 @@ test("/kit loads without the sidebar", async ({ page }) => {
   await expect(page.getByTestId("sidebar")).toHaveCount(0);
   await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);
 });
+
+test("Approvals lists what is always allowed, for every agent", async ({ page }) => {
+  await page.goto("/approvals");
+  await expect(page.getByRole("heading", { name: "Always allowed", level: 2 })).toBeVisible();
+  await expect(page.getByText("Nothing is always allowed.")).toBeVisible();
+  await expectNoA11yViolations(page);
+});

@@ -12,13 +12,16 @@ only the rules and the map.
 - Marketing and entry screens (landing, sign-in, sign-up, onboarding, Home) say
   "AI employees". Inside an agent's workspace (Test, Deploy, Activity, API docs) and the
   sidebar's Agents list it stays "agent", matching the API, MCP and A2A terms.
+- The Assistant is called **Delegate** in everything people see (page `/delegate`, sidebar,
+  Home, ⌘K, errors). Code keeps `assistant`: the package, tables, `/api/assistant/*` routes
+  and identifiers.
 - Code, packages, env vars, storage keys and hostnames stay lowercase: `zerolag`, `zl-`,
   `ZEROLAG_*`.
 
 ## Levels
 
 - Capability levels: `docs/agent-builder-capability-levels.md`. Levels 1–7 are built
-  (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant;
+  (Level 5: AI employees with apps, browser, approvals, routines, and the Assistant, shown as Delegate;
   Level 6: memory — the Assistant and AI employees remember you; deployed chat agents
   remember each of their users).
   Level 7: agents learn from feedback — saved tests, versions with one-click revert, the feedback

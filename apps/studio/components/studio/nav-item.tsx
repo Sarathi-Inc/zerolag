@@ -5,6 +5,12 @@ import type { LucideIcon } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
+const DOT_TONE = {
+  accent: "bg-primary motion-safe:animate-pulse",
+  warning: "bg-warning",
+  success: "bg-success",
+} as const;
+
 export function NavItem({
   href,
   label,
@@ -12,6 +18,7 @@ export function NavItem({
   active,
   collapsed,
   badge,
+  dot,
   onNavigate,
 }: {
   href: string;
@@ -21,13 +28,15 @@ export function NavItem({
   collapsed: boolean;
   /** a count beside the label (hidden when 0); a dot when collapsed */
   badge?: number;
+  /** a status dot instead of a count: its colour and the words it stands for */
+  dot?: { tone: "accent" | "warning" | "success"; label: string } | null;
   onNavigate?: () => void;
 }) {
   const link = (
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
-      aria-label={collapsed ? (badge ? `${label}, ${badge} waiting` : label) : undefined}
+      aria-label={collapsed ? (badge ? `${label}, ${badge} waiting` : dot ? `${label}, ${dot.label}` : label) : undefined}
       onClick={onNavigate}
       className={cn(
         "relative flex min-h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[14px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-primary",
@@ -52,6 +61,17 @@ export function NavItem({
           )}
         >
           <span className="sr-only">{badge} waiting</span>
+        </span>
+      ) : dot ? (
+        <span
+          data-nav-dot={dot.tone}
+          className={cn(
+            "ml-auto size-2 shrink-0 rounded-full",
+            DOT_TONE[dot.tone],
+            collapsed && "absolute top-1.5 right-1.5 ml-0",
+          )}
+        >
+          {collapsed ? null : <span className="sr-only">, {dot.label}</span>}
         </span>
       ) : null}
     </Link>

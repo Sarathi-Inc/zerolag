@@ -11,12 +11,32 @@ from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import case, func, literal, select, union_all
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
-from zerolag.assistant.models import AssistantJob
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import SHOWN_NAME as DELEGATE
+from zerolag.assistant.identity import assistant_project_id
+from zerolag.assistant.models import (
+    AssistantJob,
+    AssistantMessage,
+    AssistantStep,
+    AssistantThread,
+)
+from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
 from zerolag.builder.models import Project
 from zerolag.connections.approvals import DECIDED
@@ -29,6 +49,9 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.versions.models import AgentChange, CaseRun
 
 FEED_SHOWN = 20
+# A question Delegate asked counts as waiting on the person for this long (Studio's pills on
+# the Delegate page look back as far: `delegate-ready.tsx` QUESTION_OPEN_MS).
+QUESTION_OPEN = timedelta(days=7)
 BROKEN = ("expired", "error")  # a connection that needs reconnecting
 # An improvement that is or was a proposal. Its `finished_at` is when it reached review and
 # approving leaves it alone; discarding rewrites it (and a failed run can be discarded), so
@@ -75,16 +98,124 @@ async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
     return [(pid, title) for pid, title in rows.all()]
 
 
-async def _needs(db: Db, owner: User, stopped: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    needs: list[dict[str, Any]] = []
-    approvals = await db.scalar(
-        select(func.count())
-        .select_from(Approval)
-        .where(Approval.owner_id == owner.id, Approval.status == "pending")
+def _delegate_latest_jobs(owner: User, delegate: str | None) -> Any:
+    """Each Delegate task's (thread's) latest job, as a subquery."""
+    return (
+        select(
+            AssistantJob.id,
+            AssistantJob.thread_id,
+            AssistantJob.status,
+            AssistantJob.ended_at,
+            AssistantJob.agent_id,
+        )
+        .where(
+            AssistantJob.owner_id == owner.id,
+            AssistantJob.agent_id == delegate if delegate else false(),
+        )
+        .ext(distinct_on(AssistantJob.thread_id))
+        .order_by(AssistantJob.thread_id, AssistantJob.created_at.desc(), AssistantJob.id.desc())
+        .subquery()
     )
+
+
+def _finished(latest: Any) -> Any:
+    """A task is finished when its latest job ended `done` with a result, not a question."""
+    return and_(latest.c.status == "done", ~_asked(latest.c.id))
+
+
+async def _open_questions(db: Db, owner: User) -> tuple[int, str | None, datetime | None]:
+    """(count, newest's thread, newest's time) of Delegate tasks whose latest message (of the
+    person's, or a question) is a question asked in the last QUESTION_OPEN: not answered yet.
+    An older one no longer counts as waiting on the person."""
+    last = (
+        select(AssistantMessage.thread_id, AssistantMessage.kind, AssistantMessage.created_at)
+        .join(AssistantThread, AssistantThread.id == AssistantMessage.thread_id)
+        .where(
+            AssistantThread.owner_id == owner.id,
+            AssistantThread.agent_id.is_(None),
+            AssistantThread.archived_at.is_(None),
+            or_(AssistantMessage.role == "user", AssistantMessage.kind == "question"),
+        )
+        .ext(distinct_on(AssistantMessage.thread_id))
+        .order_by(
+            AssistantMessage.thread_id,
+            AssistantMessage.created_at.desc(),
+            AssistantMessage.id.desc(),
+        )
+        .subquery()
+    )
+    rows = (
+        await db.execute(
+            select(last.c.thread_id, last.c.created_at)
+            .where(
+                last.c.kind == "question",
+                last.c.created_at >= datetime.now(UTC) - QUESTION_OPEN,
+            )
+            .order_by(last.c.created_at.desc(), last.c.thread_id.desc())
+        )
+    ).all()
+    if not rows:
+        return 0, None, None
+    return len(rows), rows[0][0], rows[0][1]
+
+
+async def _needs(
+    db: Db, owner: User, stopped: list[tuple[str, str]], delegate: str | None
+) -> list[dict[str, Any]]:
+    needs: list[dict[str, Any]] = []
+    # Delegate's (the Assistant's) OKs get their own row: they are answered in its chat.
+    # No Assistant yet: every OK is on Approvals (a None here would compare as IS NULL).
+    is_delegate = Approval.agent_id == delegate if delegate else false()
+    not_delegate = Approval.agent_id.is_distinct_from(delegate) if delegate else true()
+    approvals, delegate_oks = (
+        await db.execute(
+            select(
+                func.count().filter(not_delegate),
+                func.count().filter(is_delegate),
+            ).where(Approval.owner_id == owner.id, Approval.status == "pending")
+        )
+    ).one()
     if approvals:
         needs.append(
             {"kind": "approvals", "count": approvals, "agent_id": None, "agent_name": None}
+        )
+    asks, ask_thread, asked_at = await _open_questions(db, owner)
+    if delegate_oks or asks:
+        # The task of the newest OK waiting or question asked, so Home opens that task (not
+        # whichever runs).
+        ok_thread, ok_at = None, None
+        if delegate_oks:
+            newest = (
+                await db.execute(
+                    select(AssistantJob.thread_id, Approval.created_at)
+                    .select_from(Approval)
+                    .join(AssistantStep, AssistantStep.approval_id == Approval.id)
+                    .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+                    .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+                    .where(
+                        Approval.owner_id == owner.id,
+                        Approval.status == "pending",
+                        is_delegate,
+                        AssistantJob.owner_id == owner.id,
+                        AssistantThread.archived_at.is_(None),
+                    )
+                    .order_by(Approval.created_at.desc(), Approval.id.desc())
+                    .limit(1)
+                )
+            ).first()
+            if newest is not None:
+                ok_thread, ok_at = newest
+        thread = ok_thread
+        if ask_thread is not None and (ok_at is None or asked_at >= ok_at):
+            thread = ask_thread
+        needs.append(
+            {
+                "kind": "delegate",
+                "count": delegate_oks + asks,
+                "thread_id": thread,
+                "asks": asks,
+                "oks": delegate_oks,
+            }
         )
     proposals = await db.execute(
         select(
@@ -169,9 +300,22 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
     }
 
 
-async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
-    # AI employees' finished jobs only (the Assistant's own turns are not "jobs"), joined
-    # the way the feed joins them so the card and the feed agree.
+async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> dict[str, Any]:
+    # AI employees' finished jobs, joined the way the feed joins them so the card and the
+    # feed agree, plus Delegate's tasks: a task is a thread (a reply is another job in it),
+    # counted once it has a job that finished `done` this week with a result (a job that ended
+    # asking a question didn't finish the work).
+    tasks_done = 0
+    if delegate:
+        tasks_done = await db.scalar(
+            select(func.count(func.distinct(AssistantJob.thread_id))).where(
+                AssistantJob.owner_id == owner.id,
+                AssistantJob.agent_id == delegate,
+                AssistantJob.status == "done",
+                AssistantJob.ended_at >= since,
+                ~_asked(AssistantJob.id),
+            )
+        )
     jobs_done = await db.scalar(
         select(func.count())
         .select_from(AssistantJob)
@@ -215,7 +359,7 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
     return {
         "since": _iso(since),
         "since_date": since.date().isoformat(),
-        "jobs_done": jobs_done or 0,
+        "jobs_done": (jobs_done or 0) + (tasks_done or 0),
         "tests_passed": int(passed),
         "tests_total": int(total),
         "versions_approved": changes.get("version", 0),
@@ -223,13 +367,21 @@ async def _week(db: Db, owner: User, since: datetime) -> dict[str, Any]:
     }
 
 
-async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
-    """Newest first: employee runs, proposals, versions and reverts, approvals decided."""
+async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> list[dict[str, Any]]:
+    """Newest first: employee runs, Delegate's finished tasks, proposals, versions and
+    reverts, approvals decided. A Delegate task's receipt carries its thread and title, and
+    an OK decided in a Delegate task carries its thread."""
+    none = literal(None, String)
+    # Each Delegate task's (thread's) latest job: a receipt when it finished `done` with a
+    # result (a question is not a finish).
+    latest = _delegate_latest_jobs(owner, delegate)
     events = union_all(
         select(
             AssistantJob.ended_at.label("at"),
             case((AssistantJob.status == "done", "job_done"), else_="job_error").label("kind"),
             AssistantJob.agent_id.label("agent_id"),
+            none.label("thread_id"),
+            none.label("title"),
         )
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
         .where(
@@ -238,12 +390,27 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
             AssistantJob.status.in_(("done", "error")),
             AssistantJob.ended_at >= since,
         ),
-        select(Improvement.finished_at, literal("proposal"), Improvement.project_id).where(
+        select(
+            latest.c.ended_at,
+            literal("delegate_done"),
+            latest.c.agent_id,
+            AssistantThread.id,
+            AssistantThread.title,
+        )
+        .join(AssistantThread, AssistantThread.id == latest.c.thread_id)
+        .where(
+            AssistantThread.owner_id == owner.id,
+            _finished(latest),
+            latest.c.ended_at >= since,
+        ),
+        select(
+            Improvement.finished_at, literal("proposal"), Improvement.project_id, none, none
+        ).where(
             Improvement.owner_id == owner.id,
             Improvement.status.in_(PROPOSED),
             Improvement.finished_at >= since,
         ),
-        select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id).where(
+        select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id, none, none).where(
             AgentChange.owner_id == owner.id,
             AgentChange.kind.in_(("version", "revert")),
             AgentChange.created_at >= since,
@@ -252,21 +419,50 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
             Approval.decided_at,
             case((Approval.status == "rejected", "approval_rejected"), else_="approval_approved"),
             Approval.agent_id,
+            # Delegate's OKs carry their task's thread; employees' never do.
+            (
+                select(AssistantJob.thread_id)
+                .join(AssistantStep, AssistantStep.job_id == AssistantJob.id)
+                .where(
+                    AssistantStep.approval_id == Approval.id,
+                    AssistantJob.owner_id == owner.id,
+                    Approval.agent_id == delegate if delegate else false(),
+                )
+                .limit(1)
+                .correlate(Approval)
+                .scalar_subquery()
+            ),
+            none,
         ).where(
             Approval.owner_id == owner.id,
             Approval.status.in_(DECIDED),
             Approval.decided_at >= since,
         ),
     ).subquery()
+    name = case((Project.kind == ASSISTANT_KIND, DELEGATE), else_=Project.title)
     rows = await db.execute(
-        select(events.c.at, events.c.kind, events.c.agent_id, Project.title)
+        select(
+            events.c.at,
+            events.c.kind,
+            events.c.agent_id,
+            name,
+            events.c.thread_id,
+            events.c.title,
+        )
         .outerjoin(Project, (Project.id == events.c.agent_id) & (Project.owner_id == owner.id))
         .order_by(events.c.at.desc(), events.c.kind)
         .limit(FEED_SHOWN)
     )
     return [
-        {"at": _iso(at), "kind": kind, "agent_id": agent_id, "agent_name": title}
-        for at, kind, agent_id, title in rows.all()
+        {
+            "at": _iso(at),
+            "kind": kind,
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "thread_id": thread_id,
+            "title": title,
+        }
+        for at, kind, agent_id, agent_name, thread_id, title in rows.all()
     ]
 
 
@@ -274,9 +470,10 @@ async def _feed(db: Db, owner: User, since: datetime) -> list[dict[str, Any]]:
 async def home(db: Db, owner: Owner) -> dict[str, Any]:
     week_start, yesterday = _bounds(owner.timezone, datetime.now(UTC))
     stopped = await _stopped(db, owner)
+    delegate = await assistant_project_id(db, owner.id)
     return {
-        "needs": await _needs(db, owner, stopped),
+        "needs": await _needs(db, owner, stopped, delegate),
         "team": await _team(db, owner, stopped),
-        "week": await _week(db, owner, week_start),
-        "feed": await _feed(db, owner, yesterday),
+        "week": await _week(db, owner, week_start, delegate),
+        "feed": await _feed(db, owner, yesterday, delegate),
     }

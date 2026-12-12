@@ -77,7 +77,7 @@ For each level:
 ## Level 5 — Integration agent
 
 > **Built (2026-12-05).** Apps through Composio, browser use through Browserbase, approvals in
-> chat, the Assistant for one-off jobs, and AI employees: a role, a chat and routines (schedules
+> chat, the Assistant for one-off jobs (shown to people as Delegate since 2026-12-12; the code keeps `assistant`), and AI employees: a role, a chat and routines (schedules
 > or new mail, by polling) that run inside Zerolag. Notification channels beyond the in-app
 > notice, and provider webhooks, are not built yet.
 

@@ -5,8 +5,8 @@ or one of its routines' threads. Its spec:
 - the system prompt from `employees/prompt.py` (role, goals, instructions and the current
   version's learned rules, approvals, the untrusted-data rules, plan first; a routine's run
   adds that nobody is watching);
-- the Assistant's tools but `propose_employee`, plus the employee-only tools registered with
-  `add_tool` (Task 2), and memory's tools and prompt section when memory is on. App access is
+- the Assistant's tools but `propose_employee` and `ask_person`, plus the employee-only tools
+  registered with `add_tool` (Task 2), and memory's tools and prompt section when memory is on. App access is
   limited by the employee's own permissions (the plan's apps), enforced by the tool gateway;
 - the Assistant's hook around each tool (plan first; approvals and browser jobs become waits)
   and its wrapping of results as untrusted data.
@@ -28,7 +28,9 @@ from zerolag.employees.prompt import system_prompt
 from zerolag.versions.store import employee_rules
 
 KIND = "employee"
-NOT_OFFERED = (brain.PROPOSE_EMPLOYEE,)
+# Delegate-only: an employee never proposes another, nor stops to ask (a routine has nobody
+# to answer).
+NOT_OFFERED = (brain.PROPOSE_EMPLOYEE, brain.ASK_PERSON)
 
 # Employee-only tools (Task 2: people_rank, attachment_text, knowledge_write...). Each runs
 # in-process (`JobTool.run`), calling gateway tools through `ctx.call_tool`.

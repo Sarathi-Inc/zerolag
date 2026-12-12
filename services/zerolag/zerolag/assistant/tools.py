@@ -4,15 +4,20 @@ Registered with the job runtime as kind `assistant` (the routes start jobs of th
 
 Tools: the tool gateway's web, knowledge, app, browser and built-in tools, run as the owner's
 Assistant identity through the gateway's own checks, memory's three when memory is on and the
-chat isn't private (`memory/tools.py`), plus four of Zerolag's own:
+chat isn't private (`memory/tools.py`), plus five of Zerolag's own:
 - `share_plan {steps}` posts a `plan` message `{steps}`. It must come first: any other tool
-  (but `final_answer`, `propose_employee` and memory's three, which touch nothing outside
-  Zerolag) called before a plan is refused, not run, and the model is told to share a plan.
+  (but `final_answer`, `propose_employee`, `ask_person` and memory's three, which touch
+  nothing outside Zerolag) called before a plan is refused, not run, and the model is told to
+  share a plan.
 - `progress {step}` posts a `progress` message `{step, text}` (the plan step's own text) when
   the model starts that step. The model calls it explicitly, often alongside the step's first
   tool. Neither it nor `share_plan` counts toward the job's step limit.
 - `propose_employee {name, why, request}` posts an `employee` message; it creates nothing.
-- `final_answer {text}` ends the job: a `result` message, the job `done`.
+- `ask_person {question}` ends the job with a `question` message `{text}` (the job `done`);
+  the person's answer is the thread's next job. Once per task: when the thread already has a
+  question it is refused and the job carries on. Not offered to AI employees.
+- `final_answer {text, sources?}` ends the job: a `result` message `{text, sources?}` (its
+  numbered sources; a URL no tool step of the thread's jobs saw is kept as plain text), the job `done`.
 
 Waits:
 - A gateway tool answering `approval_required` posts an `approval` message `{approval_id}`
@@ -34,6 +39,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from zerolag.assistant import runtime as jobs
+from zerolag.assistant import sources
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantStep, AssistantThread
 from zerolag.assistant.prompt import MAX_PLAN_STEPS, system_prompt
 from zerolag.browser import runs as browser_runs
@@ -51,10 +57,11 @@ BROWSER = "browser"
 SHARE_PLAN = "share_plan"
 PROGRESS = "progress"
 PROPOSE_EMPLOYEE = "propose_employee"
+ASK_PERSON = "ask_person"
 FINAL_ANSWER = "final_answer"
-OWN = (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, FINAL_ANSWER)
+OWN = (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, ASK_PERSON, FINAL_ANSWER)
 # They touch nothing outside Zerolag (memory's tools post their own chat messages).
-NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, *memory.NAMES)
+NO_PLAN_NEEDED = (FINAL_ANSWER, PROPOSE_EMPLOYEE, ASK_PERSON, *memory.NAMES)
 
 WEB_TOOLS = ("web_search", "read_page")
 BUILT_INS = ("calculator", "datetime_now")
@@ -84,6 +91,12 @@ EMPLOYEE_SHOWN = (
     "they click it."
 )
 BAD_EMPLOYEE = "An AI employee proposal needs a name, why it fits and the request to build it."
+QUESTION_MAX = 500
+BAD_QUESTION = f"A question needs 1 to {QUESTION_MAX} characters."
+ASKED_ALREADY = (
+    "You already asked a question in this task. Make a sensible assumption, say it in your "
+    "answer, and carry on."
+)
 
 _STRING = {"type": "string", "minLength": 1}
 
@@ -134,11 +147,42 @@ def _own_schemas() -> dict[str, tuple[str, dict]]:
                 "additionalProperties": False,
             },
         ),
-        FINAL_ANSWER: (
-            "Finish the job with its result for the person, in plain sentences.",
+        ASK_PERSON: (
+            (
+                "Ask the person one short question when the request is genuinely unclear and "
+                "no sensible assumption exists. Ask before share_plan and before any other "
+                "tool. At most once per task."
+            ),
             {
                 "type": "object",
-                "properties": {"text": {**_STRING, "maxLength": 20_000}},
+                "properties": {"question": {**_STRING, "maxLength": QUESTION_MAX}},
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        ),
+        FINAL_ANSWER: (
+            (
+                "Finish the job with its result for the person, in plain sentences. List the "
+                "sources the text cites as [n], in order, in sources."
+            ),
+            {
+                "type": "object",
+                "properties": {
+                    "text": {**_STRING, "maxLength": 20_000},
+                    "sources": {
+                        "type": "array",
+                        "maxItems": sources.MAX_SOURCES,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {**_STRING, "maxLength": sources.TITLE_MAX},
+                                "url": {"type": "string", "maxLength": sources.URL_MAX},
+                            },
+                            "required": ["title"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
                 "required": ["text"],
                 "additionalProperties": False,
             },
@@ -228,19 +272,63 @@ def _first_request(messages: Any) -> str:
 async def final_answer(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
     text = data.get("text")
     text = text.strip() if isinstance(text, str) else ""
+    cited: list[dict] = []
     async with ctx.app.state.sessionmaker() as db:
-        # A thread without a title takes it from the job's first request.
-        job = await db.get(AssistantJob, ctx.job_id)
-        if job is not None:
-            title = _title_of(_first_request(jobs.unseal(job.input_json, ctx.settings)))
-            if title:
+        if data.get("sources"):
+            # Only URLs a tool step of this thread (the task: every job in it) saw stay links.
+            rows = (
                 await db.execute(
-                    update(AssistantThread)
-                    .where(AssistantThread.id == ctx.thread_id, AssistantThread.title == "")
-                    .values(title=title)
+                    select(AssistantStep.name, AssistantStep.body_json)
+                    .join(AssistantJob, AssistantJob.id == AssistantStep.job_id)
+                    .where(
+                        AssistantJob.thread_id == ctx.thread_id,
+                        AssistantJob.owner_id == ctx.owner_id,
+                        AssistantStep.kind == "tool",
+                    )
                 )
-                await db.commit()
-    return jobs.ToolOutcome({"ok": True}, final=text or "Done.")
+            ).all()
+            seen = sources.seen_urls(
+                [(name, jobs.unseal(body, ctx.settings) or {}) for name, body in rows]
+            )
+            cited = sources.validate(data.get("sources"), seen)
+        await _title_thread(ctx, db)
+    return jobs.ToolOutcome({"ok": True}, final=text or "Done.", sources=cited or None)
+
+
+async def _title_thread(ctx: jobs.JobContext, db: Any) -> None:
+    """A thread without a title takes it from the job's first request."""
+    job = await db.get(AssistantJob, ctx.job_id)
+    if job is not None:
+        title = _title_of(_first_request(jobs.unseal(job.input_json, ctx.settings)))
+        if title:
+            await db.execute(
+                update(AssistantThread)
+                .where(AssistantThread.id == ctx.thread_id, AssistantThread.title == "")
+                .values(title=title)
+            )
+            await db.commit()
+
+
+async def ask_person(ctx: jobs.JobContext, data: dict) -> jobs.ToolOutcome:
+    """Ends the job with a `question` message; the person's answer starts the next job in
+    the thread. Once per task (thread): a second ask is refused and the job carries on."""
+    question = data.get("question")
+    question = " ".join(question.split()) if isinstance(question, str) else ""
+    if not question:
+        return jobs.ToolOutcome({"ok": False, "error": BAD_QUESTION})
+    async with ctx.app.state.sessionmaker() as db:
+        asked = await db.scalar(
+            select(AssistantMessage.id)
+            .where(
+                AssistantMessage.thread_id == ctx.thread_id,
+                AssistantMessage.kind == "question",
+            )
+            .limit(1)
+        )
+        if asked is not None:
+            return jobs.ToolOutcome({"ok": False, "error": ASKED_ALREADY})
+        await _title_thread(ctx, db)
+    return jobs.ToolOutcome({"ok": True}, final=question[:QUESTION_MAX], final_kind="question")
 
 
 # --- around every tool: plan first, approvals and browser jobs become waits --------------------
@@ -364,12 +452,13 @@ def gateway_tool_names(app: Any) -> list[str]:
 
 
 def base_tools(app: Any) -> list[jobs.JobTool]:
-    """The gateway tools and Zerolag's own four (memory's are added by `build`)."""
+    """The gateway tools and Zerolag's own five (memory's are added by `build`)."""
     own = _own_schemas()
     runs = {
         SHARE_PLAN: share_plan,
         PROGRESS: progress,
         PROPOSE_EMPLOYEE: propose_employee,
+        ASK_PERSON: ask_person,
         FINAL_ANSWER: final_answer,
     }
     tools = [
@@ -385,7 +474,7 @@ def base_tools(app: Any) -> list[jobs.JobTool]:
             repeatable=True,
             counts=name not in (SHARE_PLAN, PROGRESS),
         )
-        for name in (SHARE_PLAN, PROGRESS, PROPOSE_EMPLOYEE, FINAL_ANSWER)
+        for name in OWN
     ]
     return tools
 

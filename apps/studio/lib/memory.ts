@@ -20,6 +20,8 @@ export interface MemoryRow {
   pinned: boolean;
   source_kind: string;
   agent: string | null;
+  /** the AI employee that saved it; null for Delegate's and the person's own */
+  agent_id?: string | null;
   thread_id: string | null;
   /** Set on a waiting row that asks to forget another memory. */
   removes_id: string | null;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  HAND_OVER_HREF,
   feedHref,
   feedText,
   greeting,
@@ -15,6 +16,8 @@ const feed = (over: Partial<FeedItem>): FeedItem => ({
   kind: "job_done",
   agent_id: "prj_a",
   agent_name: "Support",
+  thread_id: null,
+  title: null,
   ...over,
 });
 
@@ -82,8 +85,37 @@ describe("needLink", () => {
     expect(l.cta).toBe("Open");
   });
 
+  it("delegate", () => {
+    const l = needLink({ kind: "delegate", count: 1 });
+    expect(l.title).toBe("Delegate is waiting for your OK");
+    expect(l.href).toBe("/delegate");
+    expect(l.cta).toBe("Open");
+  });
+
+  it("delegate says whether it waits for an OK, an answer, or both", () => {
+    expect(needLink({ kind: "delegate", count: 2, oks: 2, asks: 0 }).title).toBe("Delegate is waiting for your OK");
+    expect(needLink({ kind: "delegate", count: 1, oks: 0, asks: 1 }).title).toBe("Delegate has a question for you");
+    expect(needLink({ kind: "delegate", count: 3, oks: 1, asks: 2 }).title).toBe("Delegate needs you");
+    for (const n of [
+      { oks: 2, asks: 0 },
+      { oks: 0, asks: 1 },
+      { oks: 1, asks: 1 },
+    ]) {
+      const l = needLink({ kind: "delegate", count: n.oks + n.asks, thread_id: "thr_q", ...n });
+      expect(l.href).toBe("/delegate/thr_q");
+      expect(l.detail).toMatch(/\.$/);
+    }
+    expect(needLink({ kind: "delegate", count: 1, oks: 0, asks: 1, thread_id: null }).href).toBe("/delegate");
+  });
+
+  it("delegate opens the task whose OK waits, when the API names it", () => {
+    expect(needLink({ kind: "delegate", count: 2, thread_id: "thr_w" }).href).toBe("/delegate/thr_w");
+    expect(needLink({ kind: "delegate", count: 2, thread_id: null }).href).toBe("/delegate");
+  });
+
   it("every row has a detail sentence", () => {
     for (const n of [
+      { kind: "delegate", count: 2 },
       { kind: "approvals", count: 1 },
       { kind: "proposal", count: 1, agent_id: "p", agent_name: "A", passed: null, total: null },
       { kind: "connection", count: 1, app: "slack", label: null },
@@ -130,11 +162,37 @@ describe("feedText", () => {
   });
 });
 
+describe("delegate receipts", () => {
+  it("say which task finished and open it", () => {
+    const item = feed({ kind: "delegate_done", agent_name: "Delegate", thread_id: "t9", title: "Plan the offsite" });
+    expect(feedText(item)).toBe("Delegate finished “Plan the offsite”.");
+    expect(feedHref(item)).toBe("/delegate/t9");
+  });
+});
+
 describe("feedHref", () => {
   it("links to the agent, or to Approvals", () => {
     expect(feedHref(feed({ kind: "job_done", agent_id: "prj_a" }))).toBe("/agents/prj_a");
     expect(feedHref(feed({ kind: "approval_approved" }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "approval_rejected", agent_id: null }))).toBe("/approvals");
     expect(feedHref(feed({ kind: "job_done", agent_id: null }))).toBe("/agents");
+  });
+});
+
+describe("Delegate's decided OKs", () => {
+  it("say who asked and open Delegate (the task when the API names it), not Approvals", () => {
+    const approved = feed({ kind: "approval_approved", agent_id: "prj_as", agent_name: "Delegate", thread_id: "t4" });
+    expect(feedText(approved)).toBe("You approved Delegate's request.");
+    expect(feedHref(approved)).toBe("/delegate/t4");
+    const declined = feed({ kind: "approval_rejected", agent_id: "prj_as", agent_name: "Delegate", thread_id: null });
+    expect(feedText(declined)).toBe("You declined Delegate's request.");
+    expect(feedHref(declined)).toBe("/delegate");
+    expect(feedHref(feed({ kind: "approval_approved", agent_id: "prj_a", agent_name: "Mailer" }))).toBe("/approvals");
+  });
+});
+
+describe("hand something over", () => {
+  it("opens Delegate", () => {
+    expect(HAND_OVER_HREF).toBe("/delegate");
   });
 });

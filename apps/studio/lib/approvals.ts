@@ -82,6 +82,30 @@ export const decide = (id: string, body: Decision) =>
   api<Approval>(`${B}/${id}/decision`, { method: "POST", body });
 export const listPermissions = (agentId: string) =>
   api<{ permissions: Permission[] }>(`/api/agents/${agentId}/permissions`).then((r) => r.permissions);
+/** Every agent's "always allow", Delegate's included, in one list (revoking stays per agent). */
+export const listAllPermissions = () =>
+  api<{ permissions: AgentPermission[] }>("/api/permissions").then(
+    (r) => r.permissions,
+  );
+export type AgentPermission = Permission & { agent_id: string; agent_name: string | null };
+export interface PermissionGroup {
+  agent_id: string;
+  agent_name: string;
+  permissions: AgentPermission[];
+}
+/** The list from `listAllPermissions`, one group per agent, in the API's order. */
+export function groupByAgent(perms: AgentPermission[]): PermissionGroup[] {
+  const groups: PermissionGroup[] = [];
+  for (const p of perms) {
+    let g = groups.find((x) => x.agent_id === p.agent_id);
+    if (!g) {
+      g = { agent_id: p.agent_id, agent_name: p.agent_name || "Untitled agent", permissions: [] };
+      groups.push(g);
+    }
+    g.permissions.push(p);
+  }
+  return groups;
+}
 export const revokePermission = (agentId: string, app: string, action: string) =>
   api<void>(`/api/agents/${agentId}/permissions/${encodeURIComponent(app)}/${encodeURIComponent(action)}`, {
     method: "DELETE",

@@ -4,6 +4,17 @@ import { appName } from "./approvals";
 
 export type Need =
   | { kind: "approvals"; count: number; agent_id?: null; agent_name?: null }
+  /** Delegate's own OKs, which Approvals doesn't list, and its questions waiting for an
+   *  answer: `count` is both, `oks` and `asks` each; `thread_id` is the task of the newest. */
+  | {
+      kind: "delegate";
+      count: number;
+      thread_id?: string | null;
+      oks?: number;
+      asks?: number;
+      agent_id?: null;
+      agent_name?: null;
+    }
   | {
       kind: "proposal";
       count: number;
@@ -23,7 +34,8 @@ export type FeedKind =
   | "version"
   | "revert"
   | "approval_approved"
-  | "approval_rejected";
+  | "approval_rejected"
+  | "delegate_done";
 
 export interface FeedItem {
   /** ISO time, UTC. */
@@ -31,6 +43,10 @@ export interface FeedItem {
   kind: FeedKind;
   agent_id: string | null;
   agent_name: string | null;
+  /** A Delegate receipt's (`delegate_done`) task, or the task an OK of Delegate's was decided in. */
+  thread_id?: string | null;
+  /** Set only on a Delegate receipt: the task's title. */
+  title?: string | null;
 }
 
 export interface Home {
@@ -49,6 +65,9 @@ export interface Home {
   };
   feed: FeedItem[];
 }
+
+/** Where "Hand something over" goes. */
+export const HAND_OVER_HREF = "/delegate";
 
 export const getHome = () => api<Home>("/api/home");
 
@@ -82,6 +101,16 @@ export function needLink(need: Need): { title: string; detail: string; href: str
         href: "/approvals",
         cta: "Review",
       };
+    case "delegate": {
+      const href = need.thread_id ? `/delegate/${need.thread_id}` : "/delegate";
+      const asks = need.asks ?? 0;
+      const oks = need.oks ?? (asks ? 0 : need.count);
+      if (asks > 0 && oks > 0)
+        return { title: "Delegate needs you", detail: "It has a question and an OK waiting for you.", href, cta: "Open" };
+      if (asks > 0)
+        return { title: "Delegate has a question for you", detail: "It carries on once you answer.", href, cta: "Open" };
+      return { title: "Delegate is waiting for your OK", detail: "It won't go on until you say so.", href, cta: "Open" };
+    }
     case "proposal":
       return {
         title: `${need.agent_name} has an improvement ready`,
@@ -131,7 +160,7 @@ export function teamLine(team: Home["team"]): string {
   return parts.length ? parts.join(" · ") : "No AI employees or deployed agents yet.";
 }
 
-export function feedText(item: Pick<FeedItem, "kind" | "agent_name">): string {
+export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">): string {
   const name = item.agent_name || "An agent";
   switch (item.kind) {
     case "job_done":
@@ -148,10 +177,19 @@ export function feedText(item: Pick<FeedItem, "kind" | "agent_name">): string {
       return item.agent_name ? `You approved ${item.agent_name}'s request.` : "You approved a request.";
     case "approval_rejected":
       return item.agent_name ? `You declined ${item.agent_name}'s request.` : "You declined a request.";
+    case "delegate_done":
+      return item.title ? `Delegate finished “${item.title}”.` : "Delegate finished a task.";
   }
 }
 
-export function feedHref(item: Pick<FeedItem, "kind" | "agent_id">): string {
-  if (item.kind === "approval_approved" || item.kind === "approval_rejected") return "/approvals";
+/** Delegate's name in the feed (the API's `agent_name` for the Assistant). */
+const DELEGATE = "Delegate";
+
+export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "agent_name" | "thread_id">): string {
+  const task = item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";
+  if (item.kind === "delegate_done") return task;
+  if (item.kind === "approval_approved" || item.kind === "approval_rejected")
+    // Approvals doesn't list Delegate's OKs: they open in the task they were asked in.
+    return item.thread_id || item.agent_name === DELEGATE ? task : "/approvals";
   return item.agent_id ? `/agents/${item.agent_id}` : "/agents";
 }

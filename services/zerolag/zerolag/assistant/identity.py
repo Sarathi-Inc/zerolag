@@ -22,6 +22,8 @@ from zerolag.ids import new_id
 
 KIND = "assistant"
 TITLE = "Assistant"
+# What people see it called in the Studio (its row keeps TITLE).
+SHOWN_NAME = "Delegate"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,13 @@ class AgentIdentity:
 
     def with_token(self, plaintext: str) -> "AgentIdentity":
         return AgentIdentity(self.owner_id, self.agent_id, plaintext)
+
+
+async def assistant_project_id(db: AsyncSession, owner_id: str) -> str | None:
+    """The owner's Assistant agent id, or None until the Assistant first runs."""
+    return await db.scalar(
+        select(Project.id).where(Project.owner_id == owner_id, Project.kind == KIND)
+    )
 
 
 async def ensure_identity(db: AsyncSession, owner_id: str) -> AgentIdentity:

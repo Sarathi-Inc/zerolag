@@ -63,7 +63,7 @@ TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop som
 NO_EMPLOYEE = "That AI employee isn't available."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
-NOT_SET_UP = "The Assistant isn't available on this Zerolag."
+NOT_SET_UP = "Delegate isn't available on this Zerolag."
 FAILED = "Something went wrong, so this job stopped."
 MODEL_DOWN = "The model couldn't be reached, so this job stopped."
 WAIT_TIMED_OUT = "Waiting took too long, so this step was given up."
@@ -119,6 +119,9 @@ class Wait:
 class ToolOutcome:
     result: dict
     final: str | None = None  # the job's result: the job ends `done` with it
+    # The message `final` is posted as: a `result`, or a `question` (`ask_person`).
+    final_kind: str = "result"
+    sources: list[dict] | None = None  # the result's numbered sources (`final_answer`)
     wait: Wait | None = None  # the tool's real result comes from the waiter
     cost_usd: Decimal = Decimal(0)
 
@@ -914,8 +917,11 @@ async def tool_call(job_id: str, seq: int) -> str:
                 .values(status="waiting")
             )
         if outcome.final is not None:
+            result: dict = {"text": outcome.final}
+            if outcome.sources:
+                result["sources"] = outcome.sources
             await post_message(
-                db, settings, ctx.thread_id, "result", {"text": outcome.final}, job_id=job_id
+                db, settings, ctx.thread_id, outcome.final_kind, result, job_id=job_id
             )
         await db.commit()
     return flag

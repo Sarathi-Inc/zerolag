@@ -32,7 +32,7 @@ export function SinceYesterday({ feed }: { feed: FeedItem[] }) {
         >
           {feed.map((item, i) => (
             <li
-              key={`${item.at}-${item.kind}-${item.agent_id ?? i}`}
+              key={`${item.at}-${item.kind}-${item.thread_id ?? item.agent_id ?? i}`}
               className="relative grid grid-cols-[22px_minmax(0,1fr)] gap-3 text-[13.5px] leading-[1.45]"
             >
               <span

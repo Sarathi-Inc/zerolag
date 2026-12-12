@@ -443,6 +443,74 @@ function agentReply(last, body) {
   return text(turns > 1 ? FOLLOW_UP_ANSWER : GOOD_ANSWER);
 }
 
+// --- Delegate (the Assistant's jobs, services/zerolag/zerolag/assistant/) -----------------------
+// e2e/delegate.spec.ts types DELEGATE_TASK, then "Make it shorter" into the same task.
+const DELEGATE_TASK = "Prepare a brief on the e2e topic";
+const DELEGATE_PLAN = ["Search the web", "Read what I found", "Write the brief"];
+/** A source the job never saw: it must show as plain text, never a link. */
+const INVENTED_URL = "https://invented.example.net/never-seen";
+const isDelegateCall = (body) => systemText(body).includes("You are the Assistant in Zerolag");
+
+/** Whether a user turn is the person's own words (not only tool results). */
+function hasUserText(m) {
+  if (m.role !== "user") return false;
+  if (typeof m.content === "string") return true;
+  return Array.isArray(m.content) && m.content.some((b) => b.type === "text" && b.text.trim());
+}
+
+/** One scripted step per call: the tool_use blocks since the person's latest words say where
+ *  this job is (like taskReply). */
+function delegateReply(body) {
+  const msgs = body.messages ?? [];
+  let from = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) if (hasUserText(msgs[i])) { from = i; break; }
+  const latest = from === -1 ? "" : JSON.stringify(msgs[from].content);
+  const used = msgs
+    .slice(from + 1)
+    .filter((m) => m.role === "assistant" && Array.isArray(m.content))
+    .flatMap((m) => m.content.filter((b) => b.type === "tool_use").map((b) => b.name));
+  if (/make it shorter/i.test(latest)) {
+    return [tool("final_answer", { text: "Short version: the e2e topic is well covered [1]." , sources: [{ title: SEARCH_RESULTS[0].title, url: SEARCH_RESULTS[0].url }] })];
+  }
+  const count = (n) => used.filter((u) => u === n).length;
+  if (count("share_plan") === 0) return [tool("share_plan", { steps: DELEGATE_PLAN })];
+  if (count("progress") === 0) return [tool("progress", { step: 1 })];
+  if (count("web_search") === 0) return [tool("web_search", { query: "the e2e topic" })];
+  if (count("progress") === 1) return [tool("progress", { step: 2 })];
+  return [
+    tool("final_answer", {
+      text: "The e2e topic brief: a round-up covers this year's frameworks [1], and a second page adds more [2].",
+      sources: [
+        { title: SEARCH_RESULTS[0].title, url: SEARCH_RESULTS[0].url },
+        { title: "A page nobody searched", url: INVENTED_URL },
+      ],
+    }),
+  ];
+}
+
+// e2e/delegate.spec.ts types OFFSITE_TASK: Delegate asks which city (ask_person), and the
+// person's answer ("Lisbon") carries the task on in the same thread: plan, progress, answer.
+const OFFSITE_TASK = "Plan the e2e offsite";
+const OFFSITE_QUESTION = "Which city?";
+const OFFSITE_PLAN = ["Pick the dates", "Find a venue"];
+
+function offsiteReply(body) {
+  const msgs = body.messages ?? [];
+  let from = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) if (hasUserText(msgs[i])) { from = i; break; }
+  const latest = from === -1 ? "" : JSON.stringify(msgs[from].content);
+  if (!/lisbon/i.test(latest)) return [tool("ask_person", { question: OFFSITE_QUESTION })];
+  const used = msgs
+    .slice(from + 1)
+    .filter((m) => m.role === "assistant" && Array.isArray(m.content))
+    .flatMap((m) => m.content.filter((b) => b.type === "tool_use").map((b) => b.name));
+  const count = (n) => used.filter((u) => u === n).length;
+  if (count("share_plan") === 0) return [tool("share_plan", { steps: OFFSITE_PLAN })];
+  if (count("progress") === 0) return [tool("progress", { step: 1 })];
+  if (count("progress") === 1) return [tool("progress", { step: 2 })];
+  return [tool("final_answer", { text: "The e2e offsite is set for Lisbon: dates picked and a venue found." })];
+}
+
 /**
  * @type {{ name: string, when: (last: string, body: any) => boolean, reply?: (last: string, body: any) => any[],
  *   delayMs?: (body: any) => number, stop_reason?: string, status?: number, error?: { type: string, message: string } }[]}
@@ -461,6 +529,16 @@ export const SCRIPTS = [
     when: (_last, body) => isGeneration(body),
     delayMs: (body) => (marker(systemText(body))?.flags.has("slow") ? 600 : 0),
     reply: (_last, body) => generationReply(body),
+  },
+  {
+    name: "delegate",
+    when: (_last, body) => isDelegateCall(body) && firstUserText(body).includes(DELEGATE_TASK),
+    reply: (_last, body) => delegateReply(body),
+  },
+  {
+    name: "delegate-asks",
+    when: (_last, body) => isDelegateCall(body) && firstUserText(body).includes(OFFSITE_TASK),
+    reply: (_last, body) => offsiteReply(body),
   },
   {
     name: "model-500",

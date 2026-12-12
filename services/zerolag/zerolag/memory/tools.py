@@ -40,6 +40,7 @@ EXEMPT = frozenset(
         "progress",
         "final_answer",
         "propose_employee",
+        "ask_person",
     }
 )
 

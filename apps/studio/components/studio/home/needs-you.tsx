@@ -1,11 +1,12 @@
 import Link from "next/link";
-import { BadgeCheck, Brain, CircleAlert, PlugZap, Sparkles, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Brain, CircleAlert, PlugZap, Sparkles, Zap, type LucideIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { needLink, type Need } from "@/lib/home";
 import { cn } from "@/lib/utils";
 
 const ICON: Record<Need["kind"], { icon: LucideIcon; tint: string }> = {
   approvals: { icon: BadgeCheck, tint: "bg-primary-soft text-primary" },
+  delegate: { icon: Zap, tint: "bg-warning/15 text-warning" },
   proposal: { icon: Sparkles, tint: "bg-primary-soft text-primary" },
   connection: { icon: PlugZap, tint: "bg-warning/15 text-warning" },
   memories: { icon: Brain, tint: "bg-surface-muted text-muted" },
