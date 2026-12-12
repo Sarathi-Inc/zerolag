@@ -12,6 +12,8 @@ from sqlalchemy import func, select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant.identity import KIND as ASSISTANT_KIND
+from zerolag.assistant.identity import SHOWN_NAME
 from zerolag.assistant.models import AssistantJob
 from zerolag.builder.models import Project
 from zerolag.http import require_json
@@ -19,7 +21,8 @@ from zerolag.memory import store
 from zerolag.memory.models import Memory, MemoryEvent, MemoryUse
 
 NOT_FOUND = "That memory doesn't exist."
-ASSISTANT = "Assistant"
+# A job with no agent is the Assistant's, which people know as Delegate.
+ASSISTANT = SHOWN_NAME
 USED_BY_MAX = 5
 
 router = APIRouter(prefix="/api/memory", tags=["memory"], dependencies=[Depends(require_json)])
@@ -69,9 +72,11 @@ async def _agent_names(db: Db, owner_id: str, ids: set[str]) -> dict[str, str]:
     if not ids:
         return {}
     rows = await db.execute(
-        select(Project.id, Project.title).where(Project.owner_id == owner_id, Project.id.in_(ids))
+        select(Project.id, Project.title, Project.kind).where(
+            Project.owner_id == owner_id, Project.id.in_(ids)
+        )
     )
-    return {pid: title for pid, title in rows.all()}
+    return {pid: SHOWN_NAME if kind == ASSISTANT_KIND else title for pid, title, kind in rows.all()}
 
 
 async def _shape(db: Db, owner: User, rows: list[Memory]) -> list[dict[str, Any]]:

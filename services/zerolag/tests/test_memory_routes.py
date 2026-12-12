@@ -551,3 +551,23 @@ async def test_waiting_replacement_shows_and_checks_what_it_replaces(mapp):
     assert (await _row(mapp, w3)).status == "active"
     assert (await _row(mapp, old3)).status == "closed"
     await c.aclose()
+
+
+async def test_the_assistant_shows_as_delegate(mapp):
+    from zerolag.builder.models import Project
+
+    c, owner = await _signup(mapp, "dg@example.com")
+    async with mapp.state.sessionmaker() as s:
+        p = Project(owner_id=owner, kind="assistant", title="Assistant", prompt="")
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    m = await _put(mapp, owner, "Likes tea", source_agent_id=pid)
+    async with mapp.state.sessionmaker() as s:
+        s.add(MemoryUse(memory_id=m, job_id="job_none", how="block"))
+        await s.commit()
+    body = (await c.get("/api/memory")).json()
+    row = next(x for x in body["memories"] if x["id"] == m)
+    assert row["agent"] == "Delegate"
+    assert row["used_by"][0]["agent"] == "Delegate"
+    await c.aclose()

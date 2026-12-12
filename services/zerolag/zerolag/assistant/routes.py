@@ -29,7 +29,7 @@ from zerolag.assistant.models import (
 )
 from zerolag.http import require_json
 
-MSG_SESSION_ONLY = "Only you can use the Assistant."
+MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
 MSG_BUSY = jobs.THREAD_BUSY
 MSG_ROUTINE_THREAD = "This thread shows a routine's runs. Ask in the chat instead."
