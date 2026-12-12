@@ -16,18 +16,18 @@ function initials(name: string | null): string {
   return ((words[0]?.[0] ?? "") + (words[1]?.[0] ?? "")).toUpperCase() || "·";
 }
 
-/** What the team did since yesterday, newest first. */
-export function SinceYesterday({ feed }: { feed: FeedItem[] }) {
+/** What the team did in the last 7 days, newest first (at most 30 rows, from the API). */
+export function RecentActivity({ feed }: { feed: FeedItem[] }) {
   return (
-    <section aria-labelledby="since-h">
-      <h2 id="since-h" className="mb-3.5 text-[17px] font-bold tracking-tight text-text">
-        Since yesterday
+    <section aria-labelledby="recent-h">
+      <h2 id="recent-h" className="mb-3.5 text-[17px] font-bold tracking-tight text-text">
+        Recent activity
       </h2>
       {feed.length === 0 ? (
-        <p className="text-[13.5px] text-muted">Nothing yet. What your team does shows up here.</p>
+        <p className="text-[13.5px] text-muted">Nothing in the last 7 days. What your team does shows up here.</p>
       ) : (
         <ol
-          aria-labelledby="since-h"
+          aria-labelledby="recent-h"
           className="relative grid gap-[18px] before:absolute before:top-2 before:bottom-2 before:left-[10.5px] before:w-px before:bg-border"
         >
           {feed.map((item, i) => (

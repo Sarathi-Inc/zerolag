@@ -1,9 +1,9 @@
 """/api/home: the Home briefing, read only.
 
-What needs the person now, the team's status line, this week's numbers and the feed since
-yesterday, all scoped to the signed-in owner. Session only, like the Assistant: a model token
-never reads it. Weeks start Monday 00:00 and "yesterday" starts at 00:00 in the person's time
-zone (UTC when it is unset or unknown). Nothing here writes.
+What needs the person now, the team's status line, this week's numbers and the recent feed
+(the last 7 days), all scoped to the signed-in owner. Session only, like the Assistant: a model
+token never reads it. Weeks start Monday 00:00 in the person's time zone (UTC when it is unset
+or unknown). Nothing here writes.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -48,7 +48,9 @@ from zerolag.memory.models import Memory
 from zerolag.runtime.models import AgentRuntime
 from zerolag.versions.models import AgentChange, CaseRun
 
-FEED_SHOWN = 20
+FEED_SHOWN = 30
+# Home's "Recent activity" looks back this far.
+FEED_WINDOW = timedelta(days=7)
 # A question Delegate asked counts as waiting on the person for this long (Studio's pills on
 # the Delegate page look back as far: `delegate-ready.tsx` QUESTION_OPEN_MS).
 QUESTION_OPEN = timedelta(days=7)
@@ -66,17 +68,17 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _bounds(tz_name: str | None, now: datetime) -> tuple[datetime, datetime]:
-    """(this week's Monday 00:00, yesterday's 00:00) in the person's zone, UTC if unknown.
+def _bounds(tz_name: str | None, now: datetime) -> datetime:
+    """This week's Monday 00:00 in the person's zone, UTC if unknown.
 
-    Both stay aware in that zone, so `.date()` is the person's local date."""
+    It stays aware in that zone, so `.date()` is the person's local date."""
     try:
         zone: Any = ZoneInfo(tz_name) if tz_name else UTC
     except (ZoneInfoNotFoundError, ValueError):
         zone = UTC
     # Aware arithmetic keeps wall time, so a DST change in between still lands on 00:00.
     today = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
-    return today - timedelta(days=today.weekday()), today - timedelta(days=1)
+    return today - timedelta(days=today.weekday())
 
 
 async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
@@ -468,12 +470,13 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
 
 @router.get("")
 async def home(db: Db, owner: Owner) -> dict[str, Any]:
-    week_start, yesterday = _bounds(owner.timezone, datetime.now(UTC))
+    now = datetime.now(UTC)
+    week_start = _bounds(owner.timezone, now)
     stopped = await _stopped(db, owner)
     delegate = await assistant_project_id(db, owner.id)
     return {
         "needs": await _needs(db, owner, stopped, delegate),
         "team": await _team(db, owner, stopped),
         "week": await _week(db, owner, week_start, delegate),
-        "feed": await _feed(db, owner, yesterday, delegate),
+        "feed": await _feed(db, owner, now - FEED_WINDOW, delegate),
     }

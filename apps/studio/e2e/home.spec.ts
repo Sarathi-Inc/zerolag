@@ -53,7 +53,9 @@ test("a new account is all caught up", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveText("No AI employees or deployed agents yet.");
   await expect(page.getByRole("region", { name: "Your team" }).getByRole("link")).toHaveAttribute("href", "/agents");
   await expect(
-    page.getByRole("region", { name: "Since yesterday" }).getByText("Nothing yet. What your team does shows up here."),
+    page
+      .getByRole("region", { name: "Recent activity" })
+      .getByText("Nothing in the last 7 days. What your team does shows up here."),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "Hand something over" })).toHaveAttribute("href", "/delegate");
 });
@@ -76,11 +78,36 @@ test("every Needs-you row links to where it is handled", async ({ page }) => {
   const week = page.getByRole("region", { name: /This week/ });
   await expect(week).toContainText("7");
   await expect(week).toContainText("5 / 6");
-  const feed = page.getByRole("region", { name: "Since yesterday" });
+  const feed = page.getByRole("region", { name: "Recent activity" });
   await expect(feed.getByRole("link", { name: "Helper One finished a job." })).toHaveAttribute(
     "href",
     "/agents/prj_one",
   );
+});
+
+test("the team line counts AI employees with results not opened yet, until their workspace opens", async ({ page }) => {
+  await stubHome(page);
+  const employee = (id: string, last: string | null) => ({
+    id: `emp_${id}`,
+    agent_id: `prj_${id}`,
+    name: `Helper ${id}`,
+    status: "active",
+    chat_thread_id: null,
+    busy: false,
+    last_result_at: last,
+  });
+  await page.route("**/api/employees", (route) =>
+    route.fulfill({ json: { employees: [employee("one", now), employee("two", now), employee("three", null)] } }),
+  );
+  await page.goto("/home");
+  const team = page.getByRole("region", { name: "Your team" }).getByRole("link");
+  await expect(team).toHaveText("2 AI employees · 1 working · 1 needs you · 2 with new results · and 1 deployed agent");
+  // opening one's workspace marks it seen (kept in this browser)
+  await page.evaluate(() =>
+    window.localStorage.setItem("zl-agent-opened", JSON.stringify({ prj_one: new Date(Date.now() + 60_000).toISOString() })),
+  );
+  await page.reload();
+  await expect(team).toHaveText("2 AI employees · 1 working · 1 needs you · 1 with new results · and 1 deployed agent");
 });
 
 test("Home that can't load says so and retries", async ({ page }) => {

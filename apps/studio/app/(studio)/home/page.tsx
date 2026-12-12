@@ -7,13 +7,14 @@ import { Zap } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { startDraft } from "@/lib/data";
+import { countNewResults, listEmployees } from "@/lib/employees";
 import { HAND_OVER_HREF, getHome, greeting, needsHeadlineParts, type Home } from "@/lib/home";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { NeedsYou } from "@/components/studio/home/needs-you";
 import { TeamLine } from "@/components/studio/home/team-line";
 import { WeekCard } from "@/components/studio/home/week-card";
-import { SinceYesterday } from "@/components/studio/home/since-yesterday";
+import { RecentActivity } from "@/components/studio/home/recent-activity";
 
 const TODAY = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" });
 
@@ -43,7 +44,7 @@ function Loading() {
   );
 }
 
-function Briefing({ home }: { home: Home }) {
+function Briefing({ home, newResults }: { home: Home; newResults: number }) {
   const now = new Date();
   const [before, em, after] = needsHeadlineParts(home.needs.length);
   return (
@@ -67,11 +68,11 @@ function Briefing({ home }: { home: Home }) {
       <div className="mt-14 grid items-start gap-10 min-[1120px]:grid-cols-[minmax(0,1fr)_340px]">
         <div>
           <NeedsYou needs={home.needs} />
-          <TeamLine team={home.team} />
+          <TeamLine team={home.team} newResults={newResults} />
         </div>
         <div className="flex flex-col gap-9">
           <WeekCard week={home.week} />
-          <SinceYesterday feed={home.feed} />
+          <RecentActivity feed={home.feed} />
         </div>
       </div>
     </>
@@ -99,6 +100,7 @@ function HomeContent() {
   }, [starts, prompt, router]);
 
   const [home, setHome] = useState<Home | null>(null);
+  const [newResults, setNewResults] = useState(0);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -107,6 +109,11 @@ function HomeContent() {
     getHome().then(
       (h) => live && setHome(h),
       () => live && setFailed(true),
+    );
+    // AI employees that finished work since the person last opened them (kept in this browser).
+    listEmployees().then(
+      (all) => live && setNewResults(countNewResults(all)),
+      () => {},
     );
     return () => {
       live = false;
@@ -131,7 +138,7 @@ function HomeContent() {
           </Button>
         </div>
       ) : home ? (
-        <Briefing home={home} />
+        <Briefing home={home} newResults={newResults} />
       ) : (
         <Loading />
       )}

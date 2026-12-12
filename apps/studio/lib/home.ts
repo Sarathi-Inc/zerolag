@@ -147,12 +147,13 @@ export function needLink(need: Need): { title: string; detail: string; href: str
   }
 }
 
-export function teamLine(team: Home["team"]): string {
+export function teamLine(team: Home["team"], newResults = 0): string {
   const parts: string[] = [];
   if (team.employees) parts.push(plural(team.employees, "AI employee", "AI employees"));
   if (team.working) parts.push(`${team.working} working`);
   if (team.paused) parts.push(`${team.paused} paused`);
   if (team.needs_you) parts.push(`${team.needs_you} ${team.needs_you === 1 ? "needs" : "need"} you`);
+  if (team.employees && newResults) parts.push(`${newResults} with new results`);
   if (team.deployed) {
     const deployed = plural(team.deployed, "deployed agent", "deployed agents");
     parts.push(parts.length ? `and ${deployed}` : deployed);
