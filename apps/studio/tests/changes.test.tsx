@@ -3,7 +3,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { AGENT_TABS } from "@/components/studio/agent-tabs";
-import { ChangesList, changesIntro, revertQuestion, testsText } from "@/components/studio/project-changes";
+import {
+  ChangesList,
+  changesIntro,
+  goBackQuestion,
+  learningIntro,
+  revertLabel,
+  revertQuestion,
+  testsText,
+} from "@/components/studio/project-changes";
 import { canImprove } from "@/components/studio/improve-panel";
 import { revertToVersion, type Changes } from "@/lib/data";
 
@@ -111,6 +119,17 @@ describe("an AI employee's Changes", () => {
     expect(h).not.toContain("Revert to v1");
     // a built agent's versions on older plans can still be reverted to
     expect(html(data)).toContain("Revert to v1");
+  });
+
+  it("says Go back in an AI employee's Learning", () => {
+    const h = renderToStaticMarkup(createElement(ChangesList, { data: emp, busy: false, onRevert: () => {}, employee: true, goBack: true }));
+    expect(h).toContain("Go back to v1");
+    expect(h).not.toContain("Revert to");
+    expect(h).toContain('aria-label="Versions"');
+    expect(revertLabel(4, true)).toBe("Go back to v4");
+    expect(revertLabel(4, false)).toBe("Revert to v4");
+    expect(goBackQuestion(1)).toBe("Go back to v1?");
+    expect(learningIntro).not.toMatch(/deploy|build/i);
   });
 
   it("can improve an AI employee", () => {

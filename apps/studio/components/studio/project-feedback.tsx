@@ -438,7 +438,8 @@ export function ProjectFeedback({ projectId, hasMemory, template }: { projectId:
         />
       ) : (
         <>
-          <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} employee={template === "employee"} />
+          {/* an AI employee's feedback sits in its Learning, under the improve panel's own suggestion */}
+          {template === "employee" ? null : <SuggestBanner latest={latest} href={`/agents/${projectId}/changes`} />}
           <StatusChips counts={counts} active={filter} onPick={(s) => { setItems(null); setFilter(s); }} />
           {error ? (
             <p role="alert" className="text-[13px] text-danger">
