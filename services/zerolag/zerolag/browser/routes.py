@@ -29,7 +29,7 @@ from zerolag.tools.public_fetch import system_resolver
 
 MSG_SESSION_ONLY = "Only you can manage browser jobs."
 MSG_NOT_FOUND = "That browser job wasn't found."
-MSG_NO_PROFILE = "That saved login wasn't found."
+MSG_NO_PROFILE = "That website login wasn't found."
 MSG_NAME_TAKEN = "You already have a saved login with that name."
 MSG_NOT_WAITING = "This browser job isn't waiting for you."
 MSG_NOT_RUNNING = "This browser job isn't running."

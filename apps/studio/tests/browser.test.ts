@@ -91,13 +91,13 @@ describe("saved-login requests and permissions", () => {
   it("names a saved-login request apart from a commit", () => {
     expect(isLoginRequest({ app: "browser", action: "use_login" })).toBe(true);
     expect(isLoginRequest({ app: "browser", action: "browser_commit" })).toBe(false);
-    expect(itemTitle({ app: "browser", action: "use_login" })).toBe("Browser · Use a saved login");
+    expect(itemTitle({ app: "browser", action: "use_login" })).toBe("Browser · Use a website login");
     expect(itemTitle({ app: "browser", action: "browser_commit" })).toBe("Browser · Commit a step");
     expect(itemTitle({ app: "gmail", action: "send_email" })).toBe("Gmail · Send email");
   });
   it("shows the API's label for a permission, never the saved login's id", () => {
-    const login = { app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your saved login “Shop”" };
-    expect(permissionText(login)).toBe("Use your saved login “Shop”");
+    const login = { app: "browser", action: "use_login:brp_123", created_at: null, label: "Use your website login “Shop”" };
+    expect(permissionText(login)).toBe("Use your website login “Shop”");
     expect(permissionText({ app: "gmail", action: "send_email", created_at: null })).toBe("Gmail · Send email");
   });
 });

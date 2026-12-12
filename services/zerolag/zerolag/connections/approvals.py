@@ -554,7 +554,7 @@ async def settle_login_requests(
             item.status = "ok"
         else:
             item.status = "error"
-            item.error = "That saved login wasn't found."
+            item.error = "That website login wasn't found."
         item.started_at = _now()
     if items:
         await db.flush()

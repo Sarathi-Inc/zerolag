@@ -29,6 +29,7 @@ import {
   type Connection,
 } from "@/lib/connections";
 import { EmptyState } from "@/components/studio/empty-state";
+import { PageHeader } from "@/components/studio/page-header";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { StatusChip } from "@/components/studio/status-chip";
 import { Button } from "@/components/ui/button";
@@ -343,17 +344,15 @@ function Content() {
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 pb-16 md:pt-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-[30px] leading-[1.08] font-bold tracking-[-0.04em] text-text md:text-[38px]">Connections</h1>
-          <p className="mt-2 max-w-[62ch] text-[15.5px] text-pretty text-muted">
-            The app accounts and website logins your agents use. Connect them once here; each agent&apos;s Role says which ones it may use.
-          </p>
-        </div>
-        <Button onClick={() => setConnecting(true)}>
-          <Plus aria-hidden="true" /> Connect an app
-        </Button>
-      </header>
+      <PageHeader
+        title="Connections"
+        description={`The app accounts${logins ? " and website logins" : ""} your agents use. Connect them once here; each agent's Role says which ones it may use.`}
+        actions={
+          <Button onClick={() => setConnecting(true)}>
+            <Plus aria-hidden="true" /> Connect an app
+          </Button>
+        }
+      />
 
       {flash ? (
         <div

@@ -21,7 +21,6 @@ import {
   filterMemories,
   sourceLine,
   kindLabel,
-  appliesLabel,
   notifyIfMemoryMessages,
   onMemoryChanged,
   rejectMemory,
@@ -210,9 +209,6 @@ describe("memory page", () => {
     expect(own).not.toContain("Unpin");
     expect(own).not.toContain(">Pin<");
     expect(own).not.toMatch(/Pin\s*<\/button>/);
-  });
-  it("labels", () => {
-    expect(appliesLabel(row({ applies_label: "Everywhere" }))).toBe("Everywhere");
   });
 });
 

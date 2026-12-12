@@ -135,12 +135,9 @@ export function MemoryList({
         {history.length > 0 ? (
           <details className="group mt-2">
             <summary className="cursor-pointer text-[14px] font-medium text-muted hover:text-text">
-              <h3 id="mem-history" className="inline">
-                History
-              </h3>{" "}
-              <span className="font-normal">({history.length}, no longer used)</span>
+              History <span className="font-normal">({history.length}, no longer used)</span>
             </summary>
-            <ul aria-labelledby="mem-history" className="mt-3 overflow-hidden rounded-card border border-border bg-surface">
+            <ul aria-label="History" className="mt-3 overflow-hidden rounded-card border border-border bg-surface">
               {history.map((r) => (
                 <MemoryItem key={r.id} memory={r} history onChanged={onChanged} />
               ))}

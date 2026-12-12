@@ -53,14 +53,6 @@ const KIND_LABELS: Record<MemoryKind, string> = {
   correction: "Corrections",
 };
 export const kindLabel = (kind: string): string => KIND_LABELS[kind as MemoryKind] ?? kind;
-const KIND_NAMES: Record<MemoryKind, string> = {
-  preference: "Preference",
-  person: "Person",
-  fact: "Fact",
-  correction: "Correction",
-};
-export const kindName = (kind: string): string => KIND_NAMES[kind as MemoryKind] ?? kind;
-export const appliesLabel = (m: Pick<MemoryRow, "applies_label">): string => m.applies_label;
 
 export const WARN_AT = 400;
 export const LIMIT = 500;
@@ -121,16 +113,12 @@ export const day = (iso: string | null | undefined): string => (iso ? iso.slice(
 
 export interface Split {
   waiting: MemoryRow[];
-  active: { kind: MemoryKind; rows: MemoryRow[] }[];
   history: MemoryRow[];
 }
-/** Waiting rows first, the active ones grouped by kind (empty groups left out), then closed ones. */
+/** The waiting rows and the closed ones (History); the active ones go through `filterMemories`. */
 export function splitMemories(rows: MemoryRow[]): Split {
   return {
     waiting: rows.filter((r) => r.status === "waiting"),
-    active: KINDS.map((kind) => ({ kind, rows: rows.filter((r) => r.status === "active" && r.kind === kind) })).filter(
-      (g) => g.rows.length > 0,
-    ),
     history: rows.filter((r) => r.status === "closed"),
   };
 }
