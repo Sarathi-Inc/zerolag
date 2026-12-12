@@ -12,7 +12,7 @@ export function WeekCard({ week }: { week: Home["week"] }) {
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -top-[40%] -right-[30%] size-[260px] rounded-full bg-[radial-gradient(closest-side,rgb(156_150_255/.32),transparent)]"
+        className="pointer-events-none absolute -top-[40%] -right-[30%] size-[260px] rounded-full bg-[radial-gradient(closest-side,color-mix(in_srgb,var(--deep-accent)_32%,transparent),transparent)]"
       />
       <h2 id="week-h" className="relative font-mono text-[12.5px] font-medium text-deep-muted">
         This week · since {DAY.format(new Date(week.since))}

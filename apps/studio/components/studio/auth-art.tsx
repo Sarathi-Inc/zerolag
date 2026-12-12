@@ -27,7 +27,7 @@ export function AuthArt() {
       {/* dot field, fading out from the top right */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(rgb(185_190_214/0.16)_1px,transparent_1.2px)] bg-size-[22px_22px] mask-[radial-gradient(80%_70%_at_70%_30%,black,transparent)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(color-mix(in_srgb,var(--deep-muted)_16%,transparent)_1px,transparent_1.2px)] bg-size-[22px_22px] mask-[radial-gradient(80%_70%_at_70%_30%,black,transparent)]"
       />
       {/* indigo glow */}
       <div

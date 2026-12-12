@@ -109,7 +109,7 @@ function Catalogue({ onError }: { onError: (message: string) => void }) {
         ) : apps.length === 0 ? (
           <p className="text-[15px] text-muted">{query ? `No apps match “${query}”.` : "No apps to show right now."}</p>
         ) : (
-          <ul aria-label="Apps" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <ul aria-label="Apps" className="grid grid-cols-[minmax(0,1fr)] gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {apps.map((app) => (
               <li key={app.slug} className="flex items-center gap-3 rounded-card border border-border bg-surface p-3">
                 <Logo name={app.name} url={app.logo_url} />

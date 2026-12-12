@@ -133,6 +133,7 @@
   --color-deep-accent: var(--deep-accent);
   --color-deep-ok: var(--deep-ok);
   --color-saffron: var(--saffron);
+  --color-check: var(--check);
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
