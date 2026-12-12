@@ -45,8 +45,9 @@ export interface MemoryList {
 const B = "/api/memory";
 
 export const KINDS: MemoryKind[] = ["preference", "person", "fact", "correction"];
+/** The Memory page's groups: one per stored kind. */
 const KIND_LABELS: Record<MemoryKind, string> = {
-  preference: "Preferences",
+  preference: "How you like things",
   person: "People",
   fact: "Facts",
   correction: "Corrections",
@@ -132,4 +133,45 @@ export function splitMemories(rows: MemoryRow[]): Split {
     ),
     history: rows.filter((r) => r.status === "closed"),
   };
+}
+
+/** The group filter on the Memory page: everything, or one kind. */
+export type MemoryFilter = "all" | MemoryKind;
+export const FILTERS: { value: MemoryFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  ...KINDS.map((k) => ({ value: k, label: KIND_LABELS[k] })),
+];
+
+/** The active memories a filter shows, pinned and locked ones first (otherwise in the API's order). */
+export function filterMemories(rows: MemoryRow[], filter: MemoryFilter): MemoryRow[] {
+  const shown = rows.filter((r) => r.status === "active" && (filter === "all" || r.kind === filter));
+  return [...shown.filter((r) => r.locked), ...shown.filter((r) => !r.locked)];
+}
+
+/** "42 of 500": how many memories are kept, against the cap. */
+export const countLine = (count: number): string => `${count} of ${LIMIT}`;
+
+/** A date such as "9 Dec", or "" when missing or unreadable. */
+export function shortDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+/** Where a memory came from: "You added this", "Learned by <employee>", "Learned in a Delegate
+ *  task", each with its day ("· 9 Dec") when known. */
+export function sourceLine(
+  m: Pick<MemoryRow, "source_kind" | "agent" | "agent_id" | "thread_id" | "created_at">,
+): string {
+  let where: string;
+  if (m.source_kind === "owner") where = "You added this";
+  else if (m.source_kind === "decline") where = "From an action you declined";
+  else if (m.source_kind === "upkeep") where = "Merged by Zerolag from older memories";
+  else if (m.agent && m.agent !== "You" && m.agent !== "Delegate") where = `Learned by ${m.agent}`;
+  else if (m.thread_id) where = "Learned in a Delegate task";
+  else if (m.agent === "Delegate") where = "Learned by Delegate";
+  else where = "Learned in a conversation";
+  const when = shortDay(m.created_at);
+  return when ? `${where} · ${when}` : where;
 }

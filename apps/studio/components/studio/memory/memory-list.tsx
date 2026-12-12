@@ -5,16 +5,20 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   EMPTY_MEMORY,
+  FILTERS,
   FULL_WARNING,
   KINDS,
   addMemory,
+  countLine,
+  filterMemories,
   kindLabel,
-  kindName,
   showWarning,
   splitMemories,
+  type MemoryFilter,
   type MemoryKind,
   type MemoryRow,
 } from "@/lib/memory";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -50,13 +54,13 @@ function AddMemory({ onAdded }: { onAdded: () => void }) {
     >
       <Input aria-label="Add a memory" placeholder="Add a memory" value={text} maxLength={300} onChange={(e) => setText(e.target.value)} className="min-w-48 flex-1" />
       <Select value={kind} onValueChange={(v) => setKind(v as MemoryKind)}>
-        <SelectTrigger aria-label="Kind" className="w-36">
+        <SelectTrigger aria-label="Kind" className="w-48">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           {KINDS.map((k) => (
             <SelectItem key={k} value={k}>
-              {kindName(k)}
+              {kindLabel(k)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -68,7 +72,8 @@ function AddMemory({ onAdded }: { onAdded: () => void }) {
   );
 }
 
-/** The Memory page's body: count and warning, what's waiting, what Zerolag remembers by kind, history. */
+/** The Memory page's main column: what's waiting, then what Zerolag remembers (filtered by group),
+ *  then the closed facts in History, folded away. */
 export function MemoryList({
   memories,
   count,
@@ -78,47 +83,71 @@ export function MemoryList({
   count: number;
   onChanged: () => void;
 }) {
-  const { waiting, active, history } = splitMemories(memories);
+  const [filter, setFilter] = useState<MemoryFilter>("all");
+  const { waiting, history } = splitMemories(memories);
+  const shown = filterMemories(memories, filter);
   return (
-    <div className="flex flex-col gap-8">
-      <div className="flex flex-col gap-1">
-        <p className="text-[15px] text-text">{count === 1 ? "1 memory" : `${count} memories`}</p>
+    <div className="flex min-w-0 flex-col gap-10">
+      <MemoryWaiting rows={waiting} onChanged={onChanged} />
+      <section aria-labelledby="mem-active" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 id="mem-active" className="text-xl font-semibold text-text">
+            What it remembers
+          </h2>
+          <span className="font-mono text-[12.5px] text-muted">
+            <span className="sr-only">Memories kept: </span>
+            {countLine(count)}
+          </span>
+        </div>
         {showWarning(count) ? (
           <p role="status" className="text-[13px] text-danger">
             {FULL_WARNING}
           </p>
         ) : null}
-      </div>
-      <AddMemory onAdded={onChanged} />
-      <MemoryWaiting rows={waiting} onChanged={onChanged} />
-      <section aria-labelledby="mem-active" className="flex flex-col gap-4">
-        <h2 id="mem-active" className="text-xl font-semibold text-text">
-          What Zerolag remembers
-        </h2>
-        {active.length === 0 ? <p className="text-[15px] text-muted">{EMPTY_MEMORY}</p> : null}
-        {active.map((g) => (
-          <div key={g.kind} className="flex flex-col gap-2">
-            <h3 className="text-[15px] font-semibold text-text">{kindLabel(g.kind)}</h3>
-            <ul className="flex flex-col gap-2">
-              {g.rows.map((r) => (
-                <MemoryItem key={r.id} memory={r} onChanged={onChanged} />
-              ))}
-            </ul>
-          </div>
-        ))}
-      </section>
-      {history.length > 0 ? (
-        <section aria-labelledby="mem-history" className="flex flex-col gap-3">
-          <h2 id="mem-history" className="text-xl font-semibold text-text">
-            History
-          </h2>
-          <ul className="flex flex-col gap-2">
-            {history.map((r) => (
-              <MemoryItem key={r.id} memory={r} history onChanged={onChanged} />
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-1.5">
+          {FILTERS.map((f) => (
+            <button
+              key={f.value}
+              type="button"
+              aria-pressed={filter === f.value}
+              onClick={() => setFilter(f.value)}
+              className={cn(
+                "h-8 rounded-full border border-border px-3 text-[13px] font-medium text-muted transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none",
+                filter === f.value && "border-transparent bg-text text-background hover:text-background",
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <AddMemory onAdded={onChanged} />
+        {shown.length === 0 ? (
+          <p className="rounded-card border border-border bg-surface px-5 py-6 text-[15px] text-muted">
+            {filter === "all" ? EMPTY_MEMORY : "Nothing in this group yet."}
+          </p>
+        ) : (
+          <ul aria-label="Memories" className="overflow-hidden rounded-card border border-border bg-surface">
+            {shown.map((r) => (
+              <MemoryItem key={r.id} memory={r} onChanged={onChanged} />
             ))}
           </ul>
-        </section>
-      ) : null}
+        )}
+        {history.length > 0 ? (
+          <details className="group mt-2">
+            <summary className="cursor-pointer text-[14px] font-medium text-muted hover:text-text">
+              <h3 id="mem-history" className="inline">
+                History
+              </h3>{" "}
+              <span className="font-normal">({history.length}, no longer used)</span>
+            </summary>
+            <ul aria-labelledby="mem-history" className="mt-3 overflow-hidden rounded-card border border-border bg-surface">
+              {history.map((r) => (
+                <MemoryItem key={r.id} memory={r} history onChanged={onChanged} />
+              ))}
+            </ul>
+          </details>
+        ) : null}
+      </section>
     </div>
   );
 }
