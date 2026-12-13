@@ -434,6 +434,12 @@ async def retry_improvement(
     if any(o.status == "running" for o in others):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     await _refuse_stale(request, scope, project, row)
+    # As at the start: the candidate renders on the latest template, so a base build left on
+    # an older one would fail at the build step, after the live run and the improver are paid.
+    base = await db.get(AgentVersion, row.base_version_id)
+    built_on = await db.get(Build, base.build_id) if base and base.build_id else None
+    if built_on is not None and not await on_latest_template(db, built_on):
+        raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
     capped = await _cap_reached(scope, request, project.owner_id)
     if capped:
         raise HTTPException(status_code=429, detail=capped)
