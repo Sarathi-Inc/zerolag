@@ -129,25 +129,26 @@ async def list_rows(db: AsyncSession, project_id: str) -> list[SavedCase]:
 
 async def load_cases(
     db: AsyncSession, app: Any, project_id: str
-) -> list[tuple[str, Case]] | list[tuple[str, dict[str, Any]]]:
-    """The saved cases, unsealed and parsed, in creation order, as (case id, case): a `Case`
-    for a chat or io agent, a validated dict for an AI employee (`load_employee_cases`)."""
+) -> list[tuple[str, Case, str]] | list[tuple[str, dict[str, Any], str]]:
+    """The saved cases, unsealed and parsed, in creation order, as (case id, case, pool): a
+    `Case` for a chat or io agent, a validated dict for an AI employee (`load_employee_cases`)."""
     if (await plan_data(db, project_id)).get("template") == "employee":
         return await load_employee_cases(db, app, project_id)
     out = []
     for r in await list_rows(db, project_id):
-        out.append((r.id, Case.model_validate(open_case(r, app.state.settings))))
+        out.append((r.id, Case.model_validate(open_case(r, app.state.settings)), r.pool))
     return out
 
 
 async def load_employee_cases(
     db: AsyncSession, app: Any, project_id: str
-) -> list[tuple[str, dict[str, Any]]]:
-    """An AI employee's saved cases, unsealed and validated, in creation order."""
+) -> list[tuple[str, dict[str, Any], str]]:
+    """An AI employee's saved cases, unsealed and validated, in creation order, as (case id,
+    case, pool)."""
     out = []
     for r in await list_rows(db, project_id):
         case = EmployeeCase.model_validate(open_case(r, app.state.settings))
-        out.append((r.id, case.model_dump(mode="json", by_alias=True)))
+        out.append((r.id, case.model_dump(mode="json", by_alias=True), r.pool))
     return out
 
 

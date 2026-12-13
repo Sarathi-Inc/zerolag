@@ -211,6 +211,14 @@ async def test_happy_path_reaches_review(app, monkeypatch):
         "candidate": True,
         "regression": False,
         "failures": ["Judge: secret rubric b"],
+        # Level 8: its pool and both sides' measures (this fake run reports none)
+        "pool": "learn",
+        "liveScore": None,
+        "candidateScore": None,
+        "liveCost": None,
+        "candidateCost": None,
+        "liveSeconds": None,
+        "candidateSeconds": None,
     }
     # one full run on each build, no re-runs
     assert fr.calls == [(fr.base, None), (row.candidate_build_id, None)]

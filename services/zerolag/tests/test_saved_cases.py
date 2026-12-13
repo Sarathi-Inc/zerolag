@@ -65,7 +65,11 @@ async def test_build_cases_join_the_saved_set_once(app):
     assert body["cases"][0]["id"].startswith("cas_")
     async with app.state.sessionmaker() as s:
         loaded = await saved.load_cases(s, app, pid)
-    assert [case.example for _id, case in loaded] == [0, 1, 2]
+    assert [(case.example, pool) for _id, case, pool in loaded] == [
+        (0, "learn"),
+        (1, "learn"),
+        (2, "learn"),
+    ]
 
 
 async def test_crud_round_trip_and_changes(app):

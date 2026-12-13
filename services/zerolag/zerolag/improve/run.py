@@ -7,7 +7,11 @@ rules (`versions.runs.run_saved` with no build).
 It holds the agent's one run slot (shared with saved test runs, `versions.runs`). Each step sets
 `stage` and commits in a short session; no session is held across a model call, a build or a
 case run. A pass on a retry (attempt > 1) reuses the stored live results, and runs the live
-version only on cases saved since."""
+version only on cases saved since.
+
+Pools (Level 8): the improver is shown Learn cases only; Hidden and Core failures never reach
+its prompt. Core cases run three times on the candidate and pass only if every run passes
+cleanly (a pass on a rerun, flaky, counts as a failed run)."""
 
 import asyncio
 import logging
@@ -38,7 +42,7 @@ from zerolag.improve.models import Improvement
 from zerolag.runtime import images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import CASE_POOLS, AgentVersion
 from zerolag.versions.runs import run_saved
 
 log = logging.getLogger(__name__)
@@ -46,6 +50,12 @@ log = logging.getLogger(__name__)
 INTERRUPTED = "The improvement was interrupted."
 FAILED = "The improvement couldn't finish."
 NOTHING_TO_IMPROVE = "Every saved test already passes, so there is nothing to improve."
+NOTHING_TO_LEARN = (
+    "Only held-out tests fail, so there is nothing the improver can learn from. "
+    "Add feedback or a saved test it can learn from first."
+)
+CORE_RUNS = 3  # a core case passes only when every one of these candidate runs passes cleanly
+CORE_NOT_STEADY = "It didn't pass all 3 runs on the candidate."
 
 STAGE_LIVE = "Running the saved tests on v{n}"
 STAGE_RULES = "Writing new rules"
@@ -170,14 +180,25 @@ async def _run(app: Any, improvement_id: str) -> None:
         await _fail(app, improvement_id, FAILED)
 
 
+def _pool(value: Any) -> str:
+    """A result's pool; one without a known pool (older results) is a Learn case."""
+    return value if value in CASE_POOLS else "learn"
+
+
 def _live_entries(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A run's results as live entries: {caseId, input, passed, failures}."""
+    """A run's results as entries: {caseId, input, passed, failures, flaky, pool, score, cost,
+    seconds} (the measures None when unknown)."""
     return [
         {
             "caseId": r["caseId"],
             "input": r["input"],
             "passed": bool(r["passed"]),
             "failures": list(r.get("failures") or []),
+            "flaky": bool(r.get("flaky")),
+            "pool": _pool(r.get("pool")),
+            "score": r.get("score"),
+            "cost": r.get("cost_usd"),
+            "seconds": r.get("seconds"),
         }
         for r in results
     ]
@@ -187,24 +208,44 @@ def _comparison(
     live: list[dict[str, Any]], candidate: dict[str, dict[str, Any]] | None
 ) -> list[dict[str, Any]]:
     """The sealed per-case results. `failures` are the live version's when it fails the case,
-    otherwise the candidate's (so a regression shows what broke)."""
+    otherwise the candidate's (so a regression shows what broke). Each carries its pool and
+    both sides' score, cost and seconds; a core case its candidate runs (`coreRuns`)."""
     out = []
     for e in live:
         c = (candidate or {}).get(e["caseId"])
         cand_ok = bool(c and c["passed"])
         regression = bool(c and c.get("regression"))
         failures = e["failures"] if not e["passed"] else (c["failures"] if c else [])
-        out.append(
-            {
-                "caseId": e["caseId"],
-                "input": e["input"],
-                "live": e["passed"],
-                "candidate": cand_ok,
-                "regression": regression,
-                "failures": failures,
-            }
-        )
+        entry = {
+            "caseId": e["caseId"],
+            "input": e["input"],
+            "live": e["passed"],
+            "candidate": cand_ok,
+            "regression": regression,
+            "failures": failures,
+            "pool": e["pool"],
+            "liveScore": e.get("score"),
+            "candidateScore": c.get("score") if c else None,
+            "liveCost": e.get("cost"),
+            "candidateCost": c.get("cost") if c else None,
+            "liveSeconds": e.get("seconds"),
+            "candidateSeconds": c.get("seconds") if c else None,
+        }
+        if c and "coreRuns" in c:
+            entry["coreRuns"] = list(c["coreRuns"])
+        out.append(entry)
     return out
+
+
+def _core_verdict(runs_of_case: list[dict[str, Any]]) -> tuple[list[bool], list[str]]:
+    """A core case's candidate runs as ([clean pass per run], failures). A run missing from a
+    re-run counts as failed; a flaky pass is a failed run."""
+    clean = [bool(r["passed"]) and not r["flaky"] for r in runs_of_case]
+    clean += [False] * (CORE_RUNS - len(clean))
+    failures = next((r["failures"] for r in runs_of_case if not r["passed"]), [])
+    if not all(clean) and not failures:
+        failures = [CORE_NOT_STEADY]
+    return clean, failures
 
 
 def _stored(app: Any, row: Improvement) -> list[dict[str, Any]] | None:
@@ -292,10 +333,18 @@ async def _improve(app: Any, improvement_id: str) -> None:
                 "input": r["input"],
                 "passed": bool(r["live"]),
                 "failures": list(r.get("failures") or []) if not r["live"] else [],
+                "flaky": False,
+                "pool": _pool(r.get("pool")),
+                "score": r.get("liveScore"),
+                "cost": r.get("liveCost"),
+                "seconds": r.get("liveSeconds"),
             }
             for r in stored
         ]
-        regressed_before = [r for r in stored if r.get("regression")]
+        # The improver hears about Learn regressions only.
+        regressed_before = [
+            r for r in stored if r.get("regression") and _pool(r.get("pool")) == "learn"
+        ]
         # A case saved since the stored run has no live result yet: run just those.
         async with app.state.sessionmaker() as db:
             saved_ids = [r.id for r in await saved.list_rows(db, project_id)]
@@ -323,10 +372,13 @@ async def _improve(app: Any, improvement_id: str) -> None:
             live_total=len(live),
         )
 
-    # 2. Nothing fails: nothing to improve.
-    failing = [e for e in live if not e["passed"]]
-    if not failing:
+    # 2. Nothing fails: nothing to improve. Only failing Learn cases can be shown to the
+    # improver: Hidden and Core failures never reach its prompt.
+    if all(e["passed"] for e in live):
         raise _Fail(NOTHING_TO_IMPROVE)
+    failing = [e for e in live if not e["passed"] and e["pool"] == "learn"]
+    if not failing:
+        raise _Fail(NOTHING_TO_LEARN)
 
     # 3. The improver writes new rules.
     await _update(app, improvement_id, stage=STAGE_RULES)
@@ -404,9 +456,35 @@ async def _improve(app: Any, improvement_id: str) -> None:
     }
     live = [e for e in live if e["caseId"] in candidate]  # a case removed meanwhile drops out
 
+    # Core cases run CORE_RUNS times in all on the candidate; each must pass every time.
+    core_ids = [e["caseId"] for e in live if e["pool"] == "core"]
+    if core_ids:
+        core_runs = {cid: [candidate[cid]] for cid in core_ids}
+        for _ in range(CORE_RUNS - 1):
+            for r in _live_entries(await on_candidate(core_ids)):
+                if r["caseId"] in core_runs:
+                    core_runs[r["caseId"]].append(r)
+        for cid, of_case in core_runs.items():
+            clean, failures = _core_verdict(of_case)
+            candidate[cid] = {
+                **candidate[cid],
+                "passed": all(clean),
+                "failures": [] if all(clean) else failures,
+                "coreRuns": clean,
+            }
+
     # 6. A case the candidate seems to break runs once more on both builds; it is a regression
-    # only when the re-run agrees. Otherwise the candidate's re-run result stands.
-    differ = [e["caseId"] for e in live if e["passed"] and not candidate[e["caseId"]]["passed"]]
+    # only when the re-run agrees. Otherwise the candidate's re-run result stands. A core case
+    # is decided by its runs above: it breaks when it passed live and failed any run.
+    for e in live:
+        if e["pool"] == "core":
+            cid = e["caseId"]
+            candidate[cid]["regression"] = e["passed"] and not candidate[cid]["passed"]
+    differ = [
+        e["caseId"]
+        for e in live
+        if e["pool"] != "core" and e["passed"] and not candidate[e["caseId"]]["passed"]
+    ]
     if differ:
         await _update(app, improvement_id, stage=STAGE_RECHECK)
         live_again = {r["caseId"]: r for r in _live_entries(await on_live(differ))}

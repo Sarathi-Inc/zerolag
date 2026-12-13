@@ -119,8 +119,8 @@ async def run_saved(
     rules: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
-    results carry their `caseId`. With no build (an AI employee), replay them on the current
-    version's plan with `rules` (default: that version's learned rules). Short DB session
+    results carry their `caseId` and `pool`. With no build (an AI employee), replay them on the
+    current version's plan with `rules` (default: that version's learned rules). Short DB session
     only before the cases run. Raises ConnectionsError, CapReached, StartFailed,
     SearchUnavailable, or TimeoutError with the plain sentence when the run's own deadline
     passes. Each result carries its quality score (graded against the agent's job), cost and
@@ -133,10 +133,7 @@ async def run_saved(
         build = await db.get(Build, build_id)
         files = await images.package_files(db, build_id)
         tools = await agents.tools_of(db, build) if build is not None else []
-    if case_ids is not None:
-        wanted = set(case_ids)
-        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
-    ids = [cid for cid, _ in loaded]
+    loaded = _wanted(loaded, case_ids)
     lifetime = run_lifetime(len(loaded))
     try:
         async with asyncio.timeout(lifetime.total_seconds()):
@@ -144,7 +141,7 @@ async def run_saved(
                 app,
                 owner_id,
                 files,
-                [c for _, c in loaded],
+                [c for _, c, _ in loaded],
                 lambda _result: None,
                 project_id=project_id,
                 tools=tools,
@@ -155,7 +152,22 @@ async def run_saved(
     except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
         minutes = math.ceil(lifetime.total_seconds() / 60)
         raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
-    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+    return _shown(results, loaded)
+
+
+def _wanted(loaded: list[tuple[str, Any, str]], case_ids: list[str] | None) -> list:
+    """The loaded cases with the given ids (all when None), in saved order."""
+    if case_ids is None:
+        return loaded
+    wanted = set(case_ids)
+    return [entry for entry in loaded if entry[0] in wanted]
+
+
+def _shown(results: list[Any], loaded: list[tuple[str, Any, str]]) -> list[dict[str, Any]]:
+    """The results as stored and returned: each with its case's id and pool."""
+    return [
+        {**r.to_dict(), "caseId": loaded[r.index][0], "pool": loaded[r.index][2]} for r in results
+    ]
 
 
 async def _job(db: Any, project_id: str) -> str:
@@ -187,10 +199,7 @@ async def _replay_saved(
             rules = version.rules or ""
         job = await _job(db, project_id)
         loaded = await saved.load_employee_cases(db, app, project_id)
-    if case_ids is not None:
-        wanted = set(case_ids)
-        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
-    ids = [cid for cid, _ in loaded]
+    loaded = _wanted(loaded, case_ids)
     lifetime = run_lifetime(len(loaded))
     try:
         async with asyncio.timeout(lifetime.total_seconds()):
@@ -200,14 +209,14 @@ async def _replay_saved(
                 project_id,
                 plan,
                 rules,
-                [c for _, c in loaded],
+                [c for _, c, _ in loaded],
                 lifetime,
                 scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
             )
     except TimeoutError:
         minutes = math.ceil(lifetime.total_seconds() / 60)
         raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
-    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+    return _shown(results, loaded)
 
 
 async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:
