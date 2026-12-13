@@ -21,6 +21,7 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
+from zerolag.generate import rules
 from zerolag.generate.build import (
     TEMPLATE_FIRST_MESSAGE,
     build_running,
@@ -29,7 +30,7 @@ from zerolag.generate.build import (
 )
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.rules import split_rules
-from zerolag.improve import improver, store
+from zerolag.improve import improver, screen, store
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import Improvement
 from zerolag.proxy.limits import effective_cap, spent_today
@@ -74,6 +75,9 @@ _IMPROVER_FAILURES = (
     improver.TOO_LONG,
     improver.NOTHING,
     improver.UNREACHED,
+    rules.TOO_MANY_OPS,
+    rules.BAD_OPS,
+    screen.DROPPED,
 )
 
 

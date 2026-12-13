@@ -38,3 +38,90 @@ def join_rules(base: str, rules: str) -> str:
     if not rules.strip():
         return base
     return base.rstrip() + rules_block(rules)
+
+
+# --- itemised rules (Level 8) -------------------------------------------------------------------
+# The improver changes rules by numbered operations on their items, never by rewriting them all.
+
+MAX_OPS = 3
+OPS = ("add", "edit", "remove")
+TOO_MANY_OPS = f"The improver proposed more than {MAX_OPS} rule changes. Try again."
+BAD_OPS = "The improver's rule changes couldn't be applied. Try again."
+_BULLETS = ("- ", "* ")
+
+
+class BadOps(Exception):
+    """str(e) is the plain sentence shown to the owner."""
+
+
+def _bullet(line: str) -> str | None:
+    """The text after a bullet marker, or None when `line` is not a bullet."""
+    s = line.strip()
+    if s in ("-", "*"):
+        return ""
+    return s[2:].strip() if s.startswith(_BULLETS) else None
+
+
+def rule_items(rules: str) -> list[str]:
+    """One item per Markdown bullet (`- ` or `* `); a non-bullet line continues the previous
+    item; text before the first bullet is one item. Blank lines are dropped."""
+    items: list[list[str]] = []
+    for line in rules.splitlines():
+        if not line.strip():
+            continue
+        text = _bullet(line)
+        if text is not None:
+            items.append([text] if text else [])
+        elif items:
+            items[-1].append(line.strip())
+        else:
+            items.append([line.strip()])
+    return [t for t in ("\n".join(lines) for lines in items) if t]
+
+
+def join_items(items: list[str]) -> str:
+    return "\n".join(f"- {t}" for t in items)
+
+
+def _text(op: dict[str, object]) -> str:
+    text = op.get("text")
+    if not isinstance(text, str):
+        raise BadOps(BAD_OPS)
+    text = text.strip()
+    if (inner := _bullet(text.splitlines()[0] if text else "")) is not None:
+        text = "\n".join([inner, *text.splitlines()[1:]]).strip()  # a leading "- " is dropped
+    if not text:
+        raise BadOps(BAD_OPS)
+    return text
+
+
+def apply_ops(items: list[str], ops: object) -> list[str]:
+    """`items` with up to `MAX_OPS` operations applied, all against the original numbering
+    (1-based): {"op": "add", "text"}, {"op": "edit", "item", "text"}, {"op": "remove", "item"}.
+    Edits stay in place, removed items drop out and added items go last. Raises `BadOps` for
+    too many operations, an unknown one, a missing or out-of-range item, empty text, or two
+    operations on one item; nothing is applied then."""
+    if not isinstance(ops, list):
+        raise BadOps(BAD_OPS)
+    if len(ops) > MAX_OPS:
+        raise BadOps(TOO_MANY_OPS)
+    edits: dict[int, str] = {}
+    removed: set[int] = set()
+    added: list[str] = []
+    for op in ops:
+        if not isinstance(op, dict) or op.get("op") not in OPS:
+            raise BadOps(BAD_OPS)
+        if op["op"] == "add":
+            added.append(_text(op))
+            continue
+        n = op.get("item")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= len(items):
+            raise BadOps(BAD_OPS)
+        if n in edits or n in removed:
+            raise BadOps(BAD_OPS)
+        if op["op"] == "edit":
+            edits[n] = _text(op)
+        else:
+            removed.add(n)
+    kept = [edits.get(n, t) for n, t in enumerate(items, 1) if n not in removed]
+    return kept + added

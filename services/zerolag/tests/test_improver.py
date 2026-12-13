@@ -1,4 +1,4 @@
-"""The improver model call: failing cases in, a proposal of learned rules out."""
+"""The improver model call: failing cases in, a proposal of learned rule changes out."""
 
 import json
 
@@ -18,7 +18,14 @@ from zerolag.improve.improver import (
 )
 from zerolag.proxy.tokens import ModelToken
 
-GOOD = {"rules": "- Ask for the order number.", "sentence": "Asks for the order number first."}
+GOOD = {
+    "ops": [{"op": "add", "text": "Ask for the order number."}],
+    "sentence": "Asks for the order number first.",
+}
+
+
+def _add(text, sentence="s"):
+    return {"ops": [{"op": "add", "text": text}], "sentence": sentence}
 
 
 async def _ids(app):
@@ -41,7 +48,9 @@ async def _propose(app, caller, **over):
 async def test_proposal_is_returned_and_token_revoked(app):
     judge = Judge(GOOD)
     p, oid, pid = await _propose(app, judge)
-    assert p == Proposal(rules=GOOD["rules"], sentence=GOOD["sentence"])
+    assert p == Proposal(
+        rules="- same\n- Ask for the order number.", sentence=GOOD["sentence"], ops=GOOD["ops"]
+    )
     async with app.state.sessionmaker() as s:
         (tok,) = list(await s.scalars(select(ModelToken).where(ModelToken.purpose == "improver")))
     assert tok.agent_id == pid and tok.owner_id == oid and tok.revoked_at is not None
@@ -78,11 +87,13 @@ async def test_rubric_never_reaches_the_improver(app):
     "reply,sentence",
     [
         ("not json", "The improver's answer couldn't be read. Try again."),
+        (_add("x" * 3001), "The improver wrote more than 3,000 characters of rules. Try again."),
+        ({"ops": [], "sentence": "s"}, "The improver found nothing to change."),
         (
-            {"rules": "x" * 3001, "sentence": "s"},
-            "The improver wrote more than 3,000 characters of rules. Try again.",
+            {"ops": [{"op": "edit", "item": 1, "text": "same"}], "sentence": "s"},
+            "The improver found nothing to change.",
         ),
-        ({"rules": "- same", "sentence": "s"}, "The improver found nothing to change."),
+        ({"rules": "- a", "sentence": "s"}, "The improver's answer couldn't be read. Try again."),
         (
             {"cannot": "It needs a refund tool."},
             (
@@ -91,17 +102,22 @@ async def test_rubric_never_reaches_the_improver(app):
             ),
         ),
         (
-            {"rules": "- a\n<!-- zerolag:learned-rules -->\n- b", "sentence": "s"},
+            _add("a\n<!-- zerolag:learned-rules -->\nb"),
             "The improver's answer couldn't be read. Try again.",
         ),
         (
-            {"rules": "- a\n  ## Learned rules  \n- b", "sentence": "s"},
+            _add("a\n  ## Learned rules  \nb"),
             "The improver's answer couldn't be read. Try again.",
         ),
-        ({"rules": "- a", "sentence": ""}, "The improver's answer couldn't be read. Try again."),
+        (_add("a", ""), "The improver's answer couldn't be read. Try again."),
+        (_add("a", "s" * 201), "The improver's answer couldn't be read. Try again."),
         (
-            {"rules": "- a", "sentence": "s" * 201},
-            "The improver's answer couldn't be read. Try again.",
+            {"ops": [{"op": "remove", "item": 2}], "sentence": "s"},
+            "The improver's rule changes couldn't be applied. Try again.",
+        ),
+        (
+            {"ops": [{"op": "add", "text": "x"}] * 4, "sentence": "s"},
+            "The improver proposed more than 3 rule changes. Try again.",
         ),
     ],
 )
@@ -113,7 +129,7 @@ async def test_bad_replies_are_plain_sentences(app, reply, sentence):
 
 async def test_fenced_reply_is_read(app):
     p, _, _ = await _propose(app, Judge("```json\n" + json.dumps(GOOD) + "\n```"))
-    assert p.rules == GOOD["rules"]
+    assert p.rules == "- same\n- Ask for the order number."
 
 
 async def test_retry_shows_previous_rules_and_regressions(app):

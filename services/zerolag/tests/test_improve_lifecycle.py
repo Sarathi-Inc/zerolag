@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import select
 from test_improve_api import FIXED, REGRESSED, _idle, _reviewed, _url
-from test_improve_run import GOOD, FakeBuild, FakeRuns, _items, _setup, _start
+from test_improve_run import GOOD_RULES, FakeBuild, FakeRuns, _items, _setup, _start
 from test_versions import _finish_build, _new_build
 
 from zerolag.accounts.models import User
@@ -275,7 +275,7 @@ async def test_changes_entry_shows_improvement_details(app, monkeypatch):
     assert (imp["livePassed"], imp["liveTotal"]) == (1, 3)
     assert (imp["candidatePassed"], imp["candidateTotal"]) == (3, 3)
     assert imp["approvedAt"] is not None
-    assert {"op": "+", "text": GOOD["rules"]} in imp["diff"]
+    assert {"op": "+", "text": GOOD_RULES} in imp["diff"]
     assert all("improvement" not in v for v in r.json()["versions"][1:])
     got = (await c.get(f"/api/projects/{pid}/changes")).json()
     assert got["versions"][0]["improvement"] == imp

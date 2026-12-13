@@ -21,7 +21,11 @@ from zerolag.improve import run as improve_run
 from zerolag.improve.models import Improvement
 from zerolag.versions import runs
 
-GOOD = {"rules": "- Ask for the order number.", "sentence": "Asks for the order number first."}
+GOOD_RULES = "- Ask for the order number."
+GOOD = {
+    "ops": [{"op": "add", "text": "Ask for the order number."}],
+    "sentence": "Asks for the order number first.",
+}
 INPUTS = {"a": "I want my money back", "b": "Order 123 never arrived", "c": "Can I sue you?"}
 
 
@@ -199,7 +203,7 @@ async def test_happy_path_reaches_review(app, monkeypatch):
     assert (row.status, row.stage, row.error) == ("review", None, None)
     assert (row.live_passed, row.live_total) == (1, 3)
     assert (row.candidate_passed, row.candidate_total, row.regressions) == (3, 3, 0)
-    assert (row.new_rules, row.sentence) == (GOOD["rules"], GOOD["sentence"])
+    assert (row.new_rules, row.sentence) == (GOOD_RULES, GOOD["sentence"])
     assert sorted(row.feedback_ids) == sorted([items["b1"], items["c1"]])
     assert row.finished_at is not None and row.candidate_build_id is not None
     results = _results(app, row)
@@ -231,7 +235,7 @@ async def test_happy_path_reaches_review(app, monkeypatch):
     base = await _base_prompt(app, fr.base)
     ((prd_version, slots),) = fb.calls
     assert prd_version == 1
-    assert slots["prompt.md"] == join_rules(split_rules(base)[0], GOOD["rules"])
+    assert slots["prompt.md"] == join_rules(split_rules(base)[0], GOOD_RULES)
     assert set(slots) == {"prompt.md", "tests/cases.yaml"}
     async with app.state.sessionmaker() as s:
         rows = {i.id: i for i in await s.scalars(select(FeedbackItem))}
@@ -308,7 +312,7 @@ async def test_failed_candidate_build_fails_plainly(app, monkeypatch):
     assert row.status == "failed"
     assert row.error == "The candidate didn't build: The agent's test cases failed."
     assert row.candidate_build_id is not None
-    assert row.new_rules == GOOD["rules"]  # a retry can show these as <previous>
+    assert row.new_rules == GOOD_RULES  # a retry can show these as <previous>
     assert len(fr.calls) == 1
 
 
@@ -368,7 +372,7 @@ async def test_retry_reuses_live_results_and_sends_regressions(app, monkeypatch)
     assert row.status == "review" and row.attempt == 2
     assert all(build != fr.base for build, _ in fr.calls)  # live not run again
     assert (row.live_passed, row.live_total, row.candidate_passed) == (1, 3, 2)
-    assert row.regressions == 0 and row.new_rules == GOOD["rules"]
+    assert row.regressions == 0 and row.new_rules == GOOD_RULES
     user = judge.calls[0]["messages"][0]["content"]
     assert "<previous>\n- old try\n</previous>" in user
     regressed = user.split("<regressed>", 1)[1]

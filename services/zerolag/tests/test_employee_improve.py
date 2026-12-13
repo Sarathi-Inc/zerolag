@@ -26,7 +26,11 @@ from zerolag.runtime import deploy
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
 
-GOOD = {"rules": "- Name every email you skipped.", "sentence": "Names the skipped emails."}
+GOOD_RULES = "- Name every email you skipped."
+GOOD = {
+    "ops": [{"op": "add", "text": "Name every email you skipped."}],
+    "sentence": "Names the skipped emails.",
+}
 INPUTS = {"a": "Summarise my unread email.", "b": "What did the newsletter say?"}
 EMPLOYEE_NO_VERSION = "This AI employee has no version yet. Approve its plan first."
 OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
@@ -65,7 +69,7 @@ class FakeReplays:
         assert build_id is None  # an employee is replayed, never built
         self.calls.append((build_id, case_ids, rules))
         live = rules == ""
-        assert live or rules == GOOD["rules"]
+        assert live or rules == GOOD_RULES
         if case_ids is None:
             table = self.live if live else self.cand
         else:
@@ -192,7 +196,7 @@ async def test_employee_improve_to_review(app, monkeypatch):
     assert body["status"] == "review", body
     assert (body["livePassed"], body["liveTotal"]) == (1, 2)
     assert (body["candidatePassed"], body["candidateTotal"]) == (2, 2)
-    assert body["newRules"] == GOOD["rules"] and body["oldRules"] == ""
+    assert body["newRules"] == GOOD_RULES and body["oldRules"] == ""
     assert body["canApprove"] is True and body["approveBlocked"] is None
     assert body["baseVersion"] == 1
     async with app.state.sessionmaker() as s:
@@ -204,9 +208,10 @@ async def test_employee_improve_to_review(app, monkeypatch):
         improve_run.STAGE_RULES,
         improve_run.STAGE_CANDIDATE,
     ]
-    assert [rules for _b, _ids, rules in fake.calls] == ["", GOOD["rules"]]
-    # the improver saw the employee's instructions and its (empty) rules
-    (call,) = app.state.assistant_model_caller.calls
+    assert [rules for _b, _ids, rules in fake.calls] == ["", GOOD_RULES]
+    # the improver saw the employee's instructions and its (empty) rules; then the rule screen
+    call, screen_call = app.state.assistant_model_caller.calls
+    assert "Name every email you skipped." in str(screen_call["messages"])
     assert _plan()["role"]["instructions"] in str(call["messages"])
 
 
@@ -232,10 +237,10 @@ async def test_employee_approve_makes_version(app, monkeypatch, _no_deploy):
     assert top["summary"] == GOOD["sentence"]
     assert top["improvement"]["id"] == body["id"]
     v2 = (await _versions(app, pid))[-1]
-    assert (v2.kind, v2.rules, v2.prd_version, v2.build_id) == ("improve", GOOD["rules"], 1, None)
+    assert (v2.kind, v2.rules, v2.prd_version, v2.build_id) == ("improve", GOOD_RULES, 1, None)
     got = await _status(app, item)
     assert (got.status, got.version_number) == ("live", 2)
-    assert GOOD["rules"] in await _prompt(app, employee)
+    assert GOOD_RULES in await _prompt(app, employee)
     assert _no_deploy == []
     async with app.state.sessionmaker() as s:
         row = await s.get(Improvement, body["id"])
@@ -256,7 +261,7 @@ async def test_employee_regression_blocks_approve(app, monkeypatch):
     assert body["canApprove"] is False
     assert improve_run.STAGE_RECHECK in stages
     reruns = [(ids, rules) for _b, ids, rules in fake.calls if ids is not None]
-    assert reruns == [([fake.ids["a"]], ""), ([fake.ids["a"]], GOOD["rules"])]
+    assert reruns == [([fake.ids["a"]], ""), ([fake.ids["a"]], GOOD_RULES)]
     r = await c.post(f"/api/projects/{pid}/improvements/{body['id']}/approve", json={})
     assert r.status_code == 409
     assert r.json()["detail"] == (
@@ -301,25 +306,25 @@ async def test_employee_revert_pins_rules(app, _no_deploy):
     pid = employee.project_id
     async with app.state.sessionmaker() as s:
         await versions_store.add_employee_version(
-            s, pid, oid, 1, GOOD["rules"], "improve", summary=GOOD["sentence"]
+            s, pid, oid, 1, GOOD_RULES, "improve", summary=GOOD["sentence"]
         )
         await s.commit()
     item = await _item(app, pid, oid, None, status="live", number=2)
-    assert GOOD["rules"] in await _prompt(app, employee)
+    assert GOOD_RULES in await _prompt(app, employee)
     before = (await c.get(f"/api/projects/{pid}/changes")).json()
-    assert before["currentRules"] == GOOD["rules"]
+    assert before["currentRules"] == GOOD_RULES
 
     r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 1})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert GOOD["rules"] not in (body["currentRules"] or "")
+    assert GOOD_RULES not in (body["currentRules"] or "")
     assert body["current"] == 1
     assert "Reverted to v1." in [ch["summary"] for ch in body["changes"]]
     assert (await _status(app, item)).status == "reverted"
     async with app.state.sessionmaker() as s:
         v1 = (await _versions(app, pid))[0]
         assert (await s.get(Project, pid)).current_version_id == v1.id
-    assert GOOD["rules"] not in await _prompt(app, employee)
+    assert GOOD_RULES not in await _prompt(app, employee)
     assert _no_deploy == []
 
 
@@ -332,7 +337,7 @@ async def test_plan_change_closes_waiting_improvement(app):
     async with app.state.sessionmaker() as s:
         row = Improvement(
             project_id=pid, owner_id=oid, base_version_id=v1.id, status="review",
-            new_rules=GOOD["rules"], sentence=GOOD["sentence"], feedback_ids=[item],
+            new_rules=GOOD_RULES, sentence=GOOD["sentence"], feedback_ids=[item],
             live_passed=1, live_total=2, candidate_passed=2, candidate_total=2,
         )  # fmt: skip
         s.add(row)
@@ -375,7 +380,7 @@ async def test_employee_improve_real_replay_path(app, monkeypatch):
         async def call(model, system, messages, tools, max_tokens, temperature=None):
             asked = messages[-1]["content"]
             # the live rules pass case a only; the candidate's rules pass both
-            ok = GOOD["rules"] in system or asked == INPUTS["a"]
+            ok = GOOD_RULES in system or asked == INPUTS["a"]
             return jobs.ModelReply([{"type": "text", "text": "skipped two" if ok else "done"}])
 
         return call
@@ -384,7 +389,7 @@ async def test_employee_improve_real_replay_path(app, monkeypatch):
 
     async def fake_propose(app_, owner_id, project_id, *, failing, **_kw):
         seen.append([f.input for f in failing])
-        return Proposal(GOOD["rules"], GOOD["sentence"])
+        return Proposal(GOOD_RULES, GOOD["sentence"], GOOD["ops"])
 
     async def no_build(*_a, **_k):
         raise AssertionError("an AI employee has no candidate build")

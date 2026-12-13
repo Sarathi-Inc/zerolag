@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from test_commit_before_response import ProbeOnResponse
 from test_generate_build import _login
-from test_improve_run import GOOD, FakeBuild, FakeRuns, _items, _old_stamp, _setup
+from test_improve_run import GOOD, GOOD_RULES, FakeBuild, FakeRuns, _items, _old_stamp, _setup
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import PrdVersion, Project
@@ -74,8 +74,8 @@ async def test_start_then_review_then_approve_makes_the_next_version(app, monkey
     assert got["proposedVersion"] == v2.number + 1
     assert (got["livePassed"], got["candidatePassed"], got["regressions"]) == (1, 3, 0)
     assert (got["canApprove"], got["canRetry"]) == (True, False)
-    assert got["newRules"] == GOOD["rules"] and got["sentence"] == GOOD["sentence"]
-    assert {"op": "+", "text": GOOD["rules"]} in got["diff"]
+    assert got["newRules"] == GOOD_RULES and got["sentence"] == GOOD["sentence"]
+    assert {"op": "+", "text": GOOD_RULES} in got["diff"]
     assert len(got["results"]) == 3 and got["error"] is None
     assert sorted(f["id"] for f in got["feedback"]) == sorted(ids.values())
     assert all(f["status"] == "proposed" for f in got["feedback"])
@@ -278,7 +278,7 @@ async def test_retry_refused_without_regression_or_late_failure(app, monkeypatch
     # a candidate that didn't build is retryable
     async with app.state.sessionmaker() as s:
         row = await s.get(Improvement, iid)
-        row.error, row.new_rules = "The candidate didn't build.", GOOD["rules"]
+        row.error, row.new_rules = "The candidate didn't build.", GOOD_RULES
         await s.commit()
     assert (await c.get(_url(pid, f"/{iid}"))).json()["canRetry"] is True
     r = await c.post(_url(pid, f"/{iid}/retry"), json={})

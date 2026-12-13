@@ -18,7 +18,11 @@ from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import SavedCase
 
-GOOD = Proposal("- Ask for the order number.", "Asks for the order number first.")
+GOOD = Proposal(
+    "- Ask for the order number.",
+    "Asks for the order number first.",
+    [{"op": "add", "text": "Ask for the order number."}],
+)
 
 
 class PoolRuns(FakeRuns):
