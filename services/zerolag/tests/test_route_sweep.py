@@ -381,6 +381,10 @@ def _attempt(method: str, path: str) -> dict:
         return {"json": {}}
     if "/improvements" in path and method == "POST":
         return {"json": {}}
+    if path.endswith("/autonomy") and method == "PUT":
+        return {"json": {"mode": "off"}}
+    if path.endswith("/autonomy/prepare"):
+        return {"json": {}}
     if path.endswith("/changes/revert"):
         return {"json": {"version": 1}}
     if path.endswith("/cases/runs"):
@@ -432,6 +436,9 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/projects/{project_id}/feedback/{fid}/label"): _create_project,
     ("POST", "/api/projects/{project_id}/feedback/{fid}/sort"): _create_project,
     ("POST", "/api/projects/{project_id}/feedback/{fid}/save-preference"): _create_project,
+    ("GET", "/api/projects/{project_id}/autonomy"): _create_project,
+    ("PUT", "/api/projects/{project_id}/autonomy"): _create_project,
+    ("POST", "/api/projects/{project_id}/autonomy/prepare"): _create_project,
     ("POST", "/api/projects/{project_id}/improvements"): _create_project,
     ("GET", "/api/projects/{project_id}/improvements/latest"): _create_project,
     ("GET", "/api/projects/{project_id}/improvements/{iid}"): _create_project,

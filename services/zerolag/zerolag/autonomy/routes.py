@@ -39,7 +39,7 @@ def _available(plan: dict[str, Any]) -> bool:
 
 
 @router.post("/{project_id}/autonomy/prepare", status_code=202)
-async def prepare(project_id: str, request: Request, scope: Scope) -> dict[str, str]:
+async def prepare(project_id: str, request: Request, scope: Scope, _json: Json) -> dict[str, str]:
     """Write the agent's missing Hidden and Core tests in the background."""
     db = scope.db
     project, plan = await _project(scope, project_id)

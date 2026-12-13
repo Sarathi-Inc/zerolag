@@ -253,7 +253,7 @@ async def test_employee_plan_approval_starts_generation(app, monkeypatch):
 async def test_prepare_refuses_while_busy(app, monkeypatch):
     c, oid = await _login(app)
     pid = await _project(app, oid, status="ready")
-    r = await c.post(f"/api/projects/{pid}/autonomy/prepare")
+    r = await c.post(f"/api/projects/{pid}/autonomy/prepare", json={})
     assert (r.status_code, r.json()["detail"]) == (409, "Approve the plan first.")
 
     async with app.state.sessionmaker() as s:
@@ -264,13 +264,13 @@ async def test_prepare_refuses_while_busy(app, monkeypatch):
         await s.commit()
     assert runs.reserve(pid)
     try:
-        r = await c.post(f"/api/projects/{pid}/autonomy/prepare")
+        r = await c.post(f"/api/projects/{pid}/autonomy/prepare", json={})
         assert (r.status_code, r.json()["detail"]) == (409, runs.BUSY)
     finally:
         runs.release(pid)
 
     _fake(monkeypatch, FakeWriter(), FakeTeeth())
-    r = await c.post(f"/api/projects/{pid}/autonomy/prepare")
+    r = await c.post(f"/api/projects/{pid}/autonomy/prepare", json={})
     assert (r.status_code, r.json()) == (202, {"poolsStatus": "generating"})
     await pools.wait_idle()
     assert (await _autonomy(app, pid)).pools_status == "ready"
@@ -282,7 +282,7 @@ async def test_prepare_is_owner_scoped(app):
     _c, oid = await _login(app)
     pid = await _project(app, oid, status="ready")
     other, _ = await _login(app)
-    r = await other.post(f"/api/projects/{pid}/autonomy/prepare")
+    r = await other.post(f"/api/projects/{pid}/autonomy/prepare", json={})
     assert r.status_code == 404
 
 
