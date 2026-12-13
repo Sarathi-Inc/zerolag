@@ -3,8 +3,9 @@
 The standard-tier model writes them from the agent's plan (as data, under a short-lived
 `improver` token, metered and capped under the owner). Each written case then runs on a
 deliberately broken variant of the agent (its instructions replaced by `BROKEN_PROMPT`): a case
-that still passes there proves nothing and is written again once, then dropped. Survivors join
-the saved set as `generated` cases in their pool.
+that still passes there proves nothing. Cases with teeth then run on the agent's current version
+as it is: one the real agent fails describes something it doesn't do. Either kind is written
+again once, then dropped. Survivors join the saved set as `generated` cases in their pool.
 
 Generation runs in the background, after a new plan version (while the agent has no Core
 tests) or when the owner asks, and holds the agent's one run slot (`versions.runs`)."""
@@ -214,15 +215,13 @@ async def write_pool_cases(
     return out
 
 
-async def teeth(
-    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
-) -> list[bool]:
-    """For each case, whether it fails on a broken variant of the agent (it has teeth): a built
-    agent's current version with `prompt.md` replaced by `BROKEN_PROMPT`, or an AI employee's
-    plan with that as its instructions and no learned rules. Raises `PoolsFailed` with no
-    version, and what the run raises (`CapReached`, `StartFailed`, `SearchUnavailable`)."""
-    if not cases:
-        return []
+async def _run_on(
+    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]], *, broken: bool
+) -> dict[int, tuple[bool, bool]]:
+    """Run the cases on the agent's current version (`broken`: with its instructions replaced
+    by `BROKEN_PROMPT` and, for an AI employee, no learned rules). Per case index: (passed,
+    a document check was skipped). Raises `PoolsFailed` with no version, and what the run
+    raises (`CapReached`, `StartFailed`, `SearchUnavailable`)."""
     async with app.state.sessionmaker() as db:
         plan = await saved.plan_data(db, project_id)
         version = await versions_store.current_version(db, project_id)
@@ -235,6 +234,7 @@ async def teeth(
                 employee_plan = await load_plan(db, project_id, version.prd_version)
             except NotAnEmployee:
                 raise PoolsFailed(NO_PLAN) from None
+            rules = version.rules or ""
         else:
             build = await versions_store.current_build(db, project_id)
             if build is None:
@@ -243,26 +243,69 @@ async def teeth(
             tools = await agents.tools_of(db, build)
     lifetime = runs.run_lifetime(len(cases))
     if plan.get("template") == "employee":
-        broken = employee_plan.model_copy(
-            update={"role": employee_plan.role.model_copy(update={"instructions": BROKEN_PROMPT})}
+        if broken:
+            employee_plan = employee_plan.model_copy(
+                update={
+                    "role": employee_plan.role.model_copy(update={"instructions": BROKEN_PROMPT})
+                }
+            )
+            rules = ""
+        replayed = await replay.replay_cases(
+            app, owner_id, project_id, employee_plan, rules, cases, lifetime
         )
-        replayed = await replay.replay_cases(app, owner_id, project_id, broken, "", cases, lifetime)
-        verdicts = {r.index: not r.passed for r in replayed}
-    else:
-        results = await run_cases(
-            app,
-            owner_id,
-            {**files, "prompt.md": BROKEN_PROMPT},
-            [Case.model_validate(c) for c in cases],
-            lambda _result: None,
-            project_id=project_id,
-            tools=tools,
-            judge=partial(judge_check, app, owner_id, project_id=project_id),
-            token_lifetime=lifetime,
-        )
-        # a document check skipped (no documents yet) proves nothing
-        verdicts = {r.index: not r.passed and not r.needs_documents for r in results}
-    return [verdicts.get(i, False) for i in range(len(cases))]
+        return {r.index: (r.passed, False) for r in replayed}
+    results = await run_cases(
+        app,
+        owner_id,
+        {**files, "prompt.md": BROKEN_PROMPT} if broken else files,
+        [Case.model_validate(c) for c in cases],
+        lambda _result: None,
+        project_id=project_id,
+        tools=tools,
+        judge=partial(judge_check, app, owner_id, project_id=project_id),
+        token_lifetime=lifetime,
+    )
+    return {r.index: (r.passed, r.needs_documents) for r in results}
+
+
+async def teeth(
+    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+) -> list[bool]:
+    """For each case, whether it fails on a broken variant of the agent (it has teeth): a built
+    agent's current version with `prompt.md` replaced by `BROKEN_PROMPT`, or an AI employee's
+    plan with that as its instructions and no learned rules."""
+    if not cases:
+        return []
+    verdicts = await _run_on(app, project_id, owner_id, cases, broken=True)
+    # a document check skipped (no documents yet) proves nothing
+    return [
+        (i in verdicts and not verdicts[i][0] and not verdicts[i][1]) for i in range(len(cases))
+    ]
+
+
+async def holds(
+    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+) -> list[bool]:
+    """For each case, whether it passes on the agent's current version as it is (a built
+    agent's files, or an AI employee's plan with its learned rules). A case the real agent
+    fails describes something it doesn't do, so it can't be kept."""
+    if not cases:
+        return []
+    verdicts = await _run_on(app, project_id, owner_id, cases, broken=False)
+    return [(i in verdicts and verdicts[i][0] and not verdicts[i][1]) for i in range(len(cases))]
+
+
+async def proven(
+    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The cases that fail on the broken agent and pass on the real one, in order. Only cases
+    with teeth are run on the real agent."""
+    if not cases:
+        return []
+    bite = [c for c, ok in zip(cases, await teeth(app, project_id, owner_id, cases)) if ok]
+    if not bite:
+        return []
+    return [c for c, ok in zip(bite, await holds(app, project_id, owner_id, bite)) if ok]
 
 
 # ---- generation in the background
@@ -288,25 +331,35 @@ def _spawn(coro: Any) -> None:
 
 
 async def set_status(
-    app: Any, project_id: str, owner_id: str, status: str, error: str | None = None
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    status: str,
+    error: str | None = None,
+    *,
+    unless: str | None = None,
 ) -> None:
-    """Record the pools status (and its error sentence), creating the autonomy row if needed."""
+    """Record the pools status (and its error sentence), creating the autonomy row if needed;
+    left as it is when it is already `unless`."""
     from zerolag.autonomy.store import ensure_row
 
     async with app.state.sessionmaker() as s:
         if await s.get(Project, project_id) is None:  # the agent was deleted meanwhile
             return
         row = await ensure_row(s, project_id, owner_id)
+        if unless is not None and row.pools_status == unless:
+            return
         row.pools_status, row.pools_error = status, error
         await s.commit()
 
 
 async def generate_pools(app: Any, project_id: str, owner_id: str) -> None:
-    """Write the agent's missing Core and Hidden tests, keeping those with teeth. Holds the run
-    slot; when another run holds it, the status goes back to `none` (the next trigger retries).
-    Never raises (a cancel goes on after the status is recorded)."""
+    """Write the agent's missing Core and Hidden tests, keeping those with teeth that pass on
+    the real agent. Holds the run slot. When another run holds it: a generation of this agent's tests (status `generating`)
+    is left alone; a saved run or an improvement sets the status back to `none`, so the next
+    trigger retries. Never raises (a cancel goes on after the status is recorded)."""
     if not runs.reserve(project_id):
-        await _quiet_status(app, project_id, owner_id, "none")
+        await _quiet_status(app, project_id, owner_id, "none", unless="generating")
         return
     try:
         await _quiet_status(app, project_id, owner_id, "generating")
@@ -353,10 +406,16 @@ async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:
 
 
 async def _quiet_status(
-    app: Any, project_id: str, owner_id: str, status: str, error: str | None = None
+    app: Any,
+    project_id: str,
+    owner_id: str,
+    status: str,
+    error: str | None = None,
+    *,
+    unless: str | None = None,
 ) -> None:
     try:
-        await set_status(app, project_id, owner_id, status, error)
+        await set_status(app, project_id, owner_id, status, error, unless=unless)
     except Exception:
         log.exception("could not record the test-writing status of project %s", project_id)
 
@@ -412,12 +471,13 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
         if n <= 0 or total >= saved.MAX_SAVED_CASES:  # nothing missing, or no room left
             continue
         written = await write_pool_cases(app, project_id, owner_id, plan, pool, n, existing)
-        kept = [c for c, ok in zip(written, await teeth(app, project_id, owner_id, written)) if ok]
-        if (missing := n - len(kept)) > 0:  # the toothless (and dropped) ones, written once more
+        kept = await proven(app, project_id, owner_id, written)
+        # the toothless, failing-on-the-real-agent and dropped ones, written once more
+        if (missing := n - len(kept)) > 0:
             again = await write_pool_cases(
                 app, project_id, owner_id, plan, pool, missing, existing + written
             )
-            kept += [c for c, ok in zip(again, await teeth(app, project_id, owner_id, again)) if ok]
+            kept += await proven(app, project_id, owner_id, again)
         stored = await _store(app, project_id, owner_id, pool, kept[:n])
         have[pool] += stored
         wrote[pool] += stored

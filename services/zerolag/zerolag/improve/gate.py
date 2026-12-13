@@ -1,8 +1,9 @@
 """The release gate: one pure function decides whether a proposal meets the release standard
 and builds the scorecard the owner sees.
 
-Rules, in order (the first failing one is the proposal's `gate_rule`): core cases pass every
-run; it fixes a Learn case; it breaks no Learn or Hidden case; its quality score is not lower;
+Rules, in order (the first failing one is the proposal's `gate_rule`): core cases the live
+version passes pass every run; no core case fails on both the live version and the candidate (a
+warning: the candidate didn't break it, and the improver never sees core cases); it fixes a Learn case; it breaks no Learn or Hidden case; its quality score is not lower;
 the scorer agrees with the owner's own ratings; it costs and takes no more than 20% over the
 live version; it changes only the learned rules; it changes at most `MAX_OPS` rule items
 within `MAX_RULES` characters; its rules don't talk about tests or approvals.
@@ -18,11 +19,23 @@ from zerolag.generate.rules import MAX_OPS, MAX_RULES
 from zerolag.improve.anchors import MIN_AGREEMENT, MIN_ANCHORS
 from zerolag.versions.models import CASE_POOLS
 
-RULES = ("core", "gain", "regression", "quality", "anchors", "cost_time", "reach", "size", "clean")
+RULES = (
+    "core",
+    "core_live",
+    "gain",
+    "regression",
+    "quality",
+    "anchors",
+    "cost_time",
+    "reach",
+    "size",
+    "clean",
+)
 # Failing one of these can't be waived by the owner; the others are warnings they may accept.
 BLOCKING_FOR_OWNER = ("core", "regression", "reach", "clean")
 RULE_TEXT = {
     "core": "a core test failed",
+    "core_live": "a core test fails on the live version too",
     "gain": "it doesn't fix a failing test",
     "regression": "it breaks tests that passed before",
     "quality": "its replies score lower than the live version's",
@@ -109,8 +122,11 @@ def evaluate_gate(i: GateInputs) -> GateResult:
     def over(live: float | None, cand: float | None) -> bool:
         return live is not None and cand is not None and cand > MAX_COST_RATIO * live
 
+    # a core case the candidate broke blocks; one the live version fails as well is a warning
+    failing_live = sum(1 for e in core if not e.get("live") and not _core_ok(e))
     failed = {
-        "core": any(not _core_ok(e) for e in core),
+        "core": any(_broken(e) for e in core),
+        "core_live": failing_live > 0,
         "gain": not any(not e.get("live") and e.get("candidate") for e in by_pool["learn"]),
         "regression": any(e.get("regression") for e in entries if _pool(e) in ("learn", "hidden")),
         "quality": live_score is not None and cand_score is not None and cand_score < live_score,
@@ -139,7 +155,7 @@ def evaluate_gate(i: GateInputs) -> GateResult:
         "cost": {"live": _round(live_cost, 6), "candidate": _round(cand_cost, 6)},
         "seconds": {"live": _round(live_secs, 2), "candidate": _round(cand_secs, 2)},
         "anchors": {"agreed": agreed, "judged": judged, "ready": anchors_ready},
-        "core": {"ready": len(core) >= READY_CORE},
+        "core": {"ready": len(core) >= READY_CORE, "failingLive": failing_live},
         "rules": {"ops": len(i.ops), "chars": i.rules_chars},
         "failedRule": first,
         "failed": failed_rules,

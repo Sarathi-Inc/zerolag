@@ -4,6 +4,7 @@ import { formatUsd } from "@/lib/money";
 /** The release gate's rules in plain words (the server's `improve.gate.RULE_TEXT`). */
 const RULE_TEXT: Record<string, string> = {
   core: "a core test failed",
+  core_live: "a core test fails on the live version too",
   gain: "it doesn't fix a failing test",
   regression: "it breaks tests that passed before",
   quality: "its replies score lower than the live version's",
@@ -29,6 +30,13 @@ function poolText(p: PoolScore | undefined): string {
   return `${p.passed}/${p.total} passed · ${p.fixed} fixed · ${p.broken} broken`;
 }
 
+/** The core row: also how many core tests fail on the live version as well. */
+function coreText(card: Card): string {
+  const text = poolText(card.pools?.core);
+  const n = card.core?.failingLive ?? 0;
+  return n > 0 ? `${text} · ${n} ${n === 1 ? "fails" : "fail"} on the live version too` : text;
+}
+
 function measureText(m: Measure | undefined, show: (n: number) => string): string {
   if (!m || m.live === null || m.candidate === null) return "Not measured";
   return `${show(m.live)} → ${show(m.candidate)}`;
@@ -40,7 +48,7 @@ export function Scorecard({ card }: { card: Card }) {
   const rows: [string, string][] = [
     ["Tests from feedback", poolText(card.pools?.learn)],
     ["Hidden tests", poolText(card.pools?.hidden)],
-    ["Core tests", poolText(card.pools?.core)],
+    ["Core tests", coreText(card)],
     ["Quality", measureText(card.score, (n) => n.toFixed(1))],
     ["Cost per test", measureText(card.cost, formatUsd)],
     ["Time per test", measureText(card.seconds, (n) => `${n.toFixed(1)} s`)],

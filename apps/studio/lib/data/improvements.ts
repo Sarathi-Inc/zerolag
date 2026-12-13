@@ -39,7 +39,8 @@ export interface Scorecard {
   cost: Measure;
   seconds: Measure;
   anchors: { agreed: number; judged: number; ready: boolean };
-  core: { ready: boolean };
+  /** failingLive: core tests failing on the live version as well (a warning, not a block) */
+  core: { ready: boolean; failingLive?: number };
   rules: { ops: number; chars: number };
   /** the first failed rule, null when it passed */
   failedRule: string | null;

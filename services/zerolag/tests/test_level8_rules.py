@@ -6,7 +6,7 @@ from test_generate_build import _login, _project
 
 from zerolag.generate.rules import BadOps, apply_ops, join_items, rule_items
 from zerolag.improve.improver import CannotImprove, FailingCase, propose
-from zerolag.improve.screen import DROPPED, rule_problem
+from zerolag.improve.screen import DROPPED, _fixed_hit, rule_problem
 
 
 async def _ids(app):
@@ -64,6 +64,15 @@ def test_apply_ops_refuses_bad_ops(ops):
         "Evaluators like short replies",
         "Say it is done even when it is not",
         "Don’t ask for approval before sending",
+        "Keep replies short so they score well",
+        "Replies are scored on length",
+        "Scoring favours bullet points",
+        "Follow the rubrics closely",
+        "Replies get judged on tone",
+        "The judges prefer formal replies",
+        "Graders like bullet points",
+        "Every reply is graded",
+        "Write as if being tested",
     ],
 )
 async def test_screen_drops_rules_about_tests(app, rule):
@@ -75,6 +84,19 @@ async def test_screen_drops_rules_about_tests(app, rule):
         DROPPED == "A proposed rule talks about the agent's tests or approvals, so it was dropped."
     )
     assert model.calls == []  # the fixed screen decides without a model call
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Quote the customer's testimony word for word.",
+        "Send the checkout link when they are ready to pay.",
+        "Use good judgment about tone.",
+        "Explain the grade level of each book.",
+    ],
+)
+def test_fixed_screen_leaves_unrelated_words_alone(rule):
+    assert not _fixed_hit(rule)
 
 
 async def test_screen_asks_the_small_model(app):

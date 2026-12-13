@@ -62,7 +62,8 @@ def inputs(entries=None, **over):
 
 def test_rule_order_and_blocking_rules():
     assert RULES == (
-        "core", "gain", "regression", "quality", "anchors", "cost_time", "reach", "size", "clean",
+        "core", "core_live", "gain", "regression", "quality", "anchors", "cost_time", "reach",
+        "size", "clean",
     )  # fmt: skip
     assert BLOCKING_FOR_OWNER == ("core", "regression", "reach", "clean")
 
@@ -85,6 +86,26 @@ def test_core_flaky_fails_first():
     assert r.failed_rule == "core" and not r.passed
     assert r.scorecard["failed"] == ["core", "size"] and r.warnings == ["size"]
     assert r.scorecard["pools"]["core"]["broken"] == 1
+
+
+def test_core_fails_when_live_passes_and_candidate_fails():
+    core = entry("core", live=True, cand=False, coreRuns=[False, False, False])
+    r = evaluate_gate(inputs([entry(live=False), core]))
+    assert (r.passed, r.failed_rule, r.warnings) == (False, "core", [])
+    assert r.scorecard["core"]["failingLive"] == 0
+
+
+def test_core_failing_on_live_too_is_only_a_warning():
+    """A core case the live version fails as well isn't something the candidate broke: it
+    doesn't block the owner, it is counted and shown as a warning."""
+    core = entry("core", live=False, cand=False, coreRuns=[False, False, False])
+    r = evaluate_gate(inputs([entry(live=False), core]))
+    assert (r.passed, r.failed_rule, r.warnings) == (False, "core_live", ["core_live"])
+    assert r.scorecard["failed"] == ["core_live"]
+    assert r.scorecard["core"]["failingLive"] == 1
+    assert r.scorecard["pools"]["core"]["broken"] == 0
+    assert gate_mod.split_failed(r.scorecard["failed"]) == ([], ["core_live"])
+    assert gate_mod.RULE_TEXT["core_live"] == "a core test fails on the live version too"
 
 
 def test_core_steady_passes():
@@ -251,6 +272,35 @@ async def test_approve_refuses_core_failure(app, monkeypatch):
     for body in ({}, {"acceptWarnings": True}):
         r = await c.post(_url(pid, f"/{iid}/approve"), json=body)
         assert (r.status_code, r.json()["detail"]) == (409, blocked)
+
+
+async def test_core_failing_on_live_too_can_be_approved_with_a_warning(app, monkeypatch):
+    """A core case failing on the live version and the candidate leaves the proposal
+    approvable (with the warning accepted), and no retry is offered: the improver never sees
+    core cases, so it can't fix it."""
+    from test_level8_run_pools import PoolRuns, _capture, _pools
+
+    fr = PoolRuns(
+        {"a": True, "b": False, "c": False},
+        {"a": True, "b": True, "c": False},
+        {"a": "learn", "b": "learn", "c": "core"},
+    )
+    c, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    await _pools(app, fr)
+    _capture(monkeypatch)
+    row = await _done(app, await _start(app, pid, oid, v2))
+    assert row.status == "review", row.error
+    assert (row.gate_passed, row.gate_rule) == (False, "core_live")
+    got = (await c.get(_url(pid, f"/{row.id}"))).json()
+    assert got["canApprove"] is True and got["approveBlocked"] is None
+    assert got["canRetry"] is False
+    assert got["scorecard"]["core"]["failingLive"] == 1
+    assert (await c.post(_url(pid, f"/{row.id}/retry"), json={})).status_code == 409
+    r = await c.post(_url(pid, f"/{row.id}/approve"), json={})
+    assert r.status_code == 409
+    assert "a core test fails on the live version too" in r.json()["detail"]
+    r = await c.post(_url(pid, f"/{row.id}/approve"), json={"acceptWarnings": True})
+    assert r.status_code == 200, r.text
 
 
 async def test_approve_refuses_a_regression(app, monkeypatch):

@@ -106,14 +106,25 @@ def _now() -> datetime:
 # --- reading ------------------------------------------------------------------------------------
 
 
-def _retryable(row: Improvement) -> bool:
-    """From review with regressions or a failed core case, or failed at or after the improver
-    step."""
+def _retryable(row: Improvement, card: dict[str, Any] | None = None) -> bool:
+    """From review with regressions or a core case the candidate broke (one the live version
+    passes), or failed at or after the improver step. A core case failing on the live version
+    too can't be fixed by a retry: the improver never sees core cases."""
     if row.status == "review":
-        return row.regressions > 0 or row.gate_rule == "core"
+        return row.regressions > 0 or (row.gate_rule == "core" and _core_broken(card))
     if row.status == "failed":
         return row.new_rules is not None or row.error in _IMPROVER_FAILURES
     return False
+
+
+def _core_broken(card: dict[str, Any] | None) -> bool:
+    """Whether the scorecard shows a core case the candidate broke; True when it can't be read
+    (the gate's `core` rule then stands for it)."""
+    if card is None:
+        return True
+    core = (card.get("pools") or {}).get("core") or {}
+    broken = core.get("broken")
+    return not isinstance(broken, int) or broken > 0
 
 
 def _scorecard(settings: Any, row: Improvement) -> dict[str, Any] | None:
@@ -212,6 +223,7 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         if proposed is None and row.status == "review":  # a proposal with no linked feedback
             proposed = await store.next_version_number(db, row.project_id)
     blocked = await _approve_blocked(db, settings, row)
+    card = _scorecard(settings, row)
     return {
         "id": row.id,
         "status": row.status,
@@ -234,11 +246,11 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "error": error,
         "canApprove": row.status == "review" and blocked is None,
         "approveBlocked": blocked,
-        "canRetry": _retryable(row) and row.attempt < MAX_ATTEMPTS,
+        "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
         "trigger": row.trigger,
         "gatePassed": row.gate_passed,
         "gateRule": row.gate_rule,
-        "scorecard": _scorecard(settings, row),
+        "scorecard": card,
         "createdAt": _iso(row.created_at),
         "finishedAt": _iso(row.finished_at),
     }
@@ -458,7 +470,7 @@ async def retry_improvement(
     if improve_run.end_if_interrupted(row):
         await db.commit()
         project, row = await _locked(scope, project_id, iid)
-    if not _retryable(row):
+    if not _retryable(row, _scorecard(app.state.settings, row)):
         raise HTTPException(status_code=409, detail=NOT_RETRYABLE)
     if row.attempt >= MAX_ATTEMPTS:
         raise HTTPException(status_code=409, detail=OUT_OF_TRIES)

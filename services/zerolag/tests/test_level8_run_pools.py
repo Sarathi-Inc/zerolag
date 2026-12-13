@@ -116,6 +116,10 @@ async def test_only_hidden_and_core_failing_is_nothing_to_learn(app, monkeypatch
     row = await _done(app, await _start(app, pid, oid, v2))
     assert (row.status, row.error) == ("failed", improve_run.NOTHING_TO_LEARN)
     assert seen == []
+    assert row.error == (
+        "Only hidden or core tests fail, and the improver doesn't see those. "
+        "Add feedback or edit the tests."
+    )
 
 
 def _entry(results: list[dict], case_id: str) -> dict:

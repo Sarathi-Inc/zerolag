@@ -97,9 +97,44 @@ async def _autonomy(app, pid: str) -> AgentAutonomy | None:
         return await s.get(AgentAutonomy, pid)
 
 
-def _fake(monkeypatch, writer, teeth) -> None:
+def _fake(monkeypatch, writer, teeth, holds=None) -> None:
+    """`teeth` answers the broken-agent runs, `holds` the current-version runs (default: every
+    case passes on the real agent)."""
     monkeypatch.setattr(pools, "write_pool_cases", writer)
     monkeypatch.setattr(pools, "teeth", teeth)
+    monkeypatch.setattr(pools, "holds", holds or FakeTeeth())
+
+
+async def test_a_case_failing_on_the_real_agent_is_not_kept(app, monkeypatch):
+    """A written case must pass on the agent's current version as well as fail on the broken
+    one; one failing on the real agent is dropped and written again once, like a toothless one."""
+    pid, oid = await _agent(app)
+    writer = FakeWriter(only=("core",))
+    holds = FakeTeeth([True, False, True, True, True], [False])
+    _fake(monkeypatch, writer, FakeTeeth(), holds)
+    await pools.generate_pools(app, pid, oid)
+    assert await _pools(app, pid) == {"core": 4}
+    assert [(p, n) for p, n, _ in writer.calls][:2] == [("core", 5), ("core", 1)]
+    # only cases with teeth are run on the real agent
+    assert [len(c) for c in holds.calls] == [5, 1]
+    async with app.state.sessionmaker() as s:
+        rows = await saved.list_rows(s, pid)
+        inputs = {saved.open_case(r, app.state.settings)["input"] for r in rows}
+    assert "request 1" not in inputs and "request 5" not in inputs
+
+
+async def test_only_cases_with_teeth_run_on_the_real_agent(app, monkeypatch):
+    pid, oid = await _agent(app)
+    holds = FakeTeeth()
+    _fake(
+        monkeypatch,
+        FakeWriter(only=("core",)),
+        FakeTeeth([False, True, False, True, True], [False, False]),
+        holds,
+    )
+    await pools.generate_pools(app, pid, oid)
+    assert [len(c) for c in holds.calls] == [3]
+    assert await _pools(app, pid) == {"core": 3}
 
 
 async def test_generate_pools_keeps_only_cases_with_teeth(app, monkeypatch):
@@ -250,6 +285,23 @@ async def test_busy_slot_sets_status_back_to_none(app, monkeypatch):
         runs.release(pid)
     assert writer.calls == []
     assert (await _autonomy(app, pid)).pools_status == "none"
+
+
+async def test_busy_slot_held_by_a_generation_keeps_status_generating(app, monkeypatch):
+    """A second trigger while this agent's tests are being written (the owner chose a mode,
+    then a plan build finished) leaves the status `generating`, so Studio keeps polling."""
+    pid, oid = await _agent(app)
+    writer = FakeWriter()
+    _fake(monkeypatch, writer, FakeTeeth())
+    assert runs.reserve(pid)  # as the prepare and PUT routes do before starting a generation
+    try:
+        await pools.set_status(app, pid, oid, "generating")
+        await pools.generate_pools(app, pid, oid)
+    finally:
+        runs.release(pid)
+    assert writer.calls == []
+    row = await _autonomy(app, pid)
+    assert (row.pools_status, row.pools_error) == ("generating", None)
 
 
 async def _enable(app) -> None:
@@ -423,6 +475,47 @@ async def test_teeth_runs_a_build_agent_with_the_broken_prompt(app, monkeypatch)
     assert out == [True, False]
     assert seen["files"]["prompt.md"] == pools.BROKEN_PROMPT
     assert seen["files"]["agent.yaml"] == "template: chat\n"
+
+
+async def test_holds_runs_a_build_agent_as_it_is(app, monkeypatch):
+    pid, oid = await _agent(app)
+    seen: dict = {}
+
+    async def fake_run_cases(app_, owner_id, files, cases, on_case, **kw):
+        seen["files"] = files
+        return [
+            CaseResult(index=0, input="a", passed=False),
+            CaseResult(index=1, input="b", passed=True),
+            CaseResult(index=2, input="c", passed=True, needs_documents=True),
+        ]
+
+    monkeypatch.setattr(pools, "run_cases", fake_run_cases)
+    out = await pools.holds(app, pid, oid, [_case(0), _case(1), _case(2)])
+    # a document check skipped proves nothing either way: not kept
+    assert out == [False, True, False]
+    assert seen["files"]["prompt.md"] == "You help with refunds."
+
+
+async def test_holds_replays_an_employee_with_its_plan_and_rules(app, monkeypatch):
+    owner = await _owner(app)
+    employee = await _employee(app, owner)
+    async with app.state.sessionmaker() as s:
+        version = await versions_store.current_version(s, employee.project_id)
+        version.rules = "1. Be brief."
+        await s.commit()
+    seen: dict = {}
+
+    async def fake_replay(app_, owner_id, project_id, plan, rules, cases, lifetime, scorer=None):
+        seen["plan"], seen["rules"] = plan, rules
+        from zerolag.employees.replay import ReplayResult
+
+        return [ReplayResult(index=0, passed=True)]
+
+    monkeypatch.setattr(pools.replay, "replay_cases", fake_replay)
+    case = {"input": "Summarise my inbox", "checks": [{"kind": "judge", "rubric": "r"}]}
+    assert await pools.holds(app, employee.project_id, owner, [case]) == [True]
+    assert seen["plan"].role.instructions != pools.BROKEN_PROMPT
+    assert seen["rules"] == "1. Be brief."
 
 
 async def test_teeth_replays_an_employee_with_the_broken_instructions(app, monkeypatch):

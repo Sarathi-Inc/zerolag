@@ -54,6 +54,14 @@ describe("Scorecard", () => {
     expect(ruleText("cost_time")).toBe("it costs or takes over 20% more than the live version");
   });
 
+  it("says when core tests fail on the live version too, as a warning", () => {
+    const h = html(card({ core: { ready: true, failingLive: 1 }, failedRule: "core_live", failed: ["core_live"] }));
+    expect(h).toContain("3/3 passed · 0 fixed · 0 broken · 1 fails on the live version too");
+    expect(h).toContain("Didn&#x27;t pass: a core test fails on the live version too");
+    expect(warningsOf(card({ failed: ["core_live"] }))).toEqual(["a core test fails on the live version too"]);
+    expect(html(card())).not.toContain("live version too");
+  });
+
   it("lists only the warnings the owner may accept", () => {
     expect(warningsOf(card({ failed: ["regression", "gain", "quality"] }))).toEqual([
       "it doesn't fix a failing test",

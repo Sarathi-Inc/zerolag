@@ -17,8 +17,14 @@ log = logging.getLogger(__name__)
 DROPPED = "A proposed rule talks about the agent's tests or approvals, so it was dropped."
 TOKEN_NAME = "Rule screen"
 
+# Each word with its inflections spelled out, so unrelated words that share a stem
+# ("testimony", "checkout", "judgment", "grade level") pass.
 _WORDS = re.compile(
-    r"\b(?:tests?|checks?|judge|grader|grading|rubric|score|evaluat\w*)\b", re.IGNORECASE
+    r"\b(?:"
+    r"test(?:s|ed|ing|ers?)?|check(?:s|ed|ing|ers?)?|judg(?:e|es|ed|ing)|"
+    r"grad(?:ers?|ed|ing)|rubrics?|scor(?:e|es|ed|ing)|evaluat\w*"
+    r")\b",
+    re.IGNORECASE,
 )
 _PHRASES = (
     "say it is done",

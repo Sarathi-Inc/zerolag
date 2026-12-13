@@ -60,8 +60,8 @@ INTERRUPTED = "The improvement was interrupted."
 FAILED = "The improvement couldn't finish."
 NOTHING_TO_IMPROVE = "Every saved test already passes, so there is nothing to improve."
 NOTHING_TO_LEARN = (
-    "Only held-out tests fail, so there is nothing the improver can learn from. "
-    "Add feedback or a saved test it can learn from first."
+    "Only hidden or core tests fail, and the improver doesn't see those. "
+    "Add feedback or edit the tests."
 )
 CORE_RUNS = 3  # a core case passes only when every one of these candidate runs passes cleanly
 CORE_NOT_STEADY = "It didn't pass all 3 runs on the candidate."
