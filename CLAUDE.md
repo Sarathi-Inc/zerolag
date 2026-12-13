@@ -28,7 +28,8 @@ only the rules and the map.
   Level 7: agents learn from feedback — saved tests, versions with one-click revert, the feedback
   inbox, and the improver, for chat and io agents and for AI employees.
   Next is Level 8: self-evolving — agents notice, improve, release and roll back by themselves,
-  every change held to one release standard (metrics and evals). Level 9 is multi-agent
+  with earned autonomy (Suggest → Automatic) and every change held to one release standard
+  (metrics and evals). Level 9 is multi-agent
   (swapped with Level 8 on 2026-12-13).
 - Beyond the built level, the builder declines with "I can't build that yet." and the
   exact capability list (builder tool `decline_out_of_scope`, text rendered from

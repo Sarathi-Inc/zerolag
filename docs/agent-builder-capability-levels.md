@@ -162,61 +162,80 @@ For each level:
 
 > Swapped with multi-agent on 2026-12-13 (user decision): the loop builds on Level 7 and makes
 > the "self-evolving" promise true; a team of agents does not need it first, and is safer once
-> each agent can watch and roll back itself.
+> each agent can watch and roll back itself. Design:
+> `docs/superpowers/specs/2026-12-13-zerolag-level8-self-evolving-design.md`.
+
+**Approval moves from each change to the rules of the game.** The owner sets once what an agent may
+change and how changes are proven. Automatic gates approve each change; the owner is asked only
+about exceptions, and gets a report afterwards with Undo.
 
 **Agent can**
-- Notice by itself when it is getting worse: new negative feedback, failed runs, saved tests that
-  start failing, or a model it uses being changed or retired.
-- Start an improvement by itself.
-- Go live with a change only when the change meets the release standard (below), and only within
-  the approval limits its owner set.
-- Watch itself after each release, and roll back by itself if results get worse.
-- Tell its owner what changed, why, and the proof, outside the app (email first).
+- Notice by itself when it is getting worse: failing saved tests, a weekly re-run that finds a
+  test now failing, or live results dropping.
+- Start an improvement by itself, within a daily budget.
+- Release a change by itself once it has earned that, only when the change meets the release
+  standard (below).
+- Watch itself after each release, and roll back by itself if live results get worse.
+- Tell its owner what changed, why, and the proof, by email and in the app.
+- Say when a problem needs more than a rule change (a tool, knowledge, an app, a model), and hand
+  the owner a ready builder request instead of a fake fix.
+
+**Earned autonomy**
+- An agent starts at **Suggest**: it improves itself and the owner approves each release.
+- After 3 releases that met the standard and survived their watch window, it moves to
+  **Automatic**: it releases by itself and reports afterwards with Undo.
+- Any rollback takes it back to Suggest. The owner can lock an agent at Suggest or turn it Off, and
+  can pause self-improvement for the whole account.
+- **Always asks, even at Automatic:** changes driven by end-user feedback; rules about actions with
+  outside effects (send, pay, delete, post) or about approvals; the judge disagreeing with the
+  owner's own ratings; changes over the size limit; repeated rollbacks.
 
 **Builder needs**
-- Quality metrics for every agent and every version (listed in the release standard).
-- Triggers that start the improver: fixes waiting, a metric dropping, a scheduled re-run of the
-  saved tests, a model change.
-- One release standard, the same for every kind of change (below).
-- Approval limits per agent, set by the owner: always ask (the default), or release by itself the
-  changes that meet the standard, or off.
-- Automatic rollback during a watch window after each release.
-- Notices by email; more channels later.
-- A record of every change: what started it, its scorecard, who or what approved it, and any
-  rollback.
-- Clean-up of candidates that don't go live: their builds and images (today they are kept;
-  cheap while the owner starts each improvement, not once agents start their own).
-- Evals for the loop itself: the builder eval suite gains improvement cases, so the improver and
-  the triggers are measured like the builder is.
+- Three test pools per agent: Learn (from feedback; the improver may target them), Hidden
+  (held out; generated at build time and from 1 in 5 feedback cases), Core (main job, refusals,
+  safety; generated at build time). The agent never sees Hidden or Core, or any test's checks, and
+  can never edit tests.
+- A judge that scores each case 1–5, and the owner's past ratings used as its anchors.
+- Learned rules as small itemised edits with a size limit, never full rewrites.
+- Version on every run; per-version live metrics.
+- Triggers, a daily budget, and automatic improvements.
+- Shadow runs (for AI employees whose actions reach outside) and a small canary for AI employees;
+  a watch window with automatic rollback for every release.
+- Notices by email; a record of every change (what started it, its scorecard, who or what
+  released it, any rollback).
+- Clean-up of candidates that don't go live (never of a version's image).
+- Generated tests with teeth: each must fail on a deliberately broken version of the agent; the
+  owner sees the core tests in one plain list.
+- Evals for the loop itself, which gate Level 8: on fixed agents with known problems, the loop
+  must fix them without making anything worse. Then a pilot on 2–3 real agents before Level 8 is
+  called built.
 
 ### The release standard: metrics and evals
 
-Every change to an agent is a candidate: a proposal from the improver, the owner's own edit, a
-rebuild, a model switch, a template upgrade, and later a new skill. A candidate goes live only if
-it meets all of these. The exact numbers and defaults are set in the Level 8 design; the owner can
-make them stricter, never looser than the floor.
+It decides every automatic release, and every other change shows its scorecard: an owner-approved
+improvement is still blocked by regressions and core failures, and an owner's rebuild gets the
+scorecard as a warning (a new plan may change behaviour on purpose). Numbers are defaults; the owner
+may only make them stricter.
 
-Before release (evals):
-1. **Saved tests.** The candidate runs the agent's full saved test set. No test that passes on the
-   live version may fail (a failure is re-run once to rule out flakes). At least one failing test
-   must pass, or a named metric must get better.
-2. **Enough tests.** An agent with too few saved tests can't release changes by itself; its
-   changes always wait for the owner.
-3. **Quality score.** The judge's average score on the saved tests is not lower than the live
-   version's.
-4. **Cost and speed.** Average cost and time per run are not worse than the live version's by
-   more than the set margin.
-5. **Same permissions.** Tools, apps, approvals and permissions stay the same unless the owner
-   approves the change. The agent can never edit its own saved tests, judge criteria, thresholds,
-   approval limits or permissions.
-6. **Scorecard.** Every candidate shows live against candidate: tests passed, fixed and broken,
-   quality score, cost and time. A rejection says which rule failed.
+Before release (evals), live version against candidate:
+1. **Core:** every core test passes 3 runs out of 3.
+2. **Gain:** at least one failing Learn test now passes.
+3. **No regressions:** no Learn or Hidden test goes from pass to fail, case by case.
+4. **Quality not lower:** the mean judge score is not lower (dropped cases are re-scored once).
+5. **Judge agrees with the owner:** at least 90% agreement with the owner's rated runs (at least
+   3); otherwise nothing releases by itself.
+6. **Cost and time:** at most 20% above live's per case.
+7. **Same reach:** only learned rules differ; plan, template, tools, apps, approvals and model
+   are identical.
+8. **Small and clean:** at most 3 rule items changed; no rule about tests, the judge, claiming
+   success or skipping approvals.
+9. **Scorecard:** live against candidate for every pool, quality, cost, time and anchor
+   agreement, and which rule failed.
 
-After release (metrics, during the watch window):
-- Tracked for each version: runs that finish without error, thumbs-down and correction rate, cost
-  and time per run, and approvals refused.
-- If any of these is worse than the previous version's by more than the set margin, the agent
-  rolls back by itself, tells the owner, and the runs that went wrong become draft saved tests.
+After release (metrics), during the watch window (until 30 runs or 7 days, at least 24 hours,
+judged on at least 20 runs): roll back by itself when failed runs rise by more than 10 points,
+thumbs-down or tool errors or refused approvals double (at least 3), or cost per run rises over
+50%. The runs that went wrong become draft tests, and the agent returns to Suggest.
 
 **Later, optional: new skills from the internet.** The agent finds a skill or tool (skill repos,
 MCP registries, GitHub; sources to be decided), checks it for safety, tries it in a sandbox, and
