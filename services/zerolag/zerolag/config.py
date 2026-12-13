@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     knowledge_dir: Path = REPO_ROOT / "data" / "knowledge"
     # Load the knowledge search models in the background at start (the compose stack sets it).
     knowledge_warm_models: bool = False
+    # Write an agent's Hidden and Core tests in the background after each new plan version
+    # (Level 8) while it has no Core tests. Service tests turn it off (they script the model).
+    pools_on_plan: bool = True
     # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
     # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.
     dbos_database_url: str = ""

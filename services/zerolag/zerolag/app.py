@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
+from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
 from zerolag.builder.capabilities import router as capabilities_router
@@ -237,6 +238,7 @@ def create_app(
     app.include_router(versions_router)
     app.include_router(feedback_router)
     app.include_router(improve_router)
+    app.include_router(autonomy_router)
     app.include_router(activity.router)
     app.include_router(connections_router)
     app.include_router(approvals_router)

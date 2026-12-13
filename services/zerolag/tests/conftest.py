@@ -49,7 +49,12 @@ def real_default_target(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(scope="session")
 def settings() -> Settings:
-    return Settings(_env_file=None, database_url=TEST_DB_URL, anthropic_api_key="test-upstream-key")
+    return Settings(
+        _env_file=None,
+        database_url=TEST_DB_URL,
+        anthropic_api_key="test-upstream-key",
+        pools_on_plan=False,  # no background test writing after every plan version
+    )
 
 
 @pytest_asyncio.fixture(scope="session")
