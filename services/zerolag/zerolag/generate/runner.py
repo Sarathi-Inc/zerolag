@@ -54,6 +54,8 @@ TOOLS_URL = BASE_URL.rsplit("/", 1)[0]
 # template's 120 s run deadline, so a tool agent that hits it still answers in time.
 ATTEMPT_TIMEOUT_S = 150
 TIMEOUT_MESSAGE = "The agent didn't answer in time."
+# Reading a finished run's record (for its usage): short, and a slow read only loses the usage.
+RECORD_TIMEOUT_S = 10
 SEARCH_UNAVAILABLE_MESSAGE = "Web search wasn't available, so the tests couldn't run — try again."
 _MAX_RESULT_URLS = 50  # per tool call (the template sends at most 20)
 # The templates' model adapter words a gateway refusal as
@@ -608,10 +610,10 @@ async def _record(client: httpx2.AsyncClient, result: dict[str, Any]) -> dict[st
     if not isinstance(run_id, str) or not run_id:
         return {}
     try:
-        async with asyncio.timeout(ATTEMPT_TIMEOUT_S):
+        async with asyncio.timeout(RECORD_TIMEOUT_S):
             r = await client.get(f"/v1/runs/{run_id}")
         record = r.json() if r.status_code == 200 else {}
-    except (httpx2.HTTPError, ValueError):
+    except (TimeoutError, httpx2.HTTPError, ValueError):  # usage unknown; the case stands
         return {}
     return record if isinstance(record, dict) else {}
 

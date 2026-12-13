@@ -184,3 +184,31 @@ async def test_replay_without_a_scorer_has_no_score(app, monkeypatch):
     (r,) = await replay.replay_cases(app, owner, "proj", plan, "", cases, timedelta(minutes=5))
     d = r.to_dict()
     assert d["score"] is None and d["cost_usd"] == 0.0 and d["seconds"] >= 0
+
+
+async def test_slow_record_read_never_fails_a_passed_case(app, upstream_mock, monkeypatch):
+    """A hang reading a run's record leaves usage unknown; the case result stands."""
+    import asyncio
+
+    import httpx2
+
+    from zerolag.generate import runner
+
+    async def no_score(*_a, **_k):
+        return None
+
+    get = httpx2.AsyncClient.get
+
+    async def slow_get(self, url, *a, **kw):
+        if str(url).startswith("/v1/runs/"):
+            await asyncio.sleep(10)
+        return await get(self, url, *a, **kw)
+
+    monkeypatch.setattr(runs, "score_reply", no_score)
+    monkeypatch.setattr(runner, "RECORD_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(httpx2.AsyncClient, "get", slow_get)
+    _c, pid = await _setup(app, upstream_mock, Judge())
+    oid, build_id = await _build_id(app, pid)
+    results = await runs.run_saved(app, pid, oid, build_id)
+    assert all(r["passed"] and r["failures"] == [] for r in results)
+    assert all(r["cost_usd"] is None and r["seconds"] is None for r in results)
