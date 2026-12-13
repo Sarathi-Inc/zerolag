@@ -87,15 +87,31 @@ async def find_by_hash(db: AsyncSession, project_id: str, digest: str) -> SavedC
     )
 
 
+def pool_for(source: str, digest: str) -> str:
+    """The pool a new case joins: one in five feedback cases (by hash) is held out as Hidden,
+    the rest are Learn."""
+    if source == "feedback" and int(digest[:8], 16) % 5 == 0:
+        return "hidden"
+    return "learn"
+
+
 async def add_case(
-    db: AsyncSession, settings: Any, project_id: str, owner_id: str, source: str, case: dict
+    db: AsyncSession,
+    settings: Any,
+    project_id: str,
+    owner_id: str,
+    source: str,
+    case: dict,
+    pool: str | None = None,
 ) -> SavedCase:
+    digest = case_hash(case)
     row = SavedCase(
         project_id=project_id,
         owner_id=owner_id,
         source=source,
+        pool=pool or pool_for(source, digest),
         case_ciphertext=seal_case(case, settings),
-        case_hash=case_hash(case),
+        case_hash=digest,
     )
     db.add(row)
     await db.flush()

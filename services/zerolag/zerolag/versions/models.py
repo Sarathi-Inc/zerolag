@@ -19,7 +19,9 @@ from zerolag.ids import new_id
 
 VERSION_KINDS = ("plan", "template", "improve")
 CHANGE_KINDS = ("version", "revert", "case_added", "case_edited", "case_removed")
-CASE_SOURCES = ("build", "owner", "feedback")
+CASE_SOURCES = ("build", "owner", "feedback", "generated")
+# Learn cases teach the improver; Hidden and Core cases only judge its work (Level 8).
+CASE_POOLS = ("learn", "hidden", "core")
 RUN_STATUSES = ("running", "done", "failed")
 
 
@@ -81,6 +83,7 @@ class SavedCase(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "case_hash", name="uq_saved_cases_project_hash"),
         CheckConstraint(_in("source", CASE_SOURCES), name="ck_saved_cases_source"),
+        CheckConstraint(_in("pool", CASE_POOLS), name="ck_saved_cases_pool"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("cas"))
@@ -89,6 +92,7 @@ class SavedCase(Base):
     )
     owner_id: Mapped[str] = mapped_column(String, index=True)
     source: Mapped[str] = mapped_column(String)
+    pool: Mapped[str] = mapped_column(String, default="learn", server_default="learn")
     case_ciphertext: Mapped[str] = mapped_column(Text)
     case_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
