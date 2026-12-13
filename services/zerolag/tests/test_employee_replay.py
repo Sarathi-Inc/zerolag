@@ -163,7 +163,9 @@ async def test_replay_uses_recorded_results(app):
     assert '"second": 2' in shown[0]  # same tool, equal input
     assert '"first": 1' in shown[1]  # same tool, the next unused
     assert json.dumps(replay.STAND_IN, ensure_ascii=False) in shown[2]  # none left
-    assert result.to_dict() == {
+    shown = result.to_dict()
+    assert shown.pop("score") is None and shown.pop("cost_usd") == 0 and shown.pop("seconds") >= 0
+    assert shown == {
         "index": 0,
         "input": "Summarise my unread email.",
         "passed": True,

@@ -80,6 +80,48 @@ async def _revoke(app: Any, token_id: str) -> None:
         log.exception("could not revoke judge token %s", token_id)
 
 
+async def ask_small_model(
+    app: Any,
+    owner_id: str,
+    system: str,
+    prompt: str,
+    token_name: str,
+    project_id: str | None = None,
+) -> str | None:
+    """One small-tier call at temperature 0 under a short-lived `judge` token (revoked after):
+    the reply's text, or None when the model can't be reached. Raises `CapReached` when the
+    daily cap refuses the call."""
+    try:
+        model = small_model(app)
+    except (NoModelForTier, TierDisabled):
+        return None
+    async with app.state.sessionmaker() as s:
+        plaintext, token = await issue_token(s, owner_id, "judge", token_name, agent_id=project_id)
+        await s.commit()
+        token_id = token.id
+    try:
+        call = app.state.assistant_model_caller(app, plaintext)
+        reply = await asyncio.wait_for(
+            call(
+                model, system, [{"role": "user", "content": prompt}], [], MAX_TOKENS, temperature=0
+            ),
+            TIMEOUT_S,
+        )
+    except TimeoutError:
+        return None
+    except jobs.ModelError as e:
+        if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
+            raise CapReached(e.sentence) from None
+        if (message := await _cap_message(app, owner_id)) is not None:
+            raise CapReached(message) from None
+        return None
+    finally:
+        await _revoke(app, token_id)
+    return "".join(
+        b.get("text", "") for b in reply.content if isinstance(b, dict) and b.get("type") == "text"
+    )
+
+
 async def judge_check(
     app: Any,
     owner_id: str,
@@ -90,40 +132,7 @@ async def judge_check(
 ) -> str | None:
     """None when the reply meets the rubric, else a plain failure sentence. Raises
     `CapReached` when the daily cap refuses the call."""
-    try:
-        model = small_model(app)
-    except (NoModelForTier, TierDisabled):
-        return UNREACHABLE
-    async with app.state.sessionmaker() as s:
-        plaintext, token = await issue_token(
-            s, owner_id, "judge", "Test judge", agent_id=project_id
-        )
-        await s.commit()
-        token_id = token.id
-    try:
-        call = app.state.assistant_model_caller(app, plaintext)
-        reply = await asyncio.wait_for(
-            call(
-                model,
-                SYSTEM,
-                [{"role": "user", "content": _prompt(rubric, case_input, output)}],
-                [],
-                MAX_TOKENS,
-                temperature=0,
-            ),
-            TIMEOUT_S,
-        )
-    except TimeoutError:
-        return UNREACHABLE
-    except jobs.ModelError as e:
-        if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
-            raise CapReached(e.sentence) from None
-        if (message := await _cap_message(app, owner_id)) is not None:
-            raise CapReached(message) from None
-        return UNREACHABLE
-    finally:
-        await _revoke(app, token_id)
-    text = "".join(
-        b.get("text", "") for b in reply.content if isinstance(b, dict) and b.get("type") == "text"
+    text = await ask_small_model(
+        app, owner_id, SYSTEM, _prompt(rubric, case_input, output), "Test judge", project_id
     )
-    return _verdict(text)
+    return UNREACHABLE if text is None else _verdict(text)

@@ -167,7 +167,10 @@ async def test_failing_twice_is_a_failure_with_sentences(app, upstream_mock):
     r = results[1]
     assert not r.passed and not r.flaky
     assert r.failures == ["The reply mentions 'refund', which it shouldn't"]
-    assert r.to_dict() == {
+    shown = r.to_dict()
+    # measured: no scorer in a build's run; cost at catalog prices; time from the run record
+    assert shown.pop("score") is None and shown.pop("cost_usd") > 0 and shown.pop("seconds") >= 0
+    assert shown == {
         "index": 1,
         "input": "Order 123 never arrived",
         "passed": False,
