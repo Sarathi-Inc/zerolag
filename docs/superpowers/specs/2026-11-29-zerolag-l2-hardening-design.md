@@ -72,5 +72,5 @@ re-deriving. It points to docs instead of copying them.
 - L2.x: a browser tool (local Chromium + browser-use, locked-down environment).
 - L5: approvals as a paused run; OAuth for MCP servers.
 - L7: storing ratings and corrections on runs (start a level or two before L7).
-- L8: assign → submit → review hand-offs between agents.
+- L9 (multi-agent; numbered L8 before 2026-12-13): assign → submit → review hand-offs between agents.
 - Any level: open or local models through named OpenAI-compatible endpoints.

@@ -550,15 +550,16 @@ the table below.
 
 Zerolag builds chat agents, one-shot input → output agents, long-running task agents, agents
 that answer from documents, and AI employees that use your apps and a browser on a schedule or
-when new mail arrives. Ask for more (learning, teams…) and the builder says "I can't build
+when new mail arrives. Ask for more (self-improving on its own, teams…) and the builder says "I can't build
 that yet", lists what it can build, and offers the closest version it can. `GET /api/capabilities`
-is the source of truth. Not yet:
+is the source of truth for what it builds; the level order is in
+`docs/agent-builder-capability-levels.md`. Not yet:
 
 | Feature | Arrives in |
 | --- | --- |
-| Learning from feedback | Level 7 |
-| Teams of agents | Level 8 |
-| Finding new skills on its own | Level 9 |
+| Improving and rolling back on its own | Level 8 |
+| Finding new skills on its own | Level 8 |
+| Teams of agents | Level 9 |
 | Voice agents | a later release |
 
 In the app, those areas (an agent's Skills tab,

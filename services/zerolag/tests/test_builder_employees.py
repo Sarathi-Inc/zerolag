@@ -143,12 +143,12 @@ def test_every_template_switch_raises_on_an_employee():
 # --- capabilities -----------------------------------------------------------------------------
 
 
-def test_capabilities_build_employees_and_level_8_still_declines(app):
+def test_capabilities_build_employees_and_levels_8_and_9_still_decline(app):
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.employees == EMPLOYEES
     assert all(n.level != "Level 5" for n in c.not_yet)
     assert all("App integrations" not in n.feature for n in c.not_yet)
-    assert [n.level for n in c.not_yet][:3] == ["Level 8", "Level 9", "a later release"]
+    assert [n.level for n in c.not_yet] == ["Level 8", "Level 8", "Level 9", "a later release"]
     txt = capability_text(c)
     assert f"- {EMPLOYEES}" in txt
     assert txt.index(EMPLOYEES) < txt.index("Not yet:")

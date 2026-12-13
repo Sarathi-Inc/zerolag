@@ -864,8 +864,8 @@ async def test_login_session_provider_failure_is_a_plain_sentence(app, world):
 # Re-pinned by the Studio redesign (2026-12-12): documents go in the Setup tab, and the
 # Assistant is shown as Delegate (builder evals 40/40).
 MAIN_PROMPT_SHA = "ccde9ee25b8680fd314814eac420dc222fb715e3f6ecfbecd3bdb0244dd889f8"
-# Re-pinned by Level 6 plan 3 Task 3 (2026-12-07): the plan's JSON schema gained `memory`.
-MAIN_TOOLS_SHA = "a309cde2c0c15000f715601da5af29f4b99845e3fb81630db5ce9a230f22abdd"
+# Re-pinned 2026-12-13: Levels 8 and 9 swapped, so decline_out_of_scope's "Not yet" list changed.
+MAIN_TOOLS_SHA = "fa902f8e681a402fdd6093be2eb20905c06ff7af297f4d2198a0f24f7540f844"
 
 
 def test_builder_prompt_is_byte_identical_to_main(app):
