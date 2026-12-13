@@ -5,13 +5,13 @@ import difflib
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.improve.models import Improvement
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import AgentChange, AgentVersion
 
 
 async def linked_feedback(
@@ -165,20 +165,52 @@ async def approved_details(db: AsyncSession, project_id: str) -> dict[int, dict[
     }
 
 
+async def lineage(db: AsyncSession, project_id: str, target: int) -> set[int]:
+    """Version `target` and every version it was built on. Each new version is built on the
+    version current when it was made (an improvement on its base, a plan or template build on
+    the live version's learned rules; neither can start during a revert), so replaying the
+    Changes list's `version` and `revert` entries in order gives each version's parent."""
+    parent: dict[int, int | None] = {}
+    current: int | None = None
+    for kind, number in (
+        await db.execute(
+            select(AgentChange.kind, AgentChange.version_number)
+            .where(
+                AgentChange.project_id == project_id,
+                AgentChange.kind.in_(("version", "revert")),
+                AgentChange.version_number.is_not(None),
+            )
+            .order_by(AgentChange.created_at, AgentChange.version_number)
+        )
+    ).all():
+        if kind == "version":
+            parent[number] = current
+        current = number
+    line: set[int] = set()
+    n: int | None = target
+    while n is not None and n not in line:
+        line.add(n)
+        n = parent.get(n)
+    return line
+
+
 async def mark_reverted(db: AsyncSession, project_id: str, target: int) -> list[str]:
-    """Reverting to version `target` undoes the later versions: their live items read
-    "Reverted in vN", keeping their number. The items reverted in `target` itself are live
-    again, since its build holds their rules (the caller commits). Returns the ids moved."""
+    """Reverting to version `target` undoes every version outside its lineage: their live
+    items read "Reverted in vN", keeping their number. Items of `target` and of the versions
+    it was built on are live again, since its rules hold theirs: going back to v3 after a
+    revert to v1 brings back v2's items too, but not those of a v4 made on v1 (the caller
+    commits). Returns the ids moved."""
+    line = await lineage(db, project_id, target)
     moved = []
     for item in await db.scalars(
         select(FeedbackItem).where(
             FeedbackItem.project_id == project_id,
-            or_(
-                (FeedbackItem.status == "live") & (FeedbackItem.version_number > target),
-                (FeedbackItem.status == "reverted") & (FeedbackItem.version_number == target),
-            ),
+            FeedbackItem.status.in_(("live", "reverted")),
+            FeedbackItem.version_number.is_not(None),
         )
     ):
-        feedback_store.set_status(item, "reverted" if item.status == "live" else "live")
-        moved.append(item.id)
+        want = "live" if item.version_number in line else "reverted"
+        if item.status != want:
+            feedback_store.set_status(item, want)
+            moved.append(item.id)
     return moved

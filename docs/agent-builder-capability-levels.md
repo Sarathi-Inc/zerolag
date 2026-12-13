@@ -1,9 +1,30 @@
 # Agent Builder — Capability Levels
 
+This file is the single source of truth for Zerolag's levels: their order, what each covers,
+and whether it is built. Other places point here or must match it:
+`CLAUDE.md` (the built level), `README.md` (the "not yet" table),
+`services/zerolag/zerolag/builder/capabilities.py` (`NOT_YET`, what the builder declines) and
+`apps/studio/lib/later-levels.ts` (Studio's "coming in a later level" panels).
+Change this file first, then those.
+
 Each level adds to the one before it.
 For each level:
 - **Agent can** — what the built agent can do.
 - **Builder needs** — what the builder must have to build that agent.
+
+## Status
+
+| Level | What it adds | Status |
+|---|---|---|
+| 1 | Simple prompt agent | Built |
+| 2 | Tool agent (includes research agent) | Built |
+| 3 | Long-running agent | Built |
+| 4 | Knowledge agent (RAG) | Built |
+| 5 | Integration agent (apps, browser, approvals, Delegate, AI employees) | Built (2026-12-05) |
+| 6 | Memory agent | Built (2026-12-07) |
+| 7 | Learning agent (feedback, saved tests, versions, the improver) | Built (2026-12-10) |
+| 8 | Self-evolving agent (the loop, held to a release standard) | **Next** |
+| 9 | Multi-agent | Later |
 
 ---
 
@@ -74,7 +95,7 @@ For each level:
 
 ---
 
-## Level 5 — Integration agent
+## Level 5 — Integration agent (built)
 
 > **Built (2026-12-05).** Apps through Composio, browser use through Browserbase, approvals in
 > chat, the Assistant for one-off jobs (shown to people as Delegate since 2026-12-12; the code keeps `assistant`), and AI employees: a role, a chat and routines (schedules
@@ -137,7 +158,76 @@ For each level:
 
 ---
 
-## Level 8 — Multi-agent
+## Level 8 — Self-evolving agent (next)
+
+> Swapped with multi-agent on 2026-12-13 (user decision): the loop builds on Level 7 and makes
+> the "self-evolving" promise true; a team of agents does not need it first, and is safer once
+> each agent can watch and roll back itself.
+
+**Agent can**
+- Notice by itself when it is getting worse: new negative feedback, failed runs, saved tests that
+  start failing, or a model it uses being changed or retired.
+- Start an improvement by itself.
+- Go live with a change only when the change meets the release standard (below), and only within
+  the approval limits its owner set.
+- Watch itself after each release, and roll back by itself if results get worse.
+- Tell its owner what changed, why, and the proof, outside the app (email first).
+
+**Builder needs**
+- Quality metrics for every agent and every version (listed in the release standard).
+- Triggers that start the improver: fixes waiting, a metric dropping, a scheduled re-run of the
+  saved tests, a model change.
+- One release standard, the same for every kind of change (below).
+- Approval limits per agent, set by the owner: always ask (the default), or release by itself the
+  changes that meet the standard, or off.
+- Automatic rollback during a watch window after each release.
+- Notices by email; more channels later.
+- A record of every change: what started it, its scorecard, who or what approved it, and any
+  rollback.
+- Clean-up of candidates that don't go live: their builds and images (today they are kept;
+  cheap while the owner starts each improvement, not once agents start their own).
+- Evals for the loop itself: the builder eval suite gains improvement cases, so the improver and
+  the triggers are measured like the builder is.
+
+### The release standard: metrics and evals
+
+Every change to an agent is a candidate: a proposal from the improver, the owner's own edit, a
+rebuild, a model switch, a template upgrade, and later a new skill. A candidate goes live only if
+it meets all of these. The exact numbers and defaults are set in the Level 8 design; the owner can
+make them stricter, never looser than the floor.
+
+Before release (evals):
+1. **Saved tests.** The candidate runs the agent's full saved test set. No test that passes on the
+   live version may fail (a failure is re-run once to rule out flakes). At least one failing test
+   must pass, or a named metric must get better.
+2. **Enough tests.** An agent with too few saved tests can't release changes by itself; its
+   changes always wait for the owner.
+3. **Quality score.** The judge's average score on the saved tests is not lower than the live
+   version's.
+4. **Cost and speed.** Average cost and time per run are not worse than the live version's by
+   more than the set margin.
+5. **Same permissions.** Tools, apps, approvals and permissions stay the same unless the owner
+   approves the change. The agent can never edit its own saved tests, judge criteria, thresholds,
+   approval limits or permissions.
+6. **Scorecard.** Every candidate shows live against candidate: tests passed, fixed and broken,
+   quality score, cost and time. A rejection says which rule failed.
+
+After release (metrics, during the watch window):
+- Tracked for each version: runs that finish without error, thumbs-down and correction rate, cost
+  and time per run, and approvals refused.
+- If any of these is worse than the previous version's by more than the set margin, the agent
+  rolls back by itself, tells the owner, and the runs that went wrong become draft saved tests.
+
+**Later, optional: new skills from the internet.** The agent finds a skill or tool (skill repos,
+MCP registries, GitHub; sources to be decided), checks it for safety, tries it in a sandbox, and
+adds it only if it meets the release standard. It starts as a suggestion the owner approves before
+anything is installed. Built only once the loop is proven.
+
+**Not in Level 8:** teams of agents (Level 9).
+
+---
+
+## Level 9 — Multi-agent
 
 **Agent can**
 - Work as a team of agents, with one coordinating.
@@ -148,21 +238,7 @@ For each level:
 - An orchestration runtime: hand-offs, parallel work, shared context.
 - Trace one task across all the agents.
 - Limits on loops, time and cost.
-
----
-
-## Level 9 — Fully self-evolving agent
-
-**Agent can**
-- Find new skills and tools on the internet and add them by itself.
-
-**Builder needs**
-- Search for skills and tools (skill repos, MCP registries, GitHub — sources to be decided).
-- Check each found skill for safety before use.
-- A sandbox to try a new skill without risk.
-- Add the skill to the agent, then run its tests.
-- Roll back by itself if results get worse.
-- Ongoing monitoring of agent quality.
+- Every agent on a team keeps its own Level 8 loop and release standard.
 
 ---
 
@@ -177,7 +253,7 @@ For each level:
 
 ---
 
-## Open point
+## Open point (resolved)
 
-Every agent must be self-evolving, but in this plan learning starts at Level 7.
-To decide: ship a basic version early (feedback improves the prompt) from Level 1, or keep it at Level 7?
+Every agent must be self-evolving, but learning started at Level 7. Resolved: learning stayed at
+Level 7 (built 2026-12-10), and self-evolving is Level 8, held to the release standard above.

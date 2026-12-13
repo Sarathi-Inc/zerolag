@@ -32,9 +32,11 @@ LEARNING = (
     "approve"
 )
 
+# Must match docs/agent-builder-capability-levels.md (the source of truth for levels).
 NOT_YET = [
-    ("Teams of agents", "Level 8"),
-    ("Finding new skills on its own", "Level 9"),
+    ("Improving and rolling back on its own", "Level 8"),
+    ("Finding new skills on its own", "Level 8"),
+    ("Teams of agents", "Level 9"),
     ("Voice agents", "a later release"),
 ]
 

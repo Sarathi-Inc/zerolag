@@ -572,9 +572,10 @@ async def test_decline_renders_exact_capability_list(app, upstream_mock):
     c = capabilities(app.state.catalog, app.state.provider_keys)
     assert c.models and f"- Models: {', '.join(c.models)}" in rendered
     # only the named items, in capabilities() order (Level 8 before Level 9)
-    assert rendered.index("Teams of agents (Level 8)") < rendered.index(
-        "Finding new skills on its own (Level 9)"
+    assert rendered.index("Finding new skills on its own (Level 8)") < rendered.index(
+        "Teams of agents (Level 9)"
     )
+    assert "Improving and rolling back on its own" not in rendered
     assert "Level 7" not in rendered and "Voice agents" not in rendered
     assert p.status == "conversing"
     assert await _versions(app, pid) == []

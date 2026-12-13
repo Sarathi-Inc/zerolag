@@ -2,6 +2,7 @@
 closing on a rebuild or a revert, and the improvement details in the Changes list."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -26,7 +27,7 @@ from zerolag.improve.models import Improvement
 from zerolag.runtime import deploy, preview
 from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import AgentChange, AgentVersion
 
 REBUILT = "The agent was rebuilt."
 REVERTED = "The agent was reverted."
@@ -488,3 +489,45 @@ def _key(app):
 async def _no_tasks_left():
     yield
     await asyncio.wait_for(improve_run.wait_idle(), 30)
+
+
+async def test_revert_follows_each_versions_lineage(app, monkeypatch):
+    """v3 and v4 in a line on v2, a revert to v2, then v5 on v2: each revert makes live the
+    items of the target and the versions it was built on, and only those."""
+    fr = FakeRuns(*FIXED)
+    _c, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    t = datetime.now(UTC) + timedelta(minutes=1)
+    history = [("version", v2.number + 1), ("version", v2.number + 2), ("revert", v2.number)]
+    history.append(("version", v2.number + 3))
+    v3, v4, v5 = v2.number + 1, v2.number + 2, v2.number + 3
+    async with app.state.sessionmaker() as s:
+        for i, (kind, n) in enumerate(history):
+            s.add(
+                AgentChange(
+                    project_id=pid, owner_id=oid, kind=kind, version_number=n, summary="x",
+                    created_at=t + timedelta(seconds=i),
+                )
+            )  # fmt: skip
+        ids = {}
+        for n, status in ((v3, "reverted"), (v4, "reverted"), (v5, "live")):
+            item = FeedbackItem(
+                project_id=pid, owner_id=oid, source="owner", run_id=f"run_{n}", rating="down",
+                content_ciphertext="x", status=status, version_number=n,
+            )  # fmt: skip
+            s.add(item)
+            await s.flush()
+            ids[n] = item.id
+        await s.commit()
+
+    async def revert_to(target: int) -> dict[int, str]:
+        async with app.state.sessionmaker() as s:
+            assert await improve_store.lineage(s, pid, target) >= {target, v2.number}
+            await improve_store.mark_reverted(s, pid, target)
+            await s.commit()
+        got = {i.id: i.status for i in await _rows(app, ids.values())}
+        return {n: got[i] for n, i in ids.items()}
+
+    assert await revert_to(v4) == {v3: "live", v4: "live", v5: "reverted"}
+    assert await revert_to(v3) == {v3: "live", v4: "reverted", v5: "reverted"}
+    assert await revert_to(v5) == {v3: "reverted", v4: "reverted", v5: "live"}
+    assert await revert_to(v2.number) == {v3: "reverted", v4: "reverted", v5: "reverted"}

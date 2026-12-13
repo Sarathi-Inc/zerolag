@@ -563,3 +563,17 @@ async def test_review_header_has_the_next_number_without_feedback(app, monkeypat
     got = (await c.get(_url(pid, f"/{iid}"))).json()
     assert (got["status"], got["feedback"]) == ("review", [])
     assert got["proposedVersion"] == v2.number + 1
+
+
+async def test_retry_refused_on_an_older_template(app, monkeypatch):
+    c, _oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, REGRESSED)
+    assert (await c.get(_url(pid, f"/{iid}"))).json()["canRetry"] is True
+    await _old_stamp(app, v2.build_id)  # the template moved on since the first attempt
+    r = await c.post(_url(pid, f"/{iid}/retry"), json={})
+    assert (r.status_code, r.json()["detail"]) == (
+        409,
+        "Rebuild the agent on the latest template first, then improve it.",
+    )
+    async with app.state.sessionmaker() as s:
+        assert (await s.get(Improvement, iid)).attempt == 1
+    assert not runs.busy(pid)

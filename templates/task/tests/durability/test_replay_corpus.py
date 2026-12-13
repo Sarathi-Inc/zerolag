@@ -12,7 +12,9 @@ import hashlib
 import importlib.util
 import json
 import shutil
+import sqlite3
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,37 @@ def verified(case: Path) -> dict:
     return manifest
 
 
+def moved_to_now(db: Path, task_id: str) -> None:
+    """Move every time in the copied task store forward, so the task was created a minute
+    ago and the gaps between its times stay the same. The corpus is a fixed recording: left
+    as recorded, the task passes the 24-hour expiry a day after recording, and recover()
+    ends it `interrupted` instead of forking it. The recording itself is never changed."""
+    con = sqlite3.connect(db)
+    try:
+        (created,) = con.execute("SELECT created_at FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        shift = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1) - _time(created)
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        for table in tables:
+            cols = [
+                c[1] for c in con.execute(f'PRAGMA table_info("{table}")') if c[2] == "DATETIME"
+            ]
+            for col in cols:
+                rows = con.execute(
+                    f'SELECT rowid, "{col}" FROM "{table}" WHERE "{col}" IS NOT NULL'
+                )
+                con.executemany(
+                    f'UPDATE "{table}" SET "{col}" = ? WHERE rowid = ?',
+                    [(str(_time(v) + shift), rowid) for rowid, v in rows.fetchall()],
+                )
+        con.commit()
+    finally:
+        con.close()
+
+
+def _time(value: str) -> datetime:
+    return datetime.fromisoformat(value).replace(tzinfo=None)
+
+
 def test_the_corpus_has_the_three_cases():
     assert [c.name for c in CASES] == ["batch_midway", "research_finalise", "research_midway"]
     for case in CASES:
@@ -75,6 +108,7 @@ def test_replay_corpus(tmp_path, case):
         data.mkdir()
         for name in m["files"]:
             shutil.copy2(case / name, data / name)
+        moved_to_now(data / "tasks.db", m["task_id"])
         agent.start()
         got = S.outcome(agent, m["task_id"], scenario)
         task = agent.request("GET", f"/_test/tasks/{m['task_id']}").json()

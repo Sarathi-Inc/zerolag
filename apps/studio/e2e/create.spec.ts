@@ -150,7 +150,7 @@ test("a request beyond the current level gets the decline, and no plan", async (
   await expect(log.getByText("What I can build today:")).toBeVisible();
   await expect(log.locator("strong", { hasText: "What I can build today:" })).toBeVisible();
   await expect(log.getByRole("listitem").filter({ hasText: caps.can_build })).toBeVisible();
-  await expect(log.getByRole("listitem").filter({ hasText: "Teams of agents (Level 8)" })).toBeVisible();
+  await expect(log.getByRole("listitem").filter({ hasText: "Teams of agents (Level 9)" })).toBeVisible();
   await expect(log.getByText(/\*\*/)).toHaveCount(0);
   await expect(panel(page)).toHaveCount(0);
   await expect(log.getByRole("button", { name: "View plan" })).toHaveCount(0);
