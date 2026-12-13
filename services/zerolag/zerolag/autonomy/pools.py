@@ -29,6 +29,7 @@ from zerolag.generate.runner import (
     _cap_message,
     run_cases,
 )
+from zerolag.improve.gate import READY_CORE, READY_HIDDEN
 from zerolag.proxy.tokens import issue_token
 from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
@@ -54,10 +55,11 @@ WRITER_UNREACHED = "Zerolag couldn't reach the model to write tests for this age
 NONE_KEPT = "None of the tests written for this agent caught a broken version of it. Try again."
 GEN_FAILED = "Writing tests for this agent didn't finish. Try again."
 INTERRUPTED = "Writing tests for this agent was interrupted. Try again."
-SUMMARY = {
-    "core": "Added a core test written by Zerolag.",
-    "hidden": "Added a hidden test written by Zerolag.",
-}
+PARTIAL = (
+    "Zerolag kept {core} core and {hidden} hidden tests that catch mistakes; this agent needs at "
+    "least {need_core} core and {need_hidden} hidden. Try again to write more."
+)
+WROTE = "Zerolag wrote {core} core and {hidden} hidden tests for this agent."
 
 SYSTEM = (
     "You write test cases for one AI agent. The agent's plan is inside the <plan> block and "
@@ -364,8 +366,20 @@ async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
     try:
         status, error = "ready", None
         try:
-            if await _generate(app, project_id, owner_id) == 0:
+            have = await _generate(app, project_id, owner_id)
+            if have["core"] + have["hidden"] == 0:
                 status, error = "failed", NONE_KEPT
+            elif have["core"] < READY_CORE or have["hidden"] < READY_HIDDEN:
+                # below the minimum: Try again writes only what is missing
+                status, error = (
+                    "failed",
+                    PARTIAL.format(
+                        core=have["core"],
+                        hidden=have["hidden"],
+                        need_core=READY_CORE,
+                        need_hidden=READY_HIDDEN,
+                    ),
+                )
         except (PoolsFailed, CapReached, StartFailed, SearchUnavailable, ConnectionsError) as e:
             status, error = "failed", str(e) or GEN_FAILED
         except asyncio.CancelledError:  # a shutdown: record it, then let the cancel go on
@@ -379,8 +393,9 @@ async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
         _generating.discard(project_id)
 
 
-async def _generate(app: Any, project_id: str, owner_id: str) -> int:
-    """Write and store the missing pool cases; the number of pool cases the agent has after."""
+async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
+    """Write and store the missing pool cases (existing ones are kept); how many core and
+    hidden cases the agent has after. One Changes line notes what was stored."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         plan = await saved.plan_data(db, project_id)
@@ -391,6 +406,7 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> int:
     have = {p: sum(1 for r in rows if r.pool == p) for p in ("core", "hidden")}
     wanted = {"core": N_CORE, "hidden": N_HIDDEN}
     total = len(rows)
+    wrote = {"core": 0, "hidden": 0}
     for pool in ("core", "hidden"):
         n = wanted[pool] - have[pool]
         if n <= 0 or total >= saved.MAX_SAVED_CASES:  # nothing missing, or no room left
@@ -404,9 +420,21 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> int:
             kept += [c for c, ok in zip(again, await teeth(app, project_id, owner_id, again)) if ok]
         stored = await _store(app, project_id, owner_id, pool, kept[:n])
         have[pool] += stored
+        wrote[pool] += stored
         total += stored
         existing += kept
-    return have["core"] + have["hidden"]
+    if wrote["core"] or wrote["hidden"]:
+        await _note(app, project_id, owner_id, WROTE.format(**wrote))
+    return have
+
+
+async def _note(app: Any, project_id: str, owner_id: str, summary: str) -> None:
+    """One Changes line for a writing, in its own transaction."""
+    async with app.state.sessionmaker() as s:
+        if await s.get(Project, project_id) is None:
+            return
+        await versions_store.record_change(s, project_id, owner_id, "case_added", summary)
+        await s.commit()
 
 
 async def _store(
@@ -422,7 +450,7 @@ async def _store(
                 return stored
             try:
                 await versions_store.add_saved_case(
-                    s, app.state.settings, project, owner_id, "generated", case, SUMMARY[pool], pool
+                    s, app.state.settings, project, owner_id, "generated", case, None, pool
                 )
             except CaseRefused:
                 await s.rollback()

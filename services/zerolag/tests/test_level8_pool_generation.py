@@ -17,7 +17,7 @@ from zerolag.proxy.tokens import ModelToken
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
-from zerolag.versions.models import SavedCase
+from zerolag.versions.models import AgentChange, AgentVersion, SavedCase
 
 
 @pytest.fixture(autouse=True)
@@ -118,7 +118,8 @@ async def test_generate_pools_keeps_only_cases_with_teeth(app, monkeypatch):
     ]
     assert {c["input"] for c in writer.calls[1][2]} >= {f"request {i}" for i in range(5)}
     row = await _autonomy(app, pid)
-    assert (row.pools_status, row.pools_error) == ("ready", None)
+    # no hidden test kept: below the minimum, so Try again is offered
+    assert (row.pools_status, row.pools_error) == ("failed", PARTIAL_5_0)
     async with app.state.sessionmaker() as s:
         sources = set(await s.scalars(select(SavedCase.source).where(SavedCase.project_id == pid)))
     assert sources == {"generated"}
@@ -145,7 +146,73 @@ async def test_generate_pools_skips_duplicates_and_cap(app, monkeypatch):
     await pools.generate_pools(app, pid, oid)
     assert await _pools(app, pid) == {"learn": 1, "core": 3}
     row = await _autonomy(app, pid)
-    assert row.pools_status == "ready"
+    assert row.pools_status == "failed" and row.pools_error.startswith("Zerolag kept 3 core and 0")
+
+
+PARTIAL_5_0 = (
+    "Zerolag kept 5 core and 0 hidden tests that catch mistakes; this agent needs at least 3 core "
+    "and 5 hidden. Try again to write more."
+)
+
+
+async def _changes(app, pid: str) -> list[str]:
+    async with app.state.sessionmaker() as s:
+        rows = await s.scalars(
+            select(AgentChange.summary)
+            .where(AgentChange.project_id == pid, AgentChange.kind == "case_added")
+            .order_by(AgentChange.created_at, AgentChange.id)
+        )
+        return list(rows)
+
+
+async def test_fill_ready_notes_one_changes_line(app, monkeypatch):
+    pid, oid = await _agent(app)
+    _fake(monkeypatch, FakeWriter(), FakeTeeth())
+    await pools.generate_pools(app, pid, oid)
+    assert (await _autonomy(app, pid)).pools_status == "ready"
+    assert await _changes(app, pid) == ["Zerolag wrote 5 core and 5 hidden tests for this agent."]
+
+
+async def test_nothing_stored_notes_no_changes_line(app, monkeypatch):
+    pid, oid = await _agent(app)
+    _fake(monkeypatch, FakeWriter(), FakeTeeth(*([[False] * 5] * 4)))
+    await pools.generate_pools(app, pid, oid)
+    assert await _changes(app, pid) == []
+
+
+async def test_partial_then_try_again_writes_only_what_is_missing(app, monkeypatch):
+    pid, oid = await _agent(app)
+    _fake(monkeypatch, FakeWriter(only=("core",)), FakeTeeth())
+    await pools.generate_pools(app, pid, oid)
+    row = await _autonomy(app, pid)
+    assert (row.pools_status, row.pools_error) == ("failed", PARTIAL_5_0)
+    async with app.state.sessionmaker() as s:
+        core_ids = set(
+            await s.scalars(
+                select(SavedCase.id).where(SavedCase.project_id == pid, SavedCase.pool == "core")
+            )
+        )
+
+    # Try again, with a writer that also writes hidden tests
+    writer = FakeWriter()
+    writer.next = 100  # fresh inputs, not duplicates of the core ones
+    _fake(monkeypatch, writer, FakeTeeth())
+    await pools.generate_pools(app, pid, oid)
+    assert [(p, n) for p, n, _ in writer.calls] == [("hidden", 5)]  # core already complete
+    assert await _pools(app, pid) == {"core": 5, "hidden": 5}
+    async with app.state.sessionmaker() as s:
+        kept = set(
+            await s.scalars(
+                select(SavedCase.id).where(SavedCase.project_id == pid, SavedCase.pool == "core")
+            )
+        )
+    assert kept == core_ids
+    row = await _autonomy(app, pid)
+    assert (row.pools_status, row.pools_error) == ("ready", None)
+    assert await _changes(app, pid) == [
+        "Zerolag wrote 5 core and 0 hidden tests for this agent.",
+        "Zerolag wrote 0 core and 5 hidden tests for this agent.",
+    ]
 
 
 async def test_nothing_with_teeth_fails_with_a_sentence(app, monkeypatch):
@@ -373,3 +440,60 @@ async def test_teeth_replays_an_employee_with_the_broken_instructions(app, monke
     case = {"input": "Summarise my inbox", "checks": [{"kind": "judge", "rubric": "r"}]}
     assert await pools.teeth(app, employee.project_id, owner, [case]) == [False]
     assert seen["plan"].role.instructions == pools.BROKEN_PROMPT and seen["rules"] == ""
+
+
+async def _ready_build(app, pid: str, oid: str) -> str:
+    async with app.state.sessionmaker() as s:
+        b = Build(project_id=pid, owner_id=oid, prd_version=1, status="building")
+        s.add(b)
+        await s.commit()
+        return b.id
+
+
+async def test_finished_plan_build_starts_writing_once(app, monkeypatch):
+    """A chat or io agent's plan build that ends ready triggers test writing, once; a template
+    rebuild or an agent that already has core tests doesn't."""
+    from zerolag.generate import build as build_mod
+
+    await _enable(app)
+    started: list[str] = []
+
+    async def fake_generate(app_, project_id, owner_id):
+        started.append(project_id)
+
+    monkeypatch.setattr(pools, "generate_pools", fake_generate)
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="building")
+
+    await build_mod._finish(app, pid, await _ready_build(app, pid, oid), None, "ready", None)
+    await pools.wait_idle()
+    assert started == [pid]
+
+    # a template rebuild makes a `template` version: nothing starts
+    await build_mod._finish(
+        app, pid, await _ready_build(app, pid, oid), None, "ready", None, template_rebuild=True
+    )
+    await pools.wait_idle()
+    assert started == [pid]
+
+    # a failed build makes no version: nothing starts
+    await build_mod._finish(app, pid, await _ready_build(app, pid, oid), None, "build_failed", "x")
+    await pools.wait_idle()
+    assert started == [pid]
+
+    # a new plan build with core tests already there: nothing starts
+    async with app.state.sessionmaker() as s:
+        await saved.add_case(s, app.state.settings, pid, oid, "generated", _case(7), pool="core")
+        await s.commit()
+    await build_mod._finish(app, pid, await _ready_build(app, pid, oid), None, "ready", None)
+    await pools.wait_idle()
+    assert started == [pid]
+    async with app.state.sessionmaker() as s:
+        kinds = list(
+            await s.scalars(
+                select(AgentVersion.kind)
+                .where(AgentVersion.project_id == pid)
+                .order_by(AgentVersion.number)
+            )
+        )
+    assert kinds == ["plan", "template", "plan"]
