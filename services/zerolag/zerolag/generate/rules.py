@@ -84,15 +84,18 @@ def join_items(items: list[str]) -> str:
 
 
 def _text(op: dict[str, object]) -> str:
+    """An add's or edit's text as exactly one item (a leading "- " is dropped). Text that would
+    read back as several items is refused: one operation changes one item."""
     text = op.get("text")
     if not isinstance(text, str):
         raise BadOps(BAD_OPS)
     text = text.strip()
-    if (inner := _bullet(text.splitlines()[0] if text else "")) is not None:
-        text = "\n".join([inner, *text.splitlines()[1:]]).strip()  # a leading "- " is dropped
-    if not text:
+    if _bullet(text.splitlines()[0] if text else "") is None:
+        text = "- " + text
+    items = rule_items(text)
+    if len(items) != 1:
         raise BadOps(BAD_OPS)
-    return text
+    return items[0]
 
 
 def apply_ops(items: list[str], ops: object) -> list[str]:

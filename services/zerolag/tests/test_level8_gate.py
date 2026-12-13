@@ -357,3 +357,76 @@ def test_gate_sentences():
     assert gate_mod.GATE_BLOCKED == "This proposal fails a check that can't be waived: {rule}."
     assert gate_mod.RULE_TEXT["reach"] == "it changes more than the learned rules"
     assert gate_mod.RULE_TEXT["clean"] == "a rule talks about tests or approvals"
+
+
+TOOL = {"name": "web_search", "description": "Search the web.", "input_schema": {"type": "object"}}
+
+
+async def _reach_with(app, monkeypatch, change):
+    """A review where the base build offers TOOL and the candidate's agent.yaml is the base's
+    with `change(data)` applied."""
+    import yaml
+    from sqlalchemy import select
+    from test_improve_run import FakeBuild
+
+    from zerolag.generate.models import BuildFile
+
+    async def edit(s, build_id, fn):
+        f = await s.scalar(
+            select(BuildFile).where(BuildFile.build_id == build_id, BuildFile.path == "agent.yaml")
+        )
+        data = yaml.safe_load(f.content)
+        fn(data)
+        f.content = yaml.safe_dump(data)
+
+    class Edited(FakeBuild):
+        async def __call__(self, app_, project_id, prd_version, slots):
+            async with app_.state.sessionmaker() as s:
+                await edit(s, self.source, lambda d: d.update(tools=[TOOL]))
+                await s.commit()
+            b = await super().__call__(app_, project_id, prd_version, slots)
+            async with app_.state.sessionmaker() as s:
+                await edit(s, b.id, change)
+                await s.commit()
+            return b
+
+    _c, _pid, _iid, _fr, row = await _reviewed(app, monkeypatch, fake_build=Edited())
+    return row
+
+
+async def test_tool_text_alone_keeps_reach(app, monkeypatch):
+    # Zerolag's registry text for a tool changed since the base build: not the improver's doing
+    def change(data):
+        data["tools"] = [{**TOOL, "description": "Search the web, newer words."}]
+
+    row = await _reach_with(app, monkeypatch, change)
+    assert (row.gate_passed, row.gate_rule) == (True, None)
+
+
+async def test_a_different_tool_fails_reach(app, monkeypatch):
+    def change(data):
+        data["tools"] = [{**TOOL, "name": "read_page"}]
+
+    row = await _reach_with(app, monkeypatch, change)
+    assert (row.gate_passed, row.gate_rule) == (False, "reach")
+
+
+async def test_a_changed_model_fails_reach(app, monkeypatch):
+    def change(data):
+        data["model"] = "some-other-model"
+
+    row = await _reach_with(app, monkeypatch, change)
+    assert (row.gate_passed, row.gate_rule) == (False, "reach")
+
+
+async def test_a_changed_cases_slot_fails_reach(app, monkeypatch):
+    from test_improve_run import FakeBuild
+
+    class Cases(FakeBuild):
+        async def __call__(self, app_, project_id, prd_version, slots):
+            return await super().__call__(
+                app_, project_id, prd_version, {**slots, "tests/cases.yaml": "- other\n"}
+            )
+
+    _c, _pid, _iid, _fr, row = await _reviewed(app, monkeypatch, fake_build=Cases())
+    assert (row.gate_passed, row.gate_rule) == (False, "reach")

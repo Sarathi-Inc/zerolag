@@ -23,6 +23,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+import yaml
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
@@ -604,18 +605,37 @@ async def _rescore(
             e["score"], c["score"] = again
 
 
+def _reach_view(files: dict[str, str]) -> Any:
+    """What a build can reach, for comparing a candidate with its base: agent.yaml parsed with
+    each tool reduced to its name (a tool's description and schema are Zerolag's registry text
+    at render time, not the improver's doing), every non-prompt slot, and the prompt without its
+    learned rules. None when agent.yaml can't be read."""
+    try:
+        agent = yaml.safe_load(files.get("agent.yaml") or "")
+    except yaml.YAMLError:
+        return None
+    if not isinstance(agent, dict):
+        return None
+    tools = agent.get("tools") or []
+    agent = {
+        **agent,
+        "tools": [t.get("name") if isinstance(t, dict) else t for t in tools]
+        if isinstance(tools, list)
+        else tools,
+    }
+    slots = {p: files.get(p) for p in SLOT_PATHS if p != "prompt.md"}
+    return agent, slots, split_rules(files.get("prompt.md", ""))[0]
+
+
 async def _same_reach(app: Any, base_build_id: str | None, cand_build_id: str | None) -> bool:
-    """The candidate changes only the learned rules: its agent.yaml is the base build's and its
-    prompt differs only in the rules section."""
+    """The candidate changes only the learned rules: the same agent.yaml (tools by name), the
+    same non-prompt slots, and a prompt that differs only in the rules section."""
     if base_build_id is None or cand_build_id is None:
         return False
     async with app.state.sessionmaker() as db:
-        base = await images.package_files(db, base_build_id)
-        cand = await images.package_files(db, cand_build_id)
-    return (
-        base.get("agent.yaml") == cand.get("agent.yaml")
-        and split_rules(base.get("prompt.md", ""))[0] == split_rules(cand.get("prompt.md", ""))[0]
-    )
+        base = _reach_view(await images.package_files(db, base_build_id))
+        cand = _reach_view(await images.package_files(db, cand_build_id))
+    return base is not None and base == cand
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:

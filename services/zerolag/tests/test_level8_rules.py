@@ -170,3 +170,20 @@ def test_bad_ops_and_dropped_rules_can_be_retried():
 
     for error in (rules.TOO_MANY_OPS, rules.BAD_OPS, DROPPED):
         assert routes._retryable(Improvement(status="failed", error=error, new_rules=None))
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "add", "text": "x\n- y\n- z\n- w\n* v"},
+        {"op": "edit", "item": 1, "text": "x\n  - y"},
+        {"op": "add", "text": "- x\n* y"},
+    ],
+)
+def test_one_operation_is_one_item(op):
+    with pytest.raises(BadOps):
+        apply_ops(["a"], [op])
+
+
+def test_a_multi_line_item_is_still_one_item():
+    assert apply_ops(["a"], [{"op": "edit", "item": 1, "text": "b\n   more"}]) == ["b\nmore"]
