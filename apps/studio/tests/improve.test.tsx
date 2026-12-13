@@ -136,12 +136,12 @@ describe("Improve review", () => {
   it("approving sends the edited sentence", async () => {
     const approve = vi.fn(async () => ({}) as Changes);
     await approveWith(approve, "p1", imp(), "  The agent greets people warmly.  ");
-    expect(approve).toHaveBeenCalledWith("p1", "i1", "The agent greets people warmly.");
+    expect(approve).toHaveBeenCalledWith("p1", "i1", "The agent greets people warmly.", false);
     // unchanged or empty: the server keeps its own sentence
     await approveWith(approve, "p1", imp(), imp().sentence ?? "");
-    expect(approve).toHaveBeenLastCalledWith("p1", "i1", undefined);
+    expect(approve).toHaveBeenLastCalledWith("p1", "i1", undefined, false);
     await approveWith(approve, "p1", imp(), "   ");
-    expect(approve).toHaveBeenLastCalledWith("p1", "i1", undefined);
+    expect(approve).toHaveBeenLastCalledWith("p1", "i1", undefined, false);
   });
 
   it("shows the stage and attempt while running, and no Improve button", () => {

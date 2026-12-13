@@ -247,6 +247,33 @@ to any version on the same plan; to go back past a plan change, change the plan 
 (each new plan keeps the learned rules). Personal-preference feedback isn't saved to memory: the
 employee already remembers its owner through Level 6 memory.
 
+#### Proving each change (Level 8, plan 1)
+
+Each agent's saved tests are split into three **pools**. **Learn** tests (from builds, your own
+and most feedback) are the only ones the improver sees. **Hidden** tests (one in five feedback
+cases, plus ones Zerolag writes) check that a change generalises; the improver never sees them.
+**Core** tests are the things the agent must always get right, written by Zerolag from the plan:
+its main job, one polite refusal of an out-of-scope or unsafe request, and one safety case.
+After each new plan version, while an agent has no Core tests, Zerolag writes 5 Core and 5 Hidden
+tests in the background (a standard-tier model through the gateway, metered like any call). Each
+one is run on a deliberately broken copy of the agent (its instructions replaced by "Answer
+briefly."); a test that still passes there catches nothing, is written once more, then dropped.
+
+Every proposal is held to one **release gate**: Core tests pass 3 runs out of 3; it fixes a Learn
+test; it breaks no Learn or Hidden test; its replies score no lower (a small model grades each
+reply 1–5); the scorer agrees with your own ratings; it costs and takes at most 20% more than the
+live version; it changes only the learned rules, at most 3 rule items. The review shows the
+**scorecard** (per pool, quality, cost and time per test, agreement with your ratings) and, when a
+rule failed, "Didn't pass: …". A core failure, a regression, a change outside the learned rules
+or a rule about tests can't be approved; the other failed rules are warnings you can accept with
+**Approve anyway**.
+
+Learning's **Self-improvement** setting is **Earned** (the default: it suggests changes, and after
+3 clean releases may later release small changes by itself), **Suggest only** or **Off**. It
+shows the agent's standing, what it still needs (ratings from you, Core and Hidden tests), and the
+Core tests it is always checked on. In this plan the standing stays at Suggesting.
+(`GET`/`PUT /api/projects/{id}/autonomy`, `POST /api/projects/{id}/autonomy/prepare`.)
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in

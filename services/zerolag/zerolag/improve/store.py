@@ -159,6 +159,7 @@ async def approved_details(db: AsyncSession, project_id: str) -> dict[int, dict[
             "candidateTotal": row.candidate_total,
             "approvedAt": _iso(row.approved_at),
             "diff": diff(row.old_rules or "", row.new_rules),
+            "trigger": row.trigger,
         }
         for row in rows
         if row.version_number is not None

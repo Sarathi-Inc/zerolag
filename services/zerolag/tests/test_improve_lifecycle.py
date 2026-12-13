@@ -274,7 +274,7 @@ async def test_changes_entry_shows_improvement_details(app, monkeypatch):
     assert imp["id"] == iid and imp["feedbackCount"] == len(ids)
     assert (imp["livePassed"], imp["liveTotal"]) == (1, 3)
     assert (imp["candidatePassed"], imp["candidateTotal"]) == (3, 3)
-    assert imp["approvedAt"] is not None
+    assert imp["approvedAt"] is not None and imp["trigger"] == "owner"
     assert {"op": "+", "text": GOOD_RULES} in imp["diff"]
     assert all("improvement" not in v for v in r.json()["versions"][1:])
     got = (await c.get(f"/api/projects/{pid}/changes")).json()

@@ -15,6 +15,7 @@ import {
   type LatestImprovement,
 } from "@/lib/data";
 import { inputPreview } from "@/components/studio/saved-tests";
+import { Scorecard, warningsOf } from "@/components/studio/scorecard";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -41,16 +42,17 @@ export function compareText(i: Pick<Improvement, "baseVersion" | "proposedVersio
 
 /**
  * Approve with the owner's sentence: sent only when they changed it (trimmed, not empty), so the
- * server otherwise keeps the improver's own.
+ * server otherwise keeps the improver's own. `acceptWarnings`: the owner chose Approve anyway.
  */
 export function approveWith(
-  approve: (projectId: string, iid: string, sentence?: string) => Promise<Changes>,
+  approve: (projectId: string, iid: string, sentence?: string, acceptWarnings?: boolean) => Promise<Changes>,
   projectId: string,
   imp: Pick<Improvement, "id" | "sentence">,
   edited: string,
+  acceptWarnings = false,
 ): Promise<Changes> {
   const s = edited.trim();
-  return approve(projectId, imp.id, s && s !== (imp.sentence ?? "").trim() ? s : undefined);
+  return approve(projectId, imp.id, s && s !== (imp.sentence ?? "").trim() ? s : undefined, acceptWarnings);
 }
 
 /**
@@ -272,7 +274,8 @@ export interface ImprovePanelViewProps {
   error: string | null;
   onSentence: (s: string) => void;
   onStart: () => void;
-  onApprove: () => void;
+  /** `acceptWarnings`: Approve anyway, accepting the gate's warnings */
+  onApprove: (acceptWarnings?: boolean) => void;
   onRetry: () => void;
   onDiscard: (reason: string) => void;
   /** an AI employee: the copy names it (it is never built or deployed) */
@@ -280,6 +283,7 @@ export interface ImprovePanelViewProps {
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
+  const warnings = imp.canApprove ? warningsOf(imp.scorecard) : [];
   return (
     <div aria-label="Proposal" role="region" className="flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -302,12 +306,29 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         <p className="text-xs font-medium tracking-[0.08em] text-muted uppercase">Learned rules</p>
         <Diff lines={imp.diff} />
       </div>
+      {imp.scorecard ? <Scorecard card={imp.scorecard} /> : null}
       <Results imp={imp} />
       <FeedbackBehind imp={imp} />
+      {warnings.length > 0 ? (
+        <div role="status" className="flex flex-col gap-1 rounded-input border border-border bg-surface-muted px-3 py-2 text-[13px] text-text">
+          <p className="font-medium">This change has warnings:</p>
+          <ul aria-label="Warnings" className="list-disc pl-5">
+            {warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button disabled={p.busy || !imp.canApprove} onClick={p.onApprove}>
-          Approve
-        </Button>
+        {warnings.length > 0 ? (
+          <Button disabled={p.busy} onClick={() => p.onApprove(true)}>
+            Approve anyway
+          </Button>
+        ) : (
+          <Button disabled={p.busy || !imp.canApprove} onClick={() => p.onApprove()}>
+            Approve
+          </Button>
+        )}
         {imp.canRetry ? (
           <Button variant="secondary" disabled={p.busy} onClick={p.onRetry}>
             Try again
@@ -454,12 +475,12 @@ export function ImprovePanel({
       onStart={() => void act(() => startImprovement(projectId), "Zerolag couldn't start the improvement — try again.")}
       onRetry={() => imp && void act(() => retryImprovement(projectId, imp.id), "Zerolag couldn't try again — try once more.")}
       onDiscard={(reason) => imp && void act(() => discardImprovement(projectId, imp.id, reason || undefined), "Zerolag couldn't discard it — try again.")}
-      onApprove={() =>
+      onApprove={(acceptWarnings) =>
         imp &&
         void act(
           () =>
             approveAndRefresh(
-              () => approveWith(approveImprovement, projectId, imp, sentence),
+              () => approveWith(approveImprovement, projectId, imp, sentence, acceptWarnings),
               () => getChanges(projectId),
               onChanges,
             ),

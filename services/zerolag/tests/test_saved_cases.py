@@ -61,7 +61,8 @@ async def test_build_cases_join_the_saved_set_once(app):
     assert len(rows) == 3 and {r.source for r in rows} == {"build"}
     body = (await c.get(f"/api/projects/{pid}/cases")).json()
     assert [x["case"]["example"] for x in body["cases"]] == [0, 1, 2]
-    assert set(body["cases"][0]) == {"id", "source", "case", "createdAt", "updatedAt"}
+    assert set(body["cases"][0]) == {"id", "source", "pool", "case", "createdAt", "updatedAt"}
+    assert body["cases"][0]["pool"] == "learn"
     assert body["cases"][0]["id"].startswith("cas_")
     async with app.state.sessionmaker() as s:
         loaded = await saved.load_cases(s, app, pid)

@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import {
+  casesInPool,
   checksSummary,
   followRun,
   inputPreview,
@@ -161,5 +162,34 @@ describe("latest run and removal", () => {
 
   it("asks before removing a saved case", () => {
     expect(REMOVE_QUESTION).toBe("Remove this saved test case? It can't be restored.");
+  });
+});
+
+describe("pools", () => {
+  const pooled: SavedTestsViewProps["cases"] = [
+    { ...base.cases![0], id: "a", pool: "learn", case: { example: 0, input: "learn me", checks: [] } },
+    { ...base.cases![0], id: "b", pool: "hidden", case: { example: 0, input: "hide me", checks: [] } },
+    { ...base.cases![0], id: "c", pool: "core", case: { example: 0, input: "core me", checks: [] } },
+  ];
+
+  it("labels each case with its pool; a hidden one says the improver never sees it", () => {
+    const h = html({ cases: pooled });
+    expect(h).toContain(">Learn<");
+    expect(h).toContain(">Hidden<");
+    expect(h).toContain(">Core<");
+    expect(h).toContain("The improver never sees this test.");
+    expect(h.match(/The improver never sees this test\./g)).toHaveLength(1);
+  });
+
+  it("filters by pool", () => {
+    expect(casesInPool(pooled!, "all").map((c) => c.id)).toEqual(["a", "b", "c"]);
+    expect(casesInPool(pooled!, "hidden").map((c) => c.id)).toEqual(["b"]);
+    // an older case without a pool is a Learn case
+    expect(casesInPool([{ ...base.cases![0], id: "x" }], "learn").map((c) => c.id)).toEqual(["x"]);
+    const h = html({ cases: pooled, poolFilter: "core" });
+    expect(h).toContain("core me");
+    expect(h).not.toContain("learn me");
+    expect(h).not.toContain("hide me");
+    expect(h).toContain('aria-label="Show tests from"');
   });
 });

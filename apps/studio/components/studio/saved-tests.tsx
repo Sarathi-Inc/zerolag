@@ -11,6 +11,7 @@ import {
   startCaseRun,
   updateCase,
   type AgentVersion,
+  type CasePool,
   type CaseRun,
   type SavedCase,
 } from "@/lib/data";
@@ -40,6 +41,18 @@ export function checksSummary(c: Record<string, unknown>): string {
   const checks = Array.isArray(c.checks) ? (c.checks as { kind?: string }[]) : [];
   if (checks.length === 0) return "No checks";
   return `${checks.length} ${checks.length === 1 ? "check" : "checks"}: ${checks.map((k) => (k.kind ?? "?").replace(/_/g, " ")).join(", ")}`;
+}
+
+export type PoolFilter = "all" | CasePool;
+
+/** Each pool's label in the saved tests. */
+export const POOL_LABEL: Record<CasePool, string> = { learn: "Learn", hidden: "Hidden", core: "Core" };
+
+export const HIDDEN_NOTE = "The improver never sees this test.";
+
+/** The cases in a pool ("all": every case); an older case without a pool is a Learn case. */
+export function casesInPool(cases: SavedCase[], pool: PoolFilter): SavedCase[] {
+  return pool === "all" ? cases : cases.filter((c) => (c.pool ?? "learn") === pool);
 }
 
 /** The confirmation before a saved case is removed. */
@@ -122,6 +135,9 @@ export interface SavedTestsViewProps {
   onRun: () => void;
   /** an AI employee: its saved tests come from feedback, not builds */
   employee?: boolean;
+  /** which pool is shown (default: all) */
+  poolFilter?: PoolFilter;
+  onPoolFilter?: (pool: PoolFilter) => void;
 }
 
 function RunResults({ run }: { run: CaseRun }) {
@@ -159,6 +175,8 @@ function RunResults({ run }: { run: CaseRun }) {
 
 /** The saved tests section, drawn from its state (the container holds the state). */
 export function SavedTestsView(p: SavedTestsViewProps) {
+  const filter = p.poolFilter ?? "all";
+  const shown = p.cases ? casesInPool(p.cases, filter) : [];
   return (
     <section aria-labelledby="saved-h" className="flex flex-col gap-4">
       <div>
@@ -191,11 +209,30 @@ export function SavedTestsView(p: SavedTestsViewProps) {
                 : "No saved tests yet. They are copied from each ready build, or add your own."}
             </p>
           ) : (
+            <>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="pool-filter" className="text-[13px] text-muted">
+                Show
+              </label>
+              <select
+                id="pool-filter"
+                aria-label="Show tests from"
+                value={filter}
+                onChange={(e) => p.onPoolFilter?.(e.target.value as PoolFilter)}
+                className="rounded-input border border-border bg-bg px-2 py-1.5 text-[13px] text-text"
+              >
+                <option value="all">All tests</option>
+                <option value="learn">Learn</option>
+                <option value="hidden">Hidden</option>
+                <option value="core">Core</option>
+              </select>
+            </div>
             <ul aria-label="Saved tests" className="divide-y divide-border rounded-card border border-border bg-surface">
-              {p.cases.map((c) => (
+              {shown.map((c) => (
                 <li key={c.id} className="flex flex-wrap items-start gap-3 p-4">
                   <div className="min-w-0 flex-1 basis-56">
                     <p className="text-[15px] text-text">
+                      <span className="mr-2 rounded-full bg-surface-muted px-2 py-0.5 align-middle text-xs font-medium text-text">{POOL_LABEL[c.pool ?? "learn"]}</span>
                       {inputPreview(c.case) || "(empty input)"}
                       {p.knownFailing?.has(c.id) ? (
                         <span className="ml-2 rounded-full bg-danger/10 px-2 py-0.5 align-middle text-xs font-medium text-danger">Known failing</span>
@@ -204,6 +241,7 @@ export function SavedTestsView(p: SavedTestsViewProps) {
                     <p className="text-[13px] text-muted">
                       {checksSummary(c.case)} · {c.source}
                     </p>
+                    {c.pool === "hidden" ? <p className="text-[13px] text-muted">{HIDDEN_NOTE}</p> : null}
                   </div>
                   <div className="flex shrink-0 gap-2">
                     <Button variant="secondary" onClick={() => p.onEdit(c)}>
@@ -216,6 +254,7 @@ export function SavedTestsView(p: SavedTestsViewProps) {
                 </li>
               ))}
             </ul>
+            </>
           )}
           {p.editor ? (
             <div className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4">
@@ -298,6 +337,7 @@ export function SavedTests({
   const [run, setRun] = useState<CaseRun | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SavedCase | null>(null);
+  const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
   const live = useRef(true);
 
   const runVersion = picked ?? current ?? versions[0]?.number ?? null;
@@ -397,6 +437,8 @@ export function SavedTests({
     <>
       <SavedTestsView
         employee={employee}
+        poolFilter={poolFilter}
+        onPoolFilter={setPoolFilter}
         cases={cases}
         unavailable={unavailable}
         editor={editor}

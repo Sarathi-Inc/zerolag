@@ -160,6 +160,9 @@ For each level:
 
 ## Level 8 — Self-evolving agent (next)
 
+> Status 2026-12-13: Level 8 plan 1 built (pools with teeth, quality scores, anchors, itemised
+> rules, the release gate and scorecard, the self-improvement setting; standing stays at Suggest).
+
 > Swapped with multi-agent on 2026-12-13 (user decision): the loop builds on Level 7 and makes
 > the "self-evolving" promise true; a team of agents does not need it first, and is safer once
 > each agent can watch and roll back itself. Design:
