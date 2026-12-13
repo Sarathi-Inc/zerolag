@@ -11,7 +11,12 @@ version only on cases saved since.
 
 Pools (Level 8): the improver is shown Learn cases only; Hidden and Core failures never reach
 its prompt. Core cases run three times on the candidate and pass only if every run passes
-cleanly (a pass on a rerun, flaky, counts as a failed run)."""
+cleanly (a pass on a rerun, flaky, counts as a failed run).
+
+The release gate (Level 8, `improve.gate`) then decides the proposal and builds its scorecard:
+a candidate that scores lower on a case is scored once more on both replies first, and the
+owner's own ratings (anchors) check that the scorer agrees with them. A core failure fails
+the gate's `core` rule; `regressions` counts only Learn and Hidden cases that broke."""
 
 import asyncio
 import logging
@@ -37,6 +42,8 @@ from zerolag.generate.rules import join_rules, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
 from zerolag.generate.templates import SLOT_PATHS
 from zerolag.improve import store
+from zerolag.improve.anchors import anchor_agreement, load_anchors
+from zerolag.improve.gate import GateInputs, evaluate_gate
 from zerolag.improve.improver import CannotImprove, FailingCase, propose, shown_failures
 from zerolag.improve.models import Improvement
 from zerolag.runtime import images
@@ -44,6 +51,7 @@ from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import CASE_POOLS, AgentVersion
 from zerolag.versions.runs import run_saved
+from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +70,7 @@ STAGE_RULES = "Writing new rules"
 STAGE_BUILD = "Building the candidate"
 STAGE_CANDIDATE = "Running the saved tests on the candidate"
 STAGE_RECHECK = "Checking differences again"
+STAGE_GATE = "Checking the proposal against the release standard"
 
 _tasks: dict[str, "asyncio.Task[None]"] = {}  # project id -> its improvement task
 
@@ -187,7 +196,7 @@ def _pool(value: Any) -> str:
 
 def _live_entries(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A run's results as entries: {caseId, input, passed, failures, flaky, pool, score, cost,
-    seconds} (the measures None when unknown)."""
+    seconds, output} (the measures None when unknown; the reply is never stored)."""
     return [
         {
             "caseId": r["caseId"],
@@ -199,6 +208,7 @@ def _live_entries(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "score": r.get("score"),
             "cost": r.get("cost_usd"),
             "seconds": r.get("seconds"),
+            "output": r.get("output") if isinstance(r.get("output"), str) else None,
         }
         for r in results
     ]
@@ -475,11 +485,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
 
     # 6. A case the candidate seems to break runs once more on both builds; it is a regression
     # only when the re-run agrees. Otherwise the candidate's re-run result stands. A core case
-    # is decided by its runs above: it breaks when it passed live and failed any run.
-    for e in live:
-        if e["pool"] == "core":
-            cid = e["caseId"]
-            candidate[cid]["regression"] = e["passed"] and not candidate[cid]["passed"]
+    # is decided by its runs above, by the gate's `core` rule: never a regression.
     differ = [
         e["caseId"]
         for e in live
@@ -496,8 +502,26 @@ async def _improve(app: Any, improvement_id: str) -> None:
             still_live = bool(live_again.get(cid, {}).get("passed"))
             candidate[cid] = {**again, "regression": still_live and not again["passed"]}
 
-    # 7. The proposal, for review.
+    # 7. The release gate: quality re-scored where the candidate seems worse, anchors, reach.
+    await _update(app, improvement_id, stage=STAGE_GATE)
+    async with app.state.sessionmaker() as db:
+        job = await runs._job(db, project_id)
+        anchors = await load_anchors(db, app.state.settings, project_id)
+    await _rescore(app, owner_id, project_id, job, live, candidate)
+    agreement = await anchor_agreement(app, owner_id, project_id, job, anchors)
     results = _comparison(live, candidate)
+    verdict = evaluate_gate(
+        GateInputs(
+            entries=results,
+            ops=proposal.ops,
+            rules_chars=len(proposal.rules),
+            anchors=agreement,
+            same_reach=employee or await _same_reach(app, base_build_id, cand_build_id),
+            rule_problem=None,  # the improver's clean-rules screen already dropped any
+        )
+    )
+
+    # 8. The proposal, for review.
     fixed = [r["caseId"] for r in results if not r["live"] and r["candidate"]]
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)
@@ -511,12 +535,87 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.live_total = len(results)
         row.candidate_passed = sum(1 for r in results if r["candidate"])
         row.candidate_total = len(results)
-        row.regressions = sum(1 for r in results if r["regression"])
+        row.regressions = sum(
+            1 for r in results if r["regression"] and r["pool"] in ("learn", "hidden")
+        )
+        row.gate_passed, row.gate_rule = verdict.passed, verdict.failed_rule
+        row.scorecard_ciphertext = seal(verdict.scorecard, app.state.settings)
         row.feedback_ids = item_ids
         row.status, row.stage, row.error = "review", None, None
         row.finished_at = datetime.now(UTC)
         await db.commit()
     await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+
+
+def _measured(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, str | None]:
+    """Each case's judge rubrics, joined (None when it has none), as its scorer saw them."""
+    wanted = set(case_ids)
+    out: dict[str, str | None] = {}
+    async with app.state.sessionmaker() as db:
+        for r in await saved.list_rows(db, project_id):
+            if r.id not in wanted:
+                continue
+            checks = saved.open_case(r, app.state.settings).get("checks") or []
+            rubrics = [
+                str(c.get("rubric"))
+                for c in checks
+                if isinstance(c, dict) and c.get("kind") == "judge" and c.get("rubric")
+            ]
+            out[r.id] = "\n".join(rubrics) or None
+    return out
+
+
+async def _rescore(
+    app: Any,
+    owner_id: str,
+    project_id: str,
+    job: str,
+    live: list[dict[str, Any]],
+    candidate: dict[str, dict[str, Any]],
+) -> None:
+    """A case the candidate scores lower on is scored once more on both replies; the second
+    pair stands when both scores come back (a reply not kept, from an earlier attempt, can't
+    be re-scored)."""
+    lower = [
+        e
+        for e in live
+        if (c := candidate.get(e["caseId"])) is not None
+        and _measured(e.get("score"))
+        and _measured(c.get("score"))
+        and c["score"] < e["score"]
+        and e.get("output")
+        and c.get("output")
+    ]
+    if not lower:
+        return
+    rubrics = await _rubrics(app, project_id, [e["caseId"] for e in lower])
+    for e in lower:
+        c = candidate[e["caseId"]]
+        rubric = rubrics.get(e["caseId"])
+        again = [
+            await score_reply(app, owner_id, job, e["input"], out, rubric, project_id=project_id)
+            for out in (e["output"], c["output"])
+        ]
+        if None not in again:
+            e["score"], c["score"] = again
+
+
+async def _same_reach(app: Any, base_build_id: str | None, cand_build_id: str | None) -> bool:
+    """The candidate changes only the learned rules: its agent.yaml is the base build's and its
+    prompt differs only in the rules section."""
+    if base_build_id is None or cand_build_id is None:
+        return False
+    async with app.state.sessionmaker() as db:
+        base = await images.package_files(db, base_build_id)
+        cand = await images.package_files(db, cand_build_id)
+    return (
+        base.get("agent.yaml") == cand.get("agent.yaml")
+        and split_rules(base.get("prompt.md", ""))[0] == split_rules(cand.get("prompt.md", ""))[0]
+    )
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:

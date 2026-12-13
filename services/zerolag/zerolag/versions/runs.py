@@ -164,9 +164,15 @@ def _wanted(loaded: list[tuple[str, Any, str]], case_ids: list[str] | None) -> l
 
 
 def _shown(results: list[Any], loaded: list[tuple[str, Any, str]]) -> list[dict[str, Any]]:
-    """The results as stored and returned: each with its case's id and pool."""
+    """The results as stored and returned: each with its case's id, pool and reply."""
     return [
-        {**r.to_dict(), "caseId": loaded[r.index][0], "pool": loaded[r.index][2]} for r in results
+        {
+            **r.to_dict(),
+            "output": r.output,
+            "caseId": loaded[r.index][0],
+            "pool": loaded[r.index][2],
+        }
+        for r in results
     ]
 
 

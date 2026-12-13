@@ -78,9 +78,13 @@ class FakeRuns:
 
 
 class FakeBuild:
+    """Stands in for `build_candidate`: a candidate build carrying the source build's files with
+    the given slots (as a real candidate: the base build's slots with new rules)."""
+
     def __init__(self, status="ready", error=None):
         self.status, self.error = status, error
         self.calls: list[tuple[int, dict[str, str]]] = []
+        self.source = ""  # _setup sets the base build
 
     async def __call__(self, app, project_id, prd_version, slots):
         self.calls.append((prd_version, dict(slots)))
@@ -100,6 +104,13 @@ class FakeBuild:
                 checks=[],
             )
             s.add(b)
+            await s.flush()
+            files = {
+                f.path: f.content
+                for f in await s.scalars(select(BuildFile).where(BuildFile.build_id == self.source))
+            }
+            files.update(slots)
+            s.add_all(BuildFile(build_id=b.id, path=p, content=c) for p, c in files.items())
             await s.commit()
             await s.refresh(b)
             return b
@@ -117,6 +128,7 @@ async def _setup(app, monkeypatch, fake_runs, fake_build=None, judge=None):
         fake_runs.ids[letter] = r.json()["id"]
     fake_runs.base = b2
     fake_build = fake_build or FakeBuild()
+    fake_build.source = fake_build.source or b2
     judge = judge or Judge(GOOD)
     app.state.assistant_model_caller = judge
     monkeypatch.setattr(improve_run, "run_saved", fake_runs)

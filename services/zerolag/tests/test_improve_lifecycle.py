@@ -282,7 +282,12 @@ async def test_changes_entry_shows_improvement_details(app, monkeypatch):
 
 
 async def test_approve_blocked_sentences(app, monkeypatch):
+    """A Level 7 proposal (made before the release gate) keeps its two refusals."""
     c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, REGRESSED)
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Improvement, iid)
+        row.gate_passed, row.gate_rule, row.scorecard_ciphertext = None, None, None
+        await s.commit()
     got = (await c.get(_url(pid, f"/{iid}"))).json()
     assert (got["canApprove"], got["approveBlocked"]) == (False, improve_routes.HAS_REGRESSIONS)
     async with app.state.sessionmaker() as s:

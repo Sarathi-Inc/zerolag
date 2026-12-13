@@ -207,6 +207,7 @@ async def test_employee_improve_to_review(app, monkeypatch):
         improve_run.STAGE_LIVE.format(n=1),
         improve_run.STAGE_RULES,
         improve_run.STAGE_CANDIDATE,
+        improve_run.STAGE_GATE,
     ]
     assert [rules for _b, _ids, rules in fake.calls] == ["", GOOD_RULES]
     # the improver saw the employee's instructions and its (empty) rules; then the rule screen
@@ -265,7 +266,7 @@ async def test_employee_regression_blocks_approve(app, monkeypatch):
     r = await c.post(f"/api/projects/{pid}/improvements/{body['id']}/approve", json={})
     assert r.status_code == 409
     assert r.json()["detail"] == (
-        "This proposal breaks saved tests that passed before, so it can't be approved."
+        "This proposal fails a check that can't be waived: it breaks tests that passed before."
     )
     assert len(await _versions(app, pid)) == 1
 

@@ -122,9 +122,14 @@ class CaseResult:
     score: int | None = None
     cost_usd: float | None = None
     seconds: float | None = None
+    # The reply reported (cut to MAX_OUTPUT_CHARS), for a second quality score in an
+    # improvement; never part of `to_dict` (a build keeps no replies).
+    output: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        shown = asdict(self)
+        del shown["output"]
+        return shown
 
 
 _KNOWLEDGE_PATH = "/tools/knowledge_search"
@@ -585,6 +590,7 @@ async def _run_case(
             output, usage = retry_output, retry_usage
         else:
             result = CaseResult(index, shown, passed=False, failures=failures)
+    result.output = output[:MAX_OUTPUT_CHARS]
     if usage is not None and usage["model"]:  # else no run was recorded: unknown
         result.cost_usd = _cost(app, usage)
         result.seconds = usage["latency_ms"] / 1000
