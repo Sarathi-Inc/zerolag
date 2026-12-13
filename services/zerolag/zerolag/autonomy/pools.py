@@ -109,7 +109,7 @@ def _shown_plan(plan: dict[str, Any]) -> str:
     return json.dumps(shown, ensure_ascii=False, indent=1)
 
 
-def _input_text(case: dict[str, Any]) -> str:
+def input_line(case: dict[str, Any]) -> str:
     """One line for a case's input (a conversation: its last user message)."""
     value = case.get("input")
     if isinstance(value, list):
@@ -124,7 +124,7 @@ def _prompt(plan: dict[str, Any], pool: str, n: int, avoid: list[dict[str, Any]]
     template = str(plan.get("template") or "")
     parts = [f"<plan>\n{_inert(_shown_plan(plan))}\n</plan>"]
     for case in avoid[-MAX_AVOID:]:
-        parts.append(f"<avoid>\n{_inert(_input_text(case)[:MAX_SHOWN])}\n</avoid>")
+        parts.append(f"<avoid>\n{_inert(input_line(case)[:MAX_SHOWN])}\n</avoid>")
     parts.append((CORE_ASK if pool == "core" else HIDDEN_ASK).format(n=n))
     parts.append(_shape(template))
     return "\n".join(parts)
