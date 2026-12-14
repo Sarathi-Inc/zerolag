@@ -202,3 +202,30 @@ runs (3 runs per core case make one flake fail the gate); the improver's operati
 sometimes invalid (a retry inside one attempt would absorb it); the improver doesn't answer
 `cannot` for a missing tool when failures say a tool wasn't used; and the scorer's quality
 grade can disagree with the owner's own format corrections.
+
+### Level 8 loop, after fix round 1 (2026-12-14)
+
+Code at `7dd457f`, same cases and settings. Results JSON:
+`evals/results/20261214T160030Z-loop.json` (git-ignored).
+
+**Passed 7 of 7, $1.3257.**
+
+| Case | Result | Cost |
+|---|---|---|
+| employee-missing-refusal | PASS | $0.3416 |
+| employee-wrong-format | PASS | $0.2811 |
+| employee-wrong-fact | PASS | $0.2467 |
+| employee-tone | PASS | $0.2284 |
+| chat-missing-policy | PASS | $0.0076 |
+| chat-too-long | PASS | $0.0112 |
+| employee-needs-a-tool | PASS (ended with a builder request) | $0.2092 |
+
+Fixed between the runs, each found from a run's evidence: judge and scorer answers with words
+around the JSON, read and asked for once more (`6586a98`); the scorer grades against the
+owner's own checks (`7226b2c`); the improver sees the agent's tools, so a missing tool becomes a
+builder request (`fec07b3`); an improver answer that can't be used is asked for once more
+(`2e914a7`); the gate compares cost and time on the cases both versions pass (`7dd457f`). An
+interrupted run and a 5/7 run ($1.3835: two `cost_time` failures) came before this one.
+
+Total spend for the day's loop eval work, including diagnosis: about $9.2 (Batch C about $4.65,
+fix round about $4.6).

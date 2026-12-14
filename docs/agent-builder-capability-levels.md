@@ -167,8 +167,9 @@ For each level:
 > Status 2026-12-14: plan 3 built: the agent starts improvements by itself (fixes waiting, a
 > weekly re-run, drift, removing unused rules) within a quarter of the daily cap, earns Automatic
 > after 3 clean releases and releases proven changes itself (the always-ask list still asks),
-> builder requests, clean-up of old candidates, and the loop's own evals. Level 8 is called built
-> after the loop evals pass and a 1–2 week pilot on 2–3 of the owner's agents.
+> builder requests, clean-up of old candidates, and the loop's own evals. The loop evals passed
+> 7 of 7 on 2026-12-14 (`services/zerolag/evals/BASELINE.md`). Level 8 is called built after a
+> 1–2 week pilot on 2–3 of the owner's agents.
 
 > Swapped with multi-agent on 2026-12-13 (user decision): the loop builds on Level 7 and makes
 > the "self-evolving" promise true; a team of agents does not need it first, and is safer once
