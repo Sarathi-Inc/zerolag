@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { DiffLine } from "./improvements";
+import type { DiffLine, ImprovementTrigger } from "./improvements";
 
 /** The approved improvement behind an `improve` version. */
 export interface VersionImprovement {
@@ -11,6 +11,7 @@ export interface VersionImprovement {
   candidateTotal: number;
   approvedAt: string | null;
   diff: DiffLine[];
+  trigger?: ImprovementTrigger;
 }
 
 /** One saved build of an agent. */
@@ -47,9 +48,14 @@ export interface Changes {
 export type CaseSource = string;
 
 /** A saved test case: `case` is the editable JSON (input, checks, …). */
+/** Learn: the improver may see it; Hidden: held out from the improver; Core: must always pass. */
+export type CasePool = "learn" | "hidden" | "core";
+
 export interface SavedCase {
   id: string;
   source: CaseSource;
+  /** missing on an older answer: a Learn case */
+  pool?: CasePool;
   case: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;

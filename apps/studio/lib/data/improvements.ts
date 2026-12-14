@@ -18,6 +18,38 @@ export interface ImprovementResult {
   failures: string[];
 }
 
+/** One pool's results on the candidate. */
+export interface PoolScore {
+  passed: number;
+  total: number;
+  fixed: number;
+  broken: number;
+}
+
+/** Live against candidate; null when not measured on both sides. */
+export interface Measure {
+  live: number | null;
+  candidate: number | null;
+}
+
+/** The release gate's scorecard (Level 8). */
+export interface Scorecard {
+  pools: { learn: PoolScore; hidden: PoolScore; core: PoolScore };
+  score: Measure;
+  cost: Measure;
+  seconds: Measure;
+  anchors: { agreed: number; judged: number; ready: boolean };
+  /** failingLive: core tests failing on the live version as well (a warning, not a block) */
+  core: { ready: boolean; failingLive?: number };
+  rules: { ops: number; chars: number };
+  /** the first failed rule, null when it passed */
+  failedRule: string | null;
+  failed: string[];
+}
+
+/** Who started an improvement: the owner, or the agent (fixes waiting, weekly check, results dropped). */
+export type ImprovementTrigger = "owner" | "fixes" | "weekly" | "drift";
+
 export type ImprovementStatus = "running" | "review" | "failed" | "approved" | "discarded";
 
 /** An improvement: running, a proposal waiting for review, or how it ended. */
@@ -46,6 +78,11 @@ export interface Improvement {
   /** why Approve is off, as the server's sentence; null when it can be approved */
   approveBlocked: string | null;
   canRetry: boolean;
+  trigger?: ImprovementTrigger;
+  /** null before the release gate ran (a Level 7 proposal) */
+  gatePassed?: boolean | null;
+  gateRule?: string | null;
+  scorecard?: Scorecard | null;
   createdAt: string | null;
   finishedAt: string | null;
 }
@@ -69,9 +106,13 @@ export const startImprovement = (id: string) => api<Improvement>(base(id), { met
 
 export const retryImprovement = (id: string, iid: string) => api<Improvement>(`${one(id, iid)}/retry`, { method: "POST", body: {} });
 
-/** Approve the proposal, with the owner's edited sentence when given; answers with the Changes. */
-export const approveImprovement = (id: string, iid: string, sentence?: string) =>
-  api<Changes>(`${one(id, iid)}/approve`, { method: "POST", body: sentence ? { sentence } : {} });
+/** Approve the proposal, with the owner's edited sentence when given, accepting the gate's
+ *  warnings when asked; answers with the Changes. */
+export const approveImprovement = (id: string, iid: string, sentence?: string, acceptWarnings = false) =>
+  api<Changes>(`${one(id, iid)}/approve`, {
+    method: "POST",
+    body: { ...(sentence ? { sentence } : {}), ...(acceptWarnings ? { acceptWarnings: true } : {}) },
+  });
 
 export const discardImprovement = (id: string, iid: string, reason?: string) =>
   api<Improvement>(`${one(id, iid)}/discard`, { method: "POST", body: reason ? { reason } : {} });

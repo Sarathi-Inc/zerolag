@@ -7,13 +7,23 @@ rules (`versions.runs.run_saved` with no build).
 It holds the agent's one run slot (shared with saved test runs, `versions.runs`). Each step sets
 `stage` and commits in a short session; no session is held across a model call, a build or a
 case run. A pass on a retry (attempt > 1) reuses the stored live results, and runs the live
-version only on cases saved since."""
+version only on cases saved since.
+
+Pools (Level 8): the improver is shown Learn cases only; Hidden and Core failures never reach
+its prompt. Core cases run three times on the candidate and pass only if every run passes
+cleanly (a pass on a rerun, flaky, counts as a failed run).
+
+The release gate (Level 8, `improve.gate`) then decides the proposal and builds its scorecard:
+a candidate that scores lower on a case is scored once more on both replies first, and the
+owner's own ratings (anchors) check that the scorer agrees with them. A core failure fails
+the gate's `core` rule; `regressions` counts only Learn and Hidden cases that broke."""
 
 import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
+import yaml
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
@@ -33,25 +43,35 @@ from zerolag.generate.rules import join_rules, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
 from zerolag.generate.templates import SLOT_PATHS
 from zerolag.improve import store
+from zerolag.improve.anchors import anchor_agreement, load_anchors
+from zerolag.improve.gate import GateInputs, evaluate_gate
 from zerolag.improve.improver import CannotImprove, FailingCase, propose, shown_failures
 from zerolag.improve.models import Improvement
 from zerolag.runtime import images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import CASE_POOLS, AgentVersion
 from zerolag.versions.runs import run_saved
+from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
 
 INTERRUPTED = "The improvement was interrupted."
 FAILED = "The improvement couldn't finish."
 NOTHING_TO_IMPROVE = "Every saved test already passes, so there is nothing to improve."
+NOTHING_TO_LEARN = (
+    "Only hidden or core tests fail, and the improver doesn't see those. "
+    "Add feedback or edit the tests."
+)
+CORE_RUNS = 3  # a core case passes only when every one of these candidate runs passes cleanly
+CORE_NOT_STEADY = "It didn't pass all 3 runs on the candidate."
 
 STAGE_LIVE = "Running the saved tests on v{n}"
 STAGE_RULES = "Writing new rules"
 STAGE_BUILD = "Building the candidate"
 STAGE_CANDIDATE = "Running the saved tests on the candidate"
 STAGE_RECHECK = "Checking differences again"
+STAGE_GATE = "Checking the proposal against the release standard"
 
 _tasks: dict[str, "asyncio.Task[None]"] = {}  # project id -> its improvement task
 
@@ -170,14 +190,26 @@ async def _run(app: Any, improvement_id: str) -> None:
         await _fail(app, improvement_id, FAILED)
 
 
+def _pool(value: Any) -> str:
+    """A result's pool; one without a known pool (older results) is a Learn case."""
+    return value if value in CASE_POOLS else "learn"
+
+
 def _live_entries(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A run's results as live entries: {caseId, input, passed, failures}."""
+    """A run's results as entries: {caseId, input, passed, failures, flaky, pool, score, cost,
+    seconds, output} (the measures None when unknown; the reply is never stored)."""
     return [
         {
             "caseId": r["caseId"],
             "input": r["input"],
             "passed": bool(r["passed"]),
             "failures": list(r.get("failures") or []),
+            "flaky": bool(r.get("flaky")),
+            "pool": _pool(r.get("pool")),
+            "score": r.get("score"),
+            "cost": r.get("cost_usd"),
+            "seconds": r.get("seconds"),
+            "output": r.get("output") if isinstance(r.get("output"), str) else None,
         }
         for r in results
     ]
@@ -187,24 +219,44 @@ def _comparison(
     live: list[dict[str, Any]], candidate: dict[str, dict[str, Any]] | None
 ) -> list[dict[str, Any]]:
     """The sealed per-case results. `failures` are the live version's when it fails the case,
-    otherwise the candidate's (so a regression shows what broke)."""
+    otherwise the candidate's (so a regression shows what broke). Each carries its pool and
+    both sides' score, cost and seconds; a core case its candidate runs (`coreRuns`)."""
     out = []
     for e in live:
         c = (candidate or {}).get(e["caseId"])
         cand_ok = bool(c and c["passed"])
         regression = bool(c and c.get("regression"))
         failures = e["failures"] if not e["passed"] else (c["failures"] if c else [])
-        out.append(
-            {
-                "caseId": e["caseId"],
-                "input": e["input"],
-                "live": e["passed"],
-                "candidate": cand_ok,
-                "regression": regression,
-                "failures": failures,
-            }
-        )
+        entry = {
+            "caseId": e["caseId"],
+            "input": e["input"],
+            "live": e["passed"],
+            "candidate": cand_ok,
+            "regression": regression,
+            "failures": failures,
+            "pool": e["pool"],
+            "liveScore": e.get("score"),
+            "candidateScore": c.get("score") if c else None,
+            "liveCost": e.get("cost"),
+            "candidateCost": c.get("cost") if c else None,
+            "liveSeconds": e.get("seconds"),
+            "candidateSeconds": c.get("seconds") if c else None,
+        }
+        if c and "coreRuns" in c:
+            entry["coreRuns"] = list(c["coreRuns"])
+        out.append(entry)
     return out
+
+
+def _core_verdict(runs_of_case: list[dict[str, Any]]) -> tuple[list[bool], list[str]]:
+    """A core case's candidate runs as ([clean pass per run], failures). A run missing from a
+    re-run counts as failed; a flaky pass is a failed run."""
+    clean = [bool(r["passed"]) and not r["flaky"] for r in runs_of_case]
+    clean += [False] * (CORE_RUNS - len(clean))
+    failures = next((r["failures"] for r in runs_of_case if not r["passed"]), [])
+    if not all(clean) and not failures:
+        failures = [CORE_NOT_STEADY]
+    return clean, failures
 
 
 def _stored(app: Any, row: Improvement) -> list[dict[str, Any]] | None:
@@ -292,10 +344,18 @@ async def _improve(app: Any, improvement_id: str) -> None:
                 "input": r["input"],
                 "passed": bool(r["live"]),
                 "failures": list(r.get("failures") or []) if not r["live"] else [],
+                "flaky": False,
+                "pool": _pool(r.get("pool")),
+                "score": r.get("liveScore"),
+                "cost": r.get("liveCost"),
+                "seconds": r.get("liveSeconds"),
             }
             for r in stored
         ]
-        regressed_before = [r for r in stored if r.get("regression")]
+        # The improver hears about Learn regressions only.
+        regressed_before = [
+            r for r in stored if r.get("regression") and _pool(r.get("pool")) == "learn"
+        ]
         # A case saved since the stored run has no live result yet: run just those.
         async with app.state.sessionmaker() as db:
             saved_ids = [r.id for r in await saved.list_rows(db, project_id)]
@@ -323,10 +383,13 @@ async def _improve(app: Any, improvement_id: str) -> None:
             live_total=len(live),
         )
 
-    # 2. Nothing fails: nothing to improve.
-    failing = [e for e in live if not e["passed"]]
-    if not failing:
+    # 2. Nothing fails: nothing to improve. Only failing Learn cases can be shown to the
+    # improver: Hidden and Core failures never reach its prompt.
+    if all(e["passed"] for e in live):
         raise _Fail(NOTHING_TO_IMPROVE)
+    failing = [e for e in live if not e["passed"] and e["pool"] == "learn"]
+    if not failing:
+        raise _Fail(NOTHING_TO_LEARN)
 
     # 3. The improver writes new rules.
     await _update(app, improvement_id, stage=STAGE_RULES)
@@ -404,9 +467,31 @@ async def _improve(app: Any, improvement_id: str) -> None:
     }
     live = [e for e in live if e["caseId"] in candidate]  # a case removed meanwhile drops out
 
+    # Core cases run CORE_RUNS times in all on the candidate; each must pass every time.
+    core_ids = [e["caseId"] for e in live if e["pool"] == "core"]
+    if core_ids:
+        core_runs = {cid: [candidate[cid]] for cid in core_ids}
+        for _ in range(CORE_RUNS - 1):
+            for r in _live_entries(await on_candidate(core_ids)):
+                if r["caseId"] in core_runs:
+                    core_runs[r["caseId"]].append(r)
+        for cid, of_case in core_runs.items():
+            clean, failures = _core_verdict(of_case)
+            candidate[cid] = {
+                **candidate[cid],
+                "passed": all(clean),
+                "failures": [] if all(clean) else failures,
+                "coreRuns": clean,
+            }
+
     # 6. A case the candidate seems to break runs once more on both builds; it is a regression
-    # only when the re-run agrees. Otherwise the candidate's re-run result stands.
-    differ = [e["caseId"] for e in live if e["passed"] and not candidate[e["caseId"]]["passed"]]
+    # only when the re-run agrees. Otherwise the candidate's re-run result stands. A core case
+    # is decided by its runs above, by the gate's `core` rule: never a regression.
+    differ = [
+        e["caseId"]
+        for e in live
+        if e["pool"] != "core" and e["passed"] and not candidate[e["caseId"]]["passed"]
+    ]
     if differ:
         await _update(app, improvement_id, stage=STAGE_RECHECK)
         live_again = {r["caseId"]: r for r in _live_entries(await on_live(differ))}
@@ -418,8 +503,26 @@ async def _improve(app: Any, improvement_id: str) -> None:
             still_live = bool(live_again.get(cid, {}).get("passed"))
             candidate[cid] = {**again, "regression": still_live and not again["passed"]}
 
-    # 7. The proposal, for review.
+    # 7. The release gate: quality re-scored where the candidate seems worse, anchors, reach.
+    await _update(app, improvement_id, stage=STAGE_GATE)
+    async with app.state.sessionmaker() as db:
+        job = await runs._job(db, project_id)
+        anchors = await load_anchors(db, app.state.settings, project_id)
+    await _rescore(app, owner_id, project_id, job, live, candidate)
+    agreement = await anchor_agreement(app, owner_id, project_id, job, anchors)
     results = _comparison(live, candidate)
+    verdict = evaluate_gate(
+        GateInputs(
+            entries=results,
+            ops=proposal.ops,
+            rules_chars=len(proposal.rules),
+            anchors=agreement,
+            same_reach=employee or await _same_reach(app, base_build_id, cand_build_id),
+            rule_problem=None,  # the improver's clean-rules screen already dropped any
+        )
+    )
+
+    # 8. The proposal, for review.
     fixed = [r["caseId"] for r in results if not r["live"] and r["candidate"]]
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)
@@ -433,12 +536,106 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.live_total = len(results)
         row.candidate_passed = sum(1 for r in results if r["candidate"])
         row.candidate_total = len(results)
-        row.regressions = sum(1 for r in results if r["regression"])
+        row.regressions = sum(
+            1 for r in results if r["regression"] and r["pool"] in ("learn", "hidden")
+        )
+        row.gate_passed, row.gate_rule = verdict.passed, verdict.failed_rule
+        row.scorecard_ciphertext = seal(verdict.scorecard, app.state.settings)
         row.feedback_ids = item_ids
         row.status, row.stage, row.error = "review", None, None
         row.finished_at = datetime.now(UTC)
         await db.commit()
     await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+
+
+def _measured(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, str | None]:
+    """Each case's judge rubrics, joined (None when it has none), as its scorer saw them."""
+    wanted = set(case_ids)
+    out: dict[str, str | None] = {}
+    async with app.state.sessionmaker() as db:
+        for r in await saved.list_rows(db, project_id):
+            if r.id not in wanted:
+                continue
+            checks = saved.open_case(r, app.state.settings).get("checks") or []
+            rubrics = [
+                str(c.get("rubric"))
+                for c in checks
+                if isinstance(c, dict) and c.get("kind") == "judge" and c.get("rubric")
+            ]
+            out[r.id] = "\n".join(rubrics) or None
+    return out
+
+
+async def _rescore(
+    app: Any,
+    owner_id: str,
+    project_id: str,
+    job: str,
+    live: list[dict[str, Any]],
+    candidate: dict[str, dict[str, Any]],
+) -> None:
+    """A case the candidate scores lower on is scored once more on both replies; the second
+    pair stands when both scores come back (a reply not kept, from an earlier attempt, can't
+    be re-scored)."""
+    lower = [
+        e
+        for e in live
+        if (c := candidate.get(e["caseId"])) is not None
+        and _measured(e.get("score"))
+        and _measured(c.get("score"))
+        and c["score"] < e["score"]
+        and e.get("output")
+        and c.get("output")
+    ]
+    if not lower:
+        return
+    rubrics = await _rubrics(app, project_id, [e["caseId"] for e in lower])
+    for e in lower:
+        c = candidate[e["caseId"]]
+        rubric = rubrics.get(e["caseId"])
+        again = [
+            await score_reply(app, owner_id, job, e["input"], out, rubric, project_id=project_id)
+            for out in (e["output"], c["output"])
+        ]
+        if None not in again:
+            e["score"], c["score"] = again
+
+
+def _reach_view(files: dict[str, str]) -> Any:
+    """What a build can reach, for comparing a candidate with its base: agent.yaml parsed with
+    each tool reduced to its name (a tool's description and schema are Zerolag's registry text
+    at render time, not the improver's doing), every non-prompt slot, and the prompt without its
+    learned rules. None when agent.yaml can't be read."""
+    try:
+        agent = yaml.safe_load(files.get("agent.yaml") or "")
+    except yaml.YAMLError:
+        return None
+    if not isinstance(agent, dict):
+        return None
+    tools = agent.get("tools") or []
+    agent = {
+        **agent,
+        "tools": [t.get("name") if isinstance(t, dict) else t for t in tools]
+        if isinstance(tools, list)
+        else tools,
+    }
+    slots = {p: files.get(p) for p in SLOT_PATHS if p != "prompt.md"}
+    return agent, slots, split_rules(files.get("prompt.md", ""))[0]
+
+
+async def _same_reach(app: Any, base_build_id: str | None, cand_build_id: str | None) -> bool:
+    """The candidate changes only the learned rules: the same agent.yaml (tools by name), the
+    same non-prompt slots, and a prompt that differs only in the rules section."""
+    if base_build_id is None or cand_build_id is None:
+        return False
+    async with app.state.sessionmaker() as db:
+        base = _reach_view(await images.package_files(db, base_build_id))
+        cand = _reach_view(await images.package_files(db, cand_build_id))
+    return base is not None and base == cand
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:

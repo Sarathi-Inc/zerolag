@@ -30,6 +30,7 @@ from zerolag.versions import cases as saved
 from zerolag.versions import store as versions_store
 from zerolag.versions.judge import judge_check
 from zerolag.versions.models import CaseRun
+from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
 
@@ -118,22 +119,21 @@ async def run_saved(
     rules: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
-    results carry their `caseId`. With no build (an AI employee), replay them on the current
-    version's plan with `rules` (default: that version's learned rules). Short DB session
+    results carry their `caseId` and `pool`. With no build (an AI employee), replay them on the
+    current version's plan with `rules` (default: that version's learned rules). Short DB session
     only before the cases run. Raises ConnectionsError, CapReached, StartFailed,
     SearchUnavailable, or TimeoutError with the plain sentence when the run's own deadline
-    passes."""
+    passes. Each result carries its quality score (graded against the agent's job), cost and
+    time."""
     if build_id is None:
         return await _replay_saved(app, project_id, owner_id, case_ids, rules)
     async with app.state.sessionmaker() as db:
+        job = await _job(db, project_id)
         loaded = await saved.load_cases(db, app, project_id)
         build = await db.get(Build, build_id)
         files = await images.package_files(db, build_id)
         tools = await agents.tools_of(db, build) if build is not None else []
-    if case_ids is not None:
-        wanted = set(case_ids)
-        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
-    ids = [cid for cid, _ in loaded]
+    loaded = _wanted(loaded, case_ids)
     lifetime = run_lifetime(len(loaded))
     try:
         async with asyncio.timeout(lifetime.total_seconds()):
@@ -141,17 +141,45 @@ async def run_saved(
                 app,
                 owner_id,
                 files,
-                [c for _, c in loaded],
+                [c for _, c, _ in loaded],
                 lambda _result: None,
                 project_id=project_id,
                 tools=tools,
                 judge=partial(judge_check, app, owner_id, project_id=project_id),
                 token_lifetime=lifetime,
+                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
             )
     except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
         minutes = math.ceil(lifetime.total_seconds() / 60)
         raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
-    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+    return _shown(results, loaded)
+
+
+def _wanted(loaded: list[tuple[str, Any, str]], case_ids: list[str] | None) -> list:
+    """The loaded cases with the given ids (all when None), in saved order."""
+    if case_ids is None:
+        return loaded
+    wanted = set(case_ids)
+    return [entry for entry in loaded if entry[0] in wanted]
+
+
+def _shown(results: list[Any], loaded: list[tuple[str, Any, str]]) -> list[dict[str, Any]]:
+    """The results as stored and returned: each with its case's id, pool and reply."""
+    return [
+        {
+            **r.to_dict(),
+            "output": r.output,
+            "caseId": loaded[r.index][0],
+            "pool": loaded[r.index][2],
+        }
+        for r in results
+    ]
+
+
+async def _job(db: Any, project_id: str) -> str:
+    """The agent's one-line purpose, from its latest plan ("" when it has none)."""
+    job = (await saved.plan_data(db, project_id)).get("job")
+    return job if isinstance(job, str) else ""
 
 
 NO_VERSION = "This AI employee has no version yet. Approve its plan first."
@@ -175,21 +203,26 @@ async def _replay_saved(
         plan = await load_plan(db, project_id, version.prd_version)
         if rules is None:
             rules = version.rules or ""
+        job = await _job(db, project_id)
         loaded = await saved.load_employee_cases(db, app, project_id)
-    if case_ids is not None:
-        wanted = set(case_ids)
-        loaded = [(cid, c) for cid, c in loaded if cid in wanted]
-    ids = [cid for cid, _ in loaded]
+    loaded = _wanted(loaded, case_ids)
     lifetime = run_lifetime(len(loaded))
     try:
         async with asyncio.timeout(lifetime.total_seconds()):
             results = await replay.replay_cases(
-                app, owner_id, project_id, plan, rules, [c for _, c in loaded], lifetime
+                app,
+                owner_id,
+                project_id,
+                plan,
+                rules,
+                [c for _, c, _ in loaded],
+                lifetime,
+                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
             )
     except TimeoutError:
         minutes = math.ceil(lifetime.total_seconds() / 60)
         raise TimeoutError(f"The test run took longer than {minutes} minutes.") from None
-    return [{**r.to_dict(), "caseId": ids[r.index]} for r in results]
+    return _shown(results, loaded)
 
 
 async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:

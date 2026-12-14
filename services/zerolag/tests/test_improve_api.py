@@ -10,13 +10,13 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from test_commit_before_response import ProbeOnResponse
 from test_generate_build import _login
-from test_improve_run import GOOD, FakeBuild, FakeRuns, _items, _old_stamp, _setup
+from test_improve_run import GOOD, GOOD_RULES, FakeBuild, FakeRuns, _items, _old_stamp, _setup
 
 from zerolag.accounts.models import User
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate import build as build_mod
-from zerolag.generate.models import Build, BuildFile
+from zerolag.generate.models import Build
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import Improvement
 from zerolag.runtime import deploy
@@ -74,8 +74,8 @@ async def test_start_then_review_then_approve_makes_the_next_version(app, monkey
     assert got["proposedVersion"] == v2.number + 1
     assert (got["livePassed"], got["candidatePassed"], got["regressions"]) == (1, 3, 0)
     assert (got["canApprove"], got["canRetry"]) == (True, False)
-    assert got["newRules"] == GOOD["rules"] and got["sentence"] == GOOD["sentence"]
-    assert {"op": "+", "text": GOOD["rules"]} in got["diff"]
+    assert got["newRules"] == GOOD_RULES and got["sentence"] == GOOD["sentence"]
+    assert {"op": "+", "text": GOOD_RULES} in got["diff"]
     assert len(got["results"]) == 3 and got["error"] is None
     assert sorted(f["id"] for f in got["feedback"]) == sorted(ids.values())
     assert all(f["status"] == "proposed" for f in got["feedback"])
@@ -123,23 +123,24 @@ async def test_approve_refused_with_regression(app, monkeypatch):
     c, _oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, REGRESSED)
     got = (await c.get(_url(pid, f"/{iid}"))).json()
     assert (got["regressions"], got["canApprove"], got["canRetry"]) == (1, False, True)
-    r = await c.post(_url(pid, f"/{iid}/approve"), json={})
+    r = await c.post(_url(pid, f"/{iid}/approve"), json={"acceptWarnings": True})
     assert (r.status_code, r.json()["detail"]) == (
         409,
-        "This proposal breaks saved tests that passed before, so it can't be approved.",
+        "This proposal fails a check that can't be waived: it breaks tests that passed before.",
     )
     assert (await c.get(f"/api/projects/{pid}/changes")).json()["current"] == v2.number
 
 
-async def test_approve_refused_without_gain(app, monkeypatch):
+async def test_approve_without_gain_needs_accepting(app, monkeypatch):
+    # Level 8: no gain is a gate warning the owner may accept, not a refusal
     same = ({"a": True, "b": False, "c": False}, {"a": True, "b": False, "c": False})
     c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch, same)
     got = (await c.get(_url(pid, f"/{iid}"))).json()
-    assert (got["status"], got["canApprove"]) == ("review", False)
+    assert (got["status"], got["gateRule"], got["canApprove"]) == ("review", "gain", True)
     r = await c.post(_url(pid, f"/{iid}/approve"), json={})
     assert (r.status_code, r.json()["detail"]) == (
         409,
-        "This proposal doesn't pass more saved tests than the live version.",
+        "This proposal has warnings: it doesn't fix a failing test. Approve again to accept them.",
     )
 
 
@@ -278,7 +279,7 @@ async def test_retry_refused_without_regression_or_late_failure(app, monkeypatch
     # a candidate that didn't build is retryable
     async with app.state.sessionmaker() as s:
         row = await s.get(Improvement, iid)
-        row.error, row.new_rules = "The candidate didn't build.", GOOD["rules"]
+        row.error, row.new_rules = "The candidate didn't build.", GOOD_RULES
         await s.commit()
     assert (await c.get(_url(pid, f"/{iid}"))).json()["canRetry"] is True
     r = await c.post(_url(pid, f"/{iid}/retry"), json={})
@@ -421,7 +422,6 @@ async def test_unreadable_results_are_a_sentence(app, monkeypatch):
 
 async def test_writes_committed_before_response(app, monkeypatch):
     c, _oid, pid, _v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
-    probed_iid = iid
     probed = ProbeOnResponse(app)
     raw = httpx.AsyncClient(transport=httpx.ASGITransport(app=probed), base_url="http://test")
     raw.cookies.update(dict(c.cookies))
@@ -456,12 +456,7 @@ async def test_writes_committed_before_response(app, monkeypatch):
     assert probed.result == "discarded"
 
     # a start: the row exists by the time the response goes out (from the approved candidate,
-    # which carries a package as a real one does)
-    async with app.state.sessionmaker() as s:
-        cand = (await s.get(Improvement, probed_iid)).candidate_build_id
-        files = list(await s.scalars(select(BuildFile).where(BuildFile.build_id == _v2.build_id)))
-        s.add_all(BuildFile(build_id=cand, path=f.path, content=f.content) for f in files)
-        await s.commit()
+    # which carries a package as a real one does: FakeBuild copies the base build's)
 
     async def started(body: bytes) -> str | None:
         import json
@@ -490,22 +485,8 @@ async def test_fake_build_used(app, monkeypatch):
 
 
 class FilesBuild(FakeBuild):
-    """A candidate that carries a source build's files, its tests/cases.yaml among them (as a
-    real candidate does: the base build's slots with new rules)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.source = ""
-
-    async def __call__(self, app, project_id, prd_version, slots):
-        b = await super().__call__(app, project_id, prd_version, slots)
-        async with app.state.sessionmaker() as s:
-            files = list(
-                await s.scalars(select(BuildFile).where(BuildFile.build_id == self.source))
-            )
-            s.add_all(BuildFile(build_id=b.id, path=f.path, content=f.content) for f in files)
-            await s.commit()
-        return b
+    """A candidate that carries a source build's files, its tests/cases.yaml among them (every
+    FakeBuild does now: the base build's files with the given slots)."""
 
 
 async def test_approve_keeps_build_cases_the_owner_removed_out(app, monkeypatch):

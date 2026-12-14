@@ -13,6 +13,7 @@ Model turns go through the model gateway under one `preview` token per run, mete
 owner like a Test run."""
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -26,7 +27,7 @@ from zerolag.employees.cases import EmployeeCase
 from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.prompt import system_prompt
 from zerolag.generate.cases import Judge, evaluate
-from zerolag.generate.runner import CapReached, _cap_message, _revoke_shielded
+from zerolag.generate.runner import CapReached, ScoreFn, _cap_message, _revoke_shielded
 from zerolag.proxy.tokens import issue_token
 from zerolag.versions.judge import judge_check
 
@@ -57,6 +58,11 @@ class ReplayResult:
     output: str = ""
     tools_called: list[str] = field(default_factory=list)
     input: str = ""  # the case's input text
+    # Measured (Level 8): the 1-5 quality score (only when a scorer ran), the model turns'
+    # cost and the case's time.
+    score: int | None = None
+    cost_usd: float | None = None
+    seconds: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """The keys a built agent's `CaseResult` gives (improve and the Studio read either
@@ -68,6 +74,9 @@ class ReplayResult:
             "flaky": False,
             "failures": list(self.failures),
             "needs_documents": False,
+            "score": self.score,
+            "cost_usd": self.cost_usd,
+            "seconds": self.seconds,
             "output": self.output,
             "toolsCalled": list(self.tools_called),
         }
@@ -165,30 +174,47 @@ async def replay_case(
     index: int,
     call: jobs.ModelCall,
     judge: JudgeFn,
+    scorer: ScoreFn | None = None,
 ) -> ReplayResult:
     """Replay one case (a dict from `validate_employee_case`) and check its answer. `judge`
-    grades the `judge` checks. A model error is the case's failure; `CapReached` (from `call`
-    or `judge`) propagates."""
+    grades the `judge` checks; `scorer`, when given, scores the answer 1-5. The result carries
+    the model turns' cost and the case's time. A model error is the case's failure;
+    `CapReached` (from `call`, `judge` or `scorer`) propagates."""
     parsed = EmployeeCase.model_validate(case)
     called: list[str] = []
+    spent: list[float] = []
+
+    async def metered(*args: Any, **kwargs: Any) -> jobs.ModelReply:
+        reply = await call(*args, **kwargs)
+        spent.append(float(reply.cost_usd))
+        return reply
+
+    started = time.monotonic()
     try:
         output, failure = await asyncio.wait_for(
-            _loop(app, plan, rules, parsed, call, called), CASE_TIMEOUT_S
+            _loop(app, plan, rules, parsed, metered, called), CASE_TIMEOUT_S
         )
     except TimeoutError:
         output, failure = "", TOO_SLOW
     except jobs.ModelError as e:
         output, failure = "", e.sentence
+    seconds = time.monotonic() - started
     if failure is not None:
-        return ReplayResult(index, False, [failure], output, called, parsed.input)
-    trace = [{"name": n, "called": True} for n in called]
-    failures = evaluate(parsed, output, trace)  # type: ignore[arg-type]  # reads .checks only
-    for check in parsed.checks:
-        if isinstance(check, Judge) and (
-            verdict := await judge(check.rubric, parsed.input, output)
-        ):
-            failures.append(verdict)
-    return ReplayResult(index, not failures, failures, output, called, parsed.input)
+        failures = [failure]
+    else:
+        trace = [{"name": n, "called": True} for n in called]
+        failures = evaluate(parsed, output, trace)  # type: ignore[arg-type]  # reads .checks only
+        for check in parsed.checks:
+            if isinstance(check, Judge) and (
+                verdict := await judge(check.rubric, parsed.input, output)
+            ):
+                failures.append(verdict)
+    result = ReplayResult(index, not failures, failures, output, called, parsed.input)
+    result.cost_usd, result.seconds = sum(spent), seconds
+    if scorer is not None and output:
+        rubrics = [c.rubric for c in parsed.checks if isinstance(c, Judge)]
+        result.score = await scorer(parsed.input, output, "\n".join(rubrics) or None)
+    return result
 
 
 def _capped(app: Any, owner_id: str, call: jobs.ModelCall) -> jobs.ModelCall:
@@ -215,9 +241,11 @@ async def replay_cases(
     rules: str,
     cases: list[dict],
     lifetime: timedelta,
+    scorer: ScoreFn | None = None,
 ) -> list[ReplayResult]:
     """Replay `cases` one at a time under one `preview` token that lives `lifetime`, revoked
-    at the end. Raises `CapReached` when the daily cap refuses a call."""
+    at the end, scoring each answer when a `scorer` is given. Raises `CapReached` when the
+    daily cap refuses a call."""
     async with app.state.sessionmaker() as s:
         plaintext, token = await issue_token(
             s,
@@ -238,7 +266,7 @@ async def replay_cases(
     try:
         call = _capped(app, owner_id, model_caller(app, plaintext))
         return [
-            await replay_case(app, owner_id, project_id, plan, rules, case, i, call, judge)
+            await replay_case(app, owner_id, project_id, plan, rules, case, i, call, judge, scorer)
             for i, case in enumerate(cases)
         ]
     finally:

@@ -195,6 +195,7 @@ def _case_json(row: SavedCase, settings: Any) -> dict[str, Any]:
     return {
         "id": row.id,
         "source": row.source,
+        "pool": row.pool,
         "case": saved.open_case(row, settings),
         "createdAt": _iso(row.created_at),
         "updatedAt": _iso(row.updated_at),

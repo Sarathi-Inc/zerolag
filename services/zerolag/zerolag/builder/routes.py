@@ -295,6 +295,11 @@ async def approve_project(
         if before is not None and after is not None and after.id != before.id:
             # A new plan version made a new version: a waiting improvement is stale.
             await close_proposals(request.app, project.id)
+        if after is not None and (before is None or after.id != before.id):
+            # Level 8: its Hidden and Core tests are written in the background when it has none.
+            from zerolag.autonomy import pools  # pools run agents, which import this module
+
+            pools.after_plan_version(request.app, project.id, project.owner_id)
         return await _draft(db, project)
 
     override = body.model_tier if body else None

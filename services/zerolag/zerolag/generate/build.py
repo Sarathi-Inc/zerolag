@@ -548,8 +548,10 @@ async def _finish(
 ) -> None:
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
-    the old version closes; a candidate records its own outcome only."""
-    new_version = False
+    the old version closes; a candidate records its own outcome only. A new plan version
+    starts writing the agent's Hidden and Core tests when it has none."""
+    new_version = plan_version = False
+    owner_id = ""
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -596,6 +598,7 @@ async def _finish(
                         summary = plan_summary(build.prd_version, rules_kept=True)
                     await add_version(s, build, kind, app.state.settings, summary)
                     new_version = True
+                    plan_version, owner_id = kind == "plan", build.owner_id
             project = await s.get(Project, project_id)
             if not candidate and project is not None and project.status == "building":
                 project.status = status
@@ -605,6 +608,19 @@ async def _finish(
         return
     if new_version:
         await close_proposals(app, project_id)
+    if plan_version:
+        _after_plan_version(app, project_id, owner_id)
+
+
+def _after_plan_version(app: FastAPI, project_id: str, owner_id: str) -> None:
+    """A new plan version: write the agent's Hidden and Core tests in the background (Level 8)
+    when it has none. Never raises."""
+    from zerolag.autonomy import pools  # pools run the agent, which imports the build
+
+    try:
+        pools.after_plan_version(app, project_id, owner_id)
+    except Exception:
+        log.exception("could not start writing tests for project %s", project_id)
 
 
 async def close_proposals(app: FastAPI, project_id: str) -> None:

@@ -3,13 +3,24 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from zerolag.db import Base
 from zerolag.ids import new_id
 
 IMPROVEMENT_STATUSES = ("running", "review", "failed", "approved", "discarded")
+# What started it: the owner, or (Level 8) new fixes, the weekly check or drift.
+IMPROVEMENT_TRIGGERS = ("owner", "fixes", "weekly", "drift")
 
 
 def _now() -> datetime:
@@ -25,6 +36,7 @@ class Improvement(Base):
     __table_args__ = (
         CheckConstraint(_in("status", IMPROVEMENT_STATUSES), name="ck_improvements_status"),
         CheckConstraint("attempt BETWEEN 1 AND 3", name="ck_improvements_attempt"),
+        CheckConstraint(_in("trigger", IMPROVEMENT_TRIGGERS), name="ck_improvements_trigger"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("imp"))
@@ -57,6 +69,11 @@ class Improvement(Base):
     error: Mapped[str | None] = mapped_column(Text, default=None)
     discard_reason: Mapped[str | None] = mapped_column(Text, default=None)
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)  # on approval
+    trigger: Mapped[str] = mapped_column(String, default="owner", server_default="owner")
+    # The release gate's verdict: None until it has run; `gate_rule` is the first failed rule.
+    gate_passed: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    gate_rule: Mapped[str | None] = mapped_column(String, default=None)
+    scorecard_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)  # sealed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

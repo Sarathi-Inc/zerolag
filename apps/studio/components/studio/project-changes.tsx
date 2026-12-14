@@ -49,6 +49,20 @@ export function learningIntro(employee: boolean): string {
 /** Shown in place of saved tests for an agent that can't have them (a long-running agent). */
 export const NO_SAVED_TESTS = "Saved tests aren't available for this kind of agent.";
 
+/** Who started an improvement. */
+export function triggerText(trigger: string | undefined): string {
+  switch (trigger) {
+    case "fixes":
+      return "Started by the agent: fixes waiting";
+    case "weekly":
+      return "Started by the agent: weekly check";
+    case "drift":
+      return "Started by the agent: results dropped";
+    default:
+      return "Started by you";
+  }
+}
+
 export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
 
 /** What an approved improvement came from, how it compared, and its instruction change. */
@@ -57,7 +71,7 @@ function ImprovementDetails({ i }: { i: VersionImprovement }) {
   return (
     <div className="mt-1 flex flex-col gap-1 text-[13px] text-muted">
       <p>
-        {[fromFeedbackText(i.feedbackCount), `${i.livePassed}/${i.liveTotal} → ${i.candidatePassed}/${i.candidateTotal}`, approved ? `Approved ${approved}` : null]
+        {[triggerText(i.trigger), fromFeedbackText(i.feedbackCount), `${i.livePassed}/${i.liveTotal} → ${i.candidatePassed}/${i.candidateTotal}`, approved ? `Approved ${approved}` : null]
           .filter(Boolean)
           .join(" · ")}
       </p>

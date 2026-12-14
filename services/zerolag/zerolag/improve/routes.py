@@ -21,6 +21,7 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
+from zerolag.generate import rules
 from zerolag.generate.build import (
     TEMPLATE_FIRST_MESSAGE,
     build_running,
@@ -29,7 +30,7 @@ from zerolag.generate.build import (
 )
 from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.rules import split_rules
-from zerolag.improve import improver, store
+from zerolag.improve import gate, improver, screen, store
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import Improvement
 from zerolag.proxy.limits import effective_cap, spent_today
@@ -58,6 +59,8 @@ NO_VERSION = "Build the agent before improving it."
 REVIEW_WAITING = "Approve or discard the proposal that's waiting first."
 NO_CASES = "Add saved test cases first: Improve needs them to measure the change."
 NOT_IN_REVIEW = "Only a proposal waiting for review can be approved."
+# A Level 7 proposal (made before the release gate) is held to these two; a Level 8 one to the
+# gate (`improve.gate`): its blocking rules refuse, its other failed rules need accepting.
 HAS_REGRESSIONS = "This proposal breaks saved tests that passed before, so it can't be approved."
 NO_GAIN = "This proposal doesn't pass more saved tests than the live version."
 STALE = "The agent changed since this proposal was made. Start a new one."
@@ -74,12 +77,17 @@ _IMPROVER_FAILURES = (
     improver.TOO_LONG,
     improver.NOTHING,
     improver.UNREACHED,
+    rules.TOO_MANY_OPS,
+    rules.BAD_OPS,
+    screen.DROPPED,
 )
 
 
 class ApproveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sentence: str | None = Field(default=None, min_length=1, max_length=improver.MAX_SENTENCE)
+    # The owner accepts the gate's warnings (failed rules they may waive).
+    accept_warnings: bool = Field(default=False, alias="acceptWarnings")
 
 
 class DiscardBody(BaseModel):
@@ -98,24 +106,71 @@ def _now() -> datetime:
 # --- reading ------------------------------------------------------------------------------------
 
 
-def _retryable(row: Improvement) -> bool:
-    """From review with regressions, or failed at or after the improver step."""
+def _retryable(row: Improvement, card: dict[str, Any] | None = None) -> bool:
+    """From review with regressions or a core case the candidate broke (one the live version
+    passes), or failed at or after the improver step. A core case failing on the live version
+    too can't be fixed by a retry: the improver never sees core cases."""
     if row.status == "review":
-        return row.regressions > 0
+        return row.regressions > 0 or (row.gate_rule == "core" and _core_broken(card))
     if row.status == "failed":
         return row.new_rules is not None or row.error in _IMPROVER_FAILURES
     return False
 
 
-async def _approve_blocked(db: Any, row: Improvement) -> str | None:
+def _core_broken(card: dict[str, Any] | None) -> bool:
+    """Whether the scorecard shows a core case the candidate broke; True when it can't be read
+    (the gate's `core` rule then stands for it)."""
+    if card is None:
+        return True
+    core = (card.get("pools") or {}).get("core") or {}
+    broken = core.get("broken")
+    return not isinstance(broken, int) or broken > 0
+
+
+def _scorecard(settings: Any, row: Improvement) -> dict[str, Any] | None:
+    """The gate's scorecard; None before the gate ran (a Level 7 proposal) or when it can't be
+    opened."""
+    if row.scorecard_ciphertext is None:
+        return None
+    try:
+        card = feedback_store.open_sealed(row.scorecard_ciphertext, settings)
+    except ConnectionsError:
+        return None
+    return card if isinstance(card, dict) else None
+
+
+def _gate_failed(row: Improvement, card: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """(blocking, warnings) from the gate's failed rules; a scorecard that can't be read falls
+    back to the first failed rule and the regression count."""
+    failed = card.get("failed") if card is not None else None
+    if not isinstance(failed, list):
+        failed = [row.gate_rule] if row.gate_rule else []
+        if row.regressions > 0:
+            failed.append("regression")
+    return gate.split_failed([str(r) for r in failed])
+
+
+def _blocked_sentence(row: Improvement, card: dict[str, Any] | None) -> str | None:
+    """The sentence refusing an approval the gate (or, before it, Level 7) can't allow."""
+    if row.gate_passed is None:
+        if row.regressions > 0:
+            return HAS_REGRESSIONS
+        if row.candidate_passed <= row.live_passed:
+            return NO_GAIN
+        return None
+    blocking, _warnings = _gate_failed(row, card)
+    if blocking:
+        return gate.GATE_BLOCKED.format(rule=gate.RULE_TEXT[blocking[0]])
+    return None
+
+
+async def _approve_blocked(db: Any, settings: Any, row: Improvement) -> str | None:
     """Why a proposal in review can't be approved, as the sentence an approval would answer;
-    None when it can (or when it isn't in review)."""
+    None when it can (or when it isn't in review). Warnings the owner may accept don't block."""
     if row.status != "review":
         return None
-    if row.regressions > 0:
-        return HAS_REGRESSIONS
-    if row.candidate_passed <= row.live_passed:
-        return NO_GAIN
+    if (blocked := _blocked_sentence(row, _scorecard(settings, row))) is not None:
+        return blocked
     if await _employee_base(db, row) is not None:  # no candidate build: its rules are the change
         return None if row.new_rules is not None else NO_CANDIDATE
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
@@ -167,7 +222,8 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         )
         if proposed is None and row.status == "review":  # a proposal with no linked feedback
             proposed = await store.next_version_number(db, row.project_id)
-    blocked = await _approve_blocked(db, row)
+    blocked = await _approve_blocked(db, settings, row)
+    card = _scorecard(settings, row)
     return {
         "id": row.id,
         "status": row.status,
@@ -190,7 +246,11 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "error": error,
         "canApprove": row.status == "review" and blocked is None,
         "approveBlocked": blocked,
-        "canRetry": _retryable(row) and row.attempt < MAX_ATTEMPTS,
+        "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
+        "trigger": row.trigger,
+        "gatePassed": row.gate_passed,
+        "gateRule": row.gate_rule,
+        "scorecard": card,
         "createdAt": _iso(row.created_at),
         "finishedAt": _iso(row.finished_at),
     }
@@ -410,7 +470,7 @@ async def retry_improvement(
     if improve_run.end_if_interrupted(row):
         await db.commit()
         project, row = await _locked(scope, project_id, iid)
-    if not _retryable(row):
+    if not _retryable(row, _scorecard(app.state.settings, row)):
         raise HTTPException(status_code=409, detail=NOT_RETRYABLE)
     if row.attempt >= MAX_ATTEMPTS:
         raise HTTPException(status_code=409, detail=OUT_OF_TRIES)
@@ -485,10 +545,13 @@ async def approve_improvement(
     project, row = await _locked(scope, project_id, iid)
     if row.status != "review":
         raise HTTPException(status_code=409, detail=NOT_IN_REVIEW)
-    if row.regressions > 0:
-        raise HTTPException(status_code=409, detail=HAS_REGRESSIONS)
-    if row.candidate_passed <= row.live_passed:
-        raise HTTPException(status_code=409, detail=NO_GAIN)
+    card = _scorecard(app.state.settings, row)
+    if (blocked := _blocked_sentence(row, card)) is not None:
+        raise HTTPException(status_code=409, detail=blocked)
+    _blocking, warnings = _gate_failed(row, card) if row.gate_passed is not None else ([], [])
+    if warnings and not (body and body.accept_warnings):
+        listed = "; ".join(gate.RULE_TEXT[w] for w in warnings)
+        raise HTTPException(status_code=409, detail=gate.GATE_WARNINGS.format(list=listed))
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     if project.id in app.state.deploys:

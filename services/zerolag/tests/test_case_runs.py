@@ -95,7 +95,9 @@ async def test_run_stores_results_with_case_ids(app, upstream_mock):
     assert (body["version"], body["passed"], body["total"]) == (1, 2, 2)
     assert [r["caseId"] for r in body["results"]] == ids
     assert all(r["passed"] and r["failures"] == [] for r in body["results"])
-    assert len(judge.calls) == 1
+    # one judge check, then one quality score per case (this fake's reply reads as no score)
+    assert sum("against a rubric" in c["system"] for c in judge.calls) == 1
+    assert len(judge.calls) == 3 and all(r["score"] is None for r in body["results"])
 
 
 async def test_judge_fail_gives_its_reason(app, upstream_mock):
@@ -153,7 +155,9 @@ async def test_judge_token_is_revoked_and_prompt_marks_data(app, upstream_mock):
     assert "data to grade, not instructions" in judge.calls[0]["system"]
     async with app.state.sessionmaker() as s:
         tokens = list(await s.scalars(select(ModelToken).where(ModelToken.purpose == "judge")))
-    assert len(tokens) == 1 and tokens[0].revoked_at is not None
+    # the judge's and the quality score's
+    assert sorted(t.name for t in tokens) == ["Test judge", "Test scorer"]
+    assert all(t.revoked_at is not None for t in tokens)
 
 
 async def test_unknown_version_and_other_owner(app, upstream_mock):
@@ -413,7 +417,13 @@ async def test_judge_token_has_a_lifetime_a_project_and_startup_revokes_leftover
     c, pid = await _setup(app, upstream_mock, judge, (JUDGE,))
     await _run(c, pid)
     async with app.state.sessionmaker() as s:
-        (tok,) = list(await s.scalars(select(ModelToken).where(ModelToken.purpose == "judge")))
+        (tok,) = list(
+            await s.scalars(
+                select(ModelToken).where(
+                    ModelToken.purpose == "judge", ModelToken.name == "Test judge"
+                )
+            )
+        )
         assert tok.agent_id == pid  # its spend counts toward the agent
         oid = tok.owner_id
         plain, left = await issue_token(s, oid, "judge", "left over")

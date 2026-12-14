@@ -8,6 +8,7 @@ import { useAgent, useEmployee, useProject } from "@/components/studio/agent-con
 import { EmptyState } from "@/components/studio/empty-state";
 import { ProjectChanges } from "@/components/studio/project-changes";
 import { ProjectFeedback } from "@/components/studio/project-feedback";
+import { SelfImprovement } from "@/components/studio/self-improvement";
 import { VersionRow } from "@/components/studio/version-row";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -54,8 +55,8 @@ function SamplePage() {
   );
 }
 
-// Learning, for an AI employee and a deployed agent alike: a waiting proposal and Improve first,
-// then its versions with Go back, its saved tests and the feedback inbox. A long-running agent
+// Learning, for an AI employee and a deployed agent alike: its self-improvement setting (a
+// long-running agent's says it has none), a waiting proposal and Improve, then its versions with Go back, its saved tests and the feedback inbox. A long-running agent
 // has no improver or saved tests (it says so); its feedback says why it has none.
 export default function Page() {
   const project = useProject();
@@ -64,6 +65,7 @@ export default function Page() {
   const template = employee ? "employee" : (project.draft.prd?.template ?? "chat");
   return (
     <div className="flex flex-col gap-10">
+      <SelfImprovement projectId={project.draft.id} />
       <ProjectChanges projectId={project.draft.id} template={template} />
       <ProjectFeedback projectId={project.draft.id} hasMemory={!!project.draft.prd?.memory} template={template} />
     </div>
