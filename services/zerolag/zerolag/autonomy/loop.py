@@ -29,7 +29,7 @@ leaves a few bad runs in the inbox for the owner. The agent never writes an expe
 
 import hashlib
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -247,14 +247,23 @@ async def _drifting(app: Any, project_id: str, now: datetime) -> bool:
     return watch.verdict(new, base) is not None
 
 
+_tidy_checked: dict[str, date] = {}  # agent -> the UTC day it was last looked at, this process
+
+
 async def _tidy_due(app: Any, project_id: str, now: datetime) -> bool:
-    """No tidy proposal in the last `tidy.TIDY_EVERY`, and a rule nobody needed."""
+    """No tidy proposal in the last `tidy.TIDY_EVERY`, and a rule nobody needed. Finding one
+    reads every version's rules, so it is looked for at most once a day."""
+    today = now.astimezone(UTC).date()
+    if _tidy_checked.get(project_id) == today:
+        return False
     async with app.state.sessionmaker() as db:
         auto = await db.get(AgentAutonomy, project_id)
         tidy_at = auto.tidy_at if auto is not None else None
         due = tidy_at is None or now - _utc(tidy_at) >= tidy.TIDY_EVERY
         stale = await tidy.stale_item(db, project_id, now) if due else None
         await db.commit()
+    if due:
+        _tidy_checked[project_id] = today
     return stale is not None
 
 

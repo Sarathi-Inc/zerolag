@@ -341,3 +341,22 @@ async def test_a_rule_the_owner_kept_restarts_its_90_days(app, monkeypatch):
     async with app.state.sessionmaker() as s:
         assert await tidy.stale_item(s, pid, later) is None
         assert await tidy.stale_item(s, pid, now + timedelta(days=91)) == "Keep replies short."
+
+
+async def test_looking_for_an_unused_rule_happens_once_a_day(app, monkeypatch):
+    # every version's rules are read for it: not on every five-minute tick
+    _oid, pid, _v2, _judge = await _agent(app, monkeypatch, tables=(FIXED[0], FIXED[0]))
+    scans: list = []
+    real = tidy.stale_item
+
+    async def counted(db, project_id, now):
+        scans.append(now)
+        return await real(db, project_id, now)
+
+    monkeypatch.setattr(tidy, "stale_item", counted)
+    now = _now()
+    assert await loop.consider(app, pid, now) is None  # no rule is old enough
+    assert await loop.consider(app, pid, now + timedelta(minutes=5)) is None
+    assert len(scans) == 1
+    assert await loop.consider(app, pid, now + timedelta(days=1)) is None
+    assert len(scans) == 2
