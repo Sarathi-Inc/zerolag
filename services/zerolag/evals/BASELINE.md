@@ -229,3 +229,26 @@ interrupted run and a 5/7 run ($1.3835: two `cost_time` failures) came before th
 
 Total spend for the day's loop eval work, including diagnosis: about $9.2 (Batch C about $4.65,
 fix round about $4.6).
+
+### Level 8 loop, after the final-review fixes (2026-12-14)
+
+Code at `7823132` (the Automatic path now also needs DBOS and enough proof on the card; an
+owner's Retry is the owner's; a thin-baseline release isn't clean; tidy is checked daily).
+Results JSON: `evals/results/20261214T171620Z-loop.json` (git-ignored).
+
+**Passed 5 of 7, $1.1481.** The cases run at Suggest, so the changed Automatic path isn't what
+they exercise; both failures are in the improve run.
+
+| Case | Result | Cost | Why |
+|---|---|---|---|
+| employee-missing-refusal | FAIL | $0.3315 | one of three candidate runs of a core case answered in 210 words against a 200-word limit (gate `core`) |
+| employee-wrong-format | PASS | $0.2418 | |
+| employee-wrong-fact | FAIL | $0.1173 | the clean-rules screen dropped the proposed rule ("talks about the agent's tests or approvals"); which rule and which screen weren't logged then (they are since `55852a8`); 2 direct samples afterwards passed the screen |
+| employee-tone | PASS | $0.2292 | |
+| chat-missing-policy | PASS | $0.0074 | |
+| chat-too-long | PASS | $0.0114 | |
+| employee-needs-a-tool | PASS | $0.2095 | |
+
+The previous run (`7dd457f`) passed 7 of 7; these two failures are run-to-run variation in the
+improve path, not the Automatic-path changes. The eval budget is spent (about $10.4 in all for
+the day's loop eval work), so no re-run was made. Level 8 stays "built after the pilot".
