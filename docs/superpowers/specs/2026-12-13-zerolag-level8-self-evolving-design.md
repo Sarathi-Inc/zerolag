@@ -111,7 +111,8 @@ updated with this design).
    thumbs-up means pass; a thumbs-down with a correction means the original answer fails) and must
    agree on at least 90%. Needs at least 3 anchors. Disagreement fails closed: nothing auto-releases
    and the owner is told the judge needs a look.
-6. **Cost and time:** mean cost and time per case at most 20% above live's.
+6. **Cost and time:** mean cost and time at most 20% above live's on the cases both versions
+   pass, and at most 2x live's over all cases (a fixed test's old answer was wrong, so it is no baseline for the right one; owner decision 2026-12-14).
 7. **Same reach:** candidate differs from live only in learned rules. Plan version, template
    version, tools, apps, approvals and model are identical.
 8. **Change size:** at most 3 rule items added, edited or removed, and the rules stay under
@@ -279,7 +280,7 @@ Each in about 3 batches (one implementer and one review each), tests at the end 
 ## 12. My calls (for the owner to check)
 
 Numbers: 3 clean releases to earn Automatic; 90% anchor agreement with at least 3 anchors; core 3 of
-3; 20% cost and time margin; change size 3 items; 1 automatic improvement per agent per day and 25%
+3; 20% cost and time margin on cases both pass, 2x over all; change size 3 items; 1 automatic improvement per agent per day and 25%
 of the daily cap; watch window 30 runs / 7 days / at least 24 hours, judged on 20 runs; rollback
 thresholds in §6; shadow on 3 jobs, canary on 5; second rollback within 14 days turns automatic
 improvements off; candidate clean-up after 7 days; unused rules proposed for removal after 90 days.

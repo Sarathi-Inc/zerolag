@@ -235,7 +235,8 @@ Before release (evals), live version against candidate:
 4. **Quality not lower:** the mean judge score is not lower (dropped cases are re-scored once).
 5. **Judge agrees with the owner:** at least 90% agreement with the owner's rated runs (at least
    3); otherwise nothing releases by itself.
-6. **Cost and time:** at most 20% above live's per case.
+6. **Cost and time:** at most 20% above live's on the tests both versions pass, and at most 2x
+   live's over all tests (a fixed test's old answer was wrong, so it is no baseline for the right one; owner decision 2026-12-14).
 7. **Same reach:** only learned rules differ; plan, template, tools, apps, approvals and model
    are identical.
 8. **Small and clean:** at most 3 rule items changed; no rule about tests, the judge, claiming

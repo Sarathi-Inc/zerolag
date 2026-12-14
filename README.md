@@ -262,7 +262,8 @@ briefly."); a test that still passes there catches nothing, is written once more
 Every proposal is held to one **release gate**: Core tests pass 3 runs out of 3; it fixes a Learn
 test; it breaks no Learn or Hidden test; its replies score no lower (a small model grades each
 reply 1–5); the scorer agrees with your own ratings; it costs and takes at most 20% more than the
-live version; it changes only the learned rules, at most 3 rule items. The review shows the
+live version on the tests both pass, and at most twice as much over all tests (a fixed test's old
+answer was wrong, so it is no baseline); it changes only the learned rules, at most 3 rule items. The review shows the
 **scorecard** (per pool, quality, cost and time per test, agreement with your ratings) and, when a
 rule failed, "Didn't pass: …". A core failure, a regression, a change outside the learned rules
 or a rule about tests can't be approved; the other failed rules are warnings you can accept with
