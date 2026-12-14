@@ -220,7 +220,8 @@ export function ChangesList({
           <li key={`c${c.id}`} className="px-4 py-3 text-[13px] text-muted">
             {c.actor === "agent" ? (
               <>
-                {c.summary} · {BY_ITSELF} · {relativeTime(c.createdAt)}
+                {c.summary}
+                {c.summary.includes(BY_ITSELF) ? null : ` · ${BY_ITSELF}`} · {relativeTime(c.createdAt)}
                 {c.reason && !c.summary.includes(c.reason) ? <span className="block">{c.reason}</span> : null}
               </>
             ) : (

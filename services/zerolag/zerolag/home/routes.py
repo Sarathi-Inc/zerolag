@@ -51,6 +51,7 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.versions.models import AgentChange, CaseRun
 
 FEED_SHOWN = 30
+NOTICES_SHOWN = 10  # unread notices in "Needs you", newest first
 # Home's "Recent activity" looks back this far.
 FEED_WINDOW = timedelta(days=7)
 # A question Delegate asked counts as waiting on the person for this long (Studio's pills on
@@ -257,6 +258,7 @@ async def _needs(
             Notice.kind.in_(EMAILED),
         )
         .order_by(Notice.created_at.desc(), Notice.id.desc())
+        .limit(NOTICES_SHOWN)
     )
     for notice, title in unread.all():
         needs.append(

@@ -37,7 +37,18 @@ _tasks: set["asyncio.Task[None]"] = set()
 
 
 async def mark_pending(db: AsyncSession, version: AgentVersion, base_number: int) -> None:
-    """Mark `version` to be checked against version `base_number`. The caller commits."""
+    """Mark `version` to be checked against version `base_number`; an older version still
+    waiting for its check isn't checked any more (the owner moved past it). The caller
+    commits."""
+    await db.execute(
+        update(AgentVersion)
+        .where(
+            AgentVersion.project_id == version.project_id,
+            AgentVersion.check_status == "pending",
+            AgentVersion.id != version.id,
+        )
+        .values(check_status="none", check_base=None, check_ciphertext=None)
+    )
     version.check_status = "pending"
     version.check_base = base_number
     version.check_ciphertext = None

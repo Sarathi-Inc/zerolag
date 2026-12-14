@@ -88,6 +88,16 @@ describe("Notices on Home", () => {
     expect(h).toContain("Mailer rolled back to v1");
   });
 
+  it("shows at most 10 notices in Needs you, and no See all link", () => {
+    const many: Need[] = Array.from({ length: 12 }, (_, i) => ({ ...need, notice_id: `ntc_${i}`, title: `Notice ${i}` }));
+    const approvals: Need = { kind: "approvals", count: 2 };
+    const h = renderToStaticMarkup(createElement(NeedsYou, { needs: [approvals, ...many] }));
+    expect(h).toContain("Notice 9");
+    expect(h).not.toContain("Notice 10");
+    expect(h).not.toContain("See all");
+    expect(h.match(/<li/g)?.length).toBe(11); // the approvals and 10 notices
+  });
+
   it("shows a report in the feed", () => {
     expect(feedText(item)).toBe("v2 of Mailer looks fine");
     expect(feedHref(item)).toBe("/agents/prj_1/learning");

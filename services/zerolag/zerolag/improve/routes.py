@@ -367,7 +367,7 @@ async def start_improvement(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     if runs.busy(project.id):
-        raise HTTPException(status_code=409, detail=runs.BUSY)
+        raise HTTPException(status_code=409, detail=await runs.busy_detail(db, project.id))
     rows = list(
         await db.scalars(
             select(Improvement).where(
@@ -395,7 +395,7 @@ async def start_improvement(
         )
         old_rules = split_rules(prompt or "")[1]
     if not runs.reserve(project.id):
-        raise HTTPException(status_code=409, detail=runs.BUSY)
+        raise HTTPException(status_code=409, detail=await runs.busy_detail(db, project.id))
     try:
         row = Improvement(
             project_id=project.id,
@@ -484,7 +484,7 @@ async def retry_improvement(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     if runs.busy(project.id):
-        raise HTTPException(status_code=409, detail=runs.BUSY)
+        raise HTTPException(status_code=409, detail=await runs.busy_detail(db, project.id))
     others = list(
         await db.scalars(
             select(Improvement).where(

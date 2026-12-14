@@ -7,7 +7,9 @@ that makes things worse is rolled back by itself.
   `replaced`: the agent never rolls back to a version the owner has moved off.
 - Judged once the new version has `JUDGE_MIN_RUNS` runs, against the previous version's last
   `BASELINE_DAYS` before the release (`verdict`). A `rules` release that got worse rolls back;
-  an owner's is reported once, never undone.
+  an owner's is reported once, never undone. A rollback also needs `JUDGE_MIN_RUNS` runs of the
+  previous version in that baseline (owner decision 2026-12-14): with fewer, a `rules` release
+  that got worse is reported, never rolled back.
 - The window closes at `WINDOW_RUNS` runs or `WINDOW_DAYS`, whichever first, and never before
   `WINDOW_MIN_HOURS`: `clean`, or `not_enough` with fewer than `JUDGE_MIN_RUNS` runs (an agent
   stopped mid-window keeps its clock and is never judged on fewer).
@@ -80,6 +82,10 @@ REPORT_WORSE_BODY = "{sentence} Zerolag doesn't undo your own changes; revert it
 REPORT_CLEAN_TITLE = "v{n} of {name} looks fine"
 REPORT_CLEAN_BODY = "v{n} ran {runs} times without doing worse than v{p}."
 REPORT_REPORTED_BODY = "v{n} ran {runs} times. {sentence}"
+REPORT_THIN_BASE_BODY = (
+    "{sentence} v{p} ran only {base} times before it, too few to be sure, so {name} didn't go "
+    "back by itself. Revert it if you want."
+)
 REPORT_THIN_TITLE = "v{n} of {name} wasn't used enough to judge"
 REPORT_THIN_BODY = (
     "v{n} ran {runs} times in its first {days} days; Zerolag needs {need} runs to compare it "
@@ -141,11 +147,37 @@ async def open_watch(db: AsyncSession, project_id: str) -> ReleaseWatch | None:
     )
 
 
-async def close_open(db: AsyncSession, project_id: str, outcome: str, now: datetime) -> None:
+async def return_unserved(db: AsyncSession, watch: ReleaseWatch) -> list[str]:
+    """A version that ends its shadow without ever serving (it failed, ran out of time or was
+    replaced) didn't fix what it carried: its live feedback reads reverted, as after a revert.
+    Nothing moves when it is the current version (the owner reverted onto it). Returns the ids
+    moved; the caller commits."""
+    current = await versions_store.current_version(db, watch.project_id)
+    if current is not None and current.number == watch.version_number:
+        return []
+    moved: list[str] = []
+    for item in await db.scalars(
+        select(FeedbackItem).where(
+            FeedbackItem.project_id == watch.project_id,
+            FeedbackItem.status == "live",
+            FeedbackItem.version_number == watch.version_number,
+        )
+    ):
+        feedback_store.set_status(item, "reverted")
+        moved.append(item.id)
+    return moved
+
+
+async def close_open(db: AsyncSession, project_id: str, outcome: str, now: datetime) -> list[str]:
+    """Close the agent's open watch with `outcome`. A shadow closed this way gives back its
+    feedback (`return_unserved`); returns the ids moved (the sync writes them back)."""
     watch = await open_watch(db, project_id)
-    if watch is not None:
-        watch.stage, watch.outcome, watch.closed_at = "closed", outcome, now
-        await db.flush()
+    if watch is None:
+        return []
+    moved = await return_unserved(db, watch) if watch.stage == "shadow" else []
+    watch.stage, watch.outcome, watch.closed_at = "closed", outcome, now
+    await db.flush()
+    return moved
 
 
 async def open_for_event(db: AsyncSession, event: DeployEvent) -> ReleaseWatch | None:
@@ -299,6 +331,7 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
         started = _utc(watch.started_at)
         new = await window_stats(db, watch.project_id, watch.version_number, started, None)
         reason = None
+        base_runs = 0
         if new.runs >= JUDGE_MIN_RUNS and watch.previous_number is not None:
             base = await window_stats(
                 db,
@@ -307,8 +340,8 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
                 started - timedelta(days=BASELINE_DAYS),
                 started,
             )
-            reason = verdict(new, base)
-        if reason is not None and watch.kind == "rules":
+            reason, base_runs = verdict(new, base), base.runs
+        if reason is not None and watch.kind == "rules" and base_runs >= JUDGE_MIN_RUNS:
             await db.commit()
             await rollback(app, watch_id, reason)
             return
@@ -317,13 +350,18 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
         state = dict(watch.state or {})
         if reason is not None and not state.get("reported"):
             sentence = reason_sentence(reason, n, p)
+            body = (
+                REPORT_THIN_BASE_BODY.format(sentence=sentence, p=p, base=base_runs, name=name)
+                if watch.kind == "rules"
+                else REPORT_WORSE_BODY.format(sentence=sentence)
+            )
             await _notice(
                 app,
                 db,
                 watch,
                 "watch_report",
                 REPORT_WORSE_TITLE.format(n=n, p=p, name=name),
-                REPORT_WORSE_BODY.format(sentence=sentence),
+                body,
                 False,
             )
             watch.state = {**state, "reported": True, "reason": reason}

@@ -570,3 +570,26 @@ async def test_an_agent_whose_runs_are_not_read_gets_no_watch(app):
     await watch.advance(app, pid, released + timedelta(days=7, minutes=1))
     assert await _watches(app, pid) == []
     assert await _notices(app, pid) == []
+
+
+# --- plan 3 carry-overs -----------------------------------------------------------------------
+
+
+async def test_tiny_baseline_never_rolls_back(app):
+    """The previous version ran only 19 times before the release: too few to judge a rollback
+    on (owner decision 2026-12-14). The watch reports instead, once."""
+    pid, owner, _b1, _b2 = await _agent(app)
+    released = _now() - timedelta(hours=3)
+    await _released(app, pid, owner, released, base_runs=19, base_failed=0)
+    await _runs(app, pid, 2, released + timedelta(minutes=1), 20, failed=15)
+    await watch.advance(app, pid, _now())
+    await watch.advance(app, pid, _now())
+    (w,) = await _watches(app, pid)
+    assert (w.kind, w.stage) == ("rules", "watching")
+    assert await _current(app, pid) == 2
+    assert await _rollback_items(app, pid) == []
+    assert (await _autonomy(app, pid)) is None or (await _autonomy(app, pid)).standing == "suggest"
+    (n,) = await _notices(app, pid)
+    assert n.kind == "watch_report" and n.email_status == "none"
+    assert "More runs failed on v2 than on v1." in n.body
+    assert "19" in n.body

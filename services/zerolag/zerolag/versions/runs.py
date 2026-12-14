@@ -29,12 +29,13 @@ from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import store as versions_store
 from zerolag.versions.judge import judge_check
-from zerolag.versions.models import CaseRun
+from zerolag.versions.models import AgentVersion, CaseRun
 from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
 
 BUSY = "A test run is already going for this agent."
+CHECKING = "Zerolag is checking v{n} against your saved tests. Try again in a few minutes."
 FAILED = "The test run couldn't finish."
 INTERRUPTED = "The test run was interrupted."
 
@@ -62,6 +63,17 @@ def reserve(project_id: str) -> bool:
 
 def release(project_id: str) -> None:
     _active.discard(project_id)
+
+
+async def busy_detail(db: Any, project_id: str) -> str:
+    """The sentence for a refused run: a rebuild check holding the slot says so."""
+    number = await db.scalar(
+        select(AgentVersion.number)
+        .where(AgentVersion.project_id == project_id, AgentVersion.check_status == "running")
+        .order_by(AgentVersion.number.desc())
+        .limit(1)
+    )
+    return CHECKING.format(n=number) if number is not None else BUSY
 
 
 def busy(project_id: str) -> bool:

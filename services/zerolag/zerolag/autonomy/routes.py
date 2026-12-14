@@ -58,7 +58,7 @@ async def prepare(project_id: str, request: Request, scope: Scope, _json: Json) 
     if not _available(plan) or await versions_store.current_version(db, project.id) is None:
         raise HTTPException(status_code=409, detail=pools.NO_PLAN)
     if not runs.reserve(project.id):
-        raise HTTPException(status_code=409, detail=runs.BUSY)
+        raise HTTPException(status_code=409, detail=await runs.busy_detail(db, project.id))
     try:
         row = await ensure_row(db, project.id, project.owner_id)
         row.pools_status, row.pools_error = "generating", None
