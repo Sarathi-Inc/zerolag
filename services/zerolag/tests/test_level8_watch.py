@@ -594,3 +594,29 @@ async def test_tiny_baseline_never_rolls_back(app):
     assert n.kind == "watch_report" and n.email_status == "none"
     assert "More runs failed on v2 than on v1." in n.body
     assert "19" in n.body
+
+
+async def test_a_worse_release_kept_for_a_thin_baseline_isnt_clean(app):
+    """Reported worse but not rolled back (v1 ran only 19 times): the release finishes its
+    window, but it doesn't count as clean nor move the agent towards Automatic. A release the
+    agent made by itself is reported by email too (needs_you), in Zerolag's own words."""
+    pid, owner, _b1, _b2 = await _agent(app)
+    async with app.state.sessionmaker() as s:
+        imp = await s.scalar(select(Improvement).where(Improvement.project_id == pid))
+        imp.released_by = "agent"
+        row = await store.ensure_row(s, pid, owner)
+        row.clean_releases = 2  # one more clean release would promote a ready agent
+        await s.commit()
+    released = _now() - timedelta(hours=25)
+    await _released(app, pid, owner, released, base_runs=19, base_failed=0)
+    await _runs(app, pid, 2, released + timedelta(minutes=1), 30, failed=15)
+    await watch.advance(app, pid, _now())
+    await watch.advance(app, pid, _now())
+    (w,) = await _watches(app, pid)
+    assert w.stage == "closed"
+    assert (await _autonomy(app, pid)).clean_releases == 2
+    assert (await _autonomy(app, pid)).standing == "suggest"
+    found = await _notices(app, pid)
+    (needs,) = [n for n in found if n.kind == "needs_you"]
+    assert "More runs failed on v2 than on v1." in needs.body and "19" in needs.body
+    assert not [n for n in found if n.kind == "watch_report" and "didn't go back" in n.body]

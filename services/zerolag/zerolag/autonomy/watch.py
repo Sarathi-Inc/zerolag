@@ -9,7 +9,8 @@ that makes things worse is rolled back by itself.
   `BASELINE_DAYS` before the release (`verdict`). A `rules` release that got worse rolls back;
   an owner's is reported once, never undone. A rollback also needs `JUDGE_MIN_RUNS` runs of the
   previous version in that baseline (owner decision 2026-12-14): with fewer, a `rules` release
-  that got worse is reported, never rolled back.
+  that got worse is reported, never rolled back (emailed as `needs_you` when the agent released
+  it by itself), and it doesn't count as a clean release towards Automatic.
 - The window closes at `WINDOW_RUNS` runs or `WINDOW_DAYS`, whichever first, and never before
   `WINDOW_MIN_HOURS`: `clean`, or `not_enough` with fewer than `JUDGE_MIN_RUNS` runs (an agent
   stopped mid-window keeps its clock and is never judged on fewer).
@@ -263,6 +264,14 @@ async def _name(db: AsyncSession, project_id: str) -> str:
     return await db.scalar(select(Project.title).where(Project.id == project_id)) or "Your agent"
 
 
+async def _released_by_agent(db: AsyncSession, watch: ReleaseWatch) -> bool:
+    """Whether the watched release was the agent's own (released by itself)."""
+    if watch.improvement_id is None:
+        return False
+    row = await db.get(Improvement, watch.improvement_id)
+    return row is not None and row.released_by == "agent"
+
+
 async def _notice(
     app: Any, db: AsyncSession, watch: ReleaseWatch, kind: str, title: str, body: str, email: bool
 ) -> None:
@@ -351,19 +360,23 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
         state = dict(watch.state or {})
         if reason is not None and not state.get("reported"):
             sentence = reason_sentence(reason, n, p)
+            thin = watch.kind == "rules"
             body = (
                 REPORT_THIN_BASE_BODY.format(sentence=sentence, p=p, base=base_runs, name=name)
-                if watch.kind == "rules"
+                if thin
                 else REPORT_WORSE_BODY.format(sentence=sentence)
             )
+            # A change the agent released by itself that is doing worse needs the owner: it is
+            # emailed (Zerolag's own sentences only, never run or feedback text).
+            by_itself = thin and await _released_by_agent(db, watch)
             await _notice(
                 app,
                 db,
                 watch,
-                "watch_report",
+                "needs_you" if by_itself else "watch_report",
                 REPORT_WORSE_TITLE.format(n=n, p=p, name=name),
                 body,
-                False,
+                by_itself,
             )
             watch.state = {**state, "reported": True, "reason": reason}
         age = now - started
@@ -373,7 +386,10 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
             enough = new.runs >= JUDGE_MIN_RUNS
             watch.stage, watch.closed_at = "closed", now
             watch.outcome = "clean" if enough else "not_enough"
-            if watch.kind == "rules" and watch.gate_passed:
+            # A release reported worse (kept only because its baseline was too thin to judge)
+            # finished its window, but it isn't a clean release and doesn't earn Automatic.
+            worse = bool((watch.state or {}).get("reason"))
+            if watch.kind == "rules" and watch.gate_passed and not worse:
                 from zerolag.autonomy import decide  # it releases, which imports this module
 
                 row = await autonomy_store.ensure_row(db, watch.project_id, watch.owner_id)
