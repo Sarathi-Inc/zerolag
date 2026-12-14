@@ -40,6 +40,7 @@ from zerolag.generate.build import (
     build_candidate,
     on_latest_template,
 )
+from zerolag.generate.cases import owner_criteria
 from zerolag.generate.models import Build
 from zerolag.generate.rules import apply_ops, join_items, join_rules, rule_items, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
@@ -739,7 +740,7 @@ def _measured(value: Any) -> bool:
 
 
 async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, str | None]:
-    """Each case's judge rubrics, joined (None when it has none), as its scorer saw them."""
+    """Each case's criteria as its scorer saw them (`owner_criteria`; None when it has none)."""
     wanted = set(case_ids)
     out: dict[str, str | None] = {}
     async with app.state.sessionmaker() as db:
@@ -747,12 +748,7 @@ async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, 
             if r.id not in wanted:
                 continue
             checks = saved.open_case(r, app.state.settings).get("checks") or []
-            rubrics = [
-                str(c.get("rubric"))
-                for c in checks
-                if isinstance(c, dict) and c.get("kind") == "judge" and c.get("rubric")
-            ]
-            out[r.id] = "\n".join(rubrics) or None
+            out[r.id] = owner_criteria(checks if isinstance(checks, list) else [])
     return out
 
 
