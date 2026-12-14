@@ -41,6 +41,14 @@ export const builderAskText = (reason: string) =>
 /** The agent's builder chat with that message in its composer. */
 export const builderAskHref = (projectId: string, reason: string) => builderAskPath(projectId, builderAskText(reason));
 
+/** A built chat or io agent's plan can't change in the builder yet: its request is copied instead. */
+export const BUILT_PLAN_LATER = "Changing a built agent's plan in the builder is coming later.";
+
+/** Copy the builder request's message (the one the builder would get). */
+export async function copyBuilderRequest(reason: string): Promise<void> {
+  await navigator.clipboard.writeText(builderAskText(reason));
+}
+
 export const suggestText = (n: number, employee = false) => `${n} fixes from feedback are waiting. Improve the ${subject(employee)}?`;
 
 /** "v5: 14/17 → v6: 16/17", the live version against the candidate. */
@@ -393,11 +401,29 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
             <div role="region" aria-label="Builder request" className="flex flex-col gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
               <p className="text-[13px] text-muted">Learned rules can&apos;t fix this. The improver says:</p>
               <p className="text-[13px] text-text">{imp.builderRequest}</p>
-              <div>
-                <Link href={builderAskHref(p.projectId, imp.builderRequest)} className={buttonVariants({ size: "sm" })}>
-                  Open the builder
-                </Link>
-              </div>
+              {p.employee ? (
+                <div>
+                  <Link href={builderAskHref(p.projectId, imp.builderRequest)} className={buttonVariants({ size: "sm" })}>
+                    Open the builder
+                  </Link>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      void copyBuilderRequest(imp.builderRequest ?? "").then(
+                        () => toast("Request copied."),
+                        () => toast("Zerolag couldn't copy it — select the text instead."),
+                      )
+                    }
+                  >
+                    Copy request
+                  </Button>
+                  <p className="text-[13px] text-muted">{BUILT_PLAN_LATER}</p>
+                </div>
+              )}
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">

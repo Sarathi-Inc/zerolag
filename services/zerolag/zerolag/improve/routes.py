@@ -381,6 +381,7 @@ async def retry_improvement(
     try:
         row.attempt += 1
         row.status, row.stage, row.error, row.finished_at = "running", None, None, None
+        row.builder_request = None  # a new attempt: an old request mustn't show under it
         await db.commit()
     except BaseException:
         runs.release(project.id)

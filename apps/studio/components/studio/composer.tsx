@@ -58,7 +58,8 @@ export function Composer({
   variant = "default",
   inputRef,
 }: ComposerProps) {
-  const [value, setValue] = useState(initialValue);
+  // a disabled composer never starts with text (it couldn't be sent, and hides the placeholder)
+  const [value, setValue] = useState(disabled ? "" : initialValue);
   const ref = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(inputRef, () => ref.current as HTMLTextAreaElement, []);
   const inline = variant === "inline";

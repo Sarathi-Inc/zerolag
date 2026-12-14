@@ -81,6 +81,10 @@ BUILDER_REQUEST_BODY = (
     "Zerolag couldn't fix {name}'s failing tests with learned rules. "
     "Open the builder to change its plan."
 )
+# A built chat or io agent's plan can't be changed in the builder yet: the request is in Zerolag.
+BUILDER_REQUEST_BODY_BUILT = (
+    "Zerolag couldn't fix {name}'s failing tests with learned rules. See the request in Zerolag."
+)
 
 STAGE_LIVE = "Running the saved tests on v{n}"
 STAGE_RULES = "Writing new rules"
@@ -185,13 +189,16 @@ async def _fail(
                         await s.scalar(select(Project.title).where(Project.id == row.project_id))
                         or "Your agent"
                     )
+                    base = await s.get(AgentVersion, row.base_version_id)
+                    employee = base is not None and base.build_id is None
+                    body = BUILDER_REQUEST_BODY if employee else BUILDER_REQUEST_BODY_BUILT
                     await notices.add(
                         s,
                         row.owner_id,
                         row.project_id,
                         "builder_request",
                         BUILDER_REQUEST_TITLE.format(name=name),
-                        BUILDER_REQUEST_BODY.format(name=name),
+                        body.format(name=name),
                         True,
                         settings=app.state.settings,
                     )

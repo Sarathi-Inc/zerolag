@@ -411,7 +411,7 @@ function DraftView({
               autoFocus
               busy={thinking || streaming}
               disabled={approved && !employeeActive}
-              initialValue={ask}
+              initialValue={approved && !employeeActive ? "" : ask}
               onSubmit={send}
             />
           </div>
