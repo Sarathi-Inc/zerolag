@@ -14,11 +14,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from zerolag.accounts.models import User
-from zerolag.autonomy import history
+from zerolag.autonomy import history, shadow
 from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.identity import load_plan
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
@@ -568,6 +569,7 @@ async def approve_improvement(
     if base is not None:
         if row.new_rules is None or base.prd_version is None:
             await _refuse_closed(request, scope, row, NO_CANDIDATE, NO_CANDIDATE)
+        previous = await versions_store.current_version(db, project.id)
         version = await versions_store.add_employee_version(
             db,
             project.id,
@@ -578,12 +580,23 @@ async def approve_improvement(
             summary=sentence,
         )
         ids = await _approved(db, row, version.number, sentence)
-        # its jobs use the new rules from now (until shadow and canary come first)
-        await history.record_live(db, project.id, project.owner_id, version.number, None, "owner")
+        notice: str | None = None
+        if shadow.in_use(app) and previous is not None:
+            # it tries the next jobs alongside the previous version first (it can reach
+            # outside), or takes the next few while Zerolag watches them
+            plan = await load_plan(db, project.id, base.prd_version)
+            notice = await shadow.release(
+                db, app, project, previous, version, plan, row.id, row.gate_passed
+            )
+        else:  # no watcher (no DBOS): its jobs use the new rules from now
+            await history.record_live(
+                db, project.id, project.owner_id, version.number, None, "owner"
+            )
         await db.commit()
         await _write_back(request, ids)
         project = await scope.get(Project, project_id)
         out = await _changes(scope, project, app.state.settings)
+        out["notice"] = notice  # what happens next, for the owner (None: nothing to say)
         await db.commit()
         return out
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None

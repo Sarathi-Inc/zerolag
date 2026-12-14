@@ -261,6 +261,13 @@ async def advance(app: Any, project_id: str, now: datetime) -> None:
         return
     if watch.stage == "watching":
         await advance_watching(app, watch.id, now)
+        return
+    from zerolag.autonomy import shadow  # it replays jobs, which import the employee runtime
+
+    if watch.stage == "shadow":
+        await shadow.advance_shadow(app, watch.id, now)
+    elif watch.stage == "canary":
+        await shadow.advance_canary(app, watch.id, now)
 
 
 async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
