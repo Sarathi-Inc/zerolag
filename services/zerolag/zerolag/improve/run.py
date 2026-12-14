@@ -94,6 +94,7 @@ STAGE_RECHECK = "Checking differences again"
 STAGE_GATE = "Checking the proposal against the release standard"
 
 _tasks: dict[str, "asyncio.Task[None]"] = {}  # project id -> its improvement task
+_deciding: set["asyncio.Task[None]"] = set()  # proposals being released or left for the owner
 
 
 class _Fail(Exception):
@@ -120,8 +121,8 @@ def start(app: Any, improvement_id: str, project_id: str) -> None:
 
 async def wait_idle() -> None:
     """Wait for every improvement going in this process (tests)."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks.values()), return_exceptions=True)
+    while _tasks or _deciding:
+        await asyncio.gather(*list(_tasks.values()), *list(_deciding), return_exceptions=True)
 
 
 async def cancel(project_id: str) -> bool:
@@ -138,7 +139,7 @@ async def cancel(project_id: str) -> bool:
 async def stop_all() -> None:
     """Cancel every running improvement and wait for them (app shutdown). Each records itself
     as interrupted; a candidate build it was awaiting records itself too."""
-    tasks = list(_tasks.values())
+    tasks = list(_tasks.values()) + list(_deciding)
     for t in tasks:
         t.cancel()
     if tasks:
@@ -611,6 +612,27 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.finished_at = datetime.now(UTC)
         await db.commit()
     await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+    _decide_later(app, improvement_id)
+
+
+def _decide_later(app: Any, improvement_id: str) -> None:
+    """Decide the proposal in a task of its own, outside this run: the owner's revert or
+    rebuild cancels a running improvement (`store.close_stale`), never the decision, which
+    the release's own lock and checks settle."""
+    task = asyncio.create_task(_decide(app, improvement_id))
+    _deciding.add(task)
+    task.add_done_callback(_deciding.discard)
+
+
+async def _decide(app: Any, improvement_id: str) -> None:
+    """The agent's own proposal: released at Automatic, else the owner hears it waits
+    (`autonomy.decide`). The proposal stays in review whatever happens here."""
+    from zerolag.autonomy import decide  # it releases, which imports the runtime
+
+    try:
+        await decide.after_review(app, improvement_id)
+    except Exception:
+        log.exception("improvement %s couldn't be decided", improvement_id)
 
 
 def _measured(value: Any) -> bool:

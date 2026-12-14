@@ -374,8 +374,13 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
             watch.stage, watch.closed_at = "closed", now
             watch.outcome = "clean" if enough else "not_enough"
             if watch.kind == "rules" and watch.gate_passed:
+                from zerolag.autonomy import decide  # it releases, which imports this module
+
                 row = await autonomy_store.ensure_row(db, watch.project_id, watch.owner_id)
                 row.clean_releases += 1
+                await decide.promote_if_ready(
+                    db, watch.project_id, now, settings=app.state.settings
+                )
             reported = (watch.state or {}).get("reason")
             if not enough:
                 title = REPORT_THIN_TITLE.format(n=n, name=name)
