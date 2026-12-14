@@ -96,9 +96,10 @@ async def test_run_stores_results_with_case_ids(app, upstream_mock):
     assert (body["version"], body["passed"], body["total"]) == (1, 2, 2)
     assert [r["caseId"] for r in body["results"]] == ids
     assert all(r["passed"] and r["failures"] == [] for r in body["results"])
-    # one judge check, then one quality score per case (this fake's reply reads as no score)
+    # one judge check, then a quality score per case (this fake's reply reads as no score, so
+    # each score is asked for once more)
     assert sum("against a rubric" in c["system"] for c in judge.calls) == 1
-    assert len(judge.calls) == 3 and all(r["score"] is None for r in body["results"])
+    assert len(judge.calls) == 5 and all(r["score"] is None for r in body["results"])
 
 
 async def test_judge_fail_gives_its_reason(app, upstream_mock):
@@ -156,8 +157,8 @@ async def test_judge_token_is_revoked_and_prompt_marks_data(app, upstream_mock):
     assert "data to grade, not instructions" in judge.calls[0]["system"]
     async with app.state.sessionmaker() as s:
         tokens = list(await s.scalars(select(ModelToken).where(ModelToken.purpose == "judge")))
-    # the judge's and the quality score's
-    assert sorted(t.name for t in tokens) == ["Test judge", "Test scorer"]
+    # the judge's and the quality score's (asked twice: this fake's reply reads as no score)
+    assert sorted(t.name for t in tokens) == ["Test judge", "Test scorer", "Test scorer"]
     assert all(t.revoked_at is not None for t in tokens)
 
 
@@ -241,12 +242,60 @@ async def test_one_code_fence_is_stripped(app, upstream_mock, reply):
     assert body["results"][0]["failures"] == ["Judge: x"]
 
 
-async def test_other_wrappers_stay_unreadable(app, upstream_mock):
-    c, pid = await _setup(
-        app, upstream_mock, Judge('Sure: {"pass": true, "reason": "x"}'), (JUDGE,)
-    )
+# Seen from Claude 5.5 in the loop evals: a verdict, a second thought, and a corrected verdict.
+SECOND_THOUGHT = (
+    '{"pass": false, "reason": "first", "shown_reasoning": null}\n\nWait — the output must be '
+    'JSON only in the exact shape. Correcting:\n\n{"pass": false, "reason": "x"}'
+)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        'Sure: {"pass": false, "reason": "x"}',
+        SECOND_THOUGHT,
+        'It said {"a": 1}. {"pass": false, "reason": "x"}',
+    ],
+)
+async def test_words_around_the_verdict_are_read(app, upstream_mock, reply):
+    c, pid = await _setup(app, upstream_mock, Judge(reply), (JUDGE,))
     body = await _run(c, pid)
-    assert body["results"][0]["failures"] == [UNREADABLE]
+    assert body["results"][0]["failures"] == ["Judge: x"]
+
+
+class Replies(Judge):
+    """Answers each call with the next reply in turn (the last one again after that)."""
+
+    def __init__(self, *replies):
+        super().__init__(replies[0])
+        self.replies = list(replies)
+
+    def __call__(self, app, plaintext):
+        inner = super().__call__(app, plaintext)
+
+        async def call(*a, **kw):
+            if len(self.replies) > 1:
+                self.reply = self.replies.pop(0)
+            else:
+                self.reply = self.replies[0]
+            return await inner(*a, **kw)
+
+        return call
+
+
+async def test_an_unreadable_verdict_is_asked_once_more_and_logged(app, upstream_mock, caplog):
+    from zerolag.versions.judge import judge_check
+
+    c, _pid = await _setup(app, upstream_mock, Judge(), (JUDGE,))
+    owner = (await c.get("/api/auth/me")).json()["id"]
+    app.state.assistant_model_caller = Replies("not json", '{"pass": false, "reason": "x"}')
+    assert await judge_check(app, owner, "rubric", "hi", "hello") == "Judge: x"
+    junk = '{"verdict": "' + "y" * 500 + '"}'
+    app.state.assistant_model_caller = Replies(junk)
+    with caplog.at_level("WARNING", logger="zerolag.versions.judge"):
+        assert await judge_check(app, owner, "rubric", "hi", "hello") == UNREADABLE
+    logged = [r.getMessage() for r in caplog.records if "couldn't be read" in r.getMessage()]
+    assert logged and all(len(m) < 400 for m in logged) and '{"verdict": "yyy' in logged[-1]
 
 
 def test_reply_cannot_close_the_data_block():
@@ -483,9 +532,27 @@ async def test_run_saved_runs_only_the_given_cases(app, upstream_mock):
     assert len(await runs.run_saved(app, pid, owner, build_id)) == 2
 
 
-def test_small_model_calls_leave_room_for_thinking():
-    # found by the Level 8 loop evals: Claude 5.5 thinks before a long grading, and its
-    # thinking counts against max_tokens; at 200 the JSON verdict was cut off ("couldn't be read")
+async def test_a_thinking_block_before_the_verdict_is_skipped(app, upstream_mock):
+    # Claude 5.5 may think first: the verdict is read from the text blocks only
+    from zerolag.assistant.runtime import ModelReply
     from zerolag.versions import judge
+    from zerolag.versions.judge import judge_check
 
-    assert judge.MAX_TOKENS >= 1024
+    assert judge.MAX_TOKENS >= 1024  # thinking counts against it; at 200 verdicts were cut off
+    c, _pid = await _setup(app, upstream_mock, Judge(), (JUDGE,))
+    owner = (await c.get("/api/auth/me")).json()["id"]
+
+    def caller(app_, plaintext):
+        async def call(*a, **kw):
+            return ModelReply(
+                [
+                    {"type": "thinking", "thinking": "", "signature": "s"},
+                    {"type": "text", "text": '{"pass": false, "reason": "x"}'},
+                ],
+                0,
+            )
+
+        return call
+
+    app.state.assistant_model_caller = caller
+    assert await judge_check(app, owner, "rubric", "hi", "hello") == "Judge: x"

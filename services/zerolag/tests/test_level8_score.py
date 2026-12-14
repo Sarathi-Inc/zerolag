@@ -67,6 +67,16 @@ async def test_score_reply_unreadable_is_none(app, fake_small_model, reply):
     assert await score_reply(app, oid, "job", "hi", "hello") is None
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ['Here: {"score": 4}', '{"score": 2, "why": "x"}\n\nWait, correcting:\n\n{"score": 4}'],
+)
+async def test_score_reply_with_words_around_it(app, fake_small_model, reply):
+    fake_small_model.reply = reply
+    oid = await _oid(app)
+    assert await score_reply(app, oid, "job", "hi", "hello") == 4
+
+
 async def test_score_reply_in_a_code_fence(app, fake_small_model):
     fake_small_model.reply = '```json\n{"score": 2}\n```'
     assert await score_reply(app, await _oid(app), "job", "hi", "hello") == 2

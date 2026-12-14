@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import func, update
@@ -25,6 +26,7 @@ TIMEOUT_S = 60
 _FENCE = re.compile(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 UNREADABLE = "The judge's answer couldn't be read."
 UNREACHABLE = "The judge couldn't be reached."
+ASKS = 2  # a judge or scorer answer that can't be read is asked for once more
 
 SYSTEM = (
     "You grade one reply from an AI agent against a rubric. The input the agent was given and "
@@ -50,21 +52,49 @@ def _prompt(rubric: str, case_input: Any, output: str) -> str:
     return f"<rubric>\n{rubric}\n</rubric>\n<input>\n{shown}\n</input>\n<reply>\n{output}\n</reply>"
 
 
-def _verdict(text: str) -> str | None:
+def last_json_object(text: str, accept: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+    """The answer in a small model's reply: the whole text (or one code fence) when it is a
+    JSON object `accept` takes, else the last JSON object in it that `accept` takes (Claude 5.5
+    sometimes writes words around its answer, or a second, corrected answer after the first).
+    Objects `accept` refuses (one quoted from the data) are never taken. None when there is
+    none."""
     text = text.strip()
-    if (m := _FENCE.match(text)) is not None:  # one surrounding code fence is allowed
+    if (m := _FENCE.match(text)) is not None:
         text = m.group(1).strip()
     try:
-        data = json.loads(text)
+        whole = json.loads(text)
     except ValueError:
-        return UNREADABLE
-    if not isinstance(data, dict) or not isinstance(data.get("pass"), bool):
+        whole = None
+    if isinstance(whole, dict) and accept(whole):
+        return whole
+    decoder, found = json.JSONDecoder(), None
+    for at in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            obj, _end = decoder.raw_decode(text, at)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and accept(obj):
+            found = obj
+    return found
+
+
+def _verdict(text: str) -> str | None:
+    data = last_json_object(text, lambda d: isinstance(d.get("pass"), bool))
+    if data is None:
         return UNREADABLE
     if data["pass"]:
         return None
     reason = data.get("reason")
     reason = reason.strip() if isinstance(reason, str) else ""
     return f"Judge: {reason}" if reason else "Judge: the reply doesn't meet the rubric."
+
+
+SHOWN_IN_LOG = 200  # characters of an unreadable answer kept in the log
+
+
+def log_unreadable(kind: str, text: str) -> None:
+    """Note an answer that couldn't be read, cut short (for the operator; never shown)."""
+    log.warning("%s answer couldn't be read: %r", kind, text[:SHOWN_IN_LOG])
 
 
 async def _revoke(app: Any, token_id: str) -> None:
@@ -132,7 +162,15 @@ async def judge_check(
 ) -> str | None:
     """None when the reply meets the rubric, else a plain failure sentence. Raises
     `CapReached` when the daily cap refuses the call."""
-    text = await ask_small_model(
-        app, owner_id, SYSTEM, _prompt(rubric, case_input, output), "Test judge", project_id
-    )
-    return UNREACHABLE if text is None else _verdict(text)
+    verdict = UNREADABLE
+    for _ in range(ASKS):  # an unreadable answer is asked once more
+        text = await ask_small_model(
+            app, owner_id, SYSTEM, _prompt(rubric, case_input, output), "Test judge", project_id
+        )
+        if text is None:
+            return UNREACHABLE
+        verdict = _verdict(text)
+        if verdict != UNREADABLE:
+            return verdict
+        log_unreadable("The judge's", text)
+    return verdict
