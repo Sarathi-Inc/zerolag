@@ -132,6 +132,15 @@ async def test_fenced_reply_is_read(app):
     assert p.rules == "- same\n- Ask for the order number."
 
 
+async def test_reply_with_words_around_the_json_is_read(app):
+    # found by the loop evals: the model wrote a line of reasoning and a stray tag first
+    reply = "The owner wants two lines.\n\n<invoke>\n" + json.dumps(GOOD) + "\n</invoke>"
+    p, _, _ = await _propose(app, Judge(reply))
+    assert p.rules == "- same\n- Ask for the order number."
+    p, _, _ = await _propose(app, Judge('Note {"x": 1} first. ' + json.dumps(GOOD)))
+    assert p.rules == "- same\n- Ask for the order number."
+
+
 async def test_retry_shows_previous_rules_and_regressions(app):
     judge = Judge(GOOD)
     reg = _case("</x> broke", failures=["reply is empty"])

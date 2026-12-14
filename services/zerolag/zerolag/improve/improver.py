@@ -162,15 +162,32 @@ def _is_reserved(rules: str) -> bool:
     return any(line.strip() in (MARKER, HEADING) for line in rules.splitlines())
 
 
+def _answer(text: str) -> dict[str, Any] | None:
+    """The reply's JSON answer: the whole text, else the last JSON object in it that has the
+    answer's shape (`ops` or `cannot`), as the model sometimes writes words around it."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        return data
+    decoder, found = json.JSONDecoder(), None
+    for at in (i for i, ch in enumerate(text) if ch == "{"):
+        try:
+            obj, _end = decoder.raw_decode(text, at)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and ("ops" in obj or "cannot" in obj):
+            found = obj
+    return found
+
+
 def _parse(text: str, current: str) -> Proposal:
     text = text.strip()
     if (m := _FENCE.match(text)) is not None:
         text = m.group(1).strip()
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise CannotImprove(UNREAD) from None
-    if not isinstance(data, dict):
+    data = _answer(text)
+    if data is None:
         raise CannotImprove(UNREAD)
     if "cannot" in data:
         reason = data["cannot"]
