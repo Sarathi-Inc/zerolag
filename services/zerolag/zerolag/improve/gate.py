@@ -2,7 +2,7 @@
 and builds the scorecard the owner sees.
 
 Rules, in order (the first failing one is the proposal's `gate_rule`): core cases the live
-version passes pass every run; no core case fails on both the live version and the candidate (a
+version passes (or has no result for) pass every run; no core case fails on both the live version and the candidate (a
 warning: the candidate didn't break it, and the improver never sees core cases); it fixes a Learn case; it breaks no Learn or Hidden case; its quality score is not lower;
 the scorer agrees with the owner's own ratings; it costs and takes no more than 20% over the
 live version; it changes only the learned rules; it changes at most `MAX_OPS` rule items
@@ -100,9 +100,14 @@ def _core_ok(e: dict[str, Any]) -> bool:
     return all(runs) if isinstance(runs, list) and runs else bool(e.get("candidate"))
 
 
+def _fails_live(e: dict[str, Any]) -> bool:
+    """The live version ran this case and failed it (no live result isn't a failure)."""
+    return e.get("live") is not None and not e.get("live")
+
+
 def _broken(e: dict[str, Any]) -> bool:
-    if _pool(e) == "core":
-        return bool(e.get("live")) and not _core_ok(e)
+    if _pool(e) == "core":  # with no live result, a candidate failure blocks
+        return not _fails_live(e) and not _core_ok(e)
     return bool(e.get("regression"))
 
 
@@ -123,7 +128,7 @@ def evaluate_gate(i: GateInputs) -> GateResult:
         return live is not None and cand is not None and cand > MAX_COST_RATIO * live
 
     # a core case the candidate broke blocks; one the live version fails as well is a warning
-    failing_live = sum(1 for e in core if not e.get("live") and not _core_ok(e))
+    failing_live = sum(1 for e in core if _fails_live(e) and not _core_ok(e))
     failed = {
         "core": any(_broken(e) for e in core),
         "core_live": failing_live > 0,

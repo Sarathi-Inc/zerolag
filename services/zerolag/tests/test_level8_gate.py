@@ -480,3 +480,27 @@ async def test_a_changed_cases_slot_fails_reach(app, monkeypatch):
 
     _c, _pid, _iid, _fr, row = await _reviewed(app, monkeypatch, fake_build=Cases())
     assert (row.gate_passed, row.gate_rule) == (False, "reach")
+
+
+@pytest.mark.parametrize("missing", ["absent", "none"])
+def test_core_entry_without_live_result_blocks(missing):
+    """A core entry with no live result (never run on the live version) that fails on the
+    candidate is something the candidate can't be shown not to have broken: rule `core`."""
+    core = entry("core", cand=False, coreRuns=[False, False, False])
+    if missing == "absent":
+        del core["live"]
+    else:
+        core["live"] = None
+    r = evaluate_gate(inputs([entry(live=False), core]))
+    assert (r.passed, r.failed_rule, r.warnings) == (False, "core", [])
+    assert r.scorecard["core"]["failingLive"] == 0
+    assert r.scorecard["pools"]["core"]["broken"] == 1
+
+
+def test_reach_ignores_tool_order():
+    def files(*tools):
+        lines = "".join(f"  - name: {t}\n    description: d\n" for t in tools)
+        return {"agent.yaml": f"template: chat\ntools:\n{lines}", "prompt.md": "Be kind."}
+
+    assert improve_run._reach_view(files("a", "b")) == improve_run._reach_view(files("b", "a"))
+    assert improve_run._reach_view(files("a", "b")) != improve_run._reach_view(files("a", "c"))

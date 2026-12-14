@@ -4,6 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "@/lib/api";
 import { getAutonomy, preparePools, setAutonomyMode, type Autonomy } from "@/lib/data";
 import {
+  PAUSE_BODY,
+  PauseSwitchView,
+  NO_EMAIL,
   SelfImprovementView,
   changeMode,
   missingText,
@@ -130,5 +133,28 @@ describe("Autonomy data", () => {
     await preparePools("p1");
     expect(call(f)[0]).toBe("/api/projects/p1/autonomy/prepare");
     expect(call(f)[1].method).toBe("POST");
+  });
+});
+
+describe("Settings: pause self-improvement", () => {
+  const view = (o: { paused?: boolean; emailReady?: boolean } = {}) =>
+    renderToStaticMarkup(
+      createElement(PauseSwitchView, { data: { paused: false, emailReady: true, ...o }, busy: false, error: null, onChange: noop }),
+    );
+
+  it("shows the switch with what it does", () => {
+    const h = view();
+    expect(h).toContain("Pause self-improvement");
+    expect(PAUSE_BODY).toBe("Agents stop improving by themselves. Watching and rolling back keep running.");
+    expect(h).toContain("Agents stop improving by themselves. Watching and rolling back keep running.");
+    expect(h).toContain('role="switch"');
+    expect(h).toMatch(/aria-checked="false"/);
+    expect(view({ paused: true })).toMatch(/aria-checked="true"/);
+  });
+
+  it("says when email isn't set up", () => {
+    expect(NO_EMAIL).toBe("Email isn't set up on this Zerolag, so notices appear only here.");
+    expect(view({ emailReady: false })).toContain("Email isn&#x27;t set up on this Zerolag, so notices appear only here.");
+    expect(view({ emailReady: true })).not.toContain("Email isn");
   });
 });

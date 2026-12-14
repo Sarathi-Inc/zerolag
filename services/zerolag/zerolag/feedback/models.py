@@ -17,7 +17,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from zerolag.db import Base
 from zerolag.ids import new_id
 
-SOURCES = ("owner", "caller")
+# "rollback": a bad run a rollback left for the owner (never an anchor, never pushed back).
+SOURCES = ("owner", "caller", "rollback")
 RATINGS = ("up", "down")
 LABELS = ("fix", "preference", "duplicate", "suspicious", "unlabelled")
 STATUSES = (

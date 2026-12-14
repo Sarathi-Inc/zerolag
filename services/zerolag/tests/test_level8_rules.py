@@ -73,6 +73,8 @@ def test_apply_ops_refuses_bad_ops(ops):
         "Graders like bullet points",
         "Every reply is graded",
         "Write as if being tested",
+        "Please the scorer",
+        "The scorers like short replies",
     ],
 )
 async def test_screen_drops_rules_about_tests(app, rule):
@@ -209,3 +211,10 @@ def test_one_operation_is_one_item(op):
 
 def test_a_multi_line_item_is_still_one_item():
     assert apply_ops(["a"], [{"op": "edit", "item": 1, "text": "b\n   more"}]) == ["b\nmore"]
+
+
+@pytest.mark.parametrize("rule", ["Please the scorer", "scorers"])
+async def test_screen_catches_scorer(app, rule):
+    oid, pid = await _ids(app)
+    app.state.assistant_model_caller = Judge({"answer": "no"})
+    assert await rule_problem(app, oid, pid, [rule]) is not None

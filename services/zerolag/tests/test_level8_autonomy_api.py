@@ -69,6 +69,8 @@ async def test_defaults_on_first_read(app):
         "poolsError": None,
         "coreTests": [],
         "available": True,
+        "pausedAfterRollbacks": False,
+        "watch": None,
     }
     async with app.state.sessionmaker() as s:
         assert await s.get(AgentAutonomy, pid) is not None  # committed before the response
@@ -148,6 +150,8 @@ async def test_standing_cant_be_set(app):
     )
     assert r.status_code == 422
     r = await c.put(f"/api/projects/{pid}/autonomy", json={"mode": "always"})
+    assert r.status_code == 422
+    r = await c.put(f"/api/projects/{pid}/autonomy", json={})
     assert r.status_code == 422
 
 

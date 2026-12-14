@@ -169,6 +169,8 @@ class AssistantJob(Base):
     # The job's current in-process model token (never shown; revoked when the job ends).
     token_id: Mapped[str | None] = mapped_column(String, default=None)
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages
+    # An AI employee's job: the version whose learned rules it loaded (Level 8).
+    version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 

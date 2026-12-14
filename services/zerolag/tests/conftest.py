@@ -54,6 +54,7 @@ def settings() -> Settings:
         database_url=TEST_DB_URL,
         anthropic_api_key="test-upstream-key",
         pools_on_plan=False,  # no background test writing after every plan version
+        rebuild_check_on_build=False,  # no background saved-test runs after every rebuild
     )
 
 

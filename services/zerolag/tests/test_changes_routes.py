@@ -55,7 +55,16 @@ async def test_list_shape_and_order(app):
         ("version", 2),
         ("version", 1),
     ]
-    assert set(body["changes"][0]) == {"id", "kind", "summary", "versionNumber", "createdAt"}
+    assert set(body["changes"][0]) == {
+        "id",
+        "kind",
+        "summary",
+        "versionNumber",
+        "createdAt",
+        "actor",
+        "reason",
+    }
+    assert (body["changes"][0]["actor"], body["changes"][0]["reason"]) == ("owner", None)
 
 
 async def test_revert_undeployed_pins_stops_preview_and_records(app, monkeypatch):

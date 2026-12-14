@@ -28,13 +28,18 @@ async def record_change(
     kind: str,
     summary: str,
     version_number: int | None = None,
+    actor: str = "owner",
+    reason: str | None = None,
 ) -> AgentChange:
+    """One Changes line; `actor` "agent" when Zerolag did it by itself (with its `reason`)."""
     change = AgentChange(
         project_id=project_id,
         owner_id=owner_id,
         kind=kind,
         summary=summary[:300],
         version_number=version_number,
+        actor=actor,
+        reason=reason,
     )
     db.add(change)
     await db.flush()

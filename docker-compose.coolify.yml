@@ -44,6 +44,12 @@ services:
       COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
       BROWSERBASE_API_KEY: ${BROWSERBASE_API_KEY:-}
       BROWSERBASE_PROJECT_ID: ${BROWSERBASE_PROJECT_ID:-}
+      # Email for Level 8 notices; an empty host keeps notices in Zerolag only.
+      ZEROLAG_SMTP_HOST: ${ZEROLAG_SMTP_HOST:-}
+      ZEROLAG_SMTP_PORT: ${ZEROLAG_SMTP_PORT:-587}
+      ZEROLAG_SMTP_USER: ${ZEROLAG_SMTP_USER:-}
+      ZEROLAG_SMTP_PASSWORD: ${ZEROLAG_SMTP_PASSWORD:-}
+      ZEROLAG_SMTP_FROM: ${ZEROLAG_SMTP_FROM:-}
       ZEROLAG_KNOWLEDGE_DIR: /var/lib/zerolag/knowledge
       ZEROLAG_KNOWLEDGE_WARM_MODELS: "true"
     # The Docker socket is root-equivalent on the host: whoever controls the API can start

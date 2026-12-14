@@ -26,6 +26,10 @@ class User(Base):
     # facts in the sensitive categories.
     memory_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     memory_sensitive: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The kill switch: no agent of this person improves or releases by itself.
+    self_improvement_paused: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     # When memory upkeep last ran for this person.
     memory_upkept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

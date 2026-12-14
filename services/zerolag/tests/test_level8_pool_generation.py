@@ -590,3 +590,59 @@ async def test_finished_plan_build_starts_writing_once(app, monkeypatch):
             )
         )
     assert kinds == ["plan", "template", "plan"]
+
+
+async def test_partial_sentence_mentions_real_agent_drops(app, monkeypatch):
+    """Cases dropped for failing on the real agent are named in the failed sentence."""
+    pid, oid = await _agent(app)
+    # core: 2 of 5 fail on the real agent, then the 2 written again fail too
+    holds = FakeTeeth([True, False, True, False, True], [False, False])
+    _fake(monkeypatch, FakeWriter(only=("core",)), FakeTeeth(), holds)
+    await pools.generate_pools(app, pid, oid)
+    row = await _autonomy(app, pid)
+    assert row.pools_status == "failed"
+    assert row.pools_error == (
+        "Zerolag kept 3 core and 0 hidden tests that catch mistakes; this agent needs at least "
+        "3 core and 5 hidden. Try again to write more. 4 written tests failed on your agent as "
+        "it is and weren't kept."
+    )
+
+
+async def test_none_kept_sentence_mentions_real_agent_drops(app, monkeypatch):
+    pid, oid = await _agent(app)
+    _fake(
+        monkeypatch,
+        FakeWriter(only=("core",)),
+        FakeTeeth(),
+        FakeTeeth([False] * 5, [False] * 5),
+    )
+    await pools.generate_pools(app, pid, oid)
+    row = await _autonomy(app, pid)
+    assert row.pools_error == (
+        f"{pools.NONE_KEPT} 10 written tests failed on your agent as it is and weren't kept."
+    )
+
+
+async def test_pool_generation_stopped_at_shutdown(app, monkeypatch):
+    import asyncio
+
+    pid, oid = await _agent(app)
+    started = asyncio.Event()
+
+    async def stuck_writer(*a, **k):
+        started.set()
+        await asyncio.Event().wait()  # never returns
+
+    _fake(monkeypatch, stuck_writer, FakeTeeth())
+    async with app.router.lifespan_context(app):
+        assert runs.reserve(pid)
+        await pools.set_status(app, pid, oid, "generating")
+        pools.start(app, pid, oid)
+        await asyncio.wait_for(started.wait(), 5)
+    row = await _autonomy(app, pid)
+    assert (row.pools_status, row.pools_error) == (
+        "failed",
+        "Zerolag restarted while writing tests. Try again.",
+    )
+    assert pools.INTERRUPTED == "Zerolag restarted while writing tests. Try again."
+    assert not runs.busy(pid)

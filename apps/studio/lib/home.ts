@@ -1,6 +1,7 @@
 /** Home's briefing: `GET /api/home` and the words Home shows for it. */
 import { api } from "./api";
 import { appName } from "./approvals";
+import { markNoticeRead } from "./data/notices";
 
 export type Need =
   | { kind: "approvals"; count: number; agent_id?: null; agent_name?: null }
@@ -25,7 +26,18 @@ export type Need =
     }
   | { kind: "connection"; count: number; app: string; label: string | null }
   | { kind: "memories"; count: number }
-  | { kind: "stopped"; count: number; agent_id: string; agent_name: string };
+  | { kind: "stopped"; count: number; agent_id: string; agent_name: string }
+  /** An unread notice that needs the person (a rollback, a pause): Zerolag's own sentences. */
+  | {
+      kind: "notice";
+      count: number;
+      notice_id: string;
+      notice_kind: string;
+      agent_id: string | null;
+      agent_name: string | null;
+      title: string;
+      body: string;
+    };
 
 export type FeedKind =
   | "job_done"
@@ -35,7 +47,8 @@ export type FeedKind =
   | "revert"
   | "approval_approved"
   | "approval_rejected"
-  | "delegate_done";
+  | "delegate_done"
+  | "notice";
 
 export interface FeedItem {
   /** ISO time, UTC. */
@@ -45,8 +58,10 @@ export interface FeedItem {
   agent_name: string | null;
   /** A Delegate receipt's (`delegate_done`) task, or the task an OK of Delegate's was decided in. */
   thread_id?: string | null;
-  /** Set only on a Delegate receipt: the task's title. */
+  /** A Delegate receipt's task title, or a notice's title. */
   title?: string | null;
+  /** Set only on a notice (a watch's report): marked read when opened. */
+  notice_id?: string | null;
 }
 
 export interface Home {
@@ -144,7 +159,19 @@ export function needLink(need: Need): { title: string; detail: string; href: str
         href: `/agents/${need.agent_id}`,
         cta: "Open",
       };
+    case "notice":
+      return {
+        title: need.title,
+        detail: need.body,
+        href: need.agent_id ? `/agents/${need.agent_id}/learning` : "/agents",
+        cta: "Open",
+      };
   }
+}
+
+/** A notice is read once it is opened (fire and forget: Home reads it as read next time). */
+export function openNotice(id: string | null | undefined): void {
+  if (id) void markNoticeRead(id).catch(() => {});
 }
 
 export function teamLine(team: Home["team"], newResults = 0): string {
@@ -180,13 +207,15 @@ export function feedText(item: Pick<FeedItem, "kind" | "agent_name" | "title">):
       return item.agent_name ? `You declined ${item.agent_name}'s request.` : "You declined a request.";
     case "delegate_done":
       return item.title ? `Delegate finished “${item.title}”.` : "Delegate finished a task.";
+    case "notice":
+      return item.title || `${name} has news.`;
   }
 }
 
 /** Delegate's name in the feed (the API's `agent_name` for the Assistant). */
 const DELEGATE = "Delegate";
 
-const LEARNING_KINDS = new Set<string>(["proposal", "version", "revert"]);
+const LEARNING_KINDS = new Set<string>(["proposal", "version", "revert", "notice"]);
 
 export function feedHref(item: Pick<FeedItem, "kind" | "agent_id" | "agent_name" | "thread_id">): string {
   const task = item.thread_id ? `/delegate/${item.thread_id}` : "/delegate";

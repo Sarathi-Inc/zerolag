@@ -114,12 +114,30 @@ async def test_anchor_agreement_counts_score_three_as_pass(app, monkeypatch):
 
 async def test_anchor_agreement_counts_disagreement(app, monkeypatch):
     oid, pid = await _ids(app)
-    scores = iter([3, 3])
+    scores = iter([3, 3, None])
 
     async def fake_score(*a, **k):
         return next(scores)
 
     monkeypatch.setattr(anchors_mod, "score_reply", fake_score)
-    anchors = [Anchor("a", "i", "o", True), Anchor("b", "i", "o", False)]
+    anchors = [
+        Anchor("a", "i", "o", True),
+        Anchor("b", "i", "o", False),
+        Anchor("c", "i", "o", True),
+    ]
     assert await anchor_agreement(app, oid, pid, "job", anchors) == (1, 2)
-    assert await anchor_agreement(app, oid, pid, "job", []) == (0, 0)
+
+
+async def test_fewer_than_three_anchors_not_scored(app, monkeypatch):
+    oid, pid = await _ids(app)
+    calls = []
+
+    async def fake_score(*a, **k):
+        calls.append(a)
+        return 5
+
+    monkeypatch.setattr(anchors_mod, "score_reply", fake_score)
+    two = [Anchor("a", "i", "o", True), Anchor("b", "i", "o", False)]
+    assert await anchor_agreement(app, oid, pid, "job", two) is None
+    assert await anchor_agreement(app, oid, pid, "job", []) is None
+    assert calls == []

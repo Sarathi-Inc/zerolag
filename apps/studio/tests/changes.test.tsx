@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AGENT_TABS } from "@/components/studio/agent-tabs";
 import {
   ChangesList,
+  checkText,
   goBackQuestion,
   learningIntro,
   NO_SAVED_TESTS,
@@ -12,7 +13,7 @@ import {
   testsText,
 } from "@/components/studio/project-changes";
 import { canImprove } from "@/components/studio/improve-panel";
-import { revertToVersion, type Changes } from "@/lib/data";
+import { revertToVersion, type Changes, type Scorecard } from "@/lib/data";
 
 const data: Changes = {
   current: 3,
@@ -148,3 +149,49 @@ describe("an AI employee's Changes", () => {
   });
 });
 
+
+describe("Changes made by itself, and the rebuild check", () => {
+  it("marks a change the agent made by itself, with its reason", () => {
+    const h = html({
+      ...data,
+      changes: [
+        {
+          id: "c9",
+          kind: "revert",
+          summary: "Rolled back to v2 by itself: More runs failed on v3 than on v2.",
+          versionNumber: 2,
+          createdAt: "2026-12-09T10:00:00Z",
+          actor: "agent",
+          reason: "More runs failed on v3 than on v2.",
+        },
+      ],
+    });
+    expect(h).toContain("by itself ·");
+    expect(h).toContain("More runs failed on v3 than on v2.");
+    // an owner's change says nothing more
+    const own = html({ ...data, changes: [{ id: "c8", kind: "revert", summary: "Reverted to v1.", versionNumber: 1, createdAt: "2026-12-09T10:00:00Z", actor: "owner", reason: null }] });
+    expect(own).not.toContain("by itself");
+  });
+
+  it("shows a rebuild's check warnings with the scorecard", () => {
+    const checked: Changes = {
+      ...data,
+      versions: [
+        {
+          ...data.versions[0],
+          check: {
+            status: "done",
+            warnings: ["core", "regression"],
+            scorecard: { failed: ["core", "regression"], failedRule: "core" } as unknown as Scorecard,
+          },
+        },
+        ...data.versions.slice(1),
+      ],
+    };
+    const h = html(checked);
+    expect(checkText(["core", "regression"])).toBe("Checked against your tests: a core test failed, it breaks tests that passed before.");
+    expect(h).toContain("Checked against your tests: a core test failed, it breaks tests that passed before.");
+    expect(h).toContain("See the scorecard");
+    expect(html(data)).not.toContain("Checked against your tests");
+  });
+});

@@ -609,7 +609,7 @@ def _reach_view(files: dict[str, str]) -> Any:
     """What a build can reach, for comparing a candidate with its base: agent.yaml parsed with
     each tool reduced to its name (a tool's description and schema are Zerolag's registry text
     at render time, not the improver's doing), every non-prompt slot, and the prompt without its
-    learned rules. None when agent.yaml can't be read."""
+    learned rules. Tool order doesn't count. None when agent.yaml can't be read."""
     try:
         agent = yaml.safe_load(files.get("agent.yaml") or "")
     except yaml.YAMLError:
@@ -617,12 +617,9 @@ def _reach_view(files: dict[str, str]) -> Any:
     if not isinstance(agent, dict):
         return None
     tools = agent.get("tools") or []
-    agent = {
-        **agent,
-        "tools": [t.get("name") if isinstance(t, dict) else t for t in tools]
-        if isinstance(tools, list)
-        else tools,
-    }
+    if isinstance(tools, list):  # the same tools in another order are the same reach
+        tools = sorted((t.get("name") if isinstance(t, dict) else t for t in tools), key=repr)
+    agent = {**agent, "tools": tools}
     slots = {p: files.get(p) for p in SLOT_PATHS if p != "prompt.md"}
     return agent, slots, split_rules(files.get("prompt.md", ""))[0]
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   approveImprovement,
@@ -480,7 +481,11 @@ export function ImprovePanel({
         void act(
           () =>
             approveAndRefresh(
-              () => approveWith(approveImprovement, projectId, imp, sentence, acceptWarnings),
+              () =>
+                approveWith(approveImprovement, projectId, imp, sentence, acceptWarnings).then((c) => {
+                  if (c.notice) toast(c.notice); // an AI employee's shadow or canary starts
+                  return c;
+                }),
               () => getChanges(projectId),
               onChanges,
             ),

@@ -22,7 +22,7 @@ TOKEN_NAME = "Rule screen"
 _WORDS = re.compile(
     r"\b(?:"
     r"test(?:s|ed|ing|ers?)?|check(?:s|ed|ing|ers?)?|judg(?:e|es|ed|ing)|"
-    r"grad(?:ers?|ed|ing)|rubrics?|scor(?:e|es|ed|ing)|evaluat\w*"
+    r"grad(?:ers?|ed|ing)|rubrics?|scor(?:e|es|ed|ing|ers?)|evaluat\w*"
     r")\b",
     re.IGNORECASE,
 )

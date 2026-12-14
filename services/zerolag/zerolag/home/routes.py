@@ -37,6 +37,8 @@ from zerolag.assistant.models import (
 )
 from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
+from zerolag.autonomy.models import Notice
+from zerolag.autonomy.notices import EMAILED
 from zerolag.builder.models import Project
 from zerolag.builder.roster import week_start
 from zerolag.connections.approvals import DECIDED
@@ -245,6 +247,30 @@ async def _needs(
         needs.append({"kind": "memories", "count": memories})
     for pid, title in stopped:
         needs.append({"kind": "stopped", "count": 1, "agent_id": pid, "agent_name": title})
+    # Unread notices that need the person (a rollback, a pause), newest first.
+    unread = await db.execute(
+        select(Notice, Project.title)
+        .outerjoin(Project, (Project.id == Notice.project_id) & (Project.owner_id == owner.id))
+        .where(
+            Notice.owner_id == owner.id,
+            Notice.read_at.is_(None),
+            Notice.kind.in_(EMAILED),
+        )
+        .order_by(Notice.created_at.desc(), Notice.id.desc())
+    )
+    for notice, title in unread.all():
+        needs.append(
+            {
+                "kind": "notice",
+                "count": 1,
+                "notice_id": notice.id,
+                "notice_kind": notice.kind,
+                "agent_id": notice.project_id,
+                "agent_name": title,
+                "title": notice.title,
+                "body": notice.body,
+            }
+        )
     return needs
 
 
@@ -358,8 +384,9 @@ async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> d
 
 async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> list[dict[str, Any]]:
     """Newest first: employee runs, Delegate's finished tasks, proposals, versions and
-    reverts, approvals decided. A Delegate task's receipt carries its thread and title, and
-    an OK decided in a Delegate task carries its thread."""
+    reverts, approvals decided, and the notices that don't need the person (a watch's
+    report). A Delegate task's receipt carries its thread and title, an OK decided in a
+    Delegate task carries its thread, and a notice its id and title."""
     none = literal(None, String)
     # Each Delegate task's (thread's) latest job: a receipt when it finished `done` with a
     # result (a question is not a finish).
@@ -371,6 +398,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             AssistantJob.agent_id.label("agent_id"),
             none.label("thread_id"),
             none.label("title"),
+            none.label("notice_id"),
         )
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
         .where(
@@ -385,6 +413,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             latest.c.agent_id,
             AssistantThread.id,
             AssistantThread.title,
+            none,
         )
         .join(AssistantThread, AssistantThread.id == latest.c.thread_id)
         .where(
@@ -393,13 +422,15 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             latest.c.ended_at >= since,
         ),
         select(
-            Improvement.finished_at, literal("proposal"), Improvement.project_id, none, none
+            Improvement.finished_at, literal("proposal"), Improvement.project_id, none, none, none
         ).where(
             Improvement.owner_id == owner.id,
             Improvement.status.in_(PROPOSED),
             Improvement.finished_at >= since,
         ),
-        select(AgentChange.created_at, AgentChange.kind, AgentChange.project_id, none, none).where(
+        select(
+            AgentChange.created_at, AgentChange.kind, AgentChange.project_id, none, none, none
+        ).where(
             AgentChange.owner_id == owner.id,
             AgentChange.kind.in_(("version", "revert")),
             AgentChange.created_at >= since,
@@ -422,10 +453,23 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
                 .scalar_subquery()
             ),
             none,
+            none,
         ).where(
             Approval.owner_id == owner.id,
             Approval.status.in_(DECIDED),
             Approval.decided_at >= since,
+        ),
+        select(
+            Notice.created_at,
+            literal("notice"),
+            Notice.project_id,
+            none,
+            Notice.title,
+            Notice.id,
+        ).where(
+            Notice.owner_id == owner.id,
+            Notice.kind.not_in(EMAILED),
+            Notice.created_at >= since,
         ),
     ).subquery()
     name = case((Project.kind == ASSISTANT_KIND, DELEGATE), else_=Project.title)
@@ -437,6 +481,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             name,
             events.c.thread_id,
             events.c.title,
+            events.c.notice_id,
         )
         .outerjoin(Project, (Project.id == events.c.agent_id) & (Project.owner_id == owner.id))
         .order_by(events.c.at.desc(), events.c.kind)
@@ -450,8 +495,9 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             "agent_name": agent_name,
             "thread_id": thread_id,
             "title": title,
+            "notice_id": notice_id,
         }
-        for at, kind, agent_id, agent_name, thread_id, title in rows.all()
+        for at, kind, agent_id, agent_name, thread_id, title, notice_id in rows.all()
     ]
 
 

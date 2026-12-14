@@ -12,6 +12,9 @@ from fastapi import FastAPI
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
+from zerolag.autonomy import pools
+from zerolag.autonomy import watcher as _watcher  # noqa: F401  (registers the watch tick)
+from zerolag.autonomy.routes import account_router as notices_router
 from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
@@ -51,6 +54,7 @@ from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
+from zerolag.versions import rebuild_check
 from zerolag.versions.routes import router as versions_router
 
 log = logging.getLogger(__name__)
@@ -62,6 +66,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        await rebuild_check.recover(app)  # an interrupted rebuild check waits to run again
+    except Exception:
+        log.exception("could not recover interrupted rebuild checks")
     try:
         Path(app.state.settings.knowledge_dir).mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -105,6 +113,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             try:
                 await improve_run.stop_all()  # before builds: a run awaits its candidate build
+                await pools.stop_all()  # each records the restart and frees its run slot
+                await rebuild_check.stop_all()  # each goes back to pending
                 await stop_builds()
                 await stop_jobs(app)
             finally:
@@ -239,6 +249,7 @@ def create_app(
     app.include_router(feedback_router)
     app.include_router(improve_router)
     app.include_router(autonomy_router)
+    app.include_router(notices_router)
     app.include_router(activity.router)
     app.include_router(connections_router)
     app.include_router(approvals_router)
