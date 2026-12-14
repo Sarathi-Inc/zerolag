@@ -57,7 +57,7 @@ from zerolag.improve.improver import (
     shown_failures,
 )
 from zerolag.improve.models import Improvement
-from zerolag.runtime import images
+from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import CASE_POOLS, AgentVersion
@@ -370,6 +370,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
             except NotAnEmployee:
                 raise _Gone() from None
             base, rules = system_prompt(plan), version.rules or ""
+            tools = _employee_tools(app, plan)
             slots: dict[str, str] = {}
             number, base_build_id, prd_version = version.number, None, version.prd_version
         else:
@@ -378,6 +379,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
                 raise _Gone()
             files = await images.package_files(db, base_build.id)
             base, rules = split_rules(files.get("prompt.md", ""))
+            tools = await agents.tools_of(db, base_build)
             slots = {p: files[p] for p in SLOT_PATHS if p in files}
             number, base_build_id = version.number, base_build.id
             prd_version = base_build.prd_version
@@ -468,6 +470,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
             regressed_before=regressed_before,
             attempt=attempt,
             previous=previous,
+            tools=tools,
         )
     await _update(
         app,
@@ -519,6 +522,7 @@ async def _rules_proposal(
     regressed_before: list[dict[str, Any]],
     attempt: int,
     previous: str | None,
+    tools: list[str],
 ) -> Proposal:
     """Steps 2 and 3: the improver's new rules for the failing Learn cases."""
     # 2. Nothing fails: nothing to improve. Only failing Learn cases can be shown to the
@@ -558,7 +562,22 @@ async def _rules_proposal(
         if attempt > 1
         else None,
         previous=previous if attempt > 1 else None,
+        tools=tools,
     )
+
+
+APP_TOOLS = ("apps_list", "app_actions", "app_run", "app_propose")
+NO_APPS = "(no apps: the app tools reach none)"
+
+
+def _employee_tools(app: Any, plan: Any) -> list[str]:
+    """What an AI employee can use, for the improver: its tools, and the apps its plan grants
+    (the app tools reach only those; with none, they are left out and that is said)."""
+    from zerolag.employees.replay import offered_tools  # it runs models, which import this
+
+    apps = [f"{g.app} (app)" for g in plan.apps]
+    names = [t.name for t in offered_tools(app) if apps or t.name not in APP_TOOLS]
+    return names + (apps or [NO_APPS])
 
 
 async def _measure(

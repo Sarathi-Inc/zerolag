@@ -189,3 +189,18 @@ async def test_cannot_reason_ends_with_a_full_stop(app, reason):
         "The improver couldn't fix this with rules alone: It needs a refund tool. "
         "Change the plan in the builder instead."
     )
+
+
+async def test_the_improver_is_told_which_tools_the_agent_has(app):
+    # found by the Level 8 loop evals: told only "The agent didn't use parcel_tracking.", the
+    # improver assumed the tool existed and wrote rules to call it instead of answering cannot
+    judge = Judge(GOOD)
+    await _propose(app, judge, tools=["web_search", "gmail (app)"])
+    user = judge.calls[0]["messages"][0]["content"]
+    assert "<tools>\nweb_search\ngmail (app)\n</tools>" in user
+    system = judge.calls[0]["system"]
+    assert "<tools> lists the tools and apps the agent has" in system
+    assert "isn't listed in <tools>, answer with cannot" in system
+    judge = Judge(GOOD)
+    await _propose(app, judge, tools=[])
+    assert "<tools>\n(none)\n</tools>" in judge.calls[0]["messages"][0]["content"]
