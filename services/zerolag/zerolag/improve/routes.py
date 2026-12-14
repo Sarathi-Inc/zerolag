@@ -583,7 +583,7 @@ async def approve_improvement(
         await db.commit()
         await _write_back(request, ids)
         project = await scope.get(Project, project_id)
-        out = await _changes(scope, project)
+        out = await _changes(scope, project, app.state.settings)
         await db.commit()
         return out
     build = await db.get(Build, row.candidate_build_id) if row.candidate_build_id else None
@@ -608,7 +608,7 @@ async def approve_improvement(
         except RuntimeUnavailable as e:
             raise HTTPException(status_code=503, detail=str(e)) from None
     project = await scope.get(Project, project_id)
-    out = await _changes(scope, project)
+    out = await _changes(scope, project, app.state.settings)
     await db.commit()
     return out
 

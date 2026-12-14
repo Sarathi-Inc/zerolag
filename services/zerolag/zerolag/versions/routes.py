@@ -25,7 +25,7 @@ from zerolag.runtime.models import AgentRuntime
 from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.versions import cases as saved
-from zerolag.versions import runs, store
+from zerolag.versions import rebuild_check, runs, store
 from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 
 log = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ class RevertBody(BaseModel):
     version: int = Field(ge=1)
 
 
-async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
+async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[str, Any]:
     db = scope.db
     versions = list(
         await db.scalars(
@@ -93,6 +93,8 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
             "casesPassed": sum(1 for c in cases if c.get("passed")),
             "casesTotal": len(cases),
         }
+        # an owner's rebuild checked against the saved tests (a warning), or None
+        entry["check"] = rebuild_check.check_json(v, settings)
         if v.kind == "improve":
             entry["improvement"] = improvements.get(v.number)
         out_versions.append(entry)
@@ -117,8 +119,8 @@ async def _changes(scope: OwnerScope, project: Project) -> dict[str, Any]:
 
 
 @router.get("/{project_id}/changes")
-async def get_changes(project_id: str, scope: Scope) -> dict[str, Any]:
-    return await _changes(scope, await scope.get(Project, project_id))
+async def get_changes(project_id: str, request: Request, scope: Scope) -> dict[str, Any]:
+    return await _changes(scope, await scope.get(Project, project_id), request.app.state.settings)
 
 
 @router.post("/{project_id}/changes/revert")
@@ -172,7 +174,7 @@ async def revert(
     await _write_back(app, moved)
     if employee:
         project = await scope.get(Project, project_id)
-        return await _changes(scope, project)
+        return await _changes(scope, project, app.state.settings)
     await preview.stop_preview(app, project.id)  # the next Test message starts on this build
     if deployed:
         try:
@@ -182,7 +184,7 @@ async def revert(
         except RuntimeUnavailable as e:
             raise HTTPException(status_code=503, detail=str(e)) from None
     project = await scope.get(Project, project_id)
-    return await _changes(scope, project)
+    return await _changes(scope, project, app.state.settings)
 
 
 class CaseBody(BaseModel):

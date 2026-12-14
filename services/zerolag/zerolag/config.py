@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     # Write an agent's Hidden and Core tests in the background after each new plan version
     # (Level 8) while it has no Core tests. Service tests turn it off (they script the model).
     pools_on_plan: bool = True
+    # Check an owner's rebuild against the saved tests in the background, as a warning
+    # (Level 8). Service tests turn it off (they script the runs).
+    rebuild_check_on_build: bool = True
     # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
     # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.
     dbos_database_url: str = ""

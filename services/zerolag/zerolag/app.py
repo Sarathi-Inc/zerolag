@@ -52,6 +52,7 @@ from zerolag.tools import extract_pool
 from zerolag.tools.routes import router as tools_router
 from zerolag.tools.routes import tool_http
 from zerolag.usage.routes import router as usage_router
+from zerolag.versions import rebuild_check
 from zerolag.versions.routes import router as versions_router
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await recover_interrupted(app)
     except Exception:
         log.exception("could not mark interrupted builds as failed")
+    try:
+        await rebuild_check.recover(app)  # an interrupted rebuild check waits to run again
+    except Exception:
+        log.exception("could not recover interrupted rebuild checks")
     try:
         Path(app.state.settings.knowledge_dir).mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -107,6 +112,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             try:
                 await improve_run.stop_all()  # before builds: a run awaits its candidate build
                 await pools.stop_all()  # each records the restart and frees its run slot
+                await rebuild_check.stop_all()  # each goes back to pending
                 await stop_builds()
                 await stop_jobs(app)
             finally:

@@ -56,7 +56,8 @@ from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
-from zerolag.versions.store import add_version, current_build, plan_summary
+from zerolag.versions.models import AgentVersion
+from zerolag.versions.store import add_version, current_build, current_version, plan_summary
 
 log = logging.getLogger(__name__)
 
@@ -549,9 +550,11 @@ async def _finish(
     """Record the outcome on the build and the project. Never raises. A ready build becomes
     the agent's next version in the same transaction, then any improvement proposal made on
     the old version closes; a candidate records its own outcome only. A new plan version
-    starts writing the agent's Hidden and Core tests when it has none."""
+    starts writing the agent's Hidden and Core tests when it has none, and is checked against
+    the saved tests (a warning) when it replaces a built version."""
     new_version = plan_version = False
     owner_id = ""
+    checked: int | None = None  # the new version's number, when its check is pending
     try:
         async with app.state.sessionmaker() as s:
             build = await s.get(Build, build_id)
@@ -596,7 +599,13 @@ async def _finish(
                     prompt = (state.files or {}).get("prompt.md", "") if state else ""
                     if kind == "plan" and split_rules(prompt)[1]:
                         summary = plan_summary(build.prd_version, rules_kept=True)
-                    await add_version(s, build, kind, app.state.settings, summary)
+                    base = await current_version(s, project_id) if kind == "plan" else None
+                    version = await add_version(s, build, kind, app.state.settings, summary)
+                    if base is not None and await _checkable(s, project_id, base):
+                        from zerolag.versions import rebuild_check  # it runs the agent
+
+                        await rebuild_check.mark_pending(s, version, base.number)
+                        checked = version.number
                     new_version = True
                     plan_version, owner_id = kind == "plan", build.owner_id
             project = await s.get(Project, project_id)
@@ -610,6 +619,31 @@ async def _finish(
         await close_proposals(app, project_id)
     if plan_version:
         _after_plan_version(app, project_id, owner_id)
+    if checked is not None and app.state.settings.rebuild_check_on_build:
+        _start_check(app, project_id, checked)
+
+
+def _start_check(app: FastAPI, project_id: str, number: int) -> None:
+    """Check the rebuild against the saved tests in the background. Never raises."""
+    from zerolag.versions import rebuild_check  # it runs the agent, which imports the build
+
+    try:
+        rebuild_check.start(app, project_id, number)
+    except Exception:
+        log.exception("could not start the rebuild check of project %s", project_id)
+
+
+async def _checkable(s: Any, project_id: str, base: AgentVersion) -> bool:
+    """A rebuild is checked when the version it replaces was built, the agent is a chat or io
+    agent, and it has at least one saved test."""
+    from zerolag.versions import cases as saved_cases
+
+    if base.build_id is None:
+        return False
+    plan = await saved_cases.plan_data(s, project_id)
+    if plan.get("template") not in saved_cases.AGENT_TEMPLATES:
+        return False
+    return bool(await saved_cases.list_rows(s, project_id))
 
 
 def _after_plan_version(app: FastAPI, project_id: str, owner_id: str) -> None:
