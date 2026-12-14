@@ -10,6 +10,7 @@ from test_generate_build import _login, _project
 from zerolag.assistant.runtime import ModelError
 from zerolag.generate.runner import CapReached
 from zerolag.improve.improver import (
+    SYSTEM,
     CannotImprove,
     FailingCase,
     Proposal,
@@ -204,3 +205,54 @@ async def test_the_improver_is_told_which_tools_the_agent_has(app):
     judge = Judge(GOOD)
     await _propose(app, judge, tools=[])
     assert "<tools>\n(none)\n</tools>" in judge.calls[0]["messages"][0]["content"]
+
+
+class Replies(Judge):
+    """Answers each call with the next reply in turn (the last one again after that)."""
+
+    def __init__(self, *replies):
+        super().__init__(replies[0])
+        self.replies = list(replies)
+
+    def __call__(self, app, plaintext):
+        inner = super().__call__(app, plaintext)
+
+        async def call(*a, **kw):
+            self.reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+            return await inner(*a, **kw)
+
+        return call
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not json", {"ops": [{"op": "edit", "item": 9, "text": "x"}], "sentence": "s"}],
+)
+async def test_an_answer_that_cant_be_used_is_asked_for_once_more(app, caplog, bad):
+    # seen in the loop evals: "The improver's rule changes couldn't be applied." ended a run
+    judge = Replies(bad, GOOD)
+    with caplog.at_level("WARNING", logger="zerolag.improve.improver"):
+        p, _, _ = await _propose(app, judge)
+    assert p.rules == "- same\n- Ask for the order number."
+    asked = [c for c in judge.calls if c["system"] == SYSTEM]  # the rule screen asks too
+    assert len(asked) == 2
+    again = asked[1]["messages"]
+    assert [m["role"] for m in again] == ["user", "assistant", "user"]
+    assert "couldn't be used" in again[2]["content"]
+    assert any("couldn't be used" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_second_answer_that_cant_be_used_fails_plainly(app):
+    judge = Replies("not json")
+    with pytest.raises(CannotImprove) as e:
+        await _propose(app, judge)
+    assert str(e.value) == "The improver's answer couldn't be read. Try again."
+    assert len(judge.calls) == 2
+
+
+async def test_rules_may_override_the_instructions(app):
+    judge = Judge(GOOD)
+    await _propose(app, judge)
+    assert (
+        "Learned rules come after the instructions and take precedence" in judge.calls[0]["system"]
+    )
