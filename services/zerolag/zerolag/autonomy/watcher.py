@@ -5,7 +5,8 @@ For each agent with self-improvement on (an `agent_autonomy` row whose mode isn'
 each agent with an open watch, under a per-project lock so a slow tick never overlaps the
 next on the same agent: collect its new runs, advance its watch, then start a pending
 rebuild check when its run slot is free. One agent's failure is logged and never stops the
-others. Runs older than `KEEP_RUNS` go once a day."""
+others. Then it sends the notice emails that are due. Runs older than `KEEP_RUNS` go once a
+day."""
 
 import asyncio
 import logging
@@ -15,7 +16,7 @@ from typing import Any
 from sqlalchemy import delete, select
 
 from zerolag.assistant import runtime as jobs
-from zerolag.autonomy import collect
+from zerolag.autonomy import collect, notices
 from zerolag.autonomy.models import AgentAutonomy, AgentRun, ReleaseWatch
 from zerolag.versions import rebuild_check, runs
 from zerolag.versions.models import AgentVersion
@@ -126,6 +127,10 @@ async def run_watch(app: Any, now: datetime) -> None:
             await watch_project(app, pid, now, watched=pid in watched)
         except Exception:
             log.exception("the watcher failed for %s", pid)
+    try:
+        await notices.drain(app, now)
+    except Exception:
+        log.exception("notice emails couldn't be sent")
     try:
         await _prune(app, now)
     except Exception:

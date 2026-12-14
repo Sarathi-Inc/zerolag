@@ -363,6 +363,23 @@ async def _create_memory(client: httpx.AsyncClient):
     return rid, verify
 
 
+async def _create_notice(client: httpx.AsyncClient):
+    from zerolag.autonomy import notices
+
+    app = client._transport.app  # type: ignore[attr-defined]
+    owner = (await client.get("/api/auth/me")).json()["id"]
+    async with app.state.sessionmaker() as s:
+        row = await notices.add(s, owner, None, "watch_report", "Fine", "Fine.", False)
+        await s.commit()
+        rid = row.id
+
+    async def verify(client_a: httpx.AsyncClient) -> None:
+        listed = (await client_a.get("/api/notices?unread=true")).json()["notices"]
+        assert rid in [n["id"] for n in listed]
+
+    return rid, verify
+
+
 MULTIPART = {
     ("POST", "/api/knowledge/bases/{kb_id}/documents"),
     ("POST", "/api/knowledge/agents/{agent_id}/documents"),
@@ -519,6 +536,7 @@ ISOLATION_CASES: dict[tuple[str, str], Callable] = {
     ("POST", "/api/memory/{memory_id}/undo"): _create_memory,
     ("POST", "/api/memory/{memory_id}/approve"): _create_memory,
     ("POST", "/api/memory/{memory_id}/reject"): _create_memory,
+    ("POST", "/api/notices/{notice_id}/read"): _create_notice,
 }
 
 

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.autonomy import notices
 from zerolag.autonomy.models import AgentAutonomy
 from zerolag.builder.models import Project
@@ -68,3 +69,23 @@ async def demote(db: AsyncSession, project_id: str, now: datetime, *, settings: 
     row.last_rollback_at = now
     await db.flush()
     return paused
+
+
+async def improvements_allowed(db: AsyncSession, project_id: str) -> bool:
+    """Whether the agent may improve and release by itself (plan 3's triggers read this):
+    not when its owner paused self-improvement for the account, its setting is `off`, or it
+    was paused after two rollbacks. Watching and rolling back never ask."""
+    row = await db.execute(
+        select(
+            User.self_improvement_paused, AgentAutonomy.mode, AgentAutonomy.paused_after_rollbacks
+        )
+        .select_from(Project)
+        .join(User, User.id == Project.owner_id)
+        .outerjoin(AgentAutonomy, AgentAutonomy.project_id == Project.id)
+        .where(Project.id == project_id)
+    )
+    found = row.first()
+    if found is None:
+        return False
+    account_paused, mode, paused = found
+    return not account_paused and (mode or "earned") != "off" and not paused

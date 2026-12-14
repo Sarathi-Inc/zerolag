@@ -91,7 +91,11 @@ class Settings(BaseSettings):
     # (Level 8). Service tests turn it off (they script the runs).
     rebuild_check_on_build: bool = True
     # Email for Level 8 notices (a rollback, a pause): sent only when host and sender are set.
+    # Port 465 is implicit TLS; any other port upgrades with STARTTLS when the server offers it.
     smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
     smtp_from: str | None = None
     # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
     # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.

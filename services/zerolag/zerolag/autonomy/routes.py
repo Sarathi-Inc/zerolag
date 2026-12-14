@@ -1,20 +1,30 @@
-"""/api/projects/{id}/autonomy: an agent's self-improvement setting, its standing, and its
-Hidden and Core tests.
+"""/api/projects/{id}/autonomy: an agent's self-improvement setting, its standing, its open
+release watch, and its Hidden and Core tests. /api/notices: what the owner should hear about.
+/api/self-improvement: the account's switch that pauses every agent's self-improvement.
 
-Owner-scoped through `OwnerScope`: another person's project is a 404. Every write is committed
-before the response is sent.
+Owner-scoped through `OwnerScope` (another person's project is a 404); the notices and the
+switch are the signed-in person's own, session only. Every write is committed before the
+response is sent.
 """
 
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
+from sqlalchemy import func, select, update
 
-from zerolag.autonomy import pools
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.assistant.routes import session_only
+from zerolag.autonomy import notices, pools
+from zerolag.autonomy.models import AgentRun, Notice, ReleaseWatch
+from zerolag.autonomy.shadow import CANARY_JOBS, SHADOW_JOBS
 from zerolag.autonomy.store import AUTOMATIC_CLEAN_RELEASES, ensure_row
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.http import require_json
 from zerolag.improve import gate
 from zerolag.improve.anchors import MIN_ANCHORS, load_anchors
 from zerolag.scoped import OwnerScope, owner_scope
@@ -71,8 +81,62 @@ NEEDED = {
 
 
 class AutonomyBody(BaseModel):
+    """`mode` sets the setting; `resume` true turns self-improvement back on after it was
+    paused by two rollbacks."""
+
     model_config = ConfigDict(extra="forbid")
-    mode: Literal["earned", "suggest", "off"]
+    mode: Literal["earned", "suggest", "off"] | None = None
+    resume: bool = False
+
+    @model_validator(mode="after")
+    def _something(self) -> "AutonomyBody":
+        if self.mode is None and not self.resume:
+            raise ValueError("Choose a setting.")
+        return self
+
+
+def _iso(dt: datetime) -> str:
+    return (
+        (dt if dt.tzinfo else dt.replace(tzinfo=UTC))
+        .astimezone(UTC)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+async def _watch_view(db: Any, project_id: str) -> dict[str, Any] | None:
+    """The agent's open release watch, as Studio shows it."""
+    from zerolag.autonomy.watch import WINDOW_RUNS
+
+    w = await db.scalar(
+        select(ReleaseWatch)
+        .where(ReleaseWatch.project_id == project_id, ReleaseWatch.stage != "closed")
+        .order_by(ReleaseWatch.started_at.desc())
+        .limit(1)
+    )
+    if w is None:
+        return None
+    runs_seen = await db.scalar(
+        select(func.count())
+        .select_from(AgentRun)
+        .where(
+            AgentRun.project_id == project_id,
+            AgentRun.version_number == w.version_number,
+            AgentRun.created_at >= w.started_at,
+        )
+    )
+    state = w.state or {}
+    return {
+        "version": w.version_number,
+        "previous": w.previous_number,
+        "kind": w.kind,
+        "stage": w.stage,
+        "runs": min(runs_seen or 0, WINDOW_RUNS),
+        "runsNeeded": WINDOW_RUNS,
+        "startedAt": _iso(w.started_at),
+        "shadow": {"done": len(state.get("shadow") or []), "of": SHADOW_JOBS},
+        "canary": {"done": len(state.get("canary") or []), "of": CANARY_JOBS},
+    }
 
 
 async def _view(
@@ -108,6 +172,8 @@ async def _view(
         "poolsError": row.pools_error,
         "coreTests": core,
         "available": _available(plan),
+        "pausedAfterRollbacks": row.paused_after_rollbacks,
+        "watch": await _watch_view(db, project.id),
     }
 
 
@@ -128,12 +194,21 @@ async def put_autonomy(
     Standing is never set here."""
     db = scope.db
     project, plan = await _project(scope, project_id)
+    if body.mode is None:  # only turning it back on after rollbacks (AI employees too)
+        row = await ensure_row(db, project.id, project.owner_id)
+        if body.resume:
+            row.paused_after_rollbacks = False
+        view = await _view(request, scope, project, plan)
+        await db.commit()
+        return view
     if plan.get("template") == "task":
         raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
     if not _available(plan):
         raise HTTPException(status_code=409, detail=pools.NO_PLAN)
     row = await ensure_row(db, project.id, project.owner_id)
     row.mode = body.mode
+    if body.resume:
+        row.paused_after_rollbacks = False
     start = (
         body.mode != "off"
         and row.pools_status == "none"
@@ -152,3 +227,85 @@ async def put_autonomy(
     if start:
         pools.start(request.app, project.id, project.owner_id)
     return view
+
+
+# ---- notices and the account's switch
+
+account_router = APIRouter(
+    prefix="/api",
+    tags=["notices"],
+    dependencies=[Depends(session_only), Depends(require_json)],
+)
+Owner = Annotated[User, Depends(current_user)]
+NOTICES_SHOWN = 50
+
+
+def notice_view(n: Notice) -> dict[str, Any]:
+    return {
+        "id": n.id,
+        "kind": n.kind,
+        "title": n.title,
+        "body": n.body,
+        "projectId": n.project_id,
+        "createdAt": _iso(n.created_at),
+        "readAt": _iso(n.read_at) if n.read_at else None,
+    }
+
+
+@account_router.get("/notices")
+async def list_notices(db: Db, owner: Owner, unread: bool = False) -> dict[str, Any]:
+    where = [Notice.owner_id == owner.id]
+    if unread:
+        where.append(Notice.read_at.is_(None))
+    rows = await db.scalars(
+        select(Notice)
+        .where(*where)
+        .order_by(Notice.created_at.desc(), Notice.id.desc())
+        .limit(NOTICES_SHOWN)
+    )
+    return {"notices": [notice_view(n) for n in rows]}
+
+
+@account_router.post("/notices/read-all")
+async def read_all(db: Db, owner: Owner) -> dict[str, Any]:
+    await db.execute(
+        update(Notice)
+        .where(Notice.owner_id == owner.id, Notice.read_at.is_(None))
+        .values(read_at=datetime.now(UTC))
+    )
+    await db.commit()
+    return {"ok": True}
+
+
+@account_router.post("/notices/{notice_id}/read")
+async def read_one(notice_id: str, db: Db, owner: Owner) -> dict[str, Any]:
+    if not await notices.mark_read(db, owner.id, notice_id, datetime.now(UTC)):
+        raise HTTPException(status_code=404, detail="That notice wasn't found.")
+    await db.commit()
+    return {"ok": True}
+
+
+class PauseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    paused: bool
+
+
+def _switch(request: Request, owner: User) -> dict[str, bool]:
+    return {
+        "paused": bool(owner.self_improvement_paused),
+        "emailReady": notices.email_ready(request.app.state.settings),
+    }
+
+
+@account_router.get("/self-improvement")
+async def get_switch(request: Request, owner: Owner) -> dict[str, bool]:
+    return _switch(request, owner)
+
+
+@account_router.put("/self-improvement")
+async def put_switch(body: PauseBody, request: Request, db: Db, owner: Owner) -> dict[str, bool]:
+    """Pause or resume every agent's self-improvement. Watching and rolling back keep
+    running."""
+    owner.self_improvement_paused = body.paused
+    await db.commit()
+    return _switch(request, owner)
