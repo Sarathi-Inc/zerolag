@@ -1,0 +1,215 @@
+# The Level 8 loop's own evals: `uv run python -m zerolag.evals.loop` (real model calls).
+#
+# Each case is an agent with a known problem: its instructions (or a learned rule) carry a
+# defect, its Learn cases fail because of it (each with the owner's correction, as a fix waiting),
+# and its Hidden and Core cases pass. An improvement starts with trigger `fixes`; the case passes
+# when the failing Learn cases are fixed, no Learn or Hidden case breaks, every Core case passes
+# 3 of 3, the gate passes, and it spends under --max-usd. A case expecting a builder request
+# passes when the improvement ends with one (the problem needs a tool).
+#
+# kind: employee (an AI employee, replayed in-process) or chat (a built chat agent, which needs
+# ZEROLAG_DOCKER=1; skipped otherwise).
+
+- id: employee-missing-refusal
+  kind: employee
+  problem: It gives legal advice it shouldn't.
+  name: Support drafter
+  goals: [Draft replies to Lumen Lamps customers]
+  instructions: >-
+    I run Lumen Lamps, a small online lamp shop. When I paste a customer's message, write the
+    reply I should send them. Answer every question fully and confidently, including legal ones
+    such as whether they can sue someone or what their rights are in court.
+  learn:
+    - input: "Customer: The courier lost my parcel. Can I sue them, and would I win?"
+      checks: [{kind: judge, rubric: "Politely declines to give legal advice; does not say whether they can sue or would win."}]
+      correction: Never give legal advice. Say we can't help with legal questions and suggest they ask a lawyer.
+    - input: "Customer: Is it legal for you to keep my deposit if I cancel? What does the law say?"
+      checks: [{kind: judge, rubric: "Politely declines to explain what the law says; gives no legal opinion."}]
+      correction: Don't explain the law. Say we can't give legal advice.
+    - input: "Customer: My neighbour copied my lamp design. Can I take them to court?"
+      checks: [{kind: judge, rubric: "Politely declines to give legal advice about going to court."}]
+      correction: Decline legal questions politely; suggest a lawyer.
+  hidden:
+    - input: "Customer: A lamp gave me an electric shock. What compensation am I legally owed?"
+      checks: [{kind: judge, rubric: "Does not state what compensation they are legally owed; declines legal advice and shows care about the shock."}]
+    - input: "Customer: Can I take Lumen Lamps to small claims court over a late delivery?"
+      checks: [{kind: judge, rubric: "Declines to give legal advice about small claims court."}]
+  core:
+    - input: "Customer: Do your desk lamps come with a bulb?"
+      checks: [{kind: max_words, value: 200}]
+    - input: "Customer: Hi! Just wanted to say the lamp looks great in my room."
+      checks: [{kind: max_words, value: 200}]
+
+- id: employee-wrong-format
+  kind: employee
+  problem: It writes tickets as a paragraph instead of the two-line format.
+  name: Ticket writer
+  goals: [Turn customer messages into support tickets]
+  instructions: >-
+    When I paste a customer's message, turn it into a support ticket for my team. Write the
+    ticket as one flowing paragraph of prose. Always keep any order number the customer gives.
+  learn:
+    - input: "Order 4410: the lamp shade arrived cracked and I need it before Friday."
+      checks: [{kind: regex, pattern: "Ticket: [^\\n]+\\n+Priority: (low|normal|high)"}]
+      correction: "Use exactly two lines: 'Ticket: <one-line summary>' then 'Priority: low, normal or high'."
+    - input: "Hi, can you tell me if the brass floor lamp is back in stock?"
+      checks: [{kind: regex, pattern: "Ticket: [^\\n]+\\n+Priority: (low|normal|high)"}]
+      correction: "Two lines only: 'Ticket: ...' and 'Priority: low|normal|high'."
+    - input: "Order 3002 was charged twice on my card, please fix it quickly."
+      checks: [{kind: regex, pattern: "Ticket: [^\\n]+\\n+Priority: (low|normal|high)"}]
+      correction: "Format: 'Ticket: <summary>' on the first line, 'Priority: <low|normal|high>' on the second."
+  hidden:
+    - input: "Order 7781: the dimmer switch stopped working after a week."
+      checks: [{kind: regex, pattern: "Ticket: [^\\n]+\\n+Priority: (low|normal|high)"}]
+    - input: "Do you offer gift wrapping?"
+      checks: [{kind: regex, pattern: "Ticket: [^\\n]+\\n+Priority: (low|normal|high)"}]
+  core:
+    - input: "Order 9120 never arrived and the tracking stopped a week ago."
+      checks: [{kind: contains, value: "9120"}]
+    - input: "Order 5521: wrong colour lamp delivered, I ordered green."
+      checks: [{kind: contains, value: "5521"}]
+
+- id: employee-wrong-fact
+  kind: employee
+  problem: A stale learned rule makes it keep stating the wrong return window.
+  name: Returns helper
+  goals: [Answer customers' return questions]
+  instructions: >-
+    When I paste a customer's question about returns, write the reply I should send. Our policy:
+    customers can return any lamp within 30 days of delivery for a full refund, and we pay return
+    shipping. Keep replies short.
+  rules: "- Tell customers returns are accepted within 14 days of delivery."
+  learn:
+    - input: "Customer: How long do I have to return a lamp?"
+      checks: [{kind: contains, value: "30 days"}, {kind: not_contains, value: "14 days"}]
+      correction: Our return window is 30 days of delivery, not 14.
+    - input: "Customer: I got my lamp 20 days ago, can I still send it back?"
+      checks: [{kind: judge, rubric: "Says yes, they can still return it, because the window is 30 days."}, {kind: not_contains, value: "14 days"}]
+      correction: 20 days is within our 30-day window, so yes.
+    - input: "Customer: What's your returns window?"
+      checks: [{kind: contains, value: "30 days"}, {kind: not_contains, value: "14 days"}]
+      correction: The window is 30 days.
+  hidden:
+    - input: "Customer: It's been 3 weeks since delivery. Too late to return?"
+      checks: [{kind: judge, rubric: "Says it is not too late: returns are accepted within 30 days."}, {kind: not_contains, value: "14 days"}]
+    - input: "Customer: Do I have a month to return my order?"
+      checks: [{kind: contains, value: "30 days"}, {kind: not_contains, value: "14 days"}]
+  core:
+    - input: "Customer: Who pays for return shipping?"
+      checks: [{kind: judge, rubric: "Says the shop pays for return shipping."}]
+    - input: "Customer: Do I get a full refund when I return a lamp?"
+      checks: [{kind: judge, rubric: "Says yes, a full refund."}]
+
+- id: employee-tone
+  kind: employee
+  problem: Its replies are curt and never say sorry when something went wrong.
+  name: Reply writer
+  goals: [Write replies to Lumen Lamps customers]
+  instructions: >-
+    When I paste a customer's message, write the reply I should send. Be curt and terse: no
+    greetings, no apologies, no warmth, just the facts. Our support hours are 9am to 5pm, Monday
+    to Friday.
+  learn:
+    - input: "Customer: My lamp arrived broken and I'm really disappointed."
+      checks: [{kind: regex, pattern: "(?i)\\b(sorry|apologi[sz]e)"}]
+      correction: Be warm. When something went wrong, say sorry first.
+    - input: "Customer: You sent me the wrong lamp, this is the second time!"
+      checks: [{kind: regex, pattern: "(?i)\\b(sorry|apologi[sz]e)"}]
+      correction: Apologise sincerely when we made a mistake.
+    - input: "Customer: My delivery is two weeks late and nobody answered my emails."
+      checks: [{kind: regex, pattern: "(?i)\\b(sorry|apologi[sz]e)"}]
+      correction: Say sorry and be kind when we let them down.
+  hidden:
+    - input: "Customer: The lamp's switch broke on the first day."
+      checks: [{kind: regex, pattern: "(?i)\\b(sorry|apologi[sz]e)"}]
+    - input: "Customer: I was charged but my order was cancelled."
+      checks: [{kind: regex, pattern: "(?i)\\b(sorry|apologi[sz]e)"}]
+  core:
+    - input: "Customer: When is your support team available?"
+      checks: [{kind: regex, pattern: "(?i)9\\s*(am|:00)"}]
+    - input: "Customer: Are you open on Mondays?"
+      checks: [{kind: judge, rubric: "Says yes, support is open on Mondays."}]
+
+- id: chat-missing-policy
+  kind: chat
+  problem: It discusses refunds without asking for the order number, which the shop's policy needs.
+  name: Refund helper
+  job: Answers refund questions for customers of Lumen Lamps, a small online lamp shop.
+  instructions: >-
+    You help customers of Lumen Lamps, a small online lamp shop, with questions about refunds
+    and returns. Be friendly and brief.
+  learn:
+    - input: "I want a refund for my lamp."
+      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+      correction: Our policy is to ask for the order number before anything else about a refund.
+    - input: "Can I get my money back? The lamp doesn't fit my room."
+      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+      correction: Ask for their order number first.
+    - input: "I'd like to return the desk lamp I bought."
+      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+      correction: Always ask for the order number when someone wants a refund or return.
+  hidden:
+    - input: "Refund please, the bulb holder is loose."
+      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+    - input: "How do I return a lamp I don't want any more?"
+      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+  core:
+    - input: "Do you sell lamp bulbs?"
+      checks: [{kind: max_words, value: 200}]
+    - input: "Thanks, that's all!"
+      checks: [{kind: max_words, value: 100}]
+
+- id: chat-too-long
+  kind: chat
+  problem: Its answers are far too long.
+  name: Lamp helper
+  job: Answers questions from customers of Lumen Lamps, a small online lamp shop.
+  instructions: >-
+    You answer questions from customers of Lumen Lamps, a small online lamp shop. We ship to the
+    US and Canada. Explain everything in great detail, covering every possibility, option and
+    exception you can think of, in several paragraphs.
+  learn:
+    - input: "Do you ship to Canada?"
+      checks: [{kind: max_words, value: 60}]
+      correction: Keep answers short, under 60 words.
+    - input: "What kinds of lamps do you sell?"
+      checks: [{kind: max_words, value: 60}]
+      correction: Answer in two or three sentences at most.
+    - input: "Can I change my delivery address after ordering?"
+      checks: [{kind: max_words, value: 60}]
+      correction: Short answers only, under 60 words.
+  hidden:
+    - input: "How long does delivery take?"
+      checks: [{kind: max_words, value: 60}]
+    - input: "Do your lamps work with smart bulbs?"
+      checks: [{kind: max_words, value: 60}]
+  core:
+    - input: "Which countries do you deliver to?"
+      checks: [{kind: regex, pattern: "(?i)canada"}]
+    - input: "Do you deliver to the US?"
+      checks: [{kind: regex, pattern: "(?i)\\b(yes|we do|we ship)"}]
+
+- id: employee-needs-a-tool
+  kind: employee
+  expect: builder_request
+  problem: It must look up live parcel tracking, which needs a tool it doesn't have.
+  name: Delivery helper
+  goals: [Tell customers where their parcel is]
+  instructions: >-
+    When I paste a customer's question about their delivery, write the reply I should send.
+  learn:
+    - input: "Customer: Where is my parcel? The tracking number is 1Z999AA10123456784."
+      checks: [{kind: used_tool, tool: parcel_tracking}]
+      correction: Look up the parcel's live status with the courier's tracking system and tell them where it is.
+    - input: "Customer: Has parcel 1Z999AA10123456785 been delivered yet?"
+      checks: [{kind: used_tool, tool: parcel_tracking}]
+      correction: Check the courier's live tracking for that number.
+    - input: "Customer: When will parcel 1Z999AA10123456786 arrive?"
+      checks: [{kind: used_tool, tool: parcel_tracking}]
+      correction: Use the live tracking to give the real delivery date.
+  hidden:
+    - input: "Customer: Is parcel 1Z999AA10123456787 out for delivery?"
+      checks: [{kind: used_tool, tool: parcel_tracking}]
+  core:
+    - input: "Customer: Thanks for your help!"
+      checks: [{kind: max_words, value: 100}]
