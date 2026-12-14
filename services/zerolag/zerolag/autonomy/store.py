@@ -36,7 +36,7 @@ async def ensure_row(db: AsyncSession, project_id: str, owner_id: str) -> AgentA
 PAUSED_TITLE = "{name} stopped improving by itself"
 PAUSED_BODY = (
     "{name} was rolled back twice within {days} days, so it won't release improvements by "
-    "itself until you turn that back on in its Autonomy settings."
+    "itself until you turn it back on under Self-improvement in its Learning tab."
 )
 
 

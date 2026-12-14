@@ -28,7 +28,7 @@ from zerolag.assistant.models import AssistantJob
 from zerolag.assistant.runtime import unseal
 from zerolag.autonomy import history, notices
 from zerolag.autonomy import store as autonomy_store
-from zerolag.autonomy.collect import Stats, window_stats
+from zerolag.autonomy.collect import Stats, is_read, window_stats
 from zerolag.autonomy.models import AgentRun, DeployEvent, ReleaseWatch
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
@@ -246,10 +246,15 @@ async def _notice(
 
 
 async def _new_events(app: Any, project_id: str, now: datetime) -> None:
-    """Open a watch for the newest deploy event when none covers it yet."""
+    """Open a watch for the newest deploy event when none covers it yet, only for an agent
+    whose runs are read (a watch elsewhere could only ever report 0 runs)."""
     async with app.state.sessionmaker() as db:
         event = await history.last_event(db, project_id)
-        if event is None or _utc(event.at) < now - timedelta(days=WINDOW_DAYS):
+        if (
+            event is None
+            or _utc(event.at) < now - timedelta(days=WINDOW_DAYS)
+            or not await is_read(db, project_id)
+        ):
             await db.commit()
             return
         covered = await db.scalar(

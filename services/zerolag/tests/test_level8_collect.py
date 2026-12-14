@@ -320,3 +320,31 @@ async def test_window_stats_counts_thumbs_down_of_those_runs(app, fleet):
         assert (await collect.window_stats(s, pid, 2, None, T0 + timedelta(minutes=1))).runs == 1
         empty = await collect.window_stats(s, pid, 9, None, None)
         assert (empty.runs, empty.mean_cost) == (0, None)
+
+
+async def test_thumbs_down_counts_runs_not_feedback_items(app, fleet):
+    """Two runs each rated down by the owner and by callers stay two: below `COUNT_MIN`."""
+    from zerolag.autonomy import watch
+
+    pid, oid, _fake = await _agent(app, fleet)
+    async with app.state.sessionmaker() as s:
+        for n in range(2):
+            s.add(AgentRun(project_id=pid, run_id=f"r{n}", version_number=2, created_at=T0))
+        items = [("r0", "owner"), ("r0", "caller"), ("r0", "caller"), ("r1", "owner")]
+        items += [("r1", "caller")]
+        for n, (run, source) in enumerate(items):
+            s.add(
+                FeedbackItem(
+                    project_id=pid,
+                    owner_id=oid,
+                    source=source,
+                    agent_feedback_id=f"f{n}",
+                    run_id=run,
+                    rating="down",
+                    content_ciphertext="x",
+                )
+            )
+        await s.commit()
+        stats = await collect.window_stats(s, pid, 2, T0, None)
+    assert stats.thumbs_down == 2
+    assert stats.thumbs_down < watch.COUNT_MIN

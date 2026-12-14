@@ -250,6 +250,14 @@ async def _collect_employee(app: Any, project_id: str, owner_id: str, mark: str 
     return added
 
 
+async def is_read(db: AsyncSession, project_id: str) -> bool:
+    """Whether `collect` reads this agent's runs: an AI employee, or a chat or io agent. A
+    long-running (`task`) agent's runs aren't read, so it's never watched."""
+    if await db.scalar(select(Employee.id).where(Employee.project_id == project_id)):
+        return True
+    return (await saved.plan_data(db, project_id)).get("template") in saved.AGENT_TEMPLATES
+
+
 async def collect(app: Any, project_id: str, now: datetime) -> int:
     """Collect the agent's new runs; returns how many rows were added. 0 for an agent that
     isn't a deployed chat or io agent or an AI employee, or can't be read this tick."""
@@ -278,7 +286,7 @@ async def window_stats(
     until: datetime | None,
 ) -> Stats:
     """The runs of `version_number` that started in [since, until): counts, the owner's and
-    callers' thumbs-down on them, and the mean cost of those with a known cost."""
+    callers' thumbs-down on them (runs rated down), and the mean cost of those with a known cost."""
     where = [AgentRun.project_id == project_id, AgentRun.version_number == version_number]
     if since is not None:
         where.append(AgentRun.created_at >= since)
@@ -295,8 +303,8 @@ async def window_stats(
             ).where(*where)
         )
     ).one()
-    downs = await db.scalar(
-        select(func.count())
+    downs = await db.scalar(  # runs rated down, however many items each has
+        select(func.count(func.distinct(FeedbackItem.run_id)))
         .select_from(FeedbackItem)
         .join(
             AgentRun,

@@ -225,6 +225,76 @@ async def test_mail_send_uses_starttls_and_login(monkeypatch):
     assert seen[-1] == ("send", "a@example.com", "z@example.com", "Hello", "Plain body\n")
 
 
+async def test_mail_refuses_to_log_in_without_starttls(monkeypatch):
+    """A server that doesn't offer STARTTLS (or had it stripped) never gets the password."""
+    from zerolag.config import Settings
+
+    seen: list = []
+
+    class PlainSMTP:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def ehlo(self):
+            seen.append("ehlo")
+
+        def has_extn(self, name):
+            return False
+
+        def starttls(self, context=None):
+            seen.append("starttls")
+
+        def login(self, user, password):
+            seen.append(("login", user, password))
+
+        def send_message(self, msg):
+            seen.append("send")
+
+    monkeypatch.setattr(smtplib, "SMTP", PlainSMTP)
+    settings = Settings(
+        _env_file=None,
+        smtp_host="smtp.example.com",
+        smtp_from="z@example.com",
+        smtp_user="u",
+        smtp_password=SecretStr("p"),
+    )
+    with pytest.raises(smtplib.SMTPNotSupportedError):
+        await mail.send(settings, "a@example.com", "Hello", "Plain body")
+    assert not any(isinstance(x, tuple) and x[0] == "login" for x in seen)
+    assert "send" not in seen
+    # a plain relay with no user still sends
+    seen.clear()
+    await mail.send(settings.model_copy(update={"smtp_user": None}), "a@example.com", "H", "B")
+    assert seen[-1] == "send"
+
+
+async def test_a_newline_in_an_agent_name_never_stops_the_email(app, monkeypatch):
+    from email.message import EmailMessage
+
+    _smtp(app)
+    sent: list[EmailMessage] = []
+    monkeypatch.setattr(mail, "_send", lambda settings, msg: sent.append(msg))
+    c, owner = await login(app)
+    await c.aclose()
+    await _add(app, owner, None, title="Refund\r\n  bot\nrolled  back to v1")
+    await notices.drain(app, _now())
+    (n,) = await _notices(app, owner)
+    assert n.title == "Refund bot rolled back to v1"
+    assert n.email_status == "sent"
+    assert sent[0]["Subject"] == "Refund bot rolled back to v1"
+
+
+def test_paused_notice_names_the_learning_tab():
+    body = store.PAUSED_BODY.format(name="X", days=14)
+    assert "Learning tab" in body and "Autonomy settings" not in body
+
+
 def _http(app) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 

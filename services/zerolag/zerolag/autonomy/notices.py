@@ -52,7 +52,7 @@ async def add(
         owner_id=owner_id,
         project_id=project_id,
         kind=kind,
-        title=title[:300],
+        title=" ".join(title.split())[:300],  # one line: an email subject refuses CR/LF
         body=body,
         email_status="pending"
         if email and settings is not None and email_ready(settings)

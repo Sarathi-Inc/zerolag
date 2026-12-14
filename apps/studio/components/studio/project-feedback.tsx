@@ -51,7 +51,8 @@ const LABEL_TEXT: Record<FeedbackLabel, string> = {
 };
 
 /** Who gave it. Never the raw user id. */
-export const whoText = (i: Pick<FeedbackItem, "source">) => (i.source === "owner" ? "You" : "A user");
+export const whoText = (i: Pick<FeedbackItem, "source">) =>
+  i.source === "owner" ? "You" : i.source === "rollback" ? "Left by a rollback" : "A user";
 
 export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Rated 👎");
 
@@ -159,17 +160,18 @@ function ItemCard({ i, p }: { i: FeedbackItem; p: FeedbackListProps }) {
   const editing = p.editor?.itemId === i.id ? p.editor : null;
   const history = i.history ?? [];
   const note = i.statusNote;
+  const rollback = i.source === "rollback"; // nobody rated these: the runs went wrong
   return (
     <li className="flex flex-col gap-3 p-4" data-testid="feedback-item">
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
         <span className="font-medium text-text">{whoText(i)}</span>
-        <Chip>{ratingText(i.rating)}</Chip>
+        {rollback ? null : <Chip>{ratingText(i.rating)}</Chip>}
         <Chip>{LABEL_TEXT[i.label]}</Chip>
         <span>{relativeTime(i.createdAt)}</span>
       </div>
       {i.labelReason ? <p className="text-[13px] text-muted">{i.labelReason}</p> : null}
       {i.correction ? <Section title="What it should have said" text={i.correction} /> : null}
-      {i.output ? <Section title="The answer that was rated" text={i.output} /> : null}
+      {i.output ? <Section title={rollback ? "The answer that went wrong" : "The answer that was rated"} text={i.output} /> : null}
       {history.length > 0 || i.input ? (
         <details className="text-[13px]">
           <summary className="cursor-pointer text-muted">Conversation</summary>

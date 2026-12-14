@@ -94,6 +94,15 @@ describe("Feedback inbox", () => {
     expect(html([item({ source: "owner" })])).toContain("You");
   });
 
+  it("labels a rollback's runs as the rollback's, not a user's rating", () => {
+    const h = html([item({ source: "rollback", correction: null, hasUser: false })]);
+    expect(h).toContain("Left by a rollback");
+    expect(h).toContain("The answer that went wrong");
+    expect(h).not.toContain("A user");
+    expect(h).not.toContain("The answer that was rated");
+    expect(h).not.toContain("Rated 👎");
+  });
+
   it("shows the rating prominently on a thumbs-up item next to Add as test case", () => {
     const h = html([item({ rating: "up", correction: null })]);
     expect(h).toContain("Rated 👍");

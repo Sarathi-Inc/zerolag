@@ -550,3 +550,23 @@ async def test_owner_rebuild_during_a_rollback_stands(app, monkeypatch):
             )
         )
     assert reverts == []
+
+
+async def test_an_agent_whose_runs_are_not_read_gets_no_watch(app):
+    """A long-running (`task`) agent's runs aren't collected, so a watch could only ever say
+    "0 of 30" and then "wasn't used enough": none is opened."""
+    from zerolag.builder.models import PrdVersion
+
+    pid, owner, _b1, _b2 = await _agent(app, kind="plan")
+    async with app.state.sessionmaker() as s:
+        prd = await s.scalar(select(PrdVersion).where(PrdVersion.project_id == pid))
+        prd.data = {**prd.data, "template": "task"}
+        await store.ensure_row(s, pid, owner)
+        await s.commit()
+    released = _now() - timedelta(hours=3)
+    await _event(app, pid, owner, 1, released - timedelta(days=10))
+    await _event(app, pid, owner, 2, released)
+    await watch.advance(app, pid, _now())
+    await watch.advance(app, pid, released + timedelta(days=7, minutes=1))
+    assert await _watches(app, pid) == []
+    assert await _notices(app, pid) == []
