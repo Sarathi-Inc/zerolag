@@ -11,21 +11,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import unseal
-from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.employees.models import Employee
 from zerolag.feedback import store as feedback_store
-from zerolag.generate.build import build_running, busy_message
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
-from zerolag.runtime import deploy, preview
 from zerolag.runtime.models import AgentRuntime
-from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.versions import cases as saved
 from zerolag.versions import rebuild_check, runs, store
+from zerolag.versions import revert as reverting
 from zerolag.versions.models import AgentVersion, CaseRun, SavedCase
 
 log = logging.getLogger(__name__)
@@ -39,8 +35,8 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-REVERTED_REASON = "The agent was reverted."
-OLDER_PLAN = "That version used an older plan. Change the plan in the builder instead."
+REVERTED_REASON = reverting.REVERTED_REASON
+OLDER_PLAN = reverting.OLDER_PLAN
 
 
 async def _write_back(app: Any, item_ids: list[str]) -> None:
@@ -131,58 +127,13 @@ async def revert(
     deployed, and note it in the Changes list. An AI employee reverts only to a version on
     the plan version it runs (its learned rules); it is never deployed, and its jobs read the
     pinned rules."""
-    app, db = request.app, scope.db
-    project = await scope.get(Project, project_id)
-    await db.refresh(project, with_for_update=True)  # a build starting now waits, then is seen
-    if build_running(project.id) or project.status == "building":
-        raise HTTPException(status_code=409, detail=busy_message(project.id))
-    if project.id in app.state.deploys:
-        raise HTTPException(status_code=409, detail=deploy.BUSY_MESSAGE)
-    version = await db.scalar(
-        select(AgentVersion).where(
-            AgentVersion.project_id == project.id, AgentVersion.number == body.version
-        )
-    )
-    if version is None:
-        raise HTTPException(status_code=404, detail=f"No version {body.version} for this agent.")
-    current = await store.current_version(db, project.id)
-    if current is not None and current.id == version.id:
-        raise HTTPException(
-            status_code=409, detail=f"v{body.version} is already the current version."
-        )
-    employee = version.build_id is None
-    if employee:
-        runs_on = await db.scalar(
-            select(Employee.prd_version).where(Employee.project_id == project.id)
-        )
-        if version.prd_version != runs_on:
-            raise HTTPException(status_code=409, detail=OLDER_PLAN)
-    # Pinned, noted and the undone feedback moved in this locked transaction, before the
-    # redeploy: a failed redeploy leaves this version current, as an approval does.
-    moved = await improve_store.close_stale(db, project.id, REVERTED_REASON)
-    moved += await improve_store.mark_reverted(db, project.id, body.version)
-    project.current_version_id = version.id
-    await store.record_change(
-        db, project.id, project.owner_id, "revert", f"Reverted to v{body.version}.", body.version
-    )
-    if employee:  # its jobs read the pinned rules from now
-        await history.record_live(db, project.id, project.owner_id, version.number, None, "owner")
-    runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
-    deployed = runtime is not None and runtime.deployed_status == "running"
-    build_id = version.build_id
-    await db.commit()  # hold no lock or connection while the agent redeploys
-    await _write_back(app, moved)
-    if employee:
-        project = await scope.get(Project, project_id)
-        return await _changes(scope, project, app.state.settings)
-    await preview.stop_preview(app, project.id)  # the next Test message starts on this build
-    if deployed:
-        try:
-            await deploy._start_deploy(app, project.id, False, build_id=build_id)
-        except deploy._NotReady:
-            raise HTTPException(status_code=409, detail=deploy.NOT_READY_MESSAGE) from None
-        except RuntimeUnavailable as e:
-            raise HTTPException(status_code=503, detail=str(e)) from None
+    app = request.app
+    project = await scope.get(Project, project_id)  # 404 for another owner's agent
+    await scope.db.commit()  # revert_to locks the project in its own transaction
+    try:
+        await reverting.revert_to(app, project.id, body.version, "owner", None)
+    except reverting.Refused as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from None
     project = await scope.get(Project, project_id)
     return await _changes(scope, project, app.state.settings)
 

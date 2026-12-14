@@ -39,6 +39,9 @@ def _lock(project_id: str) -> asyncio.Lock:
 
 async def advance(app: Any, project_id: str, now: datetime) -> None:
     """Open a watch for a new release and move the open watch on."""
+    from zerolag.autonomy import watch  # it reverts and redeploys, which import the runtime
+
+    await watch.advance(app, project_id, now)
 
 
 async def _start_checks(app: Any, project_id: str) -> None:

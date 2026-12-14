@@ -1,10 +1,15 @@
 """The autonomy row: reads and writes on the caller's session (the caller commits)."""
 
+from datetime import datetime, timedelta
+from typing import Any
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.autonomy import notices
 from zerolag.autonomy.models import AgentAutonomy
+from zerolag.builder.models import Project
 
 AUTOMATIC_CLEAN_RELEASES = 3  # clean releases before Earned may rise to Automatic
 
@@ -25,3 +30,41 @@ async def ensure_row(db: AsyncSession, project_id: str, owner_id: str) -> AgentA
     )
     assert row is not None
     return row
+
+
+PAUSED_TITLE = "{name} stopped improving by itself"
+PAUSED_BODY = (
+    "{name} was rolled back twice within {days} days, so it won't release improvements by "
+    "itself until you turn that back on in its Autonomy settings."
+)
+
+
+async def demote(db: AsyncSession, project_id: str, now: datetime, *, settings: Any = None) -> bool:
+    """After a rollback (by the agent, or the owner undoing a watched release): standing back
+    to Suggest and no clean releases. A second rollback within `REPEAT_DAYS` also pauses
+    automatic improvements, with a `paused` notice. Returns whether it paused. The caller
+    commits."""
+    from zerolag.autonomy.watch import REPEAT_DAYS
+
+    project = await db.get(Project, project_id)
+    assert project is not None
+    row = await ensure_row(db, project_id, project.owner_id)
+    row.standing, row.clean_releases = "suggest", 0
+    last = row.last_rollback_at
+    paused = last is not None and now - last <= timedelta(days=REPEAT_DAYS)
+    if paused and not row.paused_after_rollbacks:
+        await notices.add(
+            db,
+            project.owner_id,
+            project_id,
+            "paused",
+            PAUSED_TITLE.format(name=project.title),
+            PAUSED_BODY.format(name=project.title, days=REPEAT_DAYS),
+            True,
+            settings=settings,
+        )
+    if paused:
+        row.paused_after_rollbacks = True
+    row.last_rollback_at = now
+    await db.flush()
+    return paused

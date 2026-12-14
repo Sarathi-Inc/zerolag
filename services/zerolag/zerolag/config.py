@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     # Check an owner's rebuild against the saved tests in the background, as a warning
     # (Level 8). Service tests turn it off (they script the runs).
     rebuild_check_on_build: bool = True
+    # Email for Level 8 notices (a rollback, a pause): sent only when host and sender are set.
+    smtp_host: str | None = None
+    smtp_from: str | None = None
     # The Assistant's jobs run as DBOS workflows in this process. DBOS keeps its checkpoints
     # in its own system database; empty: `zerolag_dbos` on the server of `database_url`.
     dbos_database_url: str = ""
