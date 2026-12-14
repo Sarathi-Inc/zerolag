@@ -116,3 +116,17 @@ def test_exit_code_needs_every_case_to_run_and_pass():
 def test_the_runner_refuses_the_dev_database():
     with pytest.raises(ValueError):
         loop.check_eval_url("postgresql+asyncpg://zerolag:zerolag@localhost:5432/zerolag")
+
+
+def test_chat_cases_make_a_plan_that_builds():
+    # found by the first run: the plan needs a rule and 3 examples
+    from zerolag.builder.prd import PrdView
+    from zerolag.generate import checks
+    from zerolag.generate.templates import render
+
+    for case in [c for c in load_cases(loop.DEFAULT_CASES) if c.kind == "chat"]:
+        prd = PrdView.model_validate(loop._prd(case))
+        files = render(
+            prd, {"prompt.md": case.instructions, "tests/cases.yaml": loop._cases_yaml(case)}
+        )
+        assert all(r.passed for r in checks.static(prd, files)), case.id

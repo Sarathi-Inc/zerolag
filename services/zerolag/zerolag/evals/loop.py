@@ -204,22 +204,46 @@ async def _employee(app: Any, case: LoopCase, owner_id: str) -> str:
         return project.id
 
 
+# A built chat agent's plan needs a rule and 3 examples: plain ones that leave the problem in.
+PLAN_RULES = ["Stay polite"]
+PLAN_CHECK = "answers the customer"
+EXAMPLE_MAX_WORDS = 400  # the build's own example checks: lenient, so the candidate builds
+
+
+def _examples(case: LoopCase) -> list[str]:
+    inputs = [s.input for s in case.core] + ["Hello!"]
+    return inputs[:3] + ["Hello!"] * (3 - len(inputs[:3]))
+
+
 def _prd(case: LoopCase) -> dict[str, Any]:
-    first = case.core[0]
     return {
         "name": case.name,
         "job": case.job or case.problem,
         "template": "chat",
         "input": "A customer's message",
         "output": "A reply to the customer",
-        "rules": [],
+        "rules": PLAN_RULES,
         "outOfScope": [],
         "tone": "Friendly",
-        "examples": [{"input": first.input, "checks": ["answers the customer"]}],
+        "examples": [{"input": i, "checks": [PLAN_CHECK]} for i in _examples(case)],
         "complexity": {"userFacing": True},
         "modelTier": {"tier": "small", "reason": "short replies", "modelId": SMALL_MODEL},
         "version": 2,
     }
+
+
+def _cases_yaml(case: LoopCase) -> str:
+    """The build's own example cases (`tests/cases.yaml`)."""
+    return yaml.safe_dump(
+        [
+            {
+                "example": n,
+                "input": i,
+                "checks": [{"kind": "max_words", "value": EXAMPLE_MAX_WORDS}],
+            }
+            for n, i in enumerate(_examples(case))
+        ]
+    )
 
 
 async def _chat(app: Any, case: LoopCase, owner_id: str) -> str:
@@ -231,15 +255,7 @@ async def _chat(app: Any, case: LoopCase, owner_id: str) -> str:
     from zerolag.versions import store as versions_store
 
     prd = PrdView.model_validate(_prd(case))
-    example = yaml.safe_dump(
-        [
-            {
-                "example": 0,
-                "input": case.core[0].input,
-                "checks": [{"kind": "max_words", "value": 400}],
-            }
-        ]
-    )
+    example = _cases_yaml(case)
     prompt = join_rules(case.instructions.strip() + "\n", case.rules)
     files = render(prd, {"prompt.md": prompt, "tests/cases.yaml": example})
     async with app.state.sessionmaker() as s:
