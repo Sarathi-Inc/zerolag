@@ -27,15 +27,17 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from zerolag.assistant import runtime as jobs
-from zerolag.autonomy import budget
+from zerolag.autonomy import budget, notices
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy.collect import window_stats
-from zerolag.autonomy.models import AgentAutonomy, ReleaseWatch
+from zerolag.autonomy.models import AgentAutonomy, AgentRun, ReleaseWatch
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
+from zerolag.employees.models import Employee
+from zerolag.feedback import store as feedback_store
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.build import build_running
 from zerolag.generate.models import Build
@@ -43,6 +45,7 @@ from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
 from zerolag.improve import run as improve_run
 from zerolag.improve import start as improve_start
 from zerolag.improve.models import Improvement
+from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import SavedCase
@@ -274,3 +277,130 @@ async def consider(app: Any, project_id: str, now: datetime) -> str | None:
     if trigger is None:
         return None
     return trigger if await _start(app, project_id, owner_id, trigger, now) else None
+
+
+# --- drift with every test passing ------------------------------------------------------------
+
+
+async def _owner_corrections(db: Any, settings: Any, project_id: str) -> list[FeedbackItem]:
+    """The owner's own thumbs-down items with a correction and a drafted case, waiting."""
+    items = await db.scalars(
+        select(FeedbackItem)
+        .where(
+            FeedbackItem.project_id == project_id,
+            FeedbackItem.source == "owner",
+            FeedbackItem.rating == "down",
+            FeedbackItem.status == "case_waiting",
+            FeedbackItem.case_id.is_(None),
+            FeedbackItem.draft_ciphertext.is_not(None),
+        )
+        .order_by(FeedbackItem.created_at, FeedbackItem.id)
+    )
+    out = []
+    for item in items:
+        try:
+            correction = feedback_store.content_of(item, settings).get("correction")
+        except ConnectionsError:
+            continue
+        if isinstance(correction, str) and correction.strip():
+            out.append(item)
+    return out
+
+
+async def _bad_runs(db: Any, project_id: str, version_number: int, now: datetime) -> list[str]:
+    """Up to `DRIFT_KEPT` runs of the version in the last week that failed or that callers
+    rated down, newest first, leaving out runs the owner rated or already in the inbox."""
+    caller_downs = select(FeedbackItem.run_id).where(
+        FeedbackItem.project_id == project_id,
+        FeedbackItem.source == "caller",
+        FeedbackItem.rating == "down",
+    )
+    kept = select(FeedbackItem.run_id).where(
+        FeedbackItem.project_id == project_id,
+        FeedbackItem.source.in_(("owner", "rollback", "drift")),
+    )
+    return list(
+        await db.scalars(
+            select(AgentRun.run_id)
+            .where(
+                AgentRun.project_id == project_id,
+                AgentRun.version_number == version_number,
+                AgentRun.created_at >= now - WEEK,
+                or_(AgentRun.failed.is_(True), AgentRun.run_id.in_(caller_downs)),
+                AgentRun.run_id.not_in(kept),
+            )
+            .order_by(AgentRun.created_at.desc())
+            .limit(DRIFT_KEPT)
+        )
+    )
+
+
+async def handle_quiet_drift(app: Any, project_id: str, now: datetime) -> None:
+    """A drift improvement found every saved test passing (see the module)."""
+    from zerolag.autonomy import watch  # it reverts and redeploys, which import the runtime
+
+    settings = app.state.settings
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, project_id)
+        version = await versions_store.current_version(db, project_id)
+        if project is None or version is None:
+            await db.commit()
+            return
+        owner_id, name, number = project.owner_id, project.title, version.number
+        employee = (
+            await db.scalar(select(Employee.id).where(Employee.project_id == project_id))
+            is not None
+        )
+        added = 0
+        for item in await _owner_corrections(db, settings, project_id):
+            draft = feedback_store.draft_of(item, settings)
+            if draft is None:
+                continue
+            try:
+                async with db.begin_nested():  # a refused add leaves nothing half-written
+                    await feedback_store.add_as_test(db, settings, project, item, draft, "learn")
+            except (saved.CaseRefused, ConnectionsError) as e:
+                log.info("a correction of %s wasn't added as a test (%s)", project_id, e)
+                continue
+            added += 1
+        bad = await _bad_runs(db, project_id, number, now)
+        await db.commit()
+    contents = await watch._bad_contents(app, project_id, owner_id, employee, bad)
+    async with app.state.sessionmaker() as db:
+        project = await db.get(Project, project_id, with_for_update=True)
+        if project is None:
+            await db.commit()
+            return
+        left = 0
+        for run_id, content in contents.items():
+            if not await feedback_store.make_room(db, project_id):
+                break
+            try:
+                sealed = feedback_store.seal_content(content, settings)
+            except ConnectionsError:
+                log.warning("drift runs of %s not kept: no key to seal them", project_id)
+                break
+            db.add(
+                FeedbackItem(
+                    project_id=project_id,
+                    owner_id=owner_id,
+                    source="drift",
+                    run_id=run_id,
+                    rating="down",
+                    content_ciphertext=sealed,
+                    version_number=number,
+                )
+            )
+            await db.flush()
+            left += 1
+        await notices.add(
+            db,
+            owner_id,
+            project_id,
+            "drift",
+            DRIFT_TITLE.format(name=name),
+            DRIFT_BODY.format(name=name, k=added, m=left),
+            False,
+            settings=settings,
+        )
+        await db.commit()

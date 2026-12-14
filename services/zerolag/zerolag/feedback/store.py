@@ -15,6 +15,7 @@ from zerolag.feedback.models import STATUS_TEXT, FeedbackItem
 from zerolag.runtime import activity, agents
 from zerolag.runtime.target import RuntimeUnavailable
 from zerolag.versions import cases as saved
+from zerolag.versions import store as versions_store
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +26,29 @@ GONE = "This user's feedback was deleted from the agent."
 GONE_NOTE = "Deleted from the agent."
 # Proposed, live and reverted items are never deleted.
 TRIM_ORDER = ("dismissed", "duplicate", "preference")
+
+
+# The owner's "Add as test" (and drift, which adds the owner's own corrections the same way).
+ADDED_SUMMARY = "Added a saved test case from feedback."
+
+
+async def add_as_test(
+    db: AsyncSession,
+    settings: Any,
+    project: Any,
+    item: FeedbackItem,
+    draft: dict[str, Any],
+    pool: str | None = None,
+) -> Any:
+    """Make `draft` (the item's checked case) a saved case of the agent, linked to the item
+    (`case_added`); returns the case. Raises `CaseRefused` or `ConnectionsError`. The caller
+    commits."""
+    row = await versions_store.add_saved_case(
+        db, settings, project, project.owner_id, "feedback", draft, ADDED_SUMMARY, pool
+    )
+    item.case_id = row.id
+    set_status(item, "case_added")
+    return row
 
 
 def seal_content(content: dict[str, Any], settings: Any) -> str:

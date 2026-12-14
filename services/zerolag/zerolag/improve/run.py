@@ -229,12 +229,30 @@ async def _run(app: Any, improvement_id: str) -> None:
         TimeoutError,  # run_saved's own deadline, with its sentence
     ) as e:
         await _fail(app, improvement_id, str(e) or FAILED)
+        if isinstance(e, _Fail) and str(e) == NOTHING_TO_IMPROVE:
+            await _nothing_to_improve(app, improvement_id)
     except asyncio.CancelledError:  # a shutdown or a close: end the row, then let it go on
         await asyncio.shield(_fail(app, improvement_id, INTERRUPTED))
         raise
     except Exception:
         log.exception("improvement %s failed", improvement_id)
         await _fail(app, improvement_id, FAILED)
+
+
+async def _nothing_to_improve(app: Any, improvement_id: str) -> None:
+    """A drift improvement found every saved test passing: the loop hands the owner their own
+    corrections as tests and a few bad runs to look at (`autonomy.loop.handle_quiet_drift`)."""
+    from zerolag.autonomy import loop  # it starts improvements, which import this module
+
+    try:
+        async with app.state.sessionmaker() as s:
+            row = await s.get(Improvement, improvement_id)
+            trigger, project_id = (row.trigger, row.project_id) if row else (None, None)
+            await s.commit()
+        if trigger == "drift" and project_id is not None:
+            await loop.handle_quiet_drift(app, project_id, datetime.now(UTC))
+    except Exception:
+        log.exception("drift of improvement %s couldn't be handed to the owner", improvement_id)
 
 
 def _pool(value: Any) -> str:
