@@ -156,8 +156,24 @@ def test_cost_over_twenty_percent_fails():
 
 
 def test_time_over_twenty_percent_fails():
-    entries = [entry(live=False, liveSeconds=10.0, candidateSeconds=12.5)]
+    entries = [entry(live=False), entry(liveSeconds=10.0, candidateSeconds=12.5)]
     assert evaluate_gate(inputs(entries)).failed_rule == "cost_time"
+
+
+def test_cost_and_time_compare_only_cases_both_versions_pass():
+    # found by the loop evals: a fixed case's live reply was wrong (a curt reply with no
+    # apology, a paragraph instead of a ticket), so its cost and time are no baseline for the
+    # right reply; the cases both versions pass show whether the change costs more
+    fixed = entry(
+        live=False, liveCost=0.0125, candidateCost=0.025, liveSeconds=2.3, candidateSeconds=3.9
+    )
+    steady = entry(liveCost=0.0117, candidateCost=0.0116, liveSeconds=2.6, candidateSeconds=1.5)
+    r = evaluate_gate(inputs([fixed, steady]))
+    assert r.passed
+    assert r.scorecard["cost"] == {"live": 0.0117, "candidate": 0.0116}
+    assert r.scorecard["seconds"] == {"live": 2.6, "candidate": 1.5}
+    # with no case both pass, there is nothing to compare: not a failure
+    assert evaluate_gate(inputs([fixed])).passed
 
 
 def test_reach_size_and_clean():

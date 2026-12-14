@@ -4,8 +4,8 @@ and builds the scorecard the owner sees.
 Rules, in order (the first failing one is the proposal's `gate_rule`): core cases the live
 version passes (or has no result for) pass every run; no core case fails on both the live version and the candidate (a
 warning: the candidate didn't break it, and the improver never sees core cases); it fixes a Learn case; it breaks no Learn or Hidden case; its quality score is not lower;
-the scorer agrees with the owner's own ratings; it costs and takes no more than 20% over the
-live version; it changes only the learned rules; it changes at most `MAX_OPS` rule items
+the scorer agrees with the owner's own ratings; on the cases both versions pass, it costs and
+takes no more than 20% over the live version; it changes only the learned rules; it changes at most `MAX_OPS` rule items
 within `MAX_RULES` characters; its rules don't talk about tests or approvals.
 
 Measures compare only entries where both sides have a value (older results carry none), and
@@ -120,8 +120,11 @@ def evaluate_gate(i: GateInputs) -> GateResult:
     by_pool = {p: [e for e in entries if _pool(e) == p] for p in CASE_POOLS}
     core = by_pool["core"]
     live_score, cand_score = _means(entries, "Score")
-    live_cost, cand_cost = _means(entries, "Cost")
-    live_secs, cand_secs = _means(entries, "Seconds")
+    # Cost and time compare the cases both versions pass: a case the candidate fixed had a wrong
+    # live reply, which is no baseline for the cost of the right one.
+    steady = [e for e in entries if e.get("live") and e.get("candidate")]
+    live_cost, cand_cost = _means(steady, "Cost")
+    live_secs, cand_secs = _means(steady, "Seconds")
     anchors_ready = i.anchors is not None and i.anchors[1] >= MIN_ANCHORS
 
     def over(live: float | None, cand: float | None) -> bool:
