@@ -40,7 +40,8 @@ from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.spec import KIND
 from zerolag.feedback.models import FeedbackItem
 from zerolag.generate.runner import CapReached, _cap_message
-from zerolag.versions import runs
+from zerolag.improve import store as improve_store
+from zerolag.versions import revert, runs
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentVersion
 from zerolag.versions.score import score_reply
@@ -231,10 +232,18 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
             await db.commit()
             return
         watch.state = {**(watch.state or {}), "shadow": tried, "skipped": skipped}
-        if worse:
+        # the owner may have moved the employee during the replay: their move stands
+        project = await db.get(Project, pid, with_for_update=True)
+        current = await versions_store.current_version(db, pid)
+        moved: list[str] = []
+        if project is None or current is None or current.number != p:
+            watch.stage, watch.outcome, watch.closed_at = "closed", "replaced", now
+        elif worse:
             name = await watching._name(db, pid)
             watch.stage, watch.outcome, watch.closed_at = "closed", "shadow_failed", now
             await autonomy_store.demote(db, pid, now, settings=app.state.settings)
+            # v{n} never served: the feedback it carried isn't fixed (as after a revert to v{p})
+            moved = await improve_store.mark_reverted(db, pid, p)
             await watching._notice(
                 app,
                 db,
@@ -245,14 +254,14 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
                 True,
             )
         elif len(tried) >= SHADOW_JOBS:
-            project = await db.get(Project, pid, with_for_update=True)
             version = await watching._version(db, pid, n)
-            if project is not None and version is not None:
+            if version is not None:
                 project.current_version_id = version.id
                 event = await history.record_live(db, pid, owner_id, n, None, "owner")
                 watch.stage, watch.started_at = "canary", event.at
                 watch.state = {**watch.state, "canary": []}
         await db.commit()
+    await revert._write_back(app, moved)
 
 
 # --- canary ---------------------------------------------------------------------------------

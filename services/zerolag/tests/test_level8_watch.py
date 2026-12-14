@@ -505,3 +505,45 @@ async def test_rollback_feedback_never_becomes_an_anchor(app):
             )
         await s.commit()
         assert await load_anchors(s, app.state.settings, pid) == []
+
+
+async def test_owner_rebuild_during_a_rollback_stands(app, monkeypatch):
+    from test_generate_runner import package
+
+    from zerolag.generate.models import Build, BuildFile
+
+    pid, owner, _b1, _b2 = await _agent(app)
+    released = _now() - timedelta(hours=3)
+    await _released(app, pid, owner, released)
+    await _runs(app, pid, 2, released + timedelta(minutes=1), 20, failed=6)
+    real = watch._bad_contents
+
+    async def owner_rebuilds(*args, **kwargs):
+        # the owner's rebuild finishes after the rollback checked the current version
+        files, _ = package()
+        async with app.state.sessionmaker() as s:
+            b3 = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+            s.add(b3)
+            await s.flush()
+            s.add_all(BuildFile(build_id=b3.id, path=k, content=v) for k, v in files.items())
+            await versions_store.add_version(s, b3, "plan", app.state.settings)
+            await s.commit()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(watch, "_bad_contents", owner_rebuilds)
+    await watch.advance(app, pid, _now())
+    (w,) = await _watches(app, pid)
+    assert (w.stage, w.outcome) == ("closed", "replaced")
+    assert await _current(app, pid) == 3  # the owner's build stands
+    assert await _notices(app, pid) == []
+    assert await _rollback_items(app, pid) == []
+    assert await _autonomy(app, pid) is None  # not demoted
+    async with app.state.sessionmaker() as s:
+        reverts = list(
+            await s.scalars(
+                select(AgentChange).where(
+                    AgentChange.project_id == pid, AgentChange.kind == "revert"
+                )
+            )
+        )
+    assert reverts == []

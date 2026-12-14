@@ -15,6 +15,7 @@ from test_employee_improve import (
     INPUTS,
     FakeReplays,
     _improve,
+    _item,
     _key,  # noqa: F401  (fixture)
     _no_deploy,  # noqa: F401  (fixture)
 )
@@ -30,8 +31,10 @@ from zerolag.autonomy.models import AgentAutonomy, DeployEvent, Notice, ReleaseW
 from zerolag.connections.models import Approval
 from zerolag.employees import replay
 from zerolag.employees import spec as employee_spec
+from zerolag.feedback.models import FeedbackItem
 from zerolag.improve import run as improve_run
 from zerolag.tools import routes as tool_routes
+from zerolag.versions import revert
 from zerolag.versions import store as versions_store
 
 LIVE_ANSWER = "You have two unread emails: an invoice and a newsletter."
@@ -58,8 +61,9 @@ class Scores:
         return self.candidate.pop(0) if len(self.candidate) > 1 else self.candidate[0]
 
 
-async def _setup(app, monkeypatch, plan: dict | None = None):
-    """An employee with two saved cases and an improvement waiting for review."""
+async def _setup(app, monkeypatch, plan: dict | None = None, items: list | None = None):
+    """An employee with two saved cases and an improvement waiting for review. A feedback item
+    on the failing case goes into `items` when given (the improvement carries it)."""
     fake = FakeReplays({"a": True, "b": False}, {"a": True, "b": True})
     c, oid = await _login(app)
     employee = await _employee(app, oid, plan)
@@ -69,6 +73,8 @@ async def _setup(app, monkeypatch, plan: dict | None = None):
         r = await c.post(f"/api/projects/{pid}/cases", json={"case": case})
         assert r.status_code == 201, r.text
         fake.ids[letter] = r.json()["id"]
+    if items is not None:
+        items.append(await _item(app, pid, oid, fake.ids["b"]))
 
     async def no_build(*_a, **_k):
         raise AssertionError("an AI employee has no candidate build")
@@ -210,7 +216,8 @@ async def test_shadow_passes_after_three_jobs_not_worse(app, monkeypatch):
 
 
 async def test_shadow_worse_once_after_rescore_fails(app, monkeypatch):
-    c, oid, employee, body = await _setup(app, monkeypatch)
+    items: list[str] = []
+    c, oid, employee, body = await _setup(app, monkeypatch, items=items)
     pid = employee.project_id
     async with app.state.sessionmaker() as s:
         row = await store.ensure_row(s, pid, oid)
@@ -231,6 +238,10 @@ async def test_shadow_worse_once_after_rescore_fails(app, monkeypatch):
         row = await s.get(AgentAutonomy, pid)
     assert (row.standing, row.clean_releases) == ("suggest", 0)
     assert await _notices(app, pid) == ["shadow_failed"]
+    # v2 never served: the feedback it carried isn't shown as fixed
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, items[0])
+    assert (item.status, item.version_number) == ("reverted", 2)
 
     # a lower score that isn't lower when scored again passes
     c2, _oid2, employee2, body2 = await _setup(app, monkeypatch)
@@ -366,3 +377,61 @@ async def test_canary_clean_moves_to_watching(app, monkeypatch):
     await watch.advance(app, pid, datetime.now(UTC))
     assert (await _watch(app, pid)).stage == "canary"
     await asyncio.sleep(0)
+
+
+async def test_owner_revert_during_the_shadow_replay_stands(app, monkeypatch):
+    c, _oid, employee, body = await _setup(app, monkeypatch)
+    pid = employee.project_id
+    await _approve(c, pid, body)
+    _candidate_model(monkeypatch)
+    inner = Scores(live=4, candidate=[4])
+    moved: list[bool] = []
+
+    async def scores(*args, **kwargs):
+        if not moved:  # the owner reverts while the shadow is being scored
+            moved.append(True)
+            await revert.revert_to(app, pid, 2, "owner", None)
+        return await inner(*args, **kwargs)
+
+    monkeypatch.setattr(shadow, "score_reply", scores)
+    for _ in range(3):
+        await _finished(app, employee, 1)
+    await watch.advance(app, pid, datetime.now(UTC))
+    first = await _watch_list(app, pid)
+    assert [(w.stage, w.outcome) for w in first] == [("closed", "replaced")]
+    assert await _current(app, pid) == 2
+    async with app.state.sessionmaker() as s:
+        events = list(
+            await s.scalars(
+                select(DeployEvent.actor)
+                .where(DeployEvent.project_id == pid)
+                .order_by(DeployEvent.at)
+            )
+        )
+    assert events == ["owner", "owner"]  # activation and the owner's revert: nothing pinned after
+    await c.aclose()
+
+
+async def test_owner_revert_onto_a_shadowing_version_is_watched_as_the_owners(app, monkeypatch):
+    c, _oid, employee, body = await _setup(app, monkeypatch)
+    pid = employee.project_id
+    await _approve(c, pid, body)
+    r = await c.post(f"/api/projects/{pid}/changes/revert", json={"version": 2})
+    assert r.status_code == 200, r.text
+    await watch.advance(app, pid, datetime.now(UTC))
+    shadowed, mine = await _watch_list(app, pid)
+    assert (shadowed.stage, shadowed.outcome) == ("closed", "replaced")
+    assert (mine.version_number, mine.previous_number, mine.stage) == (2, 1, "watching")
+    assert mine.kind == "owner"  # never rolled back by itself
+    await c.aclose()
+
+
+async def _watch_list(app, pid) -> list[ReleaseWatch]:
+    async with app.state.sessionmaker() as s:
+        return list(
+            await s.scalars(
+                select(ReleaseWatch)
+                .where(ReleaseWatch.project_id == pid)
+                .order_by(ReleaseWatch.started_at)
+            )
+        )

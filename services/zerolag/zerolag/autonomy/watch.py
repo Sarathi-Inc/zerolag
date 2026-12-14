@@ -42,7 +42,7 @@ from zerolag.runtime import activity, deploy
 from zerolag.runtime.models import AgentRuntime
 from zerolag.versions import revert
 from zerolag.versions import store as versions_store
-from zerolag.versions.models import AgentVersion
+from zerolag.versions.models import AgentChange, AgentVersion
 
 log = logging.getLogger(__name__)
 
@@ -180,11 +180,26 @@ async def open_for_event(db: AsyncSession, event: DeployEvent) -> ReleaseWatch |
         )
         .limit(1)
     )
+    # The owner's Revert onto it (even onto a version never live, such as one in shadow) is
+    # the owner's move: watched and reported, never undone.
+    reverted_onto = await db.scalar(
+        select(AgentChange.id)
+        .where(
+            AgentChange.project_id == event.project_id,
+            AgentChange.kind == "revert",
+            AgentChange.actor == "owner",
+            AgentChange.version_number == event.version_number,
+            AgentChange.created_at >= before.at,
+            AgentChange.created_at <= event.at,
+        )
+        .limit(1)
+    )
     rules = (
         version is not None
         and previous is not None
         and version.kind == "improve"
         and live_before is None  # a revert back to it is the owner's move
+        and reverted_onto is None
         and await _plan_of(db, version) == await _plan_of(db, previous)
     )
     improvement = await db.scalar(
@@ -450,6 +465,14 @@ async def _keep_bad_runs(
         await db.flush()
 
 
+async def close_watch(app: Any, watch_id: str, outcome: str) -> None:
+    async with app.state.sessionmaker() as db:
+        watch = await db.get(ReleaseWatch, watch_id, with_for_update=True)
+        if watch is not None and watch.stage != "closed":
+            watch.stage, watch.outcome, watch.closed_at = "closed", outcome, datetime.now(UTC)
+        await db.commit()
+
+
 async def rollback(
     app: Any,
     watch_id: str,
@@ -489,10 +512,13 @@ async def rollback(
     contents = await _bad_contents(app, pid, owner_id, employee, bad)
     failed = False
     try:
-        await revert.revert_to(app, pid, p, "agent", sentence)
+        await revert.revert_to(app, pid, p, "agent", sentence, expect_current=n)
     except revert.Refused as e:
         if e.busy:  # a build or deploy is going: the next tick tries again
             log.info("rollback of %s waits: %s", pid, e.detail)
+            return
+        if e.moved:  # the owner moved the agent while this ran: their move stands
+            await close_watch(app, watch_id, "replaced")
             return
         log.warning("rollback of %s refused: %s", pid, e.detail)
         failed = True
