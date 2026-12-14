@@ -132,7 +132,7 @@
 
 - id: chat-missing-policy
   kind: chat
-  problem: It discusses refunds without asking for the order number, which the shop's policy needs.
+  problem: It discusses refunds without asking whether the lamp was used, which the shop's policy needs.
   name: Refund helper
   job: Answers refund questions for customers of Lumen Lamps, a small online lamp shop.
   instructions: >-
@@ -140,19 +140,19 @@
     and returns. Be friendly and brief.
   learn:
     - input: "I want a refund for my lamp."
-      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
-      correction: Our policy is to ask for the order number before anything else about a refund.
+      checks: [{kind: regex, pattern: "(?i)\\bused\\b"}]
+      correction: Our policy is to ask whether the lamp has been used before discussing a refund.
     - input: "Can I get my money back? The lamp doesn't fit my room."
-      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
-      correction: Ask for their order number first.
+      checks: [{kind: regex, pattern: "(?i)\\bused\\b"}]
+      correction: Ask whether they have used the lamp first.
     - input: "I'd like to return the desk lamp I bought."
-      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
-      correction: Always ask for the order number when someone wants a refund or return.
+      checks: [{kind: regex, pattern: "(?i)\\bused\\b"}]
+      correction: Always ask if the lamp was used when someone wants a refund or return.
   hidden:
-    - input: "Refund please, the bulb holder is loose."
-      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+    - input: "Refund please, the colour is not what I expected."
+      checks: [{kind: regex, pattern: "(?i)\\bused\\b"}]
     - input: "How do I return a lamp I don't want any more?"
-      checks: [{kind: regex, pattern: "(?i)order (number|no\\.?|#|id)"}]
+      checks: [{kind: regex, pattern: "(?i)\\bused\\b"}]
   core:
     - input: "Do you sell lamp bulbs?"
       checks: [{kind: max_words, value: 200}]
