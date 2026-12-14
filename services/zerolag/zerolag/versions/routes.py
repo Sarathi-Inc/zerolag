@@ -108,6 +108,9 @@ async def _changes(scope: OwnerScope, project: Project, settings: Any) -> dict[s
                 "summary": c.summary,
                 "versionNumber": c.version_number,
                 "createdAt": _iso(c.created_at),
+                # "agent" for a change it made by itself (a rollback), with its reason
+                "actor": c.actor,
+                "reason": c.reason,
             }
             for c in await store.list_changes(db, project.id)
         ],

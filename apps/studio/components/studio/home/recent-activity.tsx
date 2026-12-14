@@ -1,5 +1,7 @@
+"use client";
+
 import Link from "next/link";
-import { feedHref, feedText, type FeedItem } from "@/lib/home";
+import { feedHref, feedText, openNotice, type FeedItem } from "@/lib/home";
 
 const TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
@@ -32,7 +34,7 @@ export function RecentActivity({ feed }: { feed: FeedItem[] }) {
         >
           {feed.map((item, i) => (
             <li
-              key={`${item.at}-${item.kind}-${item.thread_id ?? item.agent_id ?? i}`}
+              key={`${item.at}-${item.kind}-${item.notice_id ?? item.thread_id ?? item.agent_id ?? i}`}
               className="relative grid grid-cols-[22px_minmax(0,1fr)] gap-3 text-[13.5px] leading-[1.45]"
             >
               <span
@@ -47,6 +49,7 @@ export function RecentActivity({ feed }: { feed: FeedItem[] }) {
                 </time>
                 <Link
                   href={feedHref(item)}
+                  onClick={item.notice_id ? () => openNotice(item.notice_id) : undefined}
                   className="text-text hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
                 >
                   {feedText(item)}

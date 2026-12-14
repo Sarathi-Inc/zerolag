@@ -16,3 +16,4 @@ export * from "./changes";
 export * from "./feedback";
 export * from "./improvements";
 export * from "./autonomy";
+export * from "./notices";

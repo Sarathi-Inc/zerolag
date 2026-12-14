@@ -274,6 +274,40 @@ shows the agent's standing, what it still needs (ratings from you, Core and Hidd
 Core tests it is always checked on. In this plan the standing stays at Suggesting.
 (`GET`/`PUT /api/projects/{id}/autonomy`, `POST /api/projects/{id}/autonomy/prepare`.)
 
+#### Watch and roll back (Level 8, plan 2)
+
+Zerolag knows which version served each run: every deploy, revert and AI employee release is
+kept as a history, and the **watcher** (a DBOS tick every 5 minutes; it doesn't run with
+`ZEROLAG_RUNTIME=inprocess` or without `ZEROLAG_SECRET_KEY`) collects each agent's runs, and each
+AI employee's finished jobs, with their version. Every release is then **watched** on real runs:
+the window ends at 30 runs or 7 days, whichever comes first, and lasts at least 24 hours. Fewer
+than 20 runs is "not enough use to judge", never a rollback. Against the previous version's
+last 7 days, a release is worse when its failed-run share rises by more than 10 points, its
+thumbs-down share doubles (at least 3), its tool errors or declined approvals double (at least
+3), or its mean cost per run rises over 50%. A worse **rules-only** release (an approved
+improvement on the same plan) goes back to the previous version **by itself**, through the same
+revert as Go back, and keeps up to 5 of the runs that went wrong in the feedback inbox for you.
+Your own rebuilds and reverts are watched and reported, never undone. Any rollback, or your
+Undo of a watched improvement, sets the agent back to Suggesting; a second rollback within 14
+days pauses its self-improvement until you turn it back on. An AI employee whose new version
+can reach outside (any app) first **shadows** it on 3 jobs: the new rules replay each finished
+job with every action faked and both answers are scored; then, or straight away without apps,
+it runs as a **canary** on the next 5 jobs, and 2 that go wrong roll it back. An owner's rebuild
+is also checked against the saved tests, and Changes shows "Checked against your tests: …" with
+its scorecard, as a warning.
+
+Learning's Self-improvement shows what is being watched, with **Undo** on the agent's own
+release, and the pause after rollbacks with **Turn back on**. Rollbacks, failed rollbacks,
+shadow or canary failures and pauses are **notices** in Home's "Needs you"; a watch's report is in
+its feed (`GET /api/notices`, `POST /api/notices/{id}/read`, `POST /api/notices/read-all`).
+Settings has **Pause self-improvement** for every agent at once (`GET`/`PUT
+/api/self-improvement`); watching and rolling back keep running. Notices that need you are also
+emailed when SMTP is set: `ZEROLAG_SMTP_HOST`, `ZEROLAG_SMTP_PORT` (587; 465 uses TLS from the
+start, others STARTTLS when offered), `ZEROLAG_SMTP_USER`, `ZEROLAG_SMTP_PASSWORD` and
+`ZEROLAG_SMTP_FROM`. An email holds Zerolag's own sentences (the agent's name, version numbers,
+counts and a link), never run or feedback text; a failed send is tried 3 times, then marked
+failed.
+
 ### Usage and costs
 
 The **Usage** page (and `GET /api/usage?days=30`, 1–90 days) shows what your account spent, in

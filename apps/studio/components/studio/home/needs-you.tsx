@@ -1,7 +1,9 @@
+"use client";
+
 import Link from "next/link";
-import { BadgeCheck, Brain, CircleAlert, PlugZap, Sparkles, Zap, type LucideIcon } from "lucide-react";
+import { BadgeCheck, Bell, Brain, CircleAlert, PlugZap, Sparkles, Zap, type LucideIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
-import { needLink, type Need } from "@/lib/home";
+import { needLink, openNotice, type Need } from "@/lib/home";
 import { cn } from "@/lib/utils";
 
 const ICON: Record<Need["kind"], { icon: LucideIcon; tint: string }> = {
@@ -11,11 +13,12 @@ const ICON: Record<Need["kind"], { icon: LucideIcon; tint: string }> = {
   connection: { icon: PlugZap, tint: "bg-warning/15 text-warning" },
   memories: { icon: Brain, tint: "bg-surface-muted text-muted" },
   stopped: { icon: CircleAlert, tint: "bg-danger/10 text-danger" },
+  notice: { icon: Bell, tint: "bg-warning/15 text-warning" },
 };
 
 // the index too: two connections can share an app and label
 const key = (n: Need, i: number) =>
-  `${n.kind}-${"agent_id" in n && n.agent_id ? n.agent_id : "app" in n ? `${n.app}-${n.label ?? ""}` : ""}-${i}`;
+  `${n.kind}-${"notice_id" in n ? n.notice_id : "agent_id" in n && n.agent_id ? n.agent_id : "app" in n ? `${n.app}-${n.label ?? ""}` : ""}-${i}`;
 
 /** What needs the person now: one row per thing, each linking to where it is handled. */
 export function NeedsYou({ needs }: { needs: Need[] }) {
@@ -55,6 +58,7 @@ export function NeedsYou({ needs }: { needs: Need[] }) {
                   <Link
                     href={href}
                     aria-describedby={id}
+                    onClick={need.kind === "notice" ? () => openNotice(need.notice_id) : undefined}
                     className={cn(
                       buttonVariants({ variant: "secondary", size: "sm" }),
                       "col-start-2 justify-self-start sm:col-start-auto sm:justify-self-auto",

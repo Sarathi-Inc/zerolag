@@ -312,6 +312,9 @@ async def test_rules_release_that_gets_worse_rolls_back(
     assert change.actor == "agent"
     assert change.reason == "More runs failed on v2 than on v1."
     assert change.summary == "Rolled back to v1 by itself: More runs failed on v2 than on v1."
+    shown = (await c.get(f"/api/projects/{pid}/changes")).json()["changes"]
+    (line,) = [x for x in shown if x["id"] == change.id]
+    assert (line["actor"], line["reason"]) == ("agent", "More runs failed on v2 than on v1.")
     row = await _autonomy(app, pid)
     assert (row.standing, row.clean_releases) == ("suggest", 0)
     assert row.last_rollback_at is not None and row.paused_after_rollbacks is False

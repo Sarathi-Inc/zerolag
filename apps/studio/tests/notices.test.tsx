@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { getSelfImprovement, listNotices, markAllNoticesRead, markNoticeRead, setSelfImprovementPaused, type Notice } from "@/lib/data";
+import { feedHref, feedText, needLink, type FeedItem, type Need } from "@/lib/home";
+import { NeedsYou } from "@/components/studio/home/needs-you";
+import { RecentActivity } from "@/components/studio/home/recent-activity";
+
+const notice: Notice = {
+  id: "ntc_1",
+  kind: "rolled_back",
+  title: "Mailer rolled back to v1",
+  body: "Mailer went back to v1 by itself.",
+  projectId: "prj_1",
+  createdAt: "2026-12-14T10:00:00Z",
+  readAt: null,
+};
+
+const mockFetch = (body: unknown, status = 200) => {
+  const f = vi.fn(async () => new Response(JSON.stringify(body), { status }));
+  vi.stubGlobal("fetch", f);
+  return f;
+};
+const call = (f: ReturnType<typeof mockFetch>) => f.mock.calls[0] as unknown as [string, RequestInit];
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Notices data", () => {
+  it("lists notices, all or unread only", async () => {
+    let f = mockFetch({ notices: [notice] });
+    expect(await listNotices()).toEqual([notice]);
+    expect(call(f)[0]).toBe("/api/notices");
+    f = mockFetch({ notices: [] });
+    expect(await listNotices({ unread: true })).toEqual([]);
+    expect(call(f)[0]).toBe("/api/notices?unread=true");
+  });
+
+  it("marks one or all read", async () => {
+    let f = mockFetch({ ok: true });
+    await markNoticeRead("ntc 1");
+    expect(call(f)[0]).toBe("/api/notices/ntc%201/read");
+    expect(call(f)[1].method).toBe("POST");
+    f = mockFetch({ ok: true });
+    await markAllNoticesRead();
+    expect(call(f)[0]).toBe("/api/notices/read-all");
+    expect(call(f)[1].method).toBe("POST");
+  });
+
+  it("reads and sets the account's self-improvement switch", async () => {
+    let f = mockFetch({ paused: false, emailReady: true });
+    expect(await getSelfImprovement()).toEqual({ paused: false, emailReady: true });
+    expect(call(f)[0]).toBe("/api/self-improvement");
+    f = mockFetch({ paused: true, emailReady: true });
+    await setSelfImprovementPaused(true);
+    expect(call(f)[1].method).toBe("PUT");
+    expect(JSON.parse(call(f)[1].body as string)).toEqual({ paused: true });
+  });
+});
+
+describe("Notices on Home", () => {
+  const need: Need = {
+    kind: "notice",
+    count: 1,
+    notice_id: "ntc_1",
+    notice_kind: "rolled_back",
+    agent_id: "prj_1",
+    agent_name: "Mailer",
+    title: "Mailer rolled back to v1",
+    body: "Mailer went back to v1 by itself.",
+  };
+  const item: FeedItem = {
+    at: "2026-12-14T10:00:00Z",
+    kind: "notice",
+    agent_id: "prj_1",
+    agent_name: "Mailer",
+    title: "v2 of Mailer looks fine",
+    notice_id: "ntc_2",
+  };
+
+  it("shows a notice in Needs you, opening the agent's Learning", () => {
+    expect(needLink(need)).toEqual({
+      title: "Mailer rolled back to v1",
+      detail: "Mailer went back to v1 by itself.",
+      href: "/agents/prj_1/learning",
+      cta: "Open",
+    });
+    const h = renderToStaticMarkup(createElement(NeedsYou, { needs: [need] }));
+    expect(h).toContain("Mailer rolled back to v1");
+  });
+
+  it("shows a report in the feed", () => {
+    expect(feedText(item)).toBe("v2 of Mailer looks fine");
+    expect(feedHref(item)).toBe("/agents/prj_1/learning");
+    expect(renderToStaticMarkup(createElement(RecentActivity, { feed: [item] }))).toContain("v2 of Mailer looks fine");
+  });
+
+  it("marks a notice read when it is opened", async () => {
+    const { openNotice } = await import("@/lib/home");
+    const f = mockFetch({ ok: true });
+    openNotice("ntc_1");
+    expect(call(f)[0]).toBe("/api/notices/ntc_1/read");
+  });
+});

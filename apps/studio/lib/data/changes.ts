@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { DiffLine, ImprovementTrigger } from "./improvements";
+import type { DiffLine, ImprovementTrigger, Scorecard } from "./improvements";
 
 /** The approved improvement behind an `improve` version. */
 export interface VersionImprovement {
@@ -25,6 +25,16 @@ export interface AgentVersion {
   casesTotal: number;
   /** on `improve` versions: what it came from and how it compared */
   improvement?: VersionImprovement | null;
+  /** an owner's rebuild checked against the saved tests, as a warning; null when not checked */
+  check?: RebuildCheck | null;
+}
+
+/** An owner's rebuild checked against the saved tests: the gate rules it failed (a warning,
+ *  never a block) and its scorecard. */
+export interface RebuildCheck {
+  status: "pending" | "running" | "done" | "failed";
+  warnings: string[];
+  scorecard: Scorecard | null;
 }
 
 /** A line of the agent's history that is not a version (a revert, a saved test changed). */
@@ -34,6 +44,10 @@ export interface ChangeLine {
   summary: string;
   versionNumber: number | null;
   createdAt: string;
+  /** "agent" when the agent made it by itself (a rollback) */
+  actor?: "owner" | "agent";
+  /** why the agent made it, as a sentence */
+  reason?: string | null;
 }
 
 export interface Changes {
@@ -43,6 +57,9 @@ export interface Changes {
   live: number | null;
   versions: AgentVersion[];
   changes: ChangeLine[];
+  /** after approving an AI employee's improvement: what happens next (it tries jobs alongside
+   *  first, or takes the next few), as a sentence */
+  notice?: string | null;
 }
 
 export type CaseSource = string;

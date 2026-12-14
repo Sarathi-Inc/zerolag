@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/studio/empty-state";
 import { FieldError } from "@/components/studio/field-error";
 import { useSession } from "@/components/studio/session";
 import { TimezoneSetting } from "@/components/studio/employee/timezone-setting";
+import { PauseSwitch } from "@/components/studio/self-improvement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -247,7 +248,10 @@ export default function Page() {
 
   return (
     <div className="mx-auto w-full max-w-[860px] pt-6 md:pt-8">
-      <PageHeader title="Settings" description="Your profile, your time zone, and keys for calling Zerolag's models from your own code." />
+      <PageHeader
+        title="Settings"
+        description="Your profile, your time zone, self-improvement, and keys for calling Zerolag's models from your own code."
+      />
       <div className="mt-6 flex flex-col gap-6">
         <Section id="profile-h" title="Profile">
           <dl className="grid gap-4 sm:grid-cols-2">
@@ -266,6 +270,10 @@ export default function Page() {
 
         <Section id="timezone-h" title="Time zone" description="The one time zone for every agent: schedules and dates use it.">
           <TimezoneSetting />
+        </Section>
+
+        <Section id="self-improvement-h" title="Self-improvement" description="For every agent at once. Each agent's own setting is in its Learning tab.">
+          <PauseSwitch />
         </Section>
 
         <Section

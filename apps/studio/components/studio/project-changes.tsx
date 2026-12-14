@@ -17,6 +17,7 @@ import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { EmptyState } from "@/components/studio/empty-state";
 import { ImprovePanel, canImprove } from "@/components/studio/improve-panel";
 import { SavedTests } from "@/components/studio/saved-tests";
+import { Scorecard, ruleText } from "@/components/studio/scorecard";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -62,6 +63,16 @@ export function triggerText(trigger: string | undefined): string {
       return "Started by you";
   }
 }
+
+/** A rebuild's check against the saved tests: the rules it failed, in plain words (a warning). */
+export const checkText = (warnings: string[]) => `Checked against your tests: ${warnings.map(ruleText).join(", ")}.`;
+
+/** Said next to the time of a change the agent made by itself (a rollback). */
+export const BY_ITSELF = "by itself";
+
+/** Fired on `window` after something outside the list (Undo in Self-improvement) changed the
+ *  agent's versions: the list reads them again. */
+export const CHANGES_EVENT = "zerolag:changes";
 
 export const fromFeedbackText = (n: number) => `From ${n} feedback ${n === 1 ? "item" : "items"}`;
 
@@ -131,6 +142,19 @@ function VersionItem({
           {employee ? relativeTime(v.createdAt) : `${relativeTime(v.createdAt)} · ${testsText(v)}`}
         </p>
         {v.improvement ? <ImprovementDetails i={v.improvement} /> : null}
+        {v.check && v.check.warnings.length > 0 ? (
+          <div className="mt-1 flex flex-col gap-1 text-[13px] text-warning">
+            <p>{checkText(v.check.warnings)}</p>
+            {v.check.scorecard ? (
+              <details className="text-muted">
+                <summary className="w-fit cursor-pointer">See the scorecard</summary>
+                <div className="mt-2">
+                  <Scorecard card={v.check.scorecard} />
+                </div>
+              </details>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-2 self-center">
         {live ? (
@@ -194,7 +218,16 @@ export function ChangesList({
         at: c.createdAt,
         node: (
           <li key={`c${c.id}`} className="px-4 py-3 text-[13px] text-muted">
-            {c.summary} · {relativeTime(c.createdAt)}
+            {c.actor === "agent" ? (
+              <>
+                {c.summary} · {BY_ITSELF} · {relativeTime(c.createdAt)}
+                {c.reason && !c.summary.includes(c.reason) ? <span className="block">{c.reason}</span> : null}
+              </>
+            ) : (
+              <>
+                {c.summary} · {relativeTime(c.createdAt)}
+              </>
+            )}
           </li>
         ),
       })),
@@ -240,6 +273,13 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
       live = false;
     };
   }, [projectId, attempt]);
+
+  // Undo in Self-improvement went back a version: read the versions again
+  useEffect(() => {
+    const again = () => setAttempt((n) => n + 1);
+    window.addEventListener(CHANGES_EVENT, again);
+    return () => window.removeEventListener(CHANGES_EVENT, again);
+  }, []);
 
   const revert = useCallback(
     async (n: number) => {

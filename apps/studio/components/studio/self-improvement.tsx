@@ -2,9 +2,23 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "@/lib/api";
-import { getAutonomy, preparePools, setAutonomyMode, type Autonomy, type AutonomyMode } from "@/lib/data";
+import {
+  getAutonomy,
+  getSelfImprovement,
+  preparePools,
+  resumeAutonomy,
+  setAutonomyMode,
+  setSelfImprovementPaused,
+  type Autonomy,
+  type AutonomyMode,
+  type SelfImprovementSwitch,
+} from "@/lib/data";
+import { useRefreshAgent } from "@/components/studio/agent-context";
+import { CHANGES_EVENT } from "@/components/studio/project-changes";
+import { ReleaseWatchPanel, undoRelease } from "@/components/studio/release-watch";
 import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
 
 export const POOLS_POLL_MS = 3000;
 
@@ -62,6 +76,10 @@ export interface SelfImprovementViewProps {
   onMode: (mode: AutonomyMode) => void;
   /** write the tests again after a failure */
   onRetry: () => void;
+  /** go back to the version before the watched release */
+  onUndo?: () => Promise<void>;
+  /** turn self-improvement back on after the pause after rollbacks */
+  onResume?: () => void;
 }
 
 function Pools({ data, busy, onRetry }: { data: Autonomy; busy: boolean; onRetry: () => void }) {
@@ -106,6 +124,15 @@ export function SelfImprovementView(p: SelfImprovementViewProps) {
       <h2 id="self-h" className="text-xl font-semibold text-text">
         Self-improvement
       </h2>
+      {d ? (
+        <ReleaseWatchPanel
+          watch={d.watch ?? null}
+          paused={!!d.pausedAfterRollbacks}
+          busy={p.busy}
+          onUndo={p.onUndo ?? (async () => {})}
+          onResume={p.onResume ?? (() => {})}
+        />
+      ) : null}
       {!d ? (
         p.error ? (
           <p role="alert" className="text-[13px] text-danger">
@@ -202,6 +229,26 @@ export function SelfImprovement({ projectId }: { projectId: string }) {
     }
   }
 
+  const refreshAgent = useRefreshAgent();
+
+  // Undo: back to the version before the watched release (the same revert as Go back)
+  async function undo() {
+    const watch = data?.watch;
+    if (!watch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await undoRelease(projectId, watch);
+      window.dispatchEvent(new Event(CHANGES_EVENT));
+      void refreshAgent().catch(() => {});
+    } catch (e) {
+      setError(errorMessage(e, "Zerolag couldn't go back — try again."));
+    } finally {
+      setData(await load().catch(() => data));
+      setBusy(false);
+    }
+  }
+
   return (
     <SelfImprovementView
       data={data}
@@ -209,6 +256,83 @@ export function SelfImprovement({ projectId }: { projectId: string }) {
       error={error}
       onMode={(mode) => void changeMode({ put: () => setAutonomyMode(projectId, mode), setData, setError, setBusy })}
       onRetry={() => void retry()}
+      onUndo={undo}
+      onResume={() => void changeMode({ put: () => resumeAutonomy(projectId), setData, setError, setBusy })}
     />
   );
+}
+
+export const PAUSE_BODY = "Agents stop improving by themselves. Watching and rolling back keep running.";
+export const NO_EMAIL = "Email isn't set up on this Zerolag, so notices appear only here.";
+
+export interface PauseSwitchViewProps {
+  /** null while loading */
+  data: SelfImprovementSwitch | null;
+  busy: boolean;
+  error: string | null;
+  onChange: (paused: boolean) => void;
+}
+
+/** Settings: the account's switch that pauses every agent's self-improvement. */
+export function PauseSwitchView({ data, busy, error, onChange }: PauseSwitchViewProps) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <label htmlFor="pause-self" className="text-[15px] font-medium text-text">
+            Pause self-improvement
+          </label>
+          <p id="pause-self-d" className="text-[13px] text-muted">
+            {PAUSE_BODY}
+          </p>
+        </div>
+        <Switch
+          id="pause-self"
+          aria-describedby="pause-self-d"
+          checked={!!data?.paused}
+          disabled={!data || busy}
+          onCheckedChange={(v) => onChange(v === true)}
+          className="mt-1"
+        />
+      </div>
+      {error ? (
+        <p role="alert" className="text-[13px] text-danger">
+          {error}
+        </p>
+      ) : null}
+      {data && !data.emailReady ? <p className="text-[13px] text-muted">{NO_EMAIL}</p> : null}
+    </div>
+  );
+}
+
+/** The switch, loaded and saved. */
+export function PauseSwitch() {
+  const [data, setData] = useState<SelfImprovementSwitch | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let on = true;
+    getSelfImprovement().then(
+      (d) => on && setData(d),
+      (e) => on && setError(errorMessage(e, "Zerolag couldn't load this setting — try again.")),
+    );
+    return () => {
+      on = false;
+    };
+  }, []);
+
+  async function change(paused: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      setData(await setSelfImprovementPaused(paused));
+    } catch (e) {
+      setError(errorMessage(e, "Zerolag couldn't change the setting — try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <PauseSwitchView data={data} busy={busy} error={error} onChange={(p) => void change(p)} />;
 }
