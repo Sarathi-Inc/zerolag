@@ -18,6 +18,9 @@ share of their daily cap (`budget`). Then the first trigger that holds starts on
 The day's slot is spent only once an improvement has started; one that fails later isn't
 retried until the next UTC day. Nothing here runs without DBOS (the watcher doesn't).
 
+A proposal of the agent's own that a shutdown or restart left in review undecided is decided
+first (`decide.after_review`).
+
 `handle_quiet_drift`: a drift improvement that found every saved test passing turns the
 owner's own waiting corrections into Learn cases (through the owner's "Add as test") and
 leaves a few bad runs in the inbox for the owner. The agent never writes an expected answer."""
@@ -258,11 +261,24 @@ async def _start(app: Any, project_id: str, owner_id: str, trigger: str, now: da
     return True
 
 
+async def _decide_undecided(app: Any, project_id: str) -> None:
+    """A proposal of the agent's own left in review undecided (a shutdown or a restart cut its
+    decision off) is decided now: released, or left for the owner with a notice."""
+    from zerolag.autonomy import decide  # it releases, which imports the runtime
+
+    async with app.state.sessionmaker() as db:
+        iid = await decide.undecided(db, project_id)
+        await db.commit()
+    if iid is not None and not improve_run.deciding(iid):
+        await decide.after_review(app, iid)
+
+
 async def consider(app: Any, project_id: str, now: datetime) -> str | None:
     """Start at most one improvement of the agent (see the module); returns its trigger, or
     None."""
     if not in_use(app):
         return None
+    await _decide_undecided(app, project_id)
     owner_id = await _ready(app, project_id, now)
     if owner_id is None:
         return None

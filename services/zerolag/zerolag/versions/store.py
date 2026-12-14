@@ -3,9 +3,11 @@
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.builder.models import Project
+from zerolag.autonomy.models import AgentAutonomy
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees.models import Employee
 from zerolag.generate.models import Build
 from zerolag.versions import cases as saved
@@ -82,6 +84,16 @@ async def _last_number(db: AsyncSession, project_id: str) -> int:
     ) or 0
 
 
+async def default_autonomy(db: AsyncSession, project_id: str, owner_id: str) -> None:
+    """The agent's autonomy row with the defaults (mode Earned, standing Suggest) when it has
+    none, so the watcher sees it from its first version. The caller commits."""
+    await db.execute(
+        insert(AgentAutonomy)
+        .values(project_id=project_id, owner_id=owner_id)
+        .on_conflict_do_nothing(index_elements=[AgentAutonomy.project_id])
+    )
+
+
 async def add_version(
     db: AsyncSession,
     build: Build,
@@ -127,6 +139,13 @@ async def add_version(
         project.current_version_id = None
     if copy_cases:
         await copy_build_cases(db, settings, build)
+    plan = await db.scalar(
+        select(PrdVersion.data).where(
+            PrdVersion.project_id == build.project_id, PrdVersion.version == build.prd_version
+        )
+    )
+    if isinstance(plan, dict) and plan.get("template") in saved.AGENT_TEMPLATES:
+        await default_autonomy(db, build.project_id, build.owner_id)
     return version
 
 
@@ -171,6 +190,7 @@ async def add_employee_version(
     project = await db.get(Project, project_id)
     if project is not None:
         project.current_version_id = None
+    await default_autonomy(db, project_id, owner_id)
     return version
 
 

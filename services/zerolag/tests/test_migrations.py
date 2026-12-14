@@ -982,3 +982,75 @@ def test_0037_marks_old_agent_moves_as_rollbacks() -> None:
         ("d2", "agent"),
     ]
     command.upgrade(cfg, "head")
+
+
+def test_0038_gives_every_chat_io_and_employee_agent_an_autonomy_row() -> None:
+    """Agents made before rows were made for them get the default (Earned, Suggest); a task
+    agent, a project without a plan and an existing row are left alone."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0037")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    for pid in ("chat", "io", "emp", "task", "bare", "off", "old"):
+        asyncio.run(
+            run(
+                "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+                f"transcript, created_at, updated_at) VALUES ('{pid}', 'u1', 't', 'p', "
+                "'ready', '[]', '[]', now(), now())"
+            )
+        )
+    plans = [
+        ("chat", 1, "chat"),
+        ("io", 1, "io"),
+        ("emp", 1, "employee"),
+        ("task", 1, "task"),
+        ("off", 1, "chat"),
+        ("old", 1, "task"),  # the latest plan decides
+        ("old", 2, "chat"),
+    ]
+    for pid, version, template in plans:
+        asyncio.run(
+            run(
+                "INSERT INTO prd_versions (id, project_id, owner_id, version, data, created_at) "
+                f"VALUES ('{pid}{version}', '{pid}', 'u1', {version}, "
+                f'\'{{"template": "{template}"}}\', now())'
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_autonomy (project_id, owner_id, mode, standing, clean_releases, "
+            "pools_status, paused_after_rollbacks, auto_started, created_at, updated_at) VALUES "
+            "('off', 'u1', 'off', 'suggest', 0, 'none', false, 0, now(), now())"
+        )
+    )
+    command.upgrade(cfg, "0038")
+    assert asyncio.run(
+        run("SELECT project_id, mode, standing FROM agent_autonomy ORDER BY project_id")
+    ) == [
+        ("chat", "earned", "suggest"),
+        ("emp", "earned", "suggest"),
+        ("io", "earned", "suggest"),
+        ("off", "off", "suggest"),
+        ("old", "earned", "suggest"),
+    ]
+    command.downgrade(cfg, "0037")
+    command.upgrade(cfg, "head")

@@ -109,7 +109,14 @@ async def test_route_start_and_shared_start_refuse_alike(app, monkeypatch):
 
 
 async def test_release_by_agent_records_actor_and_reason(app, monkeypatch):
-    c, _oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    c, oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    # the agent releases only at Automatic (read under the agent's lock)
+    with pytest.raises(release.Refused) as e:
+        await release.release(app, iid, "agent", False)
+    assert e.value.sentence == "It no longer releases its own improvements."
+    async with app.state.sessionmaker() as s:
+        (await autonomy_store.ensure_row(s, pid, oid)).standing = "automatic"
+        await s.commit()
     notice = await release.release(app, iid, "agent", False)
     assert notice is None
     async with app.state.sessionmaker() as s:

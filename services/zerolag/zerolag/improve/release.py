@@ -45,6 +45,7 @@ STALE_REASON = "The agent changed since this proposal was made."
 NO_CANDIDATE = "This proposal's candidate is gone. Start a new one."
 SCORECARD_UNREADABLE = "This proposal's scorecard can't be read. Discard it and improve again."
 NO_PROPOSAL = "No such proposal."
+NOT_AUTOMATIC = "It no longer releases its own improvements."
 RELEASED_BY_ITSELF = "Released by itself: it met the release standard."
 
 
@@ -161,6 +162,12 @@ async def release(
         assert row is not None
         if row.status != "review":
             raise Refused(NOT_IN_REVIEW)
+        if actor == "agent":
+            from zerolag.autonomy import decide  # it calls this module
+
+            # a pause or a demotion since the decision wins (read under the project lock)
+            if not await decide.may_release_itself(db, project.id):
+                raise Refused(NOT_AUTOMATIC)
         card = scorecard(settings, row)
         if (blocked := blocked_sentence(row, card)) is not None:
             raise Refused(blocked)

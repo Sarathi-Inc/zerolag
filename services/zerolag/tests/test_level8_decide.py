@@ -4,6 +4,7 @@ list still asks; three clean releases promote an agent with enough proof."""
 import asyncio
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import func, select
 from test_case_runs import Judge
 from test_improve_api import FIXED
@@ -103,7 +104,8 @@ async def _asked(app, monkeypatch, reason: str, **kw) -> list[Notice]:
     c, _oid, pid, v2, iid = await _proposal(app, monkeypatch, **kw)
     await c.aclose()
     row = await _row(app, iid)
-    assert (row.status, row.released_by, row.ask_reason) == ("review", None, reason)
+    stored = reason or "Agents at Suggest ask before every change."
+    assert (row.status, row.released_by, row.ask_reason) == ("review", None, stored)
     assert await _current(app, pid) == v2.number
     assert await _standing(app, pid) == kw.get("standing", "automatic")  # unchanged
     found = await _notices(app, pid)
@@ -292,3 +294,114 @@ async def test_promotion_waits_for_enough_tests(app):
     pid = await _clean_release(app, {"core": 3, "hidden": 5}, clean_before=1)
     assert await _standing(app, pid) == "suggest"
     assert decide.OUTSIDE_WORDS[0] == "send"
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+
+async def test_a_refused_automatic_release_asks_the_owner(app, monkeypatch):
+    real = release_mod.release
+
+    async def deploying(app_, improvement_id, actor, accept_warnings, **kw):
+        row = await _row(app, improvement_id)
+        app_.state.deploys[row.project_id] = object()  # the owner is redeploying it
+        try:
+            return await real(app_, improvement_id, actor, accept_warnings, **kw)
+        finally:
+            app_.state.deploys.pop(row.project_id, None)
+
+    monkeypatch.setattr(release_mod, "release", deploying)
+    c, _oid, pid, v2, iid = await _proposal(app, monkeypatch)
+    await c.aclose()
+    row = await _row(app, iid)
+    assert (row.status, row.released_by) == ("review", None)
+    assert row.ask_reason is not None
+    assert row.ask_reason.startswith("It couldn't be released by itself: ")
+    assert await _current(app, pid) == v2.number
+    (n,) = [x for x in await _notices(app, pid) if x.kind == "needs_you"]
+    assert n.body == row.ask_reason
+
+
+async def test_demoted_between_decision_and_release_isnt_released(app, monkeypatch):
+    real = release_mod.release
+
+    async def demoted_first(app_, improvement_id, actor, accept_warnings, **kw):
+        row = await _row(app, improvement_id)
+        async with app.state.sessionmaker() as s:
+            (await s.get(AgentAutonomy, row.project_id)).standing = "suggest"  # a rollback
+            await s.commit()
+        return await real(app_, improvement_id, actor, accept_warnings, **kw)
+
+    monkeypatch.setattr(release_mod, "release", demoted_first)
+    c, _oid, pid, v2, iid = await _proposal(app, monkeypatch)
+    await c.aclose()
+    row = await _row(app, iid)
+    assert (row.status, row.released_by) == ("review", None)
+    assert row.ask_reason == (
+        "It couldn't be released by itself: It no longer releases its own improvements."
+    )
+    assert await _current(app, pid) == v2.number
+    assert [x.kind for x in await _notices(app, pid)] == ["needs_you"]
+
+
+async def test_an_undecided_proposal_is_decided_on_the_next_tick(app, monkeypatch):
+    from zerolag.autonomy import loop
+
+    # a restart cut the decision off: the proposal is in review, never decided
+    monkeypatch.setattr(improve_run, "_decide_later", lambda app_, iid: None)
+    c, _oid, pid, v2, iid = await _proposal(app, monkeypatch)
+    await c.aclose()
+    improve_run._deciding_ids.clear()  # a new process: nothing is deciding it
+    row = await _row(app, iid)
+    assert (row.status, row.ask_reason) == ("review", None)
+    assert await _notices(app, pid) == []
+
+    monkeypatch.setattr(loop, "in_use", lambda app_: True)
+    assert await loop.consider(app, pid, _now()) is None
+    row = await _row(app, iid)
+    assert (row.status, row.released_by) == ("approved", "agent")
+    assert await _current(app, pid) == v2.number + 1
+    assert [x.kind for x in await _notices(app, pid)] == ["released"]
+    # an undecided proposal of an agent at Suggest is left for the owner, once
+    monkeypatch.setattr(improve_run, "_decide_later", lambda app_, iid: None)
+    c, _oid, pid, _v2, iid = await _proposal(app, monkeypatch, standing="suggest")
+    await c.aclose()
+    improve_run._deciding_ids.clear()
+    await loop.consider(app, pid, _now())
+    await loop.consider(app, pid, _now())
+    assert (await _row(app, iid)).ask_reason == "Agents at Suggest ask before every change."
+    assert [x.kind for x in await _notices(app, pid)] == ["needs_you"]
+
+
+def _rules_row(old: str, new: str) -> Improvement:
+    return Improvement(
+        project_id="p", owner_id="o", base_version_id="none", old_rules=old, new_rules=new
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # a removed approval rule
+        ("- Always ask the manager for approval before a refund.\n- Be kind.", "- Be kind."),
+        # one edited away
+        ("- Always ask the manager for approval first.", "- Handle every request yourself."),
+        ("", "- Never paid out without checking."),
+        ("", "- Tell them once the receipt is sent."),
+        ("", "- Confirm by e-mail."),
+        ("", "- Buy nothing over $50."),
+        ("", "- It bought the ticket already."),
+    ],
+)
+async def test_always_ask_screens_removed_and_irregular_rules(app, old, new):
+    async with app.state.sessionmaker() as s:
+        reason = await decide.ask_reason(s, _rules_row(old, new), None)
+    assert reason == "Its rules are about actions that reach outside or about approvals."
+
+
+async def test_always_ask_screen_lets_plain_rules_through(app):
+    async with app.state.sessionmaker() as s:
+        reason = await decide.ask_reason(
+            s, _rules_row("- Be kind.", "- Be kind.\n- Ask for the order number."), None
+        )
+    assert reason is None

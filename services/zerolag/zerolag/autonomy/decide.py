@@ -5,7 +5,9 @@ When an improvement the agent started reaches review (`after_review`), an agent 
 nothing on the always-ask list applies (`ask_reason`): the change learned from callers'
 feedback, its rules are about actions that reach outside or about approvals, the scorer
 disagrees with the owner's own ratings (the owner is also told the scorer needs a look), or it
-changes too many rules. Otherwise it waits for the owner with a "needs you" notice naming why.
+changes too many rules. Otherwise it waits for the owner with a "needs you" notice naming why
+(and `ask_reason` set: a proposal of the agent's in review without one is undecided, and the
+loop decides it on its next tick).
 An improvement the owner started always waits for the owner (they are watching it).
 
 Automatic release goes through the owner's Approve code (`improve.release`), which locks the
@@ -51,7 +53,11 @@ OUTSIDE_WORDS = (
     "publish",
     "transfer",
 )
-_OUTSIDE = re.compile(r"\b(" + "|".join(OUTSIDE_WORDS) + r")", re.IGNORECASE)
+# Their irregular forms and spellings, matched as well.
+OUTSIDE_FORMS = ("sent", "paid", "bought", "e-mail")
+_OUTSIDE = re.compile(
+    r"\b(" + "|".join(re.escape(w) for w in OUTSIDE_WORDS + OUTSIDE_FORMS) + r")", re.IGNORECASE
+)
 
 FROM_CALLERS = "It learned from your users' feedback, not yours."
 OUTSIDE = "Its rules are about actions that reach outside or about approvals."
@@ -61,6 +67,7 @@ TOO_BIG = "It changes too many rules."
 PAUSED = "Improving by itself is paused, so it asks before every change."
 NOT_STANDARD = "It doesn't meet the release standard: {rule}."
 AT_SUGGEST = "Agents at Suggest ask before every change."
+NOT_RELEASED = "It couldn't be released by itself: {sentence}"
 
 RELEASED_TITLE = "{name} released v{n} by itself"
 RELEASED_BODY = (
@@ -118,8 +125,10 @@ async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | 
         )
         if caller is not None:
             return FROM_CALLERS
-    old = set(rule_items(row.old_rules or ""))
-    changed = [t for t in rule_items(row.new_rules or "") if t not in old]
+    old_items, new_items = rule_items(row.old_rules or ""), rule_items(row.new_rules or "")
+    # added or edited text, and text removed or edited away (dropping an approval rule asks too)
+    changed = [t for t in new_items if t not in set(old_items)]
+    changed += [t for t in old_items if t not in set(new_items)]
     apps = await _app_names(db, row)
     if any(_reaches_outside(t, apps) for t in changed):
         return OUTSIDE
@@ -135,12 +144,60 @@ async def _name(db: AsyncSession, project_id: str) -> str:
     return await db.scalar(select(Project.title).where(Project.id == project_id)) or "Your agent"
 
 
+async def _ask(db: AsyncSession, settings: Any, row: Improvement, name: str, reason: str) -> None:
+    """The proposal waits for the owner: `ask_reason` set (it marks the proposal decided) and a
+    `needs_you` notice. The caller commits."""
+    row.ask_reason = reason
+    await notices.add(
+        db,
+        row.owner_id,
+        row.project_id,
+        "needs_you",
+        NEEDS_YOU_TITLE.format(name=name),
+        reason,
+        True,
+        settings=settings,
+    )
+
+
+async def undecided(db: AsyncSession, project_id: str) -> str | None:
+    """The agent's own proposal in review that was never decided (its decision was cut off by
+    a shutdown or a restart), or None."""
+    return await db.scalar(
+        select(Improvement.id)
+        .where(
+            Improvement.project_id == project_id,
+            Improvement.status == "review",
+            Improvement.trigger != "owner",
+            Improvement.ask_reason.is_(None),
+        )
+        .limit(1)
+    )
+
+
+async def may_release_itself(db: AsyncSession, project_id: str) -> bool:
+    """At Automatic, mode Earned, and improving by itself allowed (read under the caller's
+    lock)."""
+    auto = await db.get(AgentAutonomy, project_id, populate_existing=True)
+    return (
+        auto is not None
+        and auto.standing == "automatic"
+        and auto.mode == "earned"
+        and await autonomy_store.improvements_allowed(db, project_id)
+    )
+
+
 async def after_review(app: Any, improvement_id: str) -> None:
     """The agent's own proposal reached review: release it or ask (see the module)."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)
-        if row is None or row.status != "review" or row.trigger == "owner":
+        if (
+            row is None
+            or row.status != "review"
+            or row.trigger == "owner"
+            or row.ask_reason is not None  # already decided
+        ):
             await db.commit()
             return
         pid, owner_id = row.project_id, row.owner_id
@@ -172,24 +229,21 @@ async def after_review(app: Any, improvement_id: str) -> None:
                 rule = gate.RULE_TEXT.get(first or "", "it didn't pass the release gate")
                 reason = NOT_STANDARD.format(rule=rule)
         if not automatic or reason is not None:
-            row.ask_reason = reason
-            await notices.add(
-                db,
-                owner_id,
-                pid,
-                "needs_you",
-                NEEDS_YOU_TITLE.format(name=name),
-                reason or AT_SUGGEST,
-                True,
-                settings=settings,
-            )
+            await _ask(db, settings, row, name, reason or AT_SUGGEST)
             await db.commit()
             return
         await db.commit()
     try:
         await release_mod.release(app, improvement_id, "agent", False)
-    except Refused as e:  # the owner moved first (or the agent is busy): their move stands
+    except Refused as e:
+        # the owner moved first (the proposal is closed or released: their move stands), or it
+        # can't be released now (busy, demoted, unreadable): then it waits for the owner
         log.info("automatic release of %s refused: %s", improvement_id, e.sentence)
+        async with app.state.sessionmaker() as db:
+            row = await db.get(Improvement, improvement_id, with_for_update=True)
+            if row is not None and row.status == "review" and row.ask_reason is None:
+                await _ask(db, settings, row, name, NOT_RELEASED.format(sentence=e.sentence))
+            await db.commit()
         return
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)

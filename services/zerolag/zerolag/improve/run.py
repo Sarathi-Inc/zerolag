@@ -95,6 +95,7 @@ STAGE_GATE = "Checking the proposal against the release standard"
 
 _tasks: dict[str, "asyncio.Task[None]"] = {}  # project id -> its improvement task
 _deciding: set["asyncio.Task[None]"] = set()  # proposals being released or left for the owner
+_deciding_ids: set[str] = set()  # their improvement ids
 
 
 class _Fail(Exception):
@@ -610,18 +611,30 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.feedback_ids = item_ids
         row.status, row.stage, row.error = "review", None, None
         row.finished_at = datetime.now(UTC)
-        await db.commit()
-    await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+        _deciding_ids.add(improvement_id)  # the loop leaves it alone: it is decided here
+        try:
+            await db.commit()
+        except BaseException:
+            _deciding_ids.discard(improvement_id)
+            raise
     _decide_later(app, improvement_id)
+    await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
 
 
 def _decide_later(app: Any, improvement_id: str) -> None:
     """Decide the proposal in a task of its own, outside this run: the owner's revert or
     rebuild cancels a running improvement (`store.close_stale`), never the decision, which
     the release's own lock and checks settle."""
+    _deciding_ids.add(improvement_id)
     task = asyncio.create_task(_decide(app, improvement_id))
     _deciding.add(task)
     task.add_done_callback(_deciding.discard)
+    task.add_done_callback(lambda _t: _deciding_ids.discard(improvement_id))
+
+
+def deciding(improvement_id: str) -> bool:
+    """Whether this process is deciding the proposal now (or about to)."""
+    return improvement_id in _deciding_ids
 
 
 async def _decide(app: Any, improvement_id: str) -> None:

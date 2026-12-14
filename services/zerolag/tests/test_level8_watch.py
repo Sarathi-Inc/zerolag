@@ -540,7 +540,8 @@ async def test_owner_rebuild_during_a_rollback_stands(app, monkeypatch):
     assert await _current(app, pid) == 3  # the owner's build stands
     assert await _notices(app, pid) == []
     assert await _rollback_items(app, pid) == []
-    assert await _autonomy(app, pid) is None  # not demoted
+    row = await _autonomy(app, pid)  # not demoted (the version made its default row)
+    assert row is not None and row.last_rollback_at is None and row.clean_releases == 0
     async with app.state.sessionmaker() as s:
         reverts = list(
             await s.scalars(

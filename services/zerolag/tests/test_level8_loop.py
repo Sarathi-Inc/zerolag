@@ -339,3 +339,38 @@ async def test_the_watcher_tick_considers_after_advancing(app, monkeypatch):
     order.clear()
     await watcher.watch_project(app, "prj_x", _now(), watched=False)
     assert order == []
+
+
+async def test_an_agents_first_version_gives_it_an_autonomy_row(app, monkeypatch):
+    """The loop only sees agents with a row; pool generation (which may be off) isn't the only
+    maker of one."""
+    from test_employees import _employee
+    from test_generate_build import _login
+    from test_runtime_deploy import ready_project
+
+    from zerolag.generate.models import Build
+    from zerolag.versions import store as versions_store
+
+    c, oid = await _login(app)
+    await c.aclose()
+    pid, build_id = await ready_project(app, oid)  # a chat agent
+    async with app.state.sessionmaker() as s:
+        assert await s.get(AgentAutonomy, pid) is None
+        await versions_store.add_version(
+            s, await s.get(Build, build_id), "plan", app.state.settings
+        )
+        await s.commit()
+    row = await _autonomy(app, pid)
+    assert (row.mode, row.standing) == ("earned", "suggest")
+    # an owner's choice stands
+    async with app.state.sessionmaker() as s:
+        (await s.get(AgentAutonomy, pid)).mode = "off"
+        second = Build(project_id=pid, owner_id=oid, prd_version=1, status="ready")
+        s.add(second)
+        await s.flush()
+        await versions_store.add_version(s, second, "plan", app.state.settings)
+        await s.commit()
+    assert (await _autonomy(app, pid)).mode == "off"
+
+    employee = await _employee(app, oid)
+    assert (await _autonomy(app, employee.project_id)).standing == "suggest"
