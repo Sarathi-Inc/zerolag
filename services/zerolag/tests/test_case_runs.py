@@ -481,3 +481,11 @@ async def test_run_saved_runs_only_the_given_cases(app, upstream_mock):
     assert [r["caseId"] for r in results] == [ids[1]]
     assert results[0]["passed"] and results[0]["input"] == JUDGE["input"]
     assert len(await runs.run_saved(app, pid, owner, build_id)) == 2
+
+
+def test_small_model_calls_leave_room_for_thinking():
+    # found by the Level 8 loop evals: Claude 5.5 thinks before a long grading, and its
+    # thinking counts against max_tokens; at 200 the JSON verdict was cut off ("couldn't be read")
+    from zerolag.versions import judge
+
+    assert judge.MAX_TOKENS >= 1024

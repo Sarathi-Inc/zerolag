@@ -20,7 +20,7 @@ from zerolag.proxy.tokens import ModelToken, issue_token
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 200
+MAX_TOKENS = 1024  # Claude 5.5 may think first, and thinking counts against it
 TIMEOUT_S = 60
 _FENCE = re.compile(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 UNREADABLE = "The judge's answer couldn't be read."
