@@ -13,6 +13,7 @@ from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
 from zerolag.autonomy import pools
+from zerolag.autonomy import watcher as _watcher  # noqa: F401  (registers the watch tick)
 from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
