@@ -242,6 +242,26 @@ describe("Improve review", () => {
   });
 });
 
+describe("Improving by itself in the panel", () => {
+  it("says what started an improvement the agent started by itself", () => {
+    expect(html({ latest: { improvement: imp({ trigger: "weekly" }), waitingFixes: 0, suggest: false } })).toContain(
+      "Started by itself: the weekly check found a test that broke",
+    );
+    expect(html({ latest: { improvement: imp({ status: "running", stage: "Writing new rules", trigger: "tidy" }), waitingFixes: 0, suggest: false } })).toContain(
+      "Started by itself: a rule nobody needed for 90 days",
+    );
+    expect(html({ latest: { improvement: imp({ trigger: "owner" }), waitingFixes: 0, suggest: false } })).not.toContain("Started by");
+  });
+
+  it("shows why a waiting proposal asks, above Approve", () => {
+    const reason = "Its rules are about actions that reach outside or about approvals.";
+    const h = html({ latest: { improvement: imp({ askReason: reason, trigger: "fixes" }), waitingFixes: 0, suggest: false } });
+    expect(h).toContain(reason);
+    expect(h.indexOf(reason)).toBeLessThan(h.indexOf(">Approve<"));
+    expect(html()).not.toContain("reach outside");
+  });
+});
+
 describe("Improve polling", () => {
   const latest = (status: Improvement["status"]): LatestImprovement => ({ improvement: imp({ status }), waitingFixes: 0, suggest: false });
 

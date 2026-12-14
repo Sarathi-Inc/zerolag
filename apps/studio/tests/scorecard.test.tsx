@@ -158,8 +158,9 @@ describe("Proposal with a scorecard", () => {
 describe("What started an improvement", () => {
   it("says who started it", () => {
     expect(triggerText("owner")).toBe("Started by you");
-    expect(triggerText("fixes")).toBe("Started by the agent: fixes waiting");
-    expect(triggerText("weekly")).toBe("Started by the agent: weekly check");
-    expect(triggerText("drift")).toBe("Started by the agent: results dropped");
+    expect(triggerText("fixes")).toBe("Started by itself: 3 or more fixes were waiting");
+    expect(triggerText("weekly")).toBe("Started by itself: the weekly check found a test that broke");
+    expect(triggerText("drift")).toBe("Started by itself: it was doing worse on real runs");
+    expect(triggerText("tidy")).toBe("Started by itself: a rule nobody needed for 90 days");
   });
 });

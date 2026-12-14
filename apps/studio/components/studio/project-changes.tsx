@@ -15,7 +15,7 @@ import { relativeTime } from "@/components/studio/agent-row";
 import { useRefreshAgent } from "@/components/studio/agent-context";
 import { ConfirmDialog } from "@/components/studio/confirm-dialog";
 import { EmptyState } from "@/components/studio/empty-state";
-import { ImprovePanel, canImprove } from "@/components/studio/improve-panel";
+import { ImprovePanel, canImprove, triggerText } from "@/components/studio/improve-panel";
 import { SavedTests } from "@/components/studio/saved-tests";
 import { Scorecard, ruleText } from "@/components/studio/scorecard";
 import { Button } from "@/components/ui/button";
@@ -50,19 +50,7 @@ export function learningIntro(employee: boolean): string {
 /** Shown in place of saved tests for an agent that can't have them (a long-running agent). */
 export const NO_SAVED_TESTS = "Saved tests aren't available for this kind of agent.";
 
-/** Who started an improvement. */
-export function triggerText(trigger: string | undefined): string {
-  switch (trigger) {
-    case "fixes":
-      return "Started by the agent: fixes waiting";
-    case "weekly":
-      return "Started by the agent: weekly check";
-    case "drift":
-      return "Started by the agent: results dropped";
-    default:
-      return "Started by you";
-  }
-}
+export { triggerText };
 
 /** A rebuild's check against the saved tests: the rules it failed, in plain words (a warning). */
 export const checkText = (warnings: string[]) => `Checked against your tests: ${warnings.map(ruleText).join(", ")}.`;

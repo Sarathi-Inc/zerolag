@@ -8,6 +8,7 @@ import {
   PauseSwitchView,
   NO_EMAIL,
   SelfImprovementView,
+  budgetText,
   changeMode,
   missingText,
   standingText,
@@ -57,21 +58,31 @@ describe("Self-improvement", () => {
   });
 
   it("says the standing", () => {
-    expect(standingText(autonomy())).toBe("Suggesting · 1 of 3 clean releases");
-    expect(standingText(autonomy({ standing: "automatic" }))).toBe("Releasing small changes by itself");
-    expect(html()).toContain("Suggesting · 1 of 3 clean releases");
-    expect(html({ data: autonomy({ standing: "automatic" }) })).toContain("Releasing small changes by itself");
+    expect(standingText(autonomy())).toBe("Suggest · 1 of 3 clean releases");
+    expect(standingText(autonomy({ standing: "automatic" }))).toBe("Automatic · releases proven changes by itself");
+    expect(html()).toContain("Suggest · 1 of 3 clean releases");
+    expect(html({ data: autonomy({ standing: "automatic" }) })).toContain("Automatic · releases proven changes by itself");
   });
 
   it("lists what is missing before it can release by itself", () => {
-    expect(missingText(autonomy())).toBe("Needs 2 more ratings from you, 3 hidden tests before it can release by itself.");
+    expect(missingText(autonomy())).toBe("Needs 2 more ratings from you, 3 more hidden tests before it can release by itself.");
     expect(missingText(autonomy({ have: { anchors: 2, core: 1, hidden: 5 } }))).toBe(
-      "Needs 1 more rating from you, 2 core tests before it can release by itself.",
+      "Needs 1 more rating from you, 2 more core tests before it can release by itself.",
     );
+    expect(missingText(autonomy({ have: { anchors: 3, core: 3, hidden: 3 } }))).toBe("Needs 2 more hidden tests before it can release by itself.");
     expect(missingText(autonomy({ have: { anchors: 3, core: 3, hidden: 5 } }))).toBeNull();
-    expect(html()).toContain("Needs 2 more ratings from you, 3 hidden tests before it can release by itself.");
+    expect(html()).toContain("Needs 2 more ratings from you, 3 more hidden tests before it can release by itself.");
     // locked at Suggest: nothing to earn, so no missing line
     expect(html({ data: autonomy({ mode: "suggest" }) })).not.toContain("Needs ");
+  });
+
+  it("says the budget for improving by itself", () => {
+    expect(budgetText(1)).toBe("Self-improvement spends at most a quarter of your daily cap. 1 automatic improvement today.");
+    expect(budgetText(0)).toBe("Self-improvement spends at most a quarter of your daily cap. 0 automatic improvements today.");
+    expect(html({ data: autonomy({ automaticToday: 1 }) })).toContain(
+      "Self-improvement spends at most a quarter of your daily cap. 1 automatic improvement today.",
+    );
+    expect(html({ data: autonomy({ mode: "off", automaticToday: 0 }) })).not.toContain("a quarter of your daily cap");
   });
 
   it("shows the core tests' inputs only", () => {

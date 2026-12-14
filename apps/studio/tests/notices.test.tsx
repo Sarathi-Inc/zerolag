@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getSelfImprovement, listNotices, markAllNoticesRead, markNoticeRead, setSelfImprovementPaused, type Notice } from "@/lib/data";
 import { feedHref, feedText, needLink, type FeedItem, type Need } from "@/lib/home";
 import { NeedsYou } from "@/components/studio/home/needs-you";
-import { RecentActivity } from "@/components/studio/home/recent-activity";
+import { RecentActivity, undoReleased } from "@/components/studio/home/recent-activity";
+import { undoQuestion } from "@/components/studio/release-watch";
 
 const notice: Notice = {
   id: "ntc_1",
@@ -102,6 +103,33 @@ describe("Notices on Home", () => {
     expect(feedText(item)).toBe("v2 of Mailer looks fine");
     expect(feedHref(item)).toBe("/agents/prj_1/learning");
     expect(renderToStaticMarkup(createElement(RecentActivity, { feed: [item] }))).toContain("v2 of Mailer looks fine");
+  });
+
+  it("shows a release by itself in the feed with Undo, and a promotion", async () => {
+    const released: FeedItem = {
+      ...item,
+      title: "Mailer released v3 by itself",
+      notice_id: "ntc_3",
+      notice_kind: "released",
+      undo_to: 2,
+    };
+    const promoted: FeedItem = { ...item, title: "Mailer now releases its own improvements", notice_id: "ntc_4", notice_kind: "promoted", undo_to: null };
+    const h = renderToStaticMarkup(createElement(RecentActivity, { feed: [released, promoted] }));
+    expect(h).toContain("Mailer released v3 by itself");
+    expect(h).toContain("Mailer now releases its own improvements");
+    expect(h.match(/>Undo</g)?.length).toBe(1);
+    expect(undoQuestion(2)).toBe("Go back to v2? Automatic releases start over.");
+    const f = mockFetch({ versions: [], changes: [] });
+    await undoReleased(released);
+    expect(call(f)[0]).toBe("/api/projects/prj_1/changes/revert");
+    expect(JSON.parse(call(f)[1].body as string)).toEqual({ version: 2 });
+  });
+
+  it("keeps the needs-you notices: a change waiting, a builder request, the scorer", () => {
+    for (const kind of ["needs_you", "builder_request", "judge_check"]) {
+      const h = renderToStaticMarkup(createElement(NeedsYou, { needs: [{ ...need, notice_kind: kind, title: `T ${kind}` }] }));
+      expect(h).toContain(`T ${kind}`);
+    }
   });
 
   it("marks a notice read when it is opened", async () => {

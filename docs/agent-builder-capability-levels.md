@@ -163,8 +163,12 @@ For each level:
 > Status 2026-12-14: Level 8 plans 1–2 built. Plan 1: pools with teeth, quality scores,
 > anchors, itemised rules, the release gate and scorecard, the self-improvement setting. Plan 2:
 > the version on every run, release watching with automatic rollback of a rules-only change,
-> shadow and canary for AI employees, notices in Zerolag and by email, the pause switch. Standing
-> stays at Suggest; plan 3 (the agent improving and releasing by itself) is next.
+> shadow and canary for AI employees, notices in Zerolag and by email, the pause switch.
+> Status 2026-12-14: plan 3 built: the agent starts improvements by itself (fixes waiting, a
+> weekly re-run, drift, removing unused rules) within a quarter of the daily cap, earns Automatic
+> after 3 clean releases and releases proven changes itself (the always-ask list still asks),
+> builder requests, clean-up of old candidates, and the loop's own evals. Level 8 is called built
+> after the loop evals pass and a 1–2 week pilot on 2–3 of the owner's agents.
 
 > Swapped with multi-agent on 2026-12-13 (user decision): the loop builds on Level 7 and makes
 > the "self-evolving" promise true; a team of agents does not need it first, and is safer once

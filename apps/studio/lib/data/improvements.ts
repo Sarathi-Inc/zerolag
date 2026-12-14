@@ -47,8 +47,9 @@ export interface Scorecard {
   failed: string[];
 }
 
-/** Who started an improvement: the owner, or the agent (fixes waiting, weekly check, results dropped). */
-export type ImprovementTrigger = "owner" | "fixes" | "weekly" | "drift";
+/** Who started an improvement: the owner, or the agent (fixes waiting, weekly check, results
+ *  dropped, a rule nobody needed). */
+export type ImprovementTrigger = "owner" | "fixes" | "weekly" | "drift" | "tidy";
 
 export type ImprovementStatus = "running" | "review" | "failed" | "approved" | "discarded";
 
@@ -86,6 +87,10 @@ export interface Improvement {
   /** the improver's own reason when learned rules can't fix it (model text: shown as plain
    *  text only, never as markup); null otherwise */
   builderRequest?: string | null;
+  /** why a proposal the agent made waits for the owner (Zerolag's sentence); null otherwise */
+  askReason?: string | null;
+  /** who released it: "owner", or "agent" when it released itself; null until released */
+  releasedBy?: "owner" | "agent" | null;
   createdAt: string | null;
   finishedAt: string | null;
 }

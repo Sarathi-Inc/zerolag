@@ -174,6 +174,8 @@ async def _view(
         "available": _available(plan),
         "pausedAfterRollbacks": row.paused_after_rollbacks,
         "watch": await _watch_view(db, project.id),
+        # automatic improvements started today (UTC), for the budget line
+        "automaticToday": row.auto_started if row.auto_day == datetime.now(UTC).date() else 0,
     }
 
 
