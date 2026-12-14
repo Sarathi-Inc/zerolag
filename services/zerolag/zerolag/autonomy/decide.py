@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zerolag.autonomy import notices
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy.models import AgentAutonomy
+from zerolag.autonomy.tidy import TIDY_SENTENCE
 from zerolag.builder.models import Project
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.feedback.models import FeedbackItem
@@ -115,7 +116,10 @@ def _reaches_outside(text: str, apps: list[str]) -> bool:
 
 
 async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | None) -> str | None:
-    """Why this proposal must ask even at Automatic (the always-ask list), or None."""
+    """Why this proposal must ask even at Automatic (the always-ask list), or None. Removing
+    a rule nobody needed (`tidy`) always asks."""
+    if row.trigger == "tidy":
+        return TIDY_SENTENCE
     ids = [str(i) for i in row.feedback_ids or []]
     if ids:
         caller = await db.scalar(

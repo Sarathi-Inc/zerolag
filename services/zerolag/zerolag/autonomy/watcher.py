@@ -6,7 +6,7 @@ each agent with an open watch, under a per-project lock so a slow tick never ove
 next on the same agent: collect its new runs, advance its watch, let it start an improvement
 by itself (`autonomy.loop`), then start a pending rebuild check when its run slot is free. One agent's failure is logged and never stops the
 others. Then it sends the notice emails that are due. Runs older than `KEEP_RUNS` go once a
-day."""
+day, and so do old candidates' files and images (`autonomy.tidy.clean_candidates`)."""
 
 import asyncio
 import logging
@@ -29,6 +29,7 @@ KEEP_RUNS = timedelta(days=35)
 
 _locks: dict[str, asyncio.Lock] = {}
 _pruned_on: date | None = None
+_tidied_on: date | None = None
 
 
 def _lock(project_id: str) -> asyncio.Lock:
@@ -110,6 +111,18 @@ async def _prune(app: Any, now: datetime) -> None:
     _pruned_on = now.date()
 
 
+async def _tidy(app: Any, now: datetime) -> None:
+    global _tidied_on
+    if _tidied_on == now.date():
+        return
+    from zerolag.autonomy import tidy
+
+    _tidied_on = now.date()  # a failed build is tried again tomorrow, not every tick
+    n = await tidy.clean_candidates(app, now)
+    if n:
+        log.info("cleaned up %d old candidates", n)
+
+
 async def _projects(app: Any) -> tuple[set[str], set[str]]:
     """(agents to watch, agents with only a pending rebuild check)."""
     async with app.state.sessionmaker() as db:
@@ -148,6 +161,10 @@ async def run_watch(app: Any, now: datetime) -> None:
         await _prune(app, now)
     except Exception:
         log.exception("old runs couldn't be deleted")
+    try:
+        await _tidy(app, now)
+    except Exception:
+        log.exception("old candidates couldn't be cleaned up")
 
 
 jobs.register_tick(TICK, EVERY_FIVE_MINUTES, run_watch)

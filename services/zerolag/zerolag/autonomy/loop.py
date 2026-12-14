@@ -14,6 +14,8 @@ share of their daily cap (`budget`). Then the first trigger that holds starts on
 3. `drift`: with no release being watched, the current version did worse over the last 7 days
    than over the 7 before (the watch's own rules, with at least `JUDGE_MIN_RUNS` runs in
    each).
+4. `tidy`: at most once per `tidy.TIDY_EVERY`, a learned rule nobody needed for 90 days
+   (`tidy.stale_item`) is proposed for removal; the proposal always waits for the owner.
 
 The day's slot is spent only once an improvement has started; one that fails later isn't
 retried until the next UTC day. Nothing here runs without DBOS (the watcher doesn't).
@@ -33,7 +35,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 
 from zerolag.assistant import runtime as jobs
-from zerolag.autonomy import budget, notices
+from zerolag.autonomy import budget, notices, tidy
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy.collect import window_stats
 from zerolag.autonomy.models import AgentAutonomy, AgentRun, ReleaseWatch
@@ -245,6 +247,17 @@ async def _drifting(app: Any, project_id: str, now: datetime) -> bool:
     return watch.verdict(new, base) is not None
 
 
+async def _tidy_due(app: Any, project_id: str, now: datetime) -> bool:
+    """No tidy proposal in the last `tidy.TIDY_EVERY`, and a rule nobody needed."""
+    async with app.state.sessionmaker() as db:
+        auto = await db.get(AgentAutonomy, project_id)
+        tidy_at = auto.tidy_at if auto is not None else None
+        due = tidy_at is None or now - _utc(tidy_at) >= tidy.TIDY_EVERY
+        stale = await tidy.stale_item(db, project_id, now) if due else None
+        await db.commit()
+    return stale is not None
+
+
 # --- the step -------------------------------------------------------------------------------
 
 
@@ -257,6 +270,8 @@ async def _start(app: Any, project_id: str, owner_id: str, trigger: str, now: da
     async with app.state.sessionmaker() as db:
         auto = await autonomy_store.ensure_row(db, project_id, owner_id)
         await budget.take_slot(db, auto, now)
+        if trigger == "tidy":
+            auto.tidy_at = now
         await db.commit()
     return True
 
@@ -290,6 +305,8 @@ async def consider(app: Any, project_id: str, now: datetime) -> str | None:
         trigger = "weekly" if await budget.can_spend(app, owner_id, now) else None
     elif await _drifting(app, project_id, now):
         trigger = "drift"
+    elif await _tidy_due(app, project_id, now):
+        trigger = "tidy"
     if trigger is None:
         return None
     return trigger if await _start(app, project_id, owner_id, trigger, now) else None

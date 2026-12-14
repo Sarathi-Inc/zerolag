@@ -10,6 +10,7 @@ import asyncio
 import io
 import itertools
 import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -168,6 +169,17 @@ def _volume_mismatch(have: dict[str, str], want: dict[str, str]) -> bool:
     return have.get(ROLE, "deployed") != want[ROLE]
 
 
+# The only images ever removed: Zerolag's agent images (`images.image_tag`).
+_AGENT_IMAGE = re.compile(
+    r"zerolag-agent/[a-z0-9]+(?:[._-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+)
+
+
+def _check_agent_image(tag: str) -> None:
+    if not _AGENT_IMAGE.fullmatch(tag):
+        raise ValueError(f"not a Zerolag agent image: {tag!r}")
+
+
 def _removable(labels: dict[str, str] | None) -> bool:
     """Only a volume Zerolag made for a preview is ever removed."""
     labels = labels or {}
@@ -205,6 +217,12 @@ class DeployTarget(Protocol):
     async def env(self, name: str) -> dict[str, str] | None:
         """The environment a managed container was started with (None when it is gone).
         A redeploy reads the agent's keys back from it, since Zerolag keeps only hashes."""
+        ...
+
+    async def remove_image(self, tag: str) -> None:
+        """Delete one of Zerolag's agent images (`zerolag-agent/<ref>:<build id>`, labelled
+        as Zerolag's). Missing is fine; any other tag raises ValueError and nothing is
+        touched. An image a container still uses raises the daemon's error."""
         ...
 
 
@@ -245,6 +263,9 @@ class Unavailable:
 
     async def env(self, name: str) -> dict[str, str] | None:
         raise RuntimeUnavailable
+
+    async def remove_image(self, tag: str) -> None:
+        _check_agent_image(tag)  # no daemon: no image to remove
 
 
 class LocalDocker:
@@ -423,6 +444,19 @@ class LocalDocker:
             return  # never one Zerolag didn't make for a preview
         _ignore_missing(volume.remove, force=True)
 
+    @staticmethod
+    def _remove_image(client: Any, tag: str) -> None:
+        try:
+            image = client.images.get(tag)
+        except docker.errors.ImageNotFound:
+            return
+        if (image.labels or {}).get(MANAGED) != "true":
+            return  # never an image Zerolag didn't build
+        try:
+            client.images.remove(image=tag)
+        except docker.errors.ImageNotFound:
+            pass
+
     def _remove_orphans(self, client: Any, role: str, keep: set[str]) -> None:
         _check_role(role)
         for c in self._managed(client, [f"zerolag.role={role}"]):
@@ -462,6 +496,10 @@ class LocalDocker:
 
     async def env(self, name: str) -> dict[str, str] | None:
         return await self._call(self._env, name)
+
+    async def remove_image(self, tag: str) -> None:
+        _check_agent_image(tag)  # before touching the daemon
+        await self._call(self._remove_image, tag)
 
 
 def _ignore_missing(fn: Callable[..., Any], **kw: Any) -> None:
@@ -571,6 +609,10 @@ class FakeTarget:
     async def env(self, name: str) -> dict[str, str] | None:
         c = self.containers.get(name)
         return dict(c.env) if c else None
+
+    async def remove_image(self, tag: str) -> None:
+        _check_agent_image(tag)
+        self.images.pop(tag, None)
 
     @property
     def transport(self) -> httpx.AsyncBaseTransport:

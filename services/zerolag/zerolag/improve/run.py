@@ -41,7 +41,7 @@ from zerolag.generate.build import (
     on_latest_template,
 )
 from zerolag.generate.models import Build
-from zerolag.generate.rules import join_rules, split_rules
+from zerolag.generate.rules import apply_ops, join_items, join_rules, rule_items, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
 from zerolag.generate.templates import SLOT_PATHS
 from zerolag.improve import store
@@ -51,6 +51,7 @@ from zerolag.improve.improver import (
     CannotImprove,
     CannotWithRules,
     FailingCase,
+    Proposal,
     propose,
     shown_failures,
 )
@@ -67,6 +68,7 @@ log = logging.getLogger(__name__)
 INTERRUPTED = "The improvement was interrupted."
 FAILED = "The improvement couldn't finish."
 NOTHING_TO_IMPROVE = "Every saved test already passes, so there is nothing to improve."
+NOTHING_TO_TIDY = "The rule to remove has changed since, so there is nothing to tidy."
 NOTHING_TO_LEARN = (
     "Only hidden or core tests fail, and the improver doesn't see those. "
     "Add feedback or edit the tests."
@@ -359,6 +361,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         if version is None:
             raise _Gone()
         project_id, owner_id, attempt = row.project_id, row.owner_id, row.attempt
+        tidying = row.trigger == "tidy"
         employee = version.build_id is None  # an AI employee: plan version + learned rules
         if employee:
             try:
@@ -450,6 +453,73 @@ async def _improve(app: Any, improvement_id: str) -> None:
             live_total=len(live),
         )
 
+    if tidying:  # removing a rule nobody needed: one remove operation, no improver
+        proposal = await _tidy_proposal(app, project_id, rules)
+    else:
+        proposal = await _rules_proposal(
+            app,
+            improvement_id,
+            owner_id,
+            project_id,
+            base=base,
+            rules=rules,
+            live=live,
+            regressed_before=regressed_before,
+            attempt=attempt,
+            previous=previous,
+        )
+    await _update(
+        app,
+        improvement_id,
+        new_rules=proposal.rules,
+        sentence=proposal.sentence,
+        stage=STAGE_CANDIDATE if employee else STAGE_BUILD,
+    )
+    await _measure(
+        app,
+        improvement_id,
+        owner_id,
+        project_id,
+        employee=employee,
+        base=base,
+        rules=rules,
+        slots=slots,
+        prd_version=prd_version,
+        base_build_id=base_build_id,
+        live=live,
+        proposal=proposal,
+    )
+
+
+async def _tidy_proposal(app: Any, project_id: str, rules: str) -> Proposal:
+    """Removing the rule nobody needed (`autonomy.tidy`), still there in the live rules."""
+    from zerolag.autonomy import tidy  # the loop imports this module
+
+    async with app.state.sessionmaker() as db:
+        item = await tidy.stale_item(db, project_id, datetime.now(UTC))
+        await db.commit()
+    ops = tidy.remove_op(rules, item) if item is not None else None
+    if ops is None:
+        raise _Fail(NOTHING_TO_TIDY)
+    return Proposal(
+        rules=join_items(apply_ops(rule_items(rules), ops)), sentence=tidy.TIDY_SENTENCE, ops=ops
+    )
+
+
+async def _rules_proposal(
+    app: Any,
+    improvement_id: str,
+    owner_id: str,
+    project_id: str,
+    *,
+    base: str,
+    rules: str,
+    live: list[dict[str, Any]],
+    regressed_before: list[dict[str, Any]],
+    attempt: int,
+    previous: str | None,
+) -> Proposal:
+    """Steps 2 and 3: the improver's new rules for the failing Learn cases."""
     # 2. Nothing fails: nothing to improve. Only failing Learn cases can be shown to the
     # improver: Hidden and Core failures never reach its prompt.
     if all(e["passed"] for e in live):
@@ -462,7 +532,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
     await _update(app, improvement_id, stage=STAGE_RULES)
     asked = [e["caseId"] for e in failing] + [r["caseId"] for r in regressed_before]
     corrections = await _corrections(app, project_id, asked)
-    proposal = await propose(
+    return await propose(
         app,
         owner_id,
         project_id,
@@ -488,13 +558,29 @@ async def _improve(app: Any, improvement_id: str) -> None:
         else None,
         previous=previous if attempt > 1 else None,
     )
-    await _update(
-        app,
-        improvement_id,
-        new_rules=proposal.rules,
-        sentence=proposal.sentence,
-        stage=STAGE_CANDIDATE if employee else STAGE_BUILD,
-    )
+
+
+async def _measure(
+    app: Any,
+    improvement_id: str,
+    owner_id: str,
+    project_id: str,
+    *,
+    employee: bool,
+    base: str,
+    rules: str,
+    slots: dict[str, str],
+    prd_version: int | None,
+    base_build_id: str | None,
+    live: list[dict[str, Any]],
+    proposal: Proposal,
+) -> None:
+    """Steps 4 to 8: build and measure the candidate, gate it, and store the proposal."""
+
+    async def on_live(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        if employee:
+            return await run_saved(app, project_id, owner_id, None, case_ids, rules=rules)
+        return await run_saved(app, project_id, owner_id, base_build_id, case_ids)
 
     # 4. The hidden candidate: the base build's slots with the new rules. It renders on the
     # latest template, so the base build must still be on it (the template may have moved).
