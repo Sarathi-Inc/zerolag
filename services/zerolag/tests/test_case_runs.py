@@ -1,6 +1,7 @@
 """Running a saved test set on a version, with the judge check."""
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -216,10 +217,18 @@ async def test_gateway_caller_sends_temperature(app, upstream_mock):
         await s.commit()
     call = gateway_model_caller(app, plaintext)
     msgs = [{"role": "user", "content": "hi"}]
-    await call(small_model(app), "sys", msgs, [], 50, temperature=0)
-    await call(small_model(app), "sys", msgs, [], 50)
-    assert seen[0]["temperature"] == 0
-    assert "temperature" not in seen[1]
+    model = app.state.catalog.get(small_model(app))
+    # Claude 5.5 models refuse `temperature` ("Extra inputs are not permitted"): found by the
+    # Level 8 loop evals, where every judge call failed. It is sent only where it is accepted.
+    assert model.supports_temperature is False
+    await call(model.id, "sys", msgs, [], 50, temperature=0)
+    assert "temperature" not in seen[0]
+    accepting = dataclasses.replace(model, supports_temperature=True)
+    app.state.catalog._by_id[model.id] = accepting
+    await call(model.id, "sys", msgs, [], 50, temperature=0)
+    await call(model.id, "sys", msgs, [], 50)
+    assert seen[1]["temperature"] == 0
+    assert "temperature" not in seen[2]
 
 
 @pytest.mark.parametrize(

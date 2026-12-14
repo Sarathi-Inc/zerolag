@@ -71,6 +71,7 @@ models:
     max_output: 128000
     supports_tools: true
     supports_vision: true
+    supports_temperature: false  # the API refuses it
     long_context:
       threshold_tokens: 100000
       input_per_mtok: 0.50
@@ -89,6 +90,7 @@ models:
     max_output: 128000
     supports_tools: true
     supports_vision: true
+    supports_temperature: false  # the API refuses it
 
   - id: anthropic/claude-opus-5-5
     provider: anthropic
@@ -103,6 +105,7 @@ models:
     max_output: 128000
     supports_tools: true
     supports_vision: true
+    supports_temperature: false  # the API refuses it
 
   - id: openai/gpt-6-luna
     provider: openai
