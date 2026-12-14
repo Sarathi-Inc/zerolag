@@ -23,6 +23,9 @@ CASE_SOURCES = ("build", "owner", "feedback", "generated")
 # Learn cases teach the improver; Hidden and Core cases only judge its work (Level 8).
 CASE_POOLS = ("learn", "hidden", "core")
 RUN_STATUSES = ("running", "done", "failed")
+ACTORS = ("owner", "agent")
+# The saved-test check of an owner's rebuild (a warning, never a block).
+CHECK_STATUSES = ("none", "pending", "running", "done", "failed")
 
 
 def _now() -> datetime:
@@ -44,6 +47,7 @@ class AgentVersion(Base):
             "(build_id IS NOT NULL) OR (rules IS NOT NULL AND prd_version IS NOT NULL)",
             name="ck_agent_versions_build_or_rules",
         ),
+        CheckConstraint(_in("check_status", CHECK_STATUSES), name="ck_agent_versions_check"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ver"))
@@ -60,12 +64,20 @@ class AgentVersion(Base):
     rules: Mapped[str | None] = mapped_column(Text, default=None)
     kind: Mapped[str] = mapped_column(String)
     summary: Mapped[str] = mapped_column(Text)
+    # An owner's rebuild checked against the saved tests: the status, the version it was
+    # compared with, and the sealed {scorecard, warnings}.
+    check_status: Mapped[str] = mapped_column(String, default="none", server_default="none")
+    check_base: Mapped[int | None] = mapped_column(Integer, default=None)
+    check_ciphertext: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class AgentChange(Base):
     __tablename__ = "agent_changes"
-    __table_args__ = (CheckConstraint(_in("kind", CHANGE_KINDS), name="ck_agent_changes_kind"),)
+    __table_args__ = (
+        CheckConstraint(_in("kind", CHANGE_KINDS), name="ck_agent_changes_kind"),
+        CheckConstraint(_in("actor", ACTORS), name="ck_agent_changes_actor"),
+    )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("chg"))
     project_id: Mapped[str] = mapped_column(
@@ -75,6 +87,8 @@ class AgentChange(Base):
     kind: Mapped[str] = mapped_column(String)
     version_number: Mapped[int | None] = mapped_column(Integer, default=None)
     summary: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(String, default="owner", server_default="owner")
+    reason: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

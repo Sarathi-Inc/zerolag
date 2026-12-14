@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant.models import AssistantThread
+from zerolag.autonomy import history
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import AgentAppPermission, StandingPermission
 from zerolag.employees.models import Employee, EmployeeRoutine
@@ -102,9 +103,9 @@ async def _sync_version(db: AsyncSession, employee: Employee, previous: int) -> 
     current version's learned rules. Re-activating the same plan version adds none."""
     current = await versions.current_version(db, employee.project_id)
     if current is None:
-        await versions.ensure_employee_version(db, employee)
+        made = await versions.ensure_employee_version(db, employee)
     elif previous != employee.prd_version:
-        await versions.add_employee_version(
+        made = await versions.add_employee_version(
             db,
             employee.project_id,
             employee.owner_id,
@@ -112,6 +113,12 @@ async def _sync_version(db: AsyncSession, employee: Employee, previous: int) -> 
             current.rules or "",
             "plan",
         )
+    else:
+        return
+    # the new version is the one its jobs use from now (the deploy history)
+    await history.record_live(
+        db, employee.project_id, employee.owner_id, made.number, None, "owner"
+    )
 
 
 def _limits(routine: Routine) -> dict[str, Any] | None:

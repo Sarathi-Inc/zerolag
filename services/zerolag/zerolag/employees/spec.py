@@ -20,12 +20,12 @@ from sqlalchemy import select
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant import tools as brain
-from zerolag.assistant.models import AssistantThread
+from zerolag.assistant.models import AssistantJob, AssistantThread
 from zerolag.employees.identity import load_plan
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.plan import DEFAULT_RUN_USD, MAX_RUN_MINUTES, MAX_RUN_STEPS, RunLimits
 from zerolag.employees.prompt import system_prompt
-from zerolag.versions.store import employee_rules
+from zerolag.versions.store import current_version
 
 KIND = "employee"
 # Delegate-only: an employee never proposes another, nor stops to ask (a routine has nobody
@@ -76,7 +76,12 @@ async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
         if employee is None:
             raise LookupError("no such employee")
         plan = await load_plan(db, employee.project_id, employee.prd_version)
-        rules = await employee_rules(db, employee.project_id)
+        version = await current_version(db, employee.project_id)
+        rules = (version.rules or "") if version is not None else ""
+        job = await db.get(AssistantJob, ctx.job_id)
+        if job is not None and version is not None:  # the version whose rules it loaded
+            job.version_number = version.number
+            await db.commit()
         routine_id = await db.scalar(
             select(AssistantThread.routine_id).where(AssistantThread.id == ctx.thread_id)
         )

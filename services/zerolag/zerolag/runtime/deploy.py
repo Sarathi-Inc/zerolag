@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.generate import templates
@@ -254,6 +255,7 @@ class _Plan:
     max_tool_calls: int | None = None
     webhook_secret: str | None = field(default=None, repr=False)
     new_secret: bool = False
+    actor: str = "owner"  # who moved the agent to this build (its deploy history)
 
 
 async def _build_to_deploy(
@@ -294,6 +296,7 @@ async def _prepare(
     rotate_key: bool,
     rotate_secret: bool = False,
     build_id: str | None = None,
+    actor: str = "owner",
 ) -> _Plan:
     """The quick part, answered to the request: check the build, fix the slug, choose the
     key (kept from the running container unless it is new or rotated) and, for a `task`
@@ -346,6 +349,7 @@ async def _prepare(
             max_tool_calls=agents.tool_call_limit(task) if task is not None else None,
             webhook_secret=secret,
             new_secret=new_secret,
+            actor=actor,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started.
@@ -423,7 +427,24 @@ async def _finish(app: FastAPI, plan: _Plan) -> None:
         runtime.agent_token_id = new_token_id
         runtime.deployed_at = _now()
         runtime.last_error = None
+        await _record_live(s, plan)
         await s.commit()
+
+
+async def _record_live(s: Any, plan: _Plan) -> None:
+    """A deploy that moved the agent to another version notes it in the deploy history (a
+    key or secret rotation redeploys the same version and writes nothing)."""
+    number = await s.scalar(
+        select(AgentVersion.number).where(
+            AgentVersion.build_id == plan.build_id, AgentVersion.project_id == plan.project_id
+        )
+    )
+    if number is None:  # not a version (a build made before versions existed)
+        return
+    last = await history.last_event(s, plan.project_id)
+    if last is not None and last.version_number == number:
+        return
+    await history.record_live(s, plan.project_id, plan.owner_id, number, plan.build_id, plan.actor)
 
 
 async def _deploy(
@@ -433,10 +454,11 @@ async def _deploy(
     ready: "asyncio.Future[Any]",
     rotate_secret: bool = False,
     build_id: str | None = None,
+    actor: str = "owner",
 ) -> None:
     """`_prepare`, whose outcome answers the request through `ready`, then `_finish`."""
     try:
-        plan = await _prepare(app, project_id, rotate_key, rotate_secret, build_id)
+        plan = await _prepare(app, project_id, rotate_key, rotate_secret, build_id, actor)
         async with app.state.sessionmaker() as s:
             runtime = await s.get(AgentRuntime, plan.runtime_id)
             assert runtime is not None
@@ -557,12 +579,18 @@ async def _start_deploy(
     rotate_key: bool,
     rotate_secret: bool = False,
     build_id: str | None = None,
+    actor: str = "owner",
 ) -> tuple[AgentRuntime, str | None, str | None]:
     """Start a deploy; answer as soon as its quick part is done (the rest carries on):
-    the runtime, and the key and webhook secret when they were made."""
+    the runtime, and the key and webhook secret when they were made. `actor` is who moved the
+    agent ("agent" for a rollback), kept in the deploy history."""
     ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     ready.add_done_callback(_retrieve_future)
-    _track(app, project_id, _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id))
+    _track(
+        app,
+        project_id,
+        _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id, actor),
+    )
     return await asyncio.shield(ready)
 
 

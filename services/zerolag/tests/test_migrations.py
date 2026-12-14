@@ -807,3 +807,102 @@ def test_0034_question_kind_upgrade_downgrade() -> None:
     with pytest.raises(Exception):  # noqa: B017 - the CHECK refuses it again
         asyncio.run(run(message("m4", "question")))
     command.upgrade(cfg, "head")
+
+
+def test_0036_backfills_deploy_events() -> None:
+    """Old agents qualify without a rebuild: a running deployed agent gets one live event for
+    its deployed version, an AI employee one for its current (pinned, else latest) version; a
+    stopped agent gets none. Existing changes are the owner's. The downgrade drops it all."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0035")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    for pid in ("p1", "p2", "p3"):
+        asyncio.run(
+            run(
+                "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+                f"transcript, created_at, updated_at) VALUES ('{pid}', 'u1', 't', 'p', "
+                "'ready', '[]', '[]', now(), now())"
+            )
+        )
+    for bid, pid in (("b1", "p1"), ("b2", "p1"), ("b3", "p3")):
+        asyncio.run(
+            run(
+                "INSERT INTO builds (id, project_id, owner_id, prd_version, status, round, "
+                f"stages, cases, checks, created_at) VALUES ('{bid}', '{pid}', 'u1', 1, "
+                "'ready', 0, '[]', '[]', '[]', now())"
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_versions (id, project_id, owner_id, number, build_id, "
+            "prd_version, rules, kind, summary, created_at) VALUES "
+            "('v1', 'p1', 'u1', 1, 'b1', NULL, NULL, 'plan', 's', now()), "
+            "('v2', 'p1', 'u1', 2, 'b2', NULL, NULL, 'plan', 's', now()), "
+            "('v3', 'p3', 'u1', 1, 'b3', NULL, NULL, 'plan', 's', now()), "
+            "('e1', 'p2', 'u1', 1, NULL, 1, '', 'plan', 's', now()), "
+            "('e2', 'p2', 'u1', 2, NULL, 1, '- a', 'improve', 's', now())"
+        )
+    )
+    # p1 runs v1 (deployed before v2 was made); p3 is stopped; p2 is an employee pinned to v1
+    asyncio.run(
+        run(
+            "INSERT INTO agent_runtimes (id, project_id, owner_id, deployed_build_id, "
+            "deployed_status, deployed_at, created_at) VALUES "
+            "('r1', 'p1', 'u1', 'b1', 'running', '2026-12-01T10:00:00Z', now()), "
+            "('r3', 'p3', 'u1', 'b3', 'stopped', now(), now())"
+        )
+    )
+    asyncio.run(run("UPDATE projects SET current_version_id = 'e1' WHERE id = 'p2'"))
+    asyncio.run(
+        run(
+            "INSERT INTO employees (id, project_id, owner_id, prd_version, status, created_at, "
+            "updated_at) VALUES ('emp1', 'p2', 'u1', 1, 'active', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_changes (id, project_id, owner_id, kind, summary, created_at) "
+            "VALUES ('c1', 'p1', 'u1', 'version', 's', now())"
+        )
+    )
+
+    command.upgrade(cfg, "0036")
+    rows = asyncio.run(
+        run(
+            "SELECT project_id, owner_id, version_number, build_id, actor, id, at "
+            "FROM deploy_events ORDER BY project_id"
+        )
+    )
+    assert [tuple(r[:5]) for r in rows] == [
+        ("p1", "u1", 1, "b1", "owner"),
+        ("p2", "u1", 1, None, "owner"),
+    ]
+    assert rows[0][5].startswith("dev_") and rows[0][6].isoformat().startswith("2026-12-01T10")
+    assert asyncio.run(run("SELECT actor, reason FROM agent_changes")) == [("owner", None)]
+    assert asyncio.run(run("SELECT DISTINCT check_status FROM agent_versions")) == [("none",)]
+
+    command.downgrade(cfg, "0035")
+    assert asyncio.run(
+        run("SELECT to_regclass('deploy_events') IS NULL AND to_regclass('notices') IS NULL")
+    ) == [(True,)]
+    command.upgrade(cfg, "head")

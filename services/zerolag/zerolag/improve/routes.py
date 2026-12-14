@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from zerolag.accounts.models import User
+from zerolag.autonomy import history
 from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.routes import Json
@@ -577,6 +578,8 @@ async def approve_improvement(
             summary=sentence,
         )
         ids = await _approved(db, row, version.number, sentence)
+        # its jobs use the new rules from now (until shadow and canary come first)
+        await history.record_live(db, project.id, project.owner_id, version.number, None, "owner")
         await db.commit()
         await _write_back(request, ids)
         project = await scope.get(Project, project_id)

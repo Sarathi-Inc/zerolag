@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import unseal
+from zerolag.autonomy import history
 from zerolag.builder.models import Project
 from zerolag.builder.routes import Json
 from zerolag.connections.crypto import ConnectionsError
@@ -162,6 +163,8 @@ async def revert(
     await store.record_change(
         db, project.id, project.owner_id, "revert", f"Reverted to v{body.version}.", body.version
     )
+    if employee:  # its jobs read the pinned rules from now
+        await history.record_live(db, project.id, project.owner_id, version.number, None, "owner")
     runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
     deployed = runtime is not None and runtime.deployed_status == "running"
     build_id = version.build_id
