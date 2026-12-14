@@ -71,6 +71,7 @@ async def test_defaults_on_first_read(app):
         "available": True,
         "pausedAfterRollbacks": False,
         "watch": None,
+        "automaticToday": 0,
     }
     async with app.state.sessionmaker() as s:
         assert await s.get(AgentAutonomy, pid) is not None  # committed before the response
