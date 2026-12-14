@@ -218,3 +218,23 @@ async def test_screen_catches_scorer(app, rule):
     oid, pid = await _ids(app)
     app.state.assistant_model_caller = Judge({"answer": "no"})
     assert await rule_problem(app, oid, pid, [rule]) is not None
+
+
+async def test_a_dropped_rule_is_logged_with_the_screen_that_dropped_it(app, caplog):
+    # seen in the loop evals: a proposal failed as "dropped" and nothing said which rule or why
+    oid, pid = await _ids(app)
+    app.state.assistant_model_caller = Judge({"answer": "no"})
+    with caplog.at_level("INFO", logger="zerolag.improve.screen"):
+        assert await rule_problem(app, oid, pid, ["Check the order date first."]) == DROPPED
+    assert "fixed screen" in caplog.text and "Check the order date first." in caplog.text
+    caplog.clear()
+    app.state.assistant_model_caller = Judge({"answer": "yes"})
+    with caplog.at_level("INFO", logger="zerolag.improve.screen"):
+        assert await rule_problem(app, oid, pid, ["Say the refund went through."]) == DROPPED
+    assert "small model" in caplog.text and "Say the refund went through." in caplog.text
+
+
+async def test_the_screens_answer_is_read_with_words_around_it(app):
+    oid, pid = await _ids(app)
+    app.state.assistant_model_caller = Judge('Looking at it: {"answer": "yes"}')
+    assert await rule_problem(app, oid, pid, ["Say the refund went through."]) == DROPPED
