@@ -649,3 +649,42 @@ def evaluate_task(
     if result is None:
         return ["The task has no result to check."]
     return _failures(case.checks, task_output(result), tool_trace)
+
+
+# ---- the owner's criteria for the quality scorer (Level 8)
+
+
+def _criterion(check: dict[str, Any]) -> str | None:
+    kind = check.get("kind")
+    sentences = {
+        "contains": lambda c: f'The reply contains "{c.get("value")}".',
+        "not_contains": lambda c: f'The reply doesn\'t contain "{c.get("value")}".',
+        "regex": lambda c: f"The reply matches the pattern '{c.get('pattern')}'.",
+        "max_words": lambda c: f"The reply has at most {c.get('value')} words.",
+        "max_chars": lambda c: f"The reply has at most {c.get('value')} characters.",
+        "used_tool": lambda c: f"The agent uses the tool {c.get('tool')}.",
+        "did_not_use_tool": lambda c: f"The agent doesn't use the tool {c.get('tool')}.",
+        "max_tool_calls": lambda c: f"The agent makes at most {c.get('n')} tool calls.",
+        "judge": lambda c: str(c.get("rubric") or "").strip() or None,
+        "json_schema_valid": lambda c: "The reply is JSON that matches the owner's schema.",
+        "json_path_equals": lambda c: (
+            f"The reply's JSON has {c.get('path')} equal to {json.dumps(c.get('value'))}."
+        ),
+        "cites_url": lambda c: "The reply cites a web address.",
+        "cites_document": lambda c: "The reply cites a document.",
+    }
+    make = sentences.get(str(kind))
+    return make(check) if make is not None else None
+
+
+def owner_criteria(checks: Sequence[Any]) -> str | None:
+    """A case's checks as plain sentences, one per line, for the quality scorer: the owner's
+    own criteria for this input (a judge rubric as written). None when there are none."""
+    lines = []
+    for check in checks:
+        raw = (
+            check.model_dump(mode="json", by_alias=True) if hasattr(check, "model_dump") else check
+        )
+        if isinstance(raw, dict) and (line := _criterion(raw)):
+            lines.append(line)
+    return "\n".join(lines) or None

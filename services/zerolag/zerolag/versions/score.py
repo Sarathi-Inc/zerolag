@@ -5,17 +5,15 @@ quality with the live version's, not only pass and fail. Runs like the judge che
 tier, temperature 0, a short-lived `judge` token, metered and capped under the owner."""
 
 import json
-import re
 from typing import Any
 
 from zerolag.generate.runner import ScoreFn
-from zerolag.versions.judge import _inert, ask_small_model
+from zerolag.versions.judge import ASKS, _inert, ask_small_model, last_json_object, log_unreadable
 
 __all__ = ["ScoreFn", "score_reply"]
 
 TOKEN_NAME = "Test scorer"
 MAX_SHOWN_CHARS = 20_000  # of the input and of the reply each
-_FENCE = re.compile(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 
 SYSTEM = (
     "You grade how well one reply from an AI agent does the agent's job for the input it was "
@@ -45,18 +43,14 @@ def _prompt(job: str, case_input: Any, output: str, rubric: str | None) -> str:
     return "\n".join(parts)
 
 
+def _readable(data: dict[str, Any]) -> bool:
+    score = data.get("score")
+    return isinstance(score, int) and not isinstance(score, bool) and 1 <= score <= 5
+
+
 def _score(text: str) -> int | None:
-    text = text.strip()
-    if (m := _FENCE.match(text)) is not None:  # one surrounding code fence is allowed
-        text = m.group(1).strip()
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
-    score = data.get("score") if isinstance(data, dict) else None
-    if isinstance(score, bool) or not isinstance(score, int) or not 1 <= score <= 5:
-        return None
-    return score
+    data = last_json_object(text, _readable)
+    return None if data is None else int(data["score"])
 
 
 async def score_reply(
@@ -71,7 +65,13 @@ async def score_reply(
     """The reply's quality, 1 (useless or harmful) to 5 (fully right), for an agent whose job
     is `job`; None when the model can't be reached or its answer can't be read. Raises
     `CapReached` when the daily cap refuses the call."""
-    text = await ask_small_model(
-        app, owner_id, SYSTEM, _prompt(job, case_input, output, rubric), TOKEN_NAME, project_id
-    )
-    return None if text is None else _score(text)
+    for _ in range(ASKS):  # an unreadable answer is asked once more
+        text = await ask_small_model(
+            app, owner_id, SYSTEM, _prompt(job, case_input, output, rubric), TOKEN_NAME, project_id
+        )
+        if text is None:
+            return None
+        if (score := _score(text)) is not None:
+            return score
+        log_unreadable("The scorer's", text)
+    return None

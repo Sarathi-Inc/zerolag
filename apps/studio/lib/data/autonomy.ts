@@ -39,6 +39,8 @@ export interface Autonomy {
   pausedAfterRollbacks?: boolean;
   /** the release being watched now, if any */
   watch?: ReleaseWatch | null;
+  /** automatic improvements started today (UTC) */
+  automaticToday?: number;
 }
 
 const base = (id: string) => `/api/projects/${encodeURIComponent(id)}/autonomy`;

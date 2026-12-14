@@ -298,7 +298,7 @@ async def start_run(
     elif build_id is None:
         raise HTTPException(status_code=409, detail=saved.WRONG_TEMPLATE)
     if not runs.reserve(project.id):
-        raise HTTPException(status_code=409, detail=runs.BUSY)
+        raise HTTPException(status_code=409, detail=await runs.busy_detail(db, project.id))
     try:
         await runs.fail_interrupted(db, project.id)  # rows no run here still owns
         run = CaseRun(

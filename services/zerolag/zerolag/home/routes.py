@@ -48,9 +48,14 @@ from zerolag.employees.routes import _busy_agents
 from zerolag.improve.models import Improvement
 from zerolag.memory.models import Memory
 from zerolag.runtime.models import AgentRuntime
-from zerolag.versions.models import AgentChange, CaseRun
+from zerolag.versions import store as versions_store
+from zerolag.versions.models import AgentChange, AgentVersion, CaseRun
 
 FEED_SHOWN = 30
+NOTICES_SHOWN = 10  # unread notices in "Needs you", newest first
+# Emailed, but a report of something done (with Undo), not something to do: in the feed.
+REPORTS = ("released",)
+NEEDS_NOTICES = tuple(k for k in EMAILED if k not in REPORTS)
 # Home's "Recent activity" looks back this far.
 FEED_WINDOW = timedelta(days=7)
 # A question Delegate asked counts as waiting on the person for this long (Studio's pills on
@@ -254,9 +259,10 @@ async def _needs(
         .where(
             Notice.owner_id == owner.id,
             Notice.read_at.is_(None),
-            Notice.kind.in_(EMAILED),
+            Notice.kind.in_(NEEDS_NOTICES),
         )
         .order_by(Notice.created_at.desc(), Notice.id.desc())
+        .limit(NOTICES_SHOWN)
     )
     for notice, title in unread.all():
         needs.append(
@@ -468,7 +474,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             Notice.id,
         ).where(
             Notice.owner_id == owner.id,
-            Notice.kind.not_in(EMAILED),
+            Notice.kind.not_in(NEEDS_NOTICES),
             Notice.created_at >= since,
         ),
     ).subquery()
@@ -487,7 +493,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
         .order_by(events.c.at.desc(), events.c.kind)
         .limit(FEED_SHOWN)
     )
-    return [
+    items = [
         {
             "at": _iso(at),
             "kind": kind,
@@ -499,6 +505,47 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
         }
         for at, kind, agent_id, agent_name, thread_id, title, notice_id in rows.all()
     ]
+    await _notice_details(db, items)
+    return items
+
+
+async def _notice_details(db: Db, items: list[dict[str, Any]]) -> None:
+    """A notice in the feed gets its `notice_kind`, and `undo_to`: for a release the agent
+    made by itself that is still its current version, the version it was released over
+    (Undo goes back to it); otherwise None."""
+    ids = [i["notice_id"] for i in items if i["notice_id"]]
+    found = (
+        {n.id: n for n in await db.scalars(select(Notice).where(Notice.id.in_(ids)))} if ids else {}
+    )
+    for item in items:
+        notice = found.get(item["notice_id"]) if item["notice_id"] else None
+        if notice is None:
+            continue
+        item["notice_kind"] = notice.kind
+        item["undo_to"] = (
+            await _undo_to(db, notice) if notice.kind in REPORTS and notice.project_id else None
+        )
+
+
+async def _undo_to(db: Db, notice: Notice) -> int | None:
+    released = await db.scalar(
+        select(Improvement)
+        .where(
+            Improvement.project_id == notice.project_id,
+            Improvement.status == "approved",
+            Improvement.released_by == "agent",
+            Improvement.approved_at <= notice.created_at,
+        )
+        .order_by(Improvement.approved_at.desc())
+        .limit(1)
+    )
+    if released is None or released.version_number is None:
+        return None
+    current = await versions_store.current_version(db, str(notice.project_id))
+    base = await db.get(AgentVersion, released.base_version_id)
+    if current is None or base is None or current.number != released.version_number:
+        return None
+    return base.number
 
 
 @router.get("")

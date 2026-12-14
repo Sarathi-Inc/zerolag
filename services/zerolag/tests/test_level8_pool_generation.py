@@ -342,7 +342,7 @@ async def test_plan_version_skips_when_off_or_disabled(app, monkeypatch):
     await pools.wait_idle()
     await _enable(app)
     async with app.state.sessionmaker() as s:
-        s.add(AgentAutonomy(project_id=pid, owner_id=oid, mode="off"))
+        await s.merge(AgentAutonomy(project_id=pid, owner_id=oid, mode="off"))
         await s.commit()
     pools.after_plan_version(app, pid, oid)
     await pools.wait_idle()

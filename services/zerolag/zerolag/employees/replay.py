@@ -26,7 +26,7 @@ from zerolag.employees import spec
 from zerolag.employees.cases import EmployeeCase
 from zerolag.employees.plan import EmployeePlan
 from zerolag.employees.prompt import system_prompt
-from zerolag.generate.cases import Judge, evaluate
+from zerolag.generate.cases import Judge, evaluate, owner_criteria
 from zerolag.generate.runner import CapReached, ScoreFn, _cap_message, _revoke_shielded
 from zerolag.proxy.tokens import issue_token
 from zerolag.versions.judge import judge_check
@@ -212,8 +212,7 @@ async def replay_case(
     result = ReplayResult(index, not failures, failures, output, called, parsed.input)
     result.cost_usd, result.seconds = sum(spent), seconds
     if scorer is not None and output:
-        rubrics = [c.rubric for c in parsed.checks if isinstance(c, Judge)]
-        result.score = await scorer(parsed.input, output, "\n".join(rubrics) or None)
+        result.score = await scorer(parsed.input, output, owner_criteria(parsed.checks))
     return result
 
 

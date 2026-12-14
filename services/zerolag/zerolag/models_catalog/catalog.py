@@ -63,6 +63,8 @@ class ModelInfo:
     supports_vision: bool
     long_context: LongContextPrice | None = None
     openrouter_model: str | None = None
+    # False for models whose API refuses `temperature` (Claude 5.5): it is never sent to them.
+    supports_temperature: bool = True
 
 
 _REQUIRED = {
@@ -70,7 +72,7 @@ _REQUIRED = {
     "output_per_mtok", "cache_read_per_mtok", "context", "max_output",
     "supports_tools", "supports_vision",
 }  # fmt: skip
-_ALLOWED = _REQUIRED | {"long_context", "openrouter_model"}
+_ALLOWED = _REQUIRED | {"long_context", "openrouter_model", "supports_temperature"}
 _LC_REQUIRED = {"threshold_tokens", "input_per_mtok", "output_per_mtok"}
 _LC_KEYS = _LC_REQUIRED | {"cache_read_per_mtok"}
 _PROVIDER_REQUIRED = {"label", "env_key", "base_url", "wire", "openrouter_fallback"}
@@ -146,6 +148,8 @@ def _parse_entry(raw: Any, providers: dict[str, ProviderInfo]) -> ModelInfo:
     for flag in ("enabled", "supports_tools", "supports_vision"):
         if not isinstance(raw[flag], bool):
             raise _BadEntry(f"{flag} must be true or false")
+    if not isinstance(raw.get("supports_temperature", True), bool):
+        raise _BadEntry("supports_temperature must be true or false")
     for n in ("context", "max_output"):
         if not isinstance(raw[n], int) or isinstance(raw[n], bool) or raw[n] <= 0:
             raise _BadEntry(f"{n} must be a positive integer")
@@ -179,6 +183,7 @@ def _parse_entry(raw: Any, providers: dict[str, ProviderInfo]) -> ModelInfo:
         supports_vision=raw["supports_vision"],
         long_context=long_context,
         openrouter_model=orm,
+        supports_temperature=raw.get("supports_temperature", True),
     )
 
 

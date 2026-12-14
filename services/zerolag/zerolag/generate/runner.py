@@ -36,7 +36,7 @@ from zerolag.builder.client import BASE_URL
 from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import Project
 from zerolag.employees.plan import never_employee
-from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate
+from zerolag.generate.cases import MAX_OUTPUT_CHARS, Case, Judge, evaluate, owner_criteria
 from zerolag.proxy.limits import effective_cap, spent_today
 from zerolag.proxy.metering import Usage, cost_usd
 from zerolag.proxy.tokens import ModelToken, issue_token
@@ -595,8 +595,8 @@ async def _run_case(
         result.cost_usd = _cost(app, usage)
         result.seconds = usage["latency_ms"] / 1000
     if scorer is not None and output:
-        rubrics = [c.rubric for c in case.checks if isinstance(c, Judge)]
-        result.score = await scorer(shown, output[:MAX_OUTPUT_CHARS], "\n".join(rubrics) or None)
+        criteria = owner_criteria(case.checks)  # the owner's own checks, in plain words
+        result.score = await scorer(shown, output[:MAX_OUTPUT_CHARS], criteria)
     return result
 
 

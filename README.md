@@ -262,7 +262,8 @@ briefly."); a test that still passes there catches nothing, is written once more
 Every proposal is held to one **release gate**: Core tests pass 3 runs out of 3; it fixes a Learn
 test; it breaks no Learn or Hidden test; its replies score no lower (a small model grades each
 reply 1–5); the scorer agrees with your own ratings; it costs and takes at most 20% more than the
-live version; it changes only the learned rules, at most 3 rule items. The review shows the
+live version on the tests both pass, and at most twice as much over all tests (a fixed test's old
+answer was wrong, so it is no baseline); it changes only the learned rules, at most 3 rule items. The review shows the
 **scorecard** (per pool, quality, cost and time per test, agreement with your ratings) and, when a
 rule failed, "Didn't pass: …". A core failure, a regression, a change outside the learned rules
 or a rule about tests can't be approved; the other failed rules are warnings you can accept with
@@ -307,6 +308,30 @@ start, others STARTTLS when offered), `ZEROLAG_SMTP_USER`, `ZEROLAG_SMTP_PASSWOR
 `ZEROLAG_SMTP_FROM`. An email holds Zerolag's own sentences (the agent's name, version numbers,
 counts and a link), never run or feedback text; a failed send is tried 3 times, then marked
 failed.
+
+#### Improving by itself (Level 8, plan 3)
+
+With self-improvement on, the watcher also lets each chat or io agent and AI employee start an
+improvement by itself, at most one a day, and only while the owner has spent less than a
+quarter of their daily cap (weekly re-runs, shadows and clean-up proposals stop too; work
+already running finishes). It starts one when 3 or more fixes from feedback are waiting, when
+its weekly re-run of every saved test (in the agent's own hour of the week) finds a test that
+passed before and now fails twice, when it does worse on real runs over the last week than the
+week before, or, at most once a month, to remove a learned rule no change has needed for 90
+days. Drift with every saved test passing turns the owner's own waiting corrections into tests
+and leaves a few bad runs in the inbox; the agent never writes an expected answer. An agent
+starts at **Suggest**: its proposals wait for you with a "needs you" notice saying why. After 3
+clean releases in a row, with at least 3 of your ratings, 3 core and 5 hidden tests, it rises to
+**Automatic** and releases a change that meets the release standard by itself, then tells you
+(Home's feed, with **Undo**). Even at Automatic it asks when the change learned from your users'
+feedback, when its rules are about actions that reach outside (send, email, pay, buy, refund,
+delete, remove, post, publish, transfer) or approvals, when the scorer disagrees with your own
+ratings (you're also told the scorer needs a look), when it changes too many rules, and always
+for removing a rule. Any rollback sends it back to Suggest. A failure learned rules can't fix
+becomes a builder request you can open (AI employees) or copy (chat and io agents). Candidates
+that never went live lose their files and image after 7 days. The loop's own evals:
+`cd services/zerolag && uv run python -m zerolag.evals.loop` (real model calls; see
+`services/zerolag/evals/BASELINE.md`).
 
 ### Usage and costs
 

@@ -525,3 +525,20 @@ async def test_retry_runs_the_live_build_on_cases_added_since(app, monkeypatch):
     assert (results[ids["d"]]["live"], results[ids["d"]]["candidate"]) == (False, True)
     assert (row.live_passed, row.live_total) == (1, 4)
     assert (row.candidate_passed, row.candidate_total, row.regressions) == (4, 4, 0)
+
+
+async def test_the_improver_sees_the_agents_tools(app, monkeypatch):
+    seen: list = []
+    real = improve_run.propose
+
+    async def spy(*a, **kw):
+        seen.append(kw.get("tools"))
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(improve_run, "propose", spy)
+    fr = FakeRuns({"a": True, "b": False, "c": False}, {"a": True, "b": True, "c": True})
+    c, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    await _start(app, pid, oid, v2)
+    await asyncio.wait_for(improve_run.wait_idle(), 30)
+    await c.aclose()
+    assert seen and isinstance(seen[0], list)

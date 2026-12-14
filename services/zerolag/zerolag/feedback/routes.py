@@ -20,7 +20,6 @@ from zerolag.feedback.models import STATUSES, FeedbackItem
 from zerolag.runtime import activity
 from zerolag.scoped import OwnerScope, owner_scope
 from zerolag.versions import cases as saved
-from zerolag.versions import store as versions_store
 
 router = APIRouter(prefix="/api/projects", tags=["feedback"])
 
@@ -130,7 +129,7 @@ ALREADY_MADE = "A test case was already made from this feedback."
 SORTING = "This feedback is already being sorted."
 UP_NOT_SORTED = "Only thumbs-down feedback is sorted."
 BAD_CURSOR = "That page marker isn't valid."
-ADDED_SUMMARY = "Added a saved test case from feedback."
+ADDED_SUMMARY = store.ADDED_SUMMARY
 SAVED_NOTE = "Saved to their memory."
 EMPLOYEE_NO_PREFERENCE = "An AI employee's feedback can't be saved as a preference."
 
@@ -301,15 +300,11 @@ async def accept_feedback(
         if draft is None:
             raise HTTPException(status_code=409, detail=NO_DRAFT)
         try:
-            row = await versions_store.add_saved_case(
-                db, settings, project, project.owner_id, "feedback", draft, ADDED_SUMMARY
-            )
+            await store.add_as_test(db, settings, project, item, draft)
         except saved.CaseRefused as e:
             raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:
         raise _plain(e) from None
-    item.case_id = row.id
-    store.set_status(item, "case_added")
     return await _finish(request, scope, item)
 
 

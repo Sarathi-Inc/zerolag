@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
@@ -17,7 +18,8 @@ import {
 } from "@/lib/data";
 import { inputPreview } from "@/components/studio/saved-tests";
 import { Scorecard, warningsOf } from "@/components/studio/scorecard";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { builderAskPath } from "@/lib/builder-ask";
 import { cn } from "@/lib/utils";
 
 export const IMPROVE_POLL_MS = 3000;
@@ -32,6 +34,21 @@ export const canImprove = (template: string) => template === "chat" || template 
 const subject = (employee: boolean) => (employee ? "AI employee" : "agent");
 
 /** The banner shown when Zerolag suggests improving. */
+/** The builder chat message for a failure learned rules can't fix (the owner still sends it). */
+export const builderAskText = (reason: string) =>
+  `My agent's tests fail and learned rules can't fix it: ${reason} Please change the plan so it can.`;
+
+/** The agent's builder chat with that message in its composer. */
+export const builderAskHref = (projectId: string, reason: string) => builderAskPath(projectId, builderAskText(reason));
+
+/** A built chat or io agent's plan can't change in the builder yet: its request is copied instead. */
+export const BUILT_PLAN_LATER = "Changing a built agent's plan in the builder is coming later.";
+
+/** Copy the builder request's message (the one the builder would get). */
+export async function copyBuilderRequest(reason: string): Promise<void> {
+  await navigator.clipboard.writeText(builderAskText(reason));
+}
+
 export const suggestText = (n: number, employee = false) => `${n} fixes from feedback are waiting. Improve the ${subject(employee)}?`;
 
 /** "v5: 14/17 → v6: 16/17", the live version against the candidate. */
@@ -266,6 +283,22 @@ function DiscardBox({ disabled, onDiscard }: { disabled: boolean; onDiscard: (re
   );
 }
 
+/** Who started an improvement (in Changes and on the proposal). */
+export function triggerText(trigger: string | undefined): string {
+  switch (trigger) {
+    case "fixes":
+      return "Started by itself: 3 or more fixes were waiting";
+    case "weekly":
+      return "Started by itself: the weekly check found a test that broke";
+    case "drift":
+      return "Started by itself: it was doing worse on real runs";
+    case "tidy":
+      return "Started by itself: a rule nobody needed for 90 days";
+    default:
+      return "Started by you";
+  }
+}
+
 export interface ImprovePanelViewProps {
   /** null while loading */
   latest: LatestImprovement | null;
@@ -281,6 +314,14 @@ export interface ImprovePanelViewProps {
   onDiscard: (reason: string) => void;
   /** an AI employee: the copy names it (it is never built or deployed) */
   employee?: boolean;
+  /** the agent, for its builder chat ("Open the builder" on a builder request) */
+  projectId?: string;
+}
+
+/** What started an improvement the agent started by itself (nothing for the owner's own). */
+function ByItself({ imp }: { imp: Improvement }) {
+  if (!imp.trigger || imp.trigger === "owner") return null;
+  return <p className="text-[13px] text-muted">{triggerText(imp.trigger)}</p>;
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
@@ -291,6 +332,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         <h3 className="text-[15px] font-semibold text-text">A proposal is waiting for you</h3>
         <p className="font-mono text-[13px] text-text">{compareText(imp)}</p>
       </div>
+      <ByItself imp={imp} />
       <div className="flex flex-col gap-1">
         <label htmlFor="imp-sentence" className="text-[13px] text-muted">
           {`What changes in the ${subject(!!p.employee)}'s behaviour`}
@@ -319,6 +361,11 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
             ))}
           </ul>
         </div>
+      ) : null}
+      {imp.askReason ? (
+        <p role="note" className="rounded-input border border-border bg-surface-muted px-3 py-2 text-[13px] text-text">
+          {imp.askReason}
+        </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {warnings.length > 0 ? (
@@ -370,6 +417,7 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
         <div role="status" className="flex flex-col gap-1 rounded-card border border-border bg-surface p-4">
           <p className="text-[15px] text-text">{imp.stage ?? "Starting…"}</p>
           <p className="text-[13px] text-muted">{`Attempt ${imp.attempt} of ${imp.maxAttempts}`}</p>
+          <ByItself imp={imp} />
         </div>
       ) : imp?.status === "review" ? (
         <Review imp={imp} p={p} />
@@ -378,6 +426,35 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
           <p role="alert" className="text-[15px] text-danger">
             {imp.error ?? "The improvement couldn't finish."}
           </p>
+          {imp.builderRequest && p.projectId ? (
+            <div role="region" aria-label="Builder request" className="flex flex-col gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
+              <p className="text-[13px] text-muted">Learned rules can&apos;t fix this. The improver says:</p>
+              <p className="text-[13px] text-text">{imp.builderRequest}</p>
+              {p.employee ? (
+                <div>
+                  <Link href={builderAskHref(p.projectId, imp.builderRequest)} className={buttonVariants({ size: "sm" })}>
+                    Open the builder
+                  </Link>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      void copyBuilderRequest(imp.builderRequest ?? "").then(
+                        () => toast("Request copied."),
+                        () => toast("Zerolag couldn't copy it — select the text instead."),
+                      )
+                    }
+                  >
+                    Copy request
+                  </Button>
+                  <p className="text-[13px] text-muted">{BUILT_PLAN_LATER}</p>
+                </div>
+              )}
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             {imp.canRetry ? (
               <Button variant="secondary" disabled={p.busy} onClick={p.onRetry}>
@@ -468,6 +545,7 @@ export function ImprovePanel({
   return (
     <ImprovePanelView
       employee={employee}
+      projectId={projectId}
       latest={latest}
       sentence={sentence}
       busy={busy}

@@ -1,13 +1,16 @@
 """Watch windows (Level 8): every release is watched on real runs, and a rules-only release
 that makes things worse is rolled back by itself.
 
-- A new deploy event (the owner's deploy, rebuild, approval or revert; never the agent's own
-  rollback) opens a watch: `rules` for an approved improvement on the same plan as the
+- A new deploy event (the owner's deploy, rebuild, approval or revert, or an automatic
+  release; never the agent's own rollback) opens a watch: `rules` for an approved improvement on the same plan as the
   version before it, live for the first time; `owner` otherwise. A watch still open closes
   `replaced`: the agent never rolls back to a version the owner has moved off.
 - Judged once the new version has `JUDGE_MIN_RUNS` runs, against the previous version's last
   `BASELINE_DAYS` before the release (`verdict`). A `rules` release that got worse rolls back;
-  an owner's is reported once, never undone.
+  an owner's is reported once, never undone. A rollback also needs `JUDGE_MIN_RUNS` runs of the
+  previous version in that baseline (owner decision 2026-12-14): with fewer, a `rules` release
+  that got worse is reported, never rolled back (emailed as `needs_you` when the agent released
+  it by itself), and it doesn't count as a clean release towards Automatic.
 - The window closes at `WINDOW_RUNS` runs or `WINDOW_DAYS`, whichever first, and never before
   `WINDOW_MIN_HOURS`: `clean`, or `not_enough` with fewer than `JUDGE_MIN_RUNS` runs (an agent
   stopped mid-window keeps its clock and is never judged on fewer).
@@ -80,6 +83,10 @@ REPORT_WORSE_BODY = "{sentence} Zerolag doesn't undo your own changes; revert it
 REPORT_CLEAN_TITLE = "v{n} of {name} looks fine"
 REPORT_CLEAN_BODY = "v{n} ran {runs} times without doing worse than v{p}."
 REPORT_REPORTED_BODY = "v{n} ran {runs} times. {sentence}"
+REPORT_THIN_BASE_BODY = (
+    "{sentence} v{p} ran only {base} times before it, too few to be sure, so {name} didn't go "
+    "back by itself. Revert it if you want."
+)
 REPORT_THIN_TITLE = "v{n} of {name} wasn't used enough to judge"
 REPORT_THIN_BODY = (
     "v{n} ran {runs} times in its first {days} days; Zerolag needs {need} runs to compare it "
@@ -141,18 +148,45 @@ async def open_watch(db: AsyncSession, project_id: str) -> ReleaseWatch | None:
     )
 
 
-async def close_open(db: AsyncSession, project_id: str, outcome: str, now: datetime) -> None:
+async def return_unserved(db: AsyncSession, watch: ReleaseWatch) -> list[str]:
+    """A version that ends its shadow without ever serving (it failed, ran out of time or was
+    replaced) didn't fix what it carried: its live feedback reads reverted, as after a revert.
+    Nothing moves when it is the current version (the owner reverted onto it). Returns the ids
+    moved; the caller commits."""
+    current = await versions_store.current_version(db, watch.project_id)
+    if current is not None and current.number == watch.version_number:
+        return []
+    moved: list[str] = []
+    for item in await db.scalars(
+        select(FeedbackItem).where(
+            FeedbackItem.project_id == watch.project_id,
+            FeedbackItem.status == "live",
+            FeedbackItem.version_number == watch.version_number,
+        )
+    ):
+        feedback_store.set_status(item, "reverted")
+        moved.append(item.id)
+    return moved
+
+
+async def close_open(db: AsyncSession, project_id: str, outcome: str, now: datetime) -> list[str]:
+    """Close the agent's open watch with `outcome`. A shadow closed this way gives back its
+    feedback (`return_unserved`); returns the ids moved (the sync writes them back)."""
     watch = await open_watch(db, project_id)
-    if watch is not None:
-        watch.stage, watch.outcome, watch.closed_at = "closed", outcome, now
-        await db.flush()
+    if watch is None:
+        return []
+    moved = await return_unserved(db, watch) if watch.stage == "shadow" else []
+    watch.stage, watch.outcome, watch.closed_at = "closed", outcome, now
+    await db.flush()
+    return moved
 
 
 async def open_for_event(db: AsyncSession, event: DeployEvent) -> ReleaseWatch | None:
     """The watch on the release `event` made, or None: the agent's own rollback, the agent's
     first version (nothing to compare it with), or the same version again. Any open watch
-    closes `replaced`. The caller commits."""
-    if event.actor == "agent":
+    closes `replaced`. An automatic release (actor `agent`, not a rollback) is watched like the
+    owner's approval. The caller commits."""
+    if event.rollback:
         return None
     before = await db.scalar(
         select(DeployEvent)
@@ -230,6 +264,14 @@ async def _name(db: AsyncSession, project_id: str) -> str:
     return await db.scalar(select(Project.title).where(Project.id == project_id)) or "Your agent"
 
 
+async def _released_by_agent(db: AsyncSession, watch: ReleaseWatch) -> bool:
+    """Whether the watched release was the agent's own (released by itself)."""
+    if watch.improvement_id is None:
+        return False
+    row = await db.get(Improvement, watch.improvement_id)
+    return row is not None and row.released_by == "agent"
+
+
 async def _notice(
     app: Any, db: AsyncSession, watch: ReleaseWatch, kind: str, title: str, body: str, email: bool
 ) -> None:
@@ -299,6 +341,7 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
         started = _utc(watch.started_at)
         new = await window_stats(db, watch.project_id, watch.version_number, started, None)
         reason = None
+        base_runs = 0
         if new.runs >= JUDGE_MIN_RUNS and watch.previous_number is not None:
             base = await window_stats(
                 db,
@@ -307,8 +350,8 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
                 started - timedelta(days=BASELINE_DAYS),
                 started,
             )
-            reason = verdict(new, base)
-        if reason is not None and watch.kind == "rules":
+            reason, base_runs = verdict(new, base), base.runs
+        if reason is not None and watch.kind == "rules" and base_runs >= JUDGE_MIN_RUNS:
             await db.commit()
             await rollback(app, watch_id, reason)
             return
@@ -317,14 +360,23 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
         state = dict(watch.state or {})
         if reason is not None and not state.get("reported"):
             sentence = reason_sentence(reason, n, p)
+            thin = watch.kind == "rules"
+            body = (
+                REPORT_THIN_BASE_BODY.format(sentence=sentence, p=p, base=base_runs, name=name)
+                if thin
+                else REPORT_WORSE_BODY.format(sentence=sentence)
+            )
+            # A change the agent released by itself that is doing worse needs the owner: it is
+            # emailed (Zerolag's own sentences only, never run or feedback text).
+            by_itself = thin and await _released_by_agent(db, watch)
             await _notice(
                 app,
                 db,
                 watch,
-                "watch_report",
+                "needs_you" if by_itself else "watch_report",
                 REPORT_WORSE_TITLE.format(n=n, p=p, name=name),
-                REPORT_WORSE_BODY.format(sentence=sentence),
-                False,
+                body,
+                by_itself,
             )
             watch.state = {**state, "reported": True, "reason": reason}
         age = now - started
@@ -334,9 +386,17 @@ async def advance_watching(app: Any, watch_id: str, now: datetime) -> None:
             enough = new.runs >= JUDGE_MIN_RUNS
             watch.stage, watch.closed_at = "closed", now
             watch.outcome = "clean" if enough else "not_enough"
-            if watch.kind == "rules" and watch.gate_passed:
+            # A release reported worse (kept only because its baseline was too thin to judge)
+            # finished its window, but it isn't a clean release and doesn't earn Automatic.
+            worse = bool((watch.state or {}).get("reason"))
+            if watch.kind == "rules" and watch.gate_passed and not worse:
+                from zerolag.autonomy import decide  # it releases, which imports this module
+
                 row = await autonomy_store.ensure_row(db, watch.project_id, watch.owner_id)
                 row.clean_releases += 1
+                await decide.promote_if_ready(
+                    db, watch.project_id, now, settings=app.state.settings
+                )
             reported = (watch.state or {}).get("reason")
             if not enough:
                 title = REPORT_THIN_TITLE.format(n=n, name=name)

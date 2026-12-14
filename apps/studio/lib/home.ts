@@ -62,6 +62,10 @@ export interface FeedItem {
   title?: string | null;
   /** Set only on a notice (a watch's report): marked read when opened. */
   notice_id?: string | null;
+  /** A notice's kind (`released`, `promoted`, `watch_report`, …). */
+  notice_kind?: string | null;
+  /** A release the agent made by itself that is still live: Undo goes back to this version. */
+  undo_to?: number | null;
 }
 
 export interface Home {

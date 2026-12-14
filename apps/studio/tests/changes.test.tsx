@@ -166,8 +166,11 @@ describe("Changes made by itself, and the rebuild check", () => {
         },
       ],
     });
-    expect(h).toContain("by itself ·");
+    expect(h.split("by itself").length - 1).toBe(1); // said once, not again after the summary
     expect(h).toContain("More runs failed on v3 than on v2.");
+    // a change by itself whose summary doesn't say so gets the label
+    const other = html({ ...data, changes: [{ id: "c7", kind: "version", summary: "x", versionNumber: 3, createdAt: "2026-12-09T10:00:00Z", actor: "agent", reason: null }, { id: "c6", kind: "case_added", summary: "Saved a test.", versionNumber: null, createdAt: "2026-12-09T10:00:00Z", actor: "agent", reason: null }] });
+    expect(other).toContain("Saved a test. · by itself ·");
     // an owner's change says nothing more
     const own = html({ ...data, changes: [{ id: "c8", kind: "revert", summary: "Reverted to v1.", versionNumber: 1, createdAt: "2026-12-09T10:00:00Z", actor: "owner", reason: null }] });
     expect(own).not.toContain("by itself");

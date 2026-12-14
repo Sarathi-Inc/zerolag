@@ -6,6 +6,11 @@ employee becomes one `agent_runs` row, with the version that served it.
   `activity.clean_run`; a junk entry is skipped, and an unreachable or unreadable agent is
   skipped this tick (its mark stays, so the next tick reads the same runs again).
 - An AI employee's finished jobs (`done`, `error`, `stopped`) are read from Zerolag's own tables.
+- A declined action counts for one job: the one that started last of those running when it
+  was declined (`refused_in`).
+- More runs than one tick reads (`MAX_PAGES` pages, or `JOBS_MAX` jobs) logs one warning naming
+  the agent: a deployed agent's older runs past that are not counted; an AI employee's are read
+  on the next tick.
 - The mark (`agent_autonomy.runs_mark`, "<UTC time>|<id>") says where the last read ended.
   Each read goes back `OVERLAP` before it, and rows are inserted with `on conflict do
   nothing`, so a run is counted once however often it is read. The mark only moves forward.
@@ -17,9 +22,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from zerolag.assistant.models import AssistantJob, AssistantStep
 from zerolag.autonomy import history
@@ -124,12 +130,46 @@ async def _move_mark(db: AsyncSession, project_id: str, owner_id: str, mark: str
     row.runs_mark = _later(row.runs_mark, mark)
 
 
-async def _read_runs(app: Any, src: Any, since: datetime | None) -> list[dict[str, Any]]:
+async def refused_in(db: AsyncSession, job: AssistantJob) -> int:
+    """The agent's actions declined while `job` ran that belong to it: of the agent's jobs
+    running when an action was declined, the one that started last (a job still running
+    counts as running)."""
+    started = _utc(job.created_at)
+    ended = _utc(job.ended_at) if job.ended_at is not None else None
+    later = aliased(AssistantJob)
+    newer_running = (
+        select(later.id)
+        .where(
+            later.agent_id == job.agent_id,
+            later.id != job.id,
+            or_(
+                later.created_at > job.created_at,
+                and_(later.created_at == job.created_at, later.id > job.id),
+            ),
+            later.created_at <= Approval.decided_at,
+            or_(later.ended_at.is_(None), later.ended_at >= Approval.decided_at),
+        )
+        .exists()
+    )
+    where = [
+        Approval.agent_id == job.agent_id,
+        Approval.status == "rejected",
+        Approval.decided_at >= started,
+        ~newer_running,
+    ]
+    if ended is not None:
+        where.append(Approval.decided_at <= ended)
+    return int(await db.scalar(select(func.count()).select_from(Approval).where(*where)) or 0)
+
+
+async def _read_runs(
+    app: Any, src: Any, since: datetime | None, project_id: str
+) -> list[dict[str, Any]]:
     """The agent's runs newest first, down to `since` (or `MAX_PAGES` pages). Raises
-    `activity._Unreadable`."""
+    `activity._Unreadable`. More runs than that logs one warning."""
     out: list[dict[str, Any]] = []
     cursor: str | None = None
-    for _ in range(MAX_PAGES):
+    for page in range(MAX_PAGES):
         params = {
             "limit": str(PAGE_LIMIT),
             "allUsers": "true",
@@ -151,6 +191,12 @@ async def _read_runs(app: Any, src: Any, since: datetime | None) -> list[dict[st
         cursor = activity._cursor(data.get("next_cursor"))
         if done or cursor is None:
             break
+        if page == MAX_PAGES - 1:
+            log.warning(
+                "agent %s ran more than %d times since the last tick; older runs were not counted",
+                project_id,
+                MAX_PAGES * PAGE_LIMIT,
+            )
     return out
 
 
@@ -160,7 +206,7 @@ async def _collect_agent(app: Any, project_id: str, owner_id: str, mark: str | N
         return 0
     key = _mark_key(mark)
     try:
-        runs = await _read_runs(app, src, key[0] - OVERLAP if key else None)
+        runs = await _read_runs(app, src, key[0] - OVERLAP if key else None, project_id)
     except activity._Unreadable:
         log.warning("runs of %s couldn't be read; skipped this tick", project_id)
         return 0
@@ -203,8 +249,16 @@ async def _collect_employee(app: Any, project_id: str, owner_id: str, mark: str 
         if key is not None:
             q = q.where(AssistantJob.ended_at >= key[0] - OVERLAP)
         jobs = list(
-            await db.scalars(q.order_by(AssistantJob.ended_at, AssistantJob.id).limit(JOBS_MAX))
+            await db.scalars(q.order_by(AssistantJob.ended_at, AssistantJob.id).limit(JOBS_MAX + 1))
         )
+        if len(jobs) > JOBS_MAX:
+            jobs = jobs[:JOBS_MAX]
+            log.warning(
+                "agent %s finished more than %d jobs since the last tick; the rest are read "
+                "next tick",
+                project_id,
+                JOBS_MAX,
+            )
         rows = []
         newest: str | None = None
         for job in jobs:
@@ -219,16 +273,7 @@ async def _collect_employee(app: Any, project_id: str, owner_id: str, mark: str 
                     AssistantStep.status == "unknown",
                 )
             )
-            refused = await db.scalar(
-                select(func.count())
-                .select_from(Approval)
-                .where(
-                    Approval.agent_id == project_id,
-                    Approval.status == "rejected",
-                    Approval.decided_at >= started,
-                    Approval.decided_at <= ended,
-                )
-            )
+            refused = await refused_in(db, job)
             rows.append(
                 {
                     "project_id": project_id,

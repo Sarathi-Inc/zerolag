@@ -27,6 +27,8 @@ import yaml
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
+from zerolag.autonomy import notices
+from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.employees.prompt import system_prompt
@@ -38,16 +40,24 @@ from zerolag.generate.build import (
     build_candidate,
     on_latest_template,
 )
+from zerolag.generate.cases import owner_criteria
 from zerolag.generate.models import Build
-from zerolag.generate.rules import join_rules, split_rules
+from zerolag.generate.rules import apply_ops, join_items, join_rules, rule_items, split_rules
 from zerolag.generate.runner import CapReached, SearchUnavailable, StartFailed
 from zerolag.generate.templates import SLOT_PATHS
 from zerolag.improve import store
 from zerolag.improve.anchors import anchor_agreement, load_anchors
 from zerolag.improve.gate import GateInputs, evaluate_gate
-from zerolag.improve.improver import CannotImprove, FailingCase, propose, shown_failures
+from zerolag.improve.improver import (
+    CannotImprove,
+    CannotWithRules,
+    FailingCase,
+    Proposal,
+    propose,
+    shown_failures,
+)
 from zerolag.improve.models import Improvement
-from zerolag.runtime import images
+from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions.models import CASE_POOLS, AgentVersion
@@ -59,12 +69,25 @@ log = logging.getLogger(__name__)
 INTERRUPTED = "The improvement was interrupted."
 FAILED = "The improvement couldn't finish."
 NOTHING_TO_IMPROVE = "Every saved test already passes, so there is nothing to improve."
+NOTHING_TO_TIDY = "The rule to remove has changed since, so there is nothing to tidy."
 NOTHING_TO_LEARN = (
     "Only hidden or core tests fail, and the improver doesn't see those. "
     "Add feedback or edit the tests."
 )
 CORE_RUNS = 3  # a core case passes only when every one of these candidate runs passes cleanly
 CORE_NOT_STEADY = "It didn't pass all 3 runs on the candidate."
+
+# An improvement the agent started that rules can't fix: the owner hears it needs the builder
+# (never the improver's reason, which is model text shown only in Zerolag).
+BUILDER_REQUEST_TITLE = "{name} needs a change only the builder can make"
+BUILDER_REQUEST_BODY = (
+    "Zerolag couldn't fix {name}'s failing tests with learned rules. "
+    "Open the builder to change its plan."
+)
+# A built chat or io agent's plan can't be changed in the builder yet: the request is in Zerolag.
+BUILDER_REQUEST_BODY_BUILT = (
+    "Zerolag couldn't fix {name}'s failing tests with learned rules. See the request in Zerolag."
+)
 
 STAGE_LIVE = "Running the saved tests on v{n}"
 STAGE_RULES = "Writing new rules"
@@ -74,6 +97,8 @@ STAGE_RECHECK = "Checking differences again"
 STAGE_GATE = "Checking the proposal against the release standard"
 
 _tasks: dict[str, "asyncio.Task[None]"] = {}  # project id -> its improvement task
+_deciding: set["asyncio.Task[None]"] = set()  # proposals being released or left for the owner
+_deciding_ids: set[str] = set()  # their improvement ids
 
 
 class _Fail(Exception):
@@ -100,8 +125,8 @@ def start(app: Any, improvement_id: str, project_id: str) -> None:
 
 async def wait_idle() -> None:
     """Wait for every improvement going in this process (tests)."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks.values()), return_exceptions=True)
+    while _tasks or _deciding:
+        await asyncio.gather(*list(_tasks.values()), *list(_deciding), return_exceptions=True)
 
 
 async def cancel(project_id: str) -> bool:
@@ -118,7 +143,7 @@ async def cancel(project_id: str) -> bool:
 async def stop_all() -> None:
     """Cancel every running improvement and wait for them (app shutdown). Each records itself
     as interrupted; a candidate build it was awaiting records itself too."""
-    tasks = list(_tasks.values())
+    tasks = list(_tasks.values()) + list(_deciding)
     for t in tasks:
         t.cancel()
     if tasks:
@@ -149,7 +174,12 @@ async def _update(app: Any, improvement_id: str, **fields: Any) -> None:
         await s.commit()
 
 
-async def _fail(app: Any, improvement_id: str, error: str) -> None:
+async def _fail(
+    app: Any, improvement_id: str, error: str, builder_request: str | None = None
+) -> None:
+    """End the run as failed with `error`. With `builder_request` (rules can't fix it), keep
+    the improver's reason for the owner's builder request, and when the agent started it by
+    itself, tell the owner it needs the builder."""
     try:
         async with app.state.sessionmaker() as s:
             row = await s.get(Improvement, improvement_id)
@@ -157,6 +187,26 @@ async def _fail(app: Any, improvement_id: str, error: str) -> None:
                 return
             row.status, row.error, row.stage = "failed", error, None
             row.finished_at = datetime.now(UTC)
+            if builder_request is not None:
+                row.builder_request = builder_request
+                if row.trigger != "owner":
+                    name = (
+                        await s.scalar(select(Project.title).where(Project.id == row.project_id))
+                        or "Your agent"
+                    )
+                    base = await s.get(AgentVersion, row.base_version_id)
+                    employee = base is not None and base.build_id is None
+                    body = BUILDER_REQUEST_BODY if employee else BUILDER_REQUEST_BODY_BUILT
+                    await notices.add(
+                        s,
+                        row.owner_id,
+                        row.project_id,
+                        "builder_request",
+                        BUILDER_REQUEST_TITLE.format(name=name),
+                        body.format(name=name),
+                        True,
+                        settings=app.state.settings,
+                    )
             await s.commit()
     except Exception:
         # The row stays `running`; a read finds no run here and ends it as interrupted.
@@ -171,6 +221,8 @@ async def _run(app: Any, improvement_id: str) -> None:
         await _improve(app, improvement_id)
     except _Gone:
         return
+    except CannotWithRules as e:
+        await _fail(app, improvement_id, str(e), builder_request=e.reason)
     except (
         _Fail,
         CannotImprove,
@@ -182,12 +234,30 @@ async def _run(app: Any, improvement_id: str) -> None:
         TimeoutError,  # run_saved's own deadline, with its sentence
     ) as e:
         await _fail(app, improvement_id, str(e) or FAILED)
+        if isinstance(e, _Fail) and str(e) == NOTHING_TO_IMPROVE:
+            await _nothing_to_improve(app, improvement_id)
     except asyncio.CancelledError:  # a shutdown or a close: end the row, then let it go on
         await asyncio.shield(_fail(app, improvement_id, INTERRUPTED))
         raise
     except Exception:
         log.exception("improvement %s failed", improvement_id)
         await _fail(app, improvement_id, FAILED)
+
+
+async def _nothing_to_improve(app: Any, improvement_id: str) -> None:
+    """A drift improvement found every saved test passing: the loop hands the owner their own
+    corrections as tests and a few bad runs to look at (`autonomy.loop.handle_quiet_drift`)."""
+    from zerolag.autonomy import loop  # it starts improvements, which import this module
+
+    try:
+        async with app.state.sessionmaker() as s:
+            row = await s.get(Improvement, improvement_id)
+            trigger, project_id = (row.trigger, row.project_id) if row else (None, None)
+            await s.commit()
+        if trigger == "drift" and project_id is not None:
+            await loop.handle_quiet_drift(app, project_id, datetime.now(UTC))
+    except Exception:
+        log.exception("drift of improvement %s couldn't be handed to the owner", improvement_id)
 
 
 def _pool(value: Any) -> str:
@@ -292,6 +362,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
         if version is None:
             raise _Gone()
         project_id, owner_id, attempt = row.project_id, row.owner_id, row.attempt
+        tidying = row.trigger == "tidy"
         employee = version.build_id is None  # an AI employee: plan version + learned rules
         if employee:
             try:
@@ -299,6 +370,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
             except NotAnEmployee:
                 raise _Gone() from None
             base, rules = system_prompt(plan), version.rules or ""
+            tools = _employee_tools(app, plan)
             slots: dict[str, str] = {}
             number, base_build_id, prd_version = version.number, None, version.prd_version
         else:
@@ -307,6 +379,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
                 raise _Gone()
             files = await images.package_files(db, base_build.id)
             base, rules = split_rules(files.get("prompt.md", ""))
+            tools = await agents.tools_of(db, base_build)
             slots = {p: files[p] for p in SLOT_PATHS if p in files}
             number, base_build_id = version.number, base_build.id
             prd_version = base_build.prd_version
@@ -383,6 +456,75 @@ async def _improve(app: Any, improvement_id: str) -> None:
             live_total=len(live),
         )
 
+    if tidying:  # removing a rule nobody needed: one remove operation, no improver
+        proposal = await _tidy_proposal(app, project_id, rules)
+    else:
+        proposal = await _rules_proposal(
+            app,
+            improvement_id,
+            owner_id,
+            project_id,
+            base=base,
+            rules=rules,
+            live=live,
+            regressed_before=regressed_before,
+            attempt=attempt,
+            previous=previous,
+            tools=tools,
+        )
+    await _update(
+        app,
+        improvement_id,
+        new_rules=proposal.rules,
+        sentence=proposal.sentence,
+        stage=STAGE_CANDIDATE if employee else STAGE_BUILD,
+    )
+    await _measure(
+        app,
+        improvement_id,
+        owner_id,
+        project_id,
+        employee=employee,
+        base=base,
+        rules=rules,
+        slots=slots,
+        prd_version=prd_version,
+        base_build_id=base_build_id,
+        live=live,
+        proposal=proposal,
+    )
+
+
+async def _tidy_proposal(app: Any, project_id: str, rules: str) -> Proposal:
+    """Removing the rule nobody needed (`autonomy.tidy`), still there in the live rules."""
+    from zerolag.autonomy import tidy  # the loop imports this module
+
+    async with app.state.sessionmaker() as db:
+        item = await tidy.stale_item(db, project_id, datetime.now(UTC))
+        await db.commit()
+    ops = tidy.remove_op(rules, item) if item is not None else None
+    if ops is None:
+        raise _Fail(NOTHING_TO_TIDY)
+    return Proposal(
+        rules=join_items(apply_ops(rule_items(rules), ops)), sentence=tidy.TIDY_SENTENCE, ops=ops
+    )
+
+
+async def _rules_proposal(
+    app: Any,
+    improvement_id: str,
+    owner_id: str,
+    project_id: str,
+    *,
+    base: str,
+    rules: str,
+    live: list[dict[str, Any]],
+    regressed_before: list[dict[str, Any]],
+    attempt: int,
+    previous: str | None,
+    tools: list[str],
+) -> Proposal:
+    """Steps 2 and 3: the improver's new rules for the failing Learn cases."""
     # 2. Nothing fails: nothing to improve. Only failing Learn cases can be shown to the
     # improver: Hidden and Core failures never reach its prompt.
     if all(e["passed"] for e in live):
@@ -395,7 +537,7 @@ async def _improve(app: Any, improvement_id: str) -> None:
     await _update(app, improvement_id, stage=STAGE_RULES)
     asked = [e["caseId"] for e in failing] + [r["caseId"] for r in regressed_before]
     corrections = await _corrections(app, project_id, asked)
-    proposal = await propose(
+    return await propose(
         app,
         owner_id,
         project_id,
@@ -420,14 +562,45 @@ async def _improve(app: Any, improvement_id: str) -> None:
         if attempt > 1
         else None,
         previous=previous if attempt > 1 else None,
+        tools=tools,
     )
-    await _update(
-        app,
-        improvement_id,
-        new_rules=proposal.rules,
-        sentence=proposal.sentence,
-        stage=STAGE_CANDIDATE if employee else STAGE_BUILD,
-    )
+
+
+APP_TOOLS = ("apps_list", "app_actions", "app_run", "app_propose")
+NO_APPS = "(no apps: the app tools reach none)"
+
+
+def _employee_tools(app: Any, plan: Any) -> list[str]:
+    """What an AI employee can use, for the improver: its tools, and the apps its plan grants
+    (the app tools reach only those; with none, they are left out and that is said)."""
+    from zerolag.employees.replay import offered_tools  # it runs models, which import this
+
+    apps = [f"{g.app} (app)" for g in plan.apps]
+    names = [t.name for t in offered_tools(app) if apps or t.name not in APP_TOOLS]
+    return names + (apps or [NO_APPS])
+
+
+async def _measure(
+    app: Any,
+    improvement_id: str,
+    owner_id: str,
+    project_id: str,
+    *,
+    employee: bool,
+    base: str,
+    rules: str,
+    slots: dict[str, str],
+    prd_version: int | None,
+    base_build_id: str | None,
+    live: list[dict[str, Any]],
+    proposal: Proposal,
+) -> None:
+    """Steps 4 to 8: build and measure the candidate, gate it, and store the proposal."""
+
+    async def on_live(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        if employee:
+            return await run_saved(app, project_id, owner_id, None, case_ids, rules=rules)
+        return await run_saved(app, project_id, owner_id, base_build_id, case_ids)
 
     # 4. The hidden candidate: the base build's slots with the new rules. It renders on the
     # latest template, so the base build must still be on it (the template may have moved).
@@ -544,8 +717,41 @@ async def _improve(app: Any, improvement_id: str) -> None:
         row.feedback_ids = item_ids
         row.status, row.stage, row.error = "review", None, None
         row.finished_at = datetime.now(UTC)
-        await db.commit()
+        _deciding_ids.add(improvement_id)  # the loop leaves it alone: it is decided here
+        try:
+            await db.commit()
+        except BaseException:
+            _deciding_ids.discard(improvement_id)
+            raise
+    _decide_later(app, improvement_id)
     await _write_back(app, item_ids)  # callers see the new status now, or after the next sync
+
+
+def _decide_later(app: Any, improvement_id: str) -> None:
+    """Decide the proposal in a task of its own, outside this run: the owner's revert or
+    rebuild cancels a running improvement (`store.close_stale`), never the decision, which
+    the release's own lock and checks settle."""
+    _deciding_ids.add(improvement_id)
+    task = asyncio.create_task(_decide(app, improvement_id))
+    _deciding.add(task)
+    task.add_done_callback(_deciding.discard)
+    task.add_done_callback(lambda _t: _deciding_ids.discard(improvement_id))
+
+
+def deciding(improvement_id: str) -> bool:
+    """Whether this process is deciding the proposal now (or about to)."""
+    return improvement_id in _deciding_ids
+
+
+async def _decide(app: Any, improvement_id: str) -> None:
+    """The agent's own proposal: released at Automatic, else the owner hears it waits
+    (`autonomy.decide`). The proposal stays in review whatever happens here."""
+    from zerolag.autonomy import decide  # it releases, which imports the runtime
+
+    try:
+        await decide.after_review(app, improvement_id)
+    except Exception:
+        log.exception("improvement %s couldn't be decided", improvement_id)
 
 
 def _measured(value: Any) -> bool:
@@ -553,7 +759,7 @@ def _measured(value: Any) -> bool:
 
 
 async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, str | None]:
-    """Each case's judge rubrics, joined (None when it has none), as its scorer saw them."""
+    """Each case's criteria as its scorer saw them (`owner_criteria`; None when it has none)."""
     wanted = set(case_ids)
     out: dict[str, str | None] = {}
     async with app.state.sessionmaker() as db:
@@ -561,12 +767,7 @@ async def _rubrics(app: Any, project_id: str, case_ids: list[str]) -> dict[str, 
             if r.id not in wanted:
                 continue
             checks = saved.open_case(r, app.state.settings).get("checks") or []
-            rubrics = [
-                str(c.get("rubric"))
-                for c in checks
-                if isinstance(c, dict) and c.get("kind") == "judge" and c.get("rubric")
-            ]
-            out[r.id] = "\n".join(rubrics) or None
+            out[r.id] = owner_criteria(checks if isinstance(checks, list) else [])
     return out
 
 

@@ -2,13 +2,14 @@
 Level 8 plan 2: which version was live when (`DeployEvent`), one row per collected run
 (`AgentRun`), the watch on each release (`ReleaseWatch`) and the owner's notices (`Notice`)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -49,6 +50,12 @@ NOTICE_KINDS = (
     "paused",
     "watch_report",
     "rebuild_warning",
+    "released",
+    "needs_you",
+    "promoted",
+    "builder_request",
+    "drift",
+    "judge_check",
 )
 EMAIL_STATUSES = ("none", "pending", "sent", "failed")
 
@@ -85,6 +92,12 @@ class AgentAutonomy(Base):
     )
     # The last run collected from the agent: "<iso created_at>|<run id>".
     runs_mark: Mapped[str | None] = mapped_column(String, default=None)
+    # Level 8 plan 3: automatic improvements started on `auto_day` (UTC), the last weekly
+    # re-run and the last clean-up proposal.
+    auto_day: Mapped[date | None] = mapped_column(Date, default=None)
+    auto_started: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    weekly_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    tidy_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
@@ -106,6 +119,8 @@ class DeployEvent(Base):
     version_number: Mapped[int] = mapped_column(Integer)
     build_id: Mapped[str | None] = mapped_column(String, default=None)
     actor: Mapped[str] = mapped_column(String, default="owner")
+    # The agent's own rollback (never watched); an automatic release is actor `agent` too.
+    rollback: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

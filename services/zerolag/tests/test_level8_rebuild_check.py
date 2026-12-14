@@ -311,3 +311,96 @@ async def test_rebuild_writes_pools_first_then_checks(app, monkeypatch):
     assert order == ["pools", "check", "check"]
     assert not runs.busy(pid)
     await c.aclose()
+
+
+# --- plan 3 carry-overs -----------------------------------------------------------------------
+
+
+async def test_new_rebuild_check_clears_older_pending_ones(app):
+    c, oid, pid = await _agent(app)
+    await _ready_build(app, pid, oid)
+    assert (await _version(app, pid, 2)).check_status == "pending"
+    await _ready_build(app, pid, oid)
+    v2, v3 = await _version(app, pid, 2), await _version(app, pid, 3)
+    assert v2.check_status == "none"  # it would only ever check a version the owner moved off
+    assert (v3.check_status, v3.check_base) == ("pending", 2)
+    await c.aclose()
+
+
+async def test_pool_writing_inside_a_check_is_stopped_at_shutdown(app, monkeypatch):
+    import asyncio
+
+    from zerolag.autonomy import pools
+    from zerolag.autonomy.models import AgentAutonomy
+
+    c, oid, pid = await _agent(app, cases=1)
+    await pools.wait_idle()
+    app.state.settings = app.state.settings.model_copy(update={"pools_on_plan": True})
+    async with app.state.sessionmaker() as s:
+        for row in await versions_store_rows(s, pid):
+            if row.pool != "learn":
+                await s.delete(row)
+        await s.commit()
+    started = asyncio.Event()
+
+    async def slow(app_, project_id, owner_id):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(pools, "_generate", slow)
+    rebuild_check.start(app, pid, 1, owner_id=oid)
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert pools.generating(pid) and runs.busy(pid)
+        await pools.stop_all()  # the shutdown stops pool writing first, wherever it runs
+        assert not pools.generating(pid)
+        assert not runs.busy(pid)
+        async with app.state.sessionmaker() as s:
+            auto = await s.get(AgentAutonomy, pid)
+            assert (auto.pools_status, auto.pools_error) == ("failed", pools.INTERRUPTED)
+    finally:
+        await rebuild_check.stop_all()
+    await c.aclose()
+
+
+async def test_running_check_answers_run_and_improve_plainly(app, monkeypatch):
+    """Without DBOS the owner can still press Run or Improve while a rebuild check holds the
+    run slot: they hear what is going on."""
+    from zerolag.generate import templates
+
+    c, pid, _fake = await _rebuilt(app, monkeypatch, [True], [True])
+    async with app.state.sessionmaker() as s:
+        v2 = await s.scalar(
+            select(AgentVersion).where(AgentVersion.project_id == pid, AgentVersion.number == 2)
+        )
+        v2.check_status = "running"
+        stamp = await s.scalar(
+            select(BuildFile).where(
+                BuildFile.build_id == v2.build_id, BuildFile.path == "agent.yaml"
+            )
+        )
+        stamp.content = f"template: chat@{templates.template_version('chat')}\n"
+        await s.commit()
+    assert runs.reserve(pid)
+    want = "Zerolag is checking v2 against your saved tests. Try again in a few minutes."
+    try:
+        r = await c.post(f"/api/projects/{pid}/cases/runs", json={"version": 2})
+        assert (r.status_code, r.json()["detail"]) == (409, want)
+        r = await c.post(f"/api/projects/{pid}/improvements", json={})
+        assert (r.status_code, r.json()["detail"]) == (409, want)
+    finally:
+        runs.release(pid)
+    # any other run holding the slot keeps the usual sentence
+    async with app.state.sessionmaker() as s:
+        v2 = await s.scalar(
+            select(AgentVersion).where(AgentVersion.project_id == pid, AgentVersion.number == 2)
+        )
+        v2.check_status = "done"
+        await s.commit()
+    assert runs.reserve(pid)
+    try:
+        r = await c.post(f"/api/projects/{pid}/cases/runs", json={"version": 2})
+        assert (r.status_code, r.json()["detail"]) == (409, runs.BUSY)
+    finally:
+        runs.release(pid)
+    await c.aclose()

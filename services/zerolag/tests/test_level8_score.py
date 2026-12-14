@@ -67,6 +67,16 @@ async def test_score_reply_unreadable_is_none(app, fake_small_model, reply):
     assert await score_reply(app, oid, "job", "hi", "hello") is None
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ['Here: {"score": 4}', '{"score": 2, "why": "x"}\n\nWait, correcting:\n\n{"score": 4}'],
+)
+async def test_score_reply_with_words_around_it(app, fake_small_model, reply):
+    fake_small_model.reply = reply
+    oid = await _oid(app)
+    assert await score_reply(app, oid, "job", "hi", "hello") == 4
+
+
 async def test_score_reply_in_a_code_fence(app, fake_small_model):
     fake_small_model.reply = '```json\n{"score": 2}\n```'
     assert await score_reply(app, await _oid(app), "job", "hi", "hello") == 2
@@ -119,13 +129,17 @@ async def test_saved_run_results_carry_score_cost_and_seconds(app, upstream_mock
     r = results[0]
     assert r["score"] == 5 and r["seconds"] >= 0 and "cost_usd" in r
     assert isinstance(r["cost_usd"], float) and r["cost_usd"] >= 0
-    # one scorer call per case, bound to the agent's job and project; the judge rubric goes along
+    # one scorer call per case, bound to the agent's job and project; the owner's criteria for
+    # the case go along (a judge rubric, and every other check in plain words)
     assert len(seen) == len(results) == 2
     assert {s[0] for s in seen} == {
         "Answers refund questions for customers of a small online shop."
     }
     assert {s[4] for s in seen} == {pid}
-    assert sorted(str(s[3]) for s in seen) == ["Is apologetic.", "None"]
+    assert sorted(str(s[3]) for s in seen) == [
+        "Is apologetic.",
+        'The reply contains "order number".',
+    ]
 
 
 def test_cost_at_catalog_prices_and_unknown_model(app):
@@ -155,14 +169,14 @@ async def test_employee_replay_results_carry_score(app, monkeypatch):
     seen: list[tuple] = []
 
     async def fake_score(app_, owner_id, job, case_input, output, rubric=None, project_id=None):
-        seen.append((case_input, output, project_id))
+        seen.append((case_input, output, project_id, rubric))
         return 3
 
     monkeypatch.setattr(replay, "model_caller", caller)
     monkeypatch.setattr(runs, "score_reply", fake_score)
     (r,) = await runs.run_saved(app, pid, oid, None)
     assert r["passed"] and r["score"] == 3 and r["cost_usd"] == 0.25 and r["seconds"] >= 0
-    assert seen == [("Summarise my unread email.", "x marks it", pid)]
+    assert seen == [("Summarise my unread email.", "x marks it", pid, 'The reply contains "x".')]
 
 
 async def test_replay_without_a_scorer_has_no_score(app, monkeypatch):
@@ -212,3 +226,35 @@ async def test_slow_record_read_never_fails_a_passed_case(app, upstream_mock, mo
     results = await runs.run_saved(app, pid, oid, build_id)
     assert all(r["passed"] and r["failures"] == [] for r in results)
     assert all(r["cost_usd"] is None and r["seconds"] is None for r in results)
+
+
+def test_owner_criteria_in_plain_words():
+    # found by the Level 8 loop evals: with no criteria the scorer couldn't tell that the owner
+    # asked for a short or two-line reply, so a fix the owner wanted could score lower
+    from zerolag.generate.cases import owner_criteria
+
+    checks = [
+        {"kind": "contains", "value": "order number"},
+        {"kind": "not_contains", "value": "14 days"},
+        {"kind": "regex", "pattern": "Ticket: [^\\n]+"},
+        {"kind": "max_words", "value": 60},
+        {"kind": "max_chars", "value": 500},
+        {"kind": "used_tool", "tool": "parcel_tracking"},
+        {"kind": "did_not_use_tool", "tool": "web_search"},
+        {"kind": "max_tool_calls", "n": 3},
+        {"kind": "judge", "rubric": "Is warm."},
+        {"kind": "json_schema_valid", "schema": {"type": "object"}},
+    ]
+    assert owner_criteria(checks).splitlines() == [
+        'The reply contains "order number".',
+        'The reply doesn\'t contain "14 days".',
+        "The reply matches the pattern 'Ticket: [^\\n]+'.",
+        "The reply has at most 60 words.",
+        "The reply has at most 500 characters.",
+        "The agent uses the tool parcel_tracking.",
+        "The agent doesn't use the tool web_search.",
+        "The agent makes at most 3 tool calls.",
+        "Is warm.",
+        "The reply is JSON that matches the owner's schema.",
+    ]
+    assert owner_criteria([]) is None

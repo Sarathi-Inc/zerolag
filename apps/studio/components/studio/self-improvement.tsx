@@ -34,8 +34,8 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 /** Where the agent stands: suggesting (with its clean releases so far) or releasing by itself. */
 export function standingText(a: Pick<Autonomy, "standing" | "cleanReleases" | "needed">): string {
-  if (a.standing === "automatic") return "Releasing small changes by itself";
-  return `Suggesting · ${Math.min(a.cleanReleases, a.needed.cleanReleases)} of ${a.needed.cleanReleases} clean releases`;
+  if (a.standing === "automatic") return "Automatic · releases proven changes by itself";
+  return `Suggest · ${Math.min(a.cleanReleases, a.needed.cleanReleases)} of ${a.needed.cleanReleases} clean releases`;
 }
 
 /** What it still needs before it may release by itself; null when it has it all. */
@@ -44,11 +44,15 @@ export function missingText(a: Pick<Autonomy, "needed" | "have">): string | null
   const ratings = a.needed.anchors - a.have.anchors;
   if (ratings > 0) parts.push(`${count(ratings, "more rating", "more ratings")} from you`);
   const core = a.needed.core - a.have.core;
-  if (core > 0) parts.push(count(core, "core test", "core tests"));
+  if (core > 0) parts.push(count(core, "more core test", "more core tests"));
   const hidden = a.needed.hidden - a.have.hidden;
-  if (hidden > 0) parts.push(count(hidden, "hidden test", "hidden tests"));
+  if (hidden > 0) parts.push(count(hidden, "more hidden test", "more hidden tests"));
   return parts.length ? `Needs ${parts.join(", ")} before it can release by itself.` : null;
 }
+
+/** The budget for improving by itself, with today's automatic improvements. */
+export const budgetText = (n: number) =>
+  `Self-improvement spends at most a quarter of your daily cap. ${count(n, "automatic improvement", "automatic improvements")} today.`;
 
 /** Set the mode: busy until it answers; the answer replaces the state, a refusal shows its sentence. */
 export async function changeMode(opts: {
@@ -171,6 +175,7 @@ export function SelfImprovementView(p: SelfImprovementViewProps) {
             <div className="flex flex-col gap-1">
               <p className="text-[15px] text-text">{standingText(d)}</p>
               {missing ? <p className="text-[13px] text-muted">{missing}</p> : null}
+              <p className="text-[13px] text-muted">{budgetText(d.automaticToday ?? 0)}</p>
             </div>
           ) : null}
           <Pools data={d} busy={p.busy} onRetry={p.onRetry} />

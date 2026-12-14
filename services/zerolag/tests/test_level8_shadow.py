@@ -343,7 +343,7 @@ async def test_canary_two_bad_jobs_roll_back(app, monkeypatch):
             select(DeployEvent).where(DeployEvent.project_id == pid).order_by(DeployEvent.at.desc())
         )
     assert row.standing == "suggest"
-    assert (last.version_number, last.actor) == (1, "agent")
+    assert (last.version_number, last.actor, last.rollback) == (1, "agent", True)
 
 
 async def test_canary_clean_moves_to_watching(app, monkeypatch):
@@ -435,3 +435,85 @@ async def _watch_list(app, pid) -> list[ReleaseWatch]:
                 .order_by(ReleaseWatch.started_at)
             )
         )
+
+
+# --- plan 3 carry-overs -----------------------------------------------------------------------
+
+
+async def _age(app, pid, days: float) -> ReleaseWatch:
+    async with app.state.sessionmaker() as s:
+        w = await s.scalar(
+            select(ReleaseWatch).where(
+                ReleaseWatch.project_id == pid, ReleaseWatch.stage != "closed"
+            )
+        )
+        shift = w.started_at - (datetime.now(UTC) - timedelta(days=days))
+        w.started_at -= shift
+        for e in await s.scalars(select(DeployEvent).where(DeployEvent.project_id == pid)):
+            e.at -= shift  # the history moves back with it
+        await s.commit()
+        return w
+
+
+async def test_shadow_and_canary_stop_at_7_days(app, monkeypatch):
+    items: list[str] = []
+    c, oid, employee, body = await _setup(app, monkeypatch, items=items)
+    pid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        row = await store.ensure_row(s, pid, oid)
+        row.standing, row.clean_releases = "automatic", 3
+        await s.commit()
+    await _approve(c, pid, body)
+    _candidate_model(monkeypatch)
+    monkeypatch.setattr(shadow, "score_reply", Scores(live=4, candidate=[4]))
+    await _age(app, pid, 7.01)
+    await _finished(app, employee, 1)  # one job tried; it needed 3
+    await watch.advance(app, pid, datetime.now(UTC))
+    w = await _watch(app, pid)
+    assert (w.stage, w.outcome) == ("closed", "not_enough")
+    assert await _current(app, pid) == 1  # the previous version stays
+    async with app.state.sessionmaker() as s:
+        row = await s.get(AgentAutonomy, pid)
+        item = await s.get(FeedbackItem, items[0])
+    assert (row.standing, row.clean_releases) == ("automatic", 3)  # not demoted
+    assert (item.status, item.version_number) == ("reverted", 2)  # its feedback is back
+    assert await _notices(app, pid) == ["watch_report"]
+    await c.aclose()
+
+    # a canary with fewer than 5 jobs after 7 days is watched like any other release
+    _oid, employee, w = await _in_canary(app, monkeypatch)
+    pid = employee.project_id
+    aged = await _age(app, pid, 7.01)
+    for i in range(2):
+        await _finished(app, employee, 2, after=aged.started_at + timedelta(seconds=i + 1))
+    await watch.advance(app, pid, datetime.now(UTC))
+    w = await _watch(app, pid)
+    assert w.stage == "watching" and len(w.state["canary"]) == 2
+    assert await _current(app, pid) == 2
+
+
+async def test_replacing_a_shadow_watch_returns_its_feedback(app, monkeypatch):
+    items: list[str] = []
+    c, oid, employee, body = await _setup(app, monkeypatch, items=items)
+    pid = employee.project_id
+    await _approve(c, pid, body)
+    assert (await _watch(app, pid)).stage == "shadow"
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, items[0])
+        assert (item.status, item.version_number) == ("live", 2)
+        # the owner changes the plan meanwhile: a new version its jobs use from now
+        v1 = await versions_store.current_version(s, pid)
+        v3 = await versions_store.add_employee_version(
+            s, pid, oid, v1.prd_version, "", "plan", summary="New plan."
+        )
+        from zerolag.autonomy import history
+
+        await history.record_live(s, pid, oid, v3.number, None, "owner")
+        await s.commit()
+    await watch.advance(app, pid, datetime.now(UTC))
+    first = (await _watch_list(app, pid))[0]
+    assert (first.version_number, first.outcome) == (2, "replaced")
+    async with app.state.sessionmaker() as s:
+        item = await s.get(FeedbackItem, items[0])
+    assert (item.status, item.version_number) == ("reverted", 2)
+    await c.aclose()

@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from zerolag.assistant.runtime import seal
+from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import replay
 from zerolag.employees.identity import load_plan
@@ -29,12 +29,13 @@ from zerolag.runtime import agents, images
 from zerolag.versions import cases as saved
 from zerolag.versions import store as versions_store
 from zerolag.versions.judge import judge_check
-from zerolag.versions.models import CaseRun
+from zerolag.versions.models import AgentVersion, CaseRun
 from zerolag.versions.score import score_reply
 
 log = logging.getLogger(__name__)
 
 BUSY = "A test run is already going for this agent."
+CHECKING = "Zerolag is checking v{n} against your saved tests. Try again in a few minutes."
 FAILED = "The test run couldn't finish."
 INTERRUPTED = "The test run was interrupted."
 
@@ -62,6 +63,17 @@ def reserve(project_id: str) -> bool:
 
 def release(project_id: str) -> None:
     _active.discard(project_id)
+
+
+async def busy_detail(db: Any, project_id: str) -> str:
+    """The sentence for a refused run: a rebuild check holding the slot says so."""
+    number = await db.scalar(
+        select(AgentVersion.number)
+        .where(AgentVersion.project_id == project_id, AgentVersion.check_status == "running")
+        .order_by(AgentVersion.number.desc())
+        .limit(1)
+    )
+    return CHECKING.format(n=number) if number is not None else BUSY
 
 
 def busy(project_id: str) -> bool:
@@ -266,3 +278,60 @@ def end_if_interrupted(run: CaseRun) -> bool:
         return False
     run.status, run.error, run.finished_at = "failed", INTERRUPTED, datetime.now(UTC)
     return True
+
+
+# --- the weekly re-run (Level 8) ---------------------------------------------------------------
+
+
+async def last_passed(
+    db: Any, settings: Any, project_id: str, version_number: int
+) -> dict[str, bool]:
+    """{case id: passed} from the version's last finished run; empty when it has none or its
+    results can't be opened."""
+    run = await db.scalar(
+        select(CaseRun)
+        .where(
+            CaseRun.project_id == project_id,
+            CaseRun.version_number == version_number,
+            CaseRun.status == "done",
+            CaseRun.results_json.is_not(None),
+        )
+        .order_by(CaseRun.finished_at.desc(), CaseRun.created_at.desc())
+        .limit(1)
+    )
+    if run is None or run.results_json is None:
+        return {}
+    try:
+        results = unseal(run.results_json, settings)
+    except (ConnectionsError, ValueError):
+        return {}
+    if not isinstance(results, list):
+        return {}
+    return {
+        str(r["caseId"]): bool(r.get("passed"))
+        for r in results
+        if isinstance(r, dict) and r.get("caseId")
+    }
+
+
+async def store_run(
+    app: Any, project_id: str, owner_id: str, version_number: int, results: list[dict[str, Any]]
+) -> str:
+    """Store a finished run of the version's saved cases (the agent's weekly re-run) as the
+    owner's own runs are stored; returns its id."""
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as s:
+        run = CaseRun(
+            project_id=project_id,
+            owner_id=owner_id,
+            version_number=version_number,
+            status="done",
+            results_json=seal(results, app.state.settings),
+            total=len(results),
+            passed=sum(1 for r in results if r.get("passed")),
+            created_at=now,
+            finished_at=now,
+        )
+        s.add(run)
+        await s.commit()
+        return run.id

@@ -420,3 +420,22 @@ async def test_employee_without_version_refused_plainly(app):
     assert (r.status_code, r.json()["detail"]) == (409, EMPLOYEE_NO_VERSION)
     r = await c.post(f"/api/projects/{pid}/cases/runs", json={"version": 1})
     assert (r.status_code, r.json()["detail"]) == (409, EMPLOYEE_NO_VERSION)
+
+
+def test_the_improver_sees_an_employees_tools_and_apps(app):
+    from zerolag.employees.plan import EmployeePlan
+
+    def plan(apps):
+        return EmployeePlan.model_validate(
+            {
+                "role": {"name": "N", "goals": ["g"], "instructions": "i"},
+                "apps": apps,
+                "approvals": "a",
+            }
+        )
+
+    none = improve_run._employee_tools(app, plan([]))
+    assert "web_search" in none and "app_run" not in none
+    assert none[-1] == "(no apps: the app tools reach none)"
+    gmail = improve_run._employee_tools(app, plan([{"app": "gmail", "actions": None}]))
+    assert "app_run" in gmail and gmail[-1] == "gmail (app)"

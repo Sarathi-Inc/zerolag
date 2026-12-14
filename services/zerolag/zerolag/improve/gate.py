@@ -4,8 +4,8 @@ and builds the scorecard the owner sees.
 Rules, in order (the first failing one is the proposal's `gate_rule`): core cases the live
 version passes (or has no result for) pass every run; no core case fails on both the live version and the candidate (a
 warning: the candidate didn't break it, and the improver never sees core cases); it fixes a Learn case; it breaks no Learn or Hidden case; its quality score is not lower;
-the scorer agrees with the owner's own ratings; it costs and takes no more than 20% over the
-live version; it changes only the learned rules; it changes at most `MAX_OPS` rule items
+the scorer agrees with the owner's own ratings; on the cases both versions pass, it costs and
+takes no more than 20% over the live version, and over every case no more than twice; it changes only the learned rules; it changes at most `MAX_OPS` rule items
 within `MAX_RULES` characters; its rules don't talk about tests or approvals.
 
 Measures compare only entries where both sides have a value (older results carry none), and
@@ -40,7 +40,10 @@ RULE_TEXT = {
     "regression": "it breaks tests that passed before",
     "quality": "its replies score lower than the live version's",
     "anchors": "the scorer disagrees with your own ratings",
-    "cost_time": "it costs or takes over 20% more than the live version",
+    "cost_time": (
+        "it costs or takes over 20% more than the live version on tests both pass, "
+        "or over twice as much overall"
+    ),
     "reach": "it changes more than the learned rules",
     "size": "it changes too many rules",
     "clean": "a rule talks about tests or approvals",
@@ -48,7 +51,8 @@ RULE_TEXT = {
 GATE_BLOCKED = "This proposal fails a check that can't be waived: {rule}."
 GATE_WARNINGS = "This proposal has warnings: {list}. Approve again to accept them."
 
-MAX_COST_RATIO = 1.2  # cost and time at most 20% over live
+MAX_COST_RATIO = 1.2  # cost and time at most 20% over live, on cases both versions pass
+MAX_TOTAL_RATIO = 2.0  # and at most twice live over every entry with both measures
 READY_CORE = 3  # Automatic needs at least this many core cases,
 READY_HIDDEN = 5  # this many hidden ones, and enough anchors
 
@@ -120,12 +124,18 @@ def evaluate_gate(i: GateInputs) -> GateResult:
     by_pool = {p: [e for e in entries if _pool(e) == p] for p in CASE_POOLS}
     core = by_pool["core"]
     live_score, cand_score = _means(entries, "Score")
-    live_cost, cand_cost = _means(entries, "Cost")
-    live_secs, cand_secs = _means(entries, "Seconds")
+    # Cost and time compare the cases both versions pass: a case the candidate fixed had a wrong
+    # live reply, which is no baseline for the cost of the right one.
+    steady = [e for e in entries if e.get("live") and e.get("candidate")]
+    live_cost, cand_cost = _means(steady, "Cost")
+    live_secs, cand_secs = _means(steady, "Seconds")
+    # ...but the fixed cases are bounded too: over every entry, at most `MAX_TOTAL_RATIO` x live.
+    all_cost, all_cand_cost = _means(entries, "Cost")
+    all_secs, all_cand_secs = _means(entries, "Seconds")
     anchors_ready = i.anchors is not None and i.anchors[1] >= MIN_ANCHORS
 
-    def over(live: float | None, cand: float | None) -> bool:
-        return live is not None and cand is not None and cand > MAX_COST_RATIO * live
+    def over(live: float | None, cand: float | None, ratio: float = MAX_COST_RATIO) -> bool:
+        return live is not None and cand is not None and cand > ratio * live
 
     # a core case the candidate broke blocks; one the live version fails as well is a warning
     failing_live = sum(1 for e in core if _fails_live(e) and not _core_ok(e))
@@ -138,7 +148,10 @@ def evaluate_gate(i: GateInputs) -> GateResult:
         "anchors": anchors_ready
         and i.anchors is not None
         and i.anchors[0] / i.anchors[1] < MIN_AGREEMENT,
-        "cost_time": over(live_cost, cand_cost) or over(live_secs, cand_secs),
+        "cost_time": over(live_cost, cand_cost)
+        or over(live_secs, cand_secs)
+        or over(all_cost, all_cand_cost, MAX_TOTAL_RATIO)
+        or over(all_secs, all_cand_secs, MAX_TOTAL_RATIO),
         "reach": not i.same_reach,
         "size": len(i.ops) > MAX_OPS or i.rules_chars > MAX_RULES,
         "clean": i.rule_problem is not None,

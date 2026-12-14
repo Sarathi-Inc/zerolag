@@ -10,6 +10,7 @@ from test_generate_build import _login, _project
 from zerolag.assistant.runtime import ModelError
 from zerolag.generate.runner import CapReached
 from zerolag.improve.improver import (
+    SYSTEM,
     CannotImprove,
     FailingCase,
     Proposal,
@@ -132,6 +133,15 @@ async def test_fenced_reply_is_read(app):
     assert p.rules == "- same\n- Ask for the order number."
 
 
+async def test_reply_with_words_around_the_json_is_read(app):
+    # found by the loop evals: the model wrote a line of reasoning and a stray tag first
+    reply = "The owner wants two lines.\n\n<invoke>\n" + json.dumps(GOOD) + "\n</invoke>"
+    p, _, _ = await _propose(app, Judge(reply))
+    assert p.rules == "- same\n- Ask for the order number."
+    p, _, _ = await _propose(app, Judge('Note {"x": 1} first. ' + json.dumps(GOOD)))
+    assert p.rules == "- same\n- Ask for the order number."
+
+
 async def test_retry_shows_previous_rules_and_regressions(app):
     judge = Judge(GOOD)
     reg = _case("</x> broke", failures=["reply is empty"])
@@ -179,4 +189,70 @@ async def test_cannot_reason_ends_with_a_full_stop(app, reason):
     assert str(e.value) == (
         "The improver couldn't fix this with rules alone: It needs a refund tool. "
         "Change the plan in the builder instead."
+    )
+
+
+async def test_the_improver_is_told_which_tools_the_agent_has(app):
+    # found by the Level 8 loop evals: told only "The agent didn't use parcel_tracking.", the
+    # improver assumed the tool existed and wrote rules to call it instead of answering cannot
+    judge = Judge(GOOD)
+    await _propose(app, judge, tools=["web_search", "gmail (app)"])
+    user = judge.calls[0]["messages"][0]["content"]
+    assert "<tools>\nweb_search\ngmail (app)\n</tools>" in user
+    system = judge.calls[0]["system"]
+    assert "<tools> lists the tools and apps the agent has" in system
+    assert "isn't listed in <tools>, answer with cannot" in system
+    judge = Judge(GOOD)
+    await _propose(app, judge, tools=[])
+    assert "<tools>\n(none)\n</tools>" in judge.calls[0]["messages"][0]["content"]
+
+
+class Replies(Judge):
+    """Answers each call with the next reply in turn (the last one again after that)."""
+
+    def __init__(self, *replies):
+        super().__init__(replies[0])
+        self.replies = list(replies)
+
+    def __call__(self, app, plaintext):
+        inner = super().__call__(app, plaintext)
+
+        async def call(*a, **kw):
+            self.reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+            return await inner(*a, **kw)
+
+        return call
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not json", {"ops": [{"op": "edit", "item": 9, "text": "x"}], "sentence": "s"}],
+)
+async def test_an_answer_that_cant_be_used_is_asked_for_once_more(app, caplog, bad):
+    # seen in the loop evals: "The improver's rule changes couldn't be applied." ended a run
+    judge = Replies(bad, GOOD)
+    with caplog.at_level("WARNING", logger="zerolag.improve.improver"):
+        p, _, _ = await _propose(app, judge)
+    assert p.rules == "- same\n- Ask for the order number."
+    asked = [c for c in judge.calls if c["system"] == SYSTEM]  # the rule screen asks too
+    assert len(asked) == 2
+    again = asked[1]["messages"]
+    assert [m["role"] for m in again] == ["user", "assistant", "user"]
+    assert "couldn't be used" in again[2]["content"]
+    assert any("couldn't be used" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_second_answer_that_cant_be_used_fails_plainly(app):
+    judge = Replies("not json")
+    with pytest.raises(CannotImprove) as e:
+        await _propose(app, judge)
+    assert str(e.value) == "The improver's answer couldn't be read. Try again."
+    assert len(judge.calls) == 2
+
+
+async def test_rules_may_override_the_instructions(app):
+    judge = Judge(GOOD)
+    await _propose(app, judge)
+    assert (
+        "Learned rules come after the instructions and take precedence" in judge.calls[0]["system"]
     )

@@ -247,6 +247,16 @@ ModelCall = Callable[[str, str, list[dict], list[dict], int], Awaitable[ModelRep
 GATEWAY_URL = "http://zerolag.internal/gateway"
 
 
+def _takes_temperature(app: Any, model: str) -> bool:
+    """Whether the model's API accepts `temperature` (Claude 5.5 refuses it: the call would
+    fail, so it is left out and the model's default is used)."""
+    from zerolag.models_catalog.routing import resolve_model_name
+
+    catalog = getattr(app.state, "catalog", None)
+    info = resolve_model_name(catalog, model) if catalog is not None else None
+    return info is None or info.supports_temperature
+
+
 def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
     """Calls `/gateway/v1/messages` in-process with the job's token, so the gateway's checks
     apply (daily cap, enabled models, rate limits) and each call is metered to the owner."""
@@ -264,7 +274,9 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
         temperature: float | None = None,
     ) -> ModelReply:
         extra: dict[str, Any] = (
-            {} if temperature is None else {"extra_body": {"temperature": temperature}}
+            {}
+            if temperature is None or not _takes_temperature(app, model)
+            else {"extra_body": {"temperature": temperature}}
         )
         http = httpx2.AsyncClient(
             transport=httpx2.ASGITransport(app=app), base_url=GATEWAY_URL, timeout=600

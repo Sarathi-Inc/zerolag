@@ -20,14 +20,18 @@ async def record_live(
     version_number: int,
     build_id: str | None,
     actor: str,
+    *,
+    rollback: bool = False,
 ) -> DeployEvent:
-    """Note that `version_number` is live from now. The caller commits."""
+    """Note that `version_number` is live from now; `rollback` for the agent's own rollback
+    (never watched). The caller commits."""
     event = DeployEvent(
         project_id=project_id,
         owner_id=owner_id,
         version_number=version_number,
         build_id=build_id,
         actor=actor,
+        rollback=rollback,
     )
     db.add(event)
     await db.flush()

@@ -71,6 +71,7 @@ async def test_defaults_on_first_read(app):
         "available": True,
         "pausedAfterRollbacks": False,
         "watch": None,
+        "automaticToday": 0,
     }
     async with app.state.sessionmaker() as s:
         assert await s.get(AgentAutonomy, pid) is not None  # committed before the response
@@ -194,7 +195,7 @@ async def test_core_tests_show_inputs_only_and_counts(app):
 async def test_interrupted_generation_reads_as_failed(app):
     c, oid, pid = await _agent(app)
     async with app.state.sessionmaker() as s:
-        s.add(AgentAutonomy(project_id=pid, owner_id=oid, pools_status="generating"))
+        await s.merge(AgentAutonomy(project_id=pid, owner_id=oid, pools_status="generating"))
         await s.commit()
     body = (await c.get(f"/api/projects/{pid}/autonomy")).json()
     assert (body["poolsStatus"], body["poolsError"]) == ("failed", pools.INTERRUPTED)

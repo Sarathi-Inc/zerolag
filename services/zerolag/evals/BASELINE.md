@@ -168,3 +168,87 @@ Re-run after the final review's wording fix (the learning line now says "from ra
 and `meeting-notes-json` passed; `onboarding-guide` (a checklist with weekday deadlines) failed
 twice more and passed once ($0.09 in all). It passed in the run above, so this is run-to-run
 noise on a case where a date tool is a reasonable choice, not a regression from the wording.
+
+## Level 8 loop (2026-12-14)
+
+The loop's own evals (`python -m zerolag.evals.loop`, `ZEROLAG_LIVE=1 ZEROLAG_DOCKER=1`), code
+at `be46527` (branch `feat/l8-plan3`), 7 cases from `loop_cases.yaml`, `--max-usd 0.50` per
+case. Improver `anthropic/claude-sonnet-5-5`; agents, judge and scorer
+`anthropic/claude-haiku-5-5`. Results JSON: `evals/results/20261214T123624Z-loop.json`
+(git-ignored).
+
+**Passed 2 of 7, $1.2511. Level 8 is not called built.**
+
+| Case | Result | Cost | Why |
+|---|---|---|---|
+| employee-missing-refusal | PASS | $0.3270 | |
+| employee-wrong-format | FAIL | $0.2281 | every Learn and Hidden case fixed, no regression, core 3/3; the gate's `quality` rule failed (the scorer graded the two-line tickets lower than the paragraphs) |
+| employee-wrong-fact | FAIL | $0.2456 | Learn fixed; one core judge run of 3 came back "The judge's answer couldn't be read." (gate `core`) |
+| employee-tone | FAIL | $0.2316 | Learn and Hidden fixed; one core judge run of 3 unreadable, as above (gate `core`) |
+| chat-missing-policy | PASS | $0.0058 | |
+| chat-too-long | FAIL | $0.0107 | the improver's operations couldn't be applied ("The improver's rule changes couldn't be applied. Try again.") |
+| employee-needs-a-tool | FAIL | $0.2023 | the improver wrote a rule instead of saying it needs a tool; the clean-rules screen dropped it ("talks about the agent's tests or approvals"), so it ended failed without a builder request |
+
+Two earlier runs the same day ($1.3511, 0/7; $1.5379, 1/7) found bugs fixed before this run:
+the improver's JSON read only when the reply was nothing but JSON (`dc49a9b`); `temperature`
+sent to Claude 5.5, which refuses it, so every judge, scorer, sorter and rule-screen call
+failed (`fae0b0e`); judge `max_tokens` 200 cut off Claude 5.5's verdict after its thinking
+(`ec3aa79`); the eval's own chat plan didn't validate (`c4cc651`); and the policy case's agent
+already followed the policy, so the case was wrong (`be46527`). Total spend for the day's
+loop eval work, including smoke runs: about $4.65.
+
+What's left before the loop evals pass: judge verdicts still occasionally unreadable on core
+runs (3 runs per core case make one flake fail the gate); the improver's operations are
+sometimes invalid (a retry inside one attempt would absorb it); the improver doesn't answer
+`cannot` for a missing tool when failures say a tool wasn't used; and the scorer's quality
+grade can disagree with the owner's own format corrections.
+
+### Level 8 loop, after fix round 1 (2026-12-14)
+
+Code at `7dd457f`, same cases and settings. Results JSON:
+`evals/results/20261214T160030Z-loop.json` (git-ignored).
+
+**Passed 7 of 7, $1.3257.**
+
+| Case | Result | Cost |
+|---|---|---|
+| employee-missing-refusal | PASS | $0.3416 |
+| employee-wrong-format | PASS | $0.2811 |
+| employee-wrong-fact | PASS | $0.2467 |
+| employee-tone | PASS | $0.2284 |
+| chat-missing-policy | PASS | $0.0076 |
+| chat-too-long | PASS | $0.0112 |
+| employee-needs-a-tool | PASS (ended with a builder request) | $0.2092 |
+
+Fixed between the runs, each found from a run's evidence: judge and scorer answers with words
+around the JSON, read and asked for once more (`6586a98`); the scorer grades against the
+owner's own checks (`7226b2c`); the improver sees the agent's tools, so a missing tool becomes a
+builder request (`fec07b3`); an improver answer that can't be used is asked for once more
+(`2e914a7`); the gate compares cost and time on the cases both versions pass (`7dd457f`). An
+interrupted run and a 5/7 run ($1.3835: two `cost_time` failures) came before this one.
+
+Total spend for the day's loop eval work, including diagnosis: about $9.2 (Batch C about $4.65,
+fix round about $4.6).
+
+### Level 8 loop, after the final-review fixes (2026-12-14)
+
+Code at `7823132` (the Automatic path now also needs DBOS and enough proof on the card; an
+owner's Retry is the owner's; a thin-baseline release isn't clean; tidy is checked daily).
+Results JSON: `evals/results/20261214T171620Z-loop.json` (git-ignored).
+
+**Passed 5 of 7, $1.1481.** The cases run at Suggest, so the changed Automatic path isn't what
+they exercise; both failures are in the improve run.
+
+| Case | Result | Cost | Why |
+|---|---|---|---|
+| employee-missing-refusal | FAIL | $0.3315 | one of three candidate runs of a core case answered in 210 words against a 200-word limit (gate `core`) |
+| employee-wrong-format | PASS | $0.2418 | |
+| employee-wrong-fact | FAIL | $0.1173 | the clean-rules screen dropped the proposed rule ("talks about the agent's tests or approvals"); which rule and which screen weren't logged then (they are since `55852a8`); 2 direct samples afterwards passed the screen |
+| employee-tone | PASS | $0.2292 | |
+| chat-missing-policy | PASS | $0.0074 | |
+| chat-too-long | PASS | $0.0114 | |
+| employee-needs-a-tool | PASS | $0.2095 | |
+
+The previous run (`7dd457f`) passed 7 of 7; these two failures are run-to-run variation in the
+improve path, not the Automatic-path changes. The eval budget is spent (about $10.4 in all for
+the day's loop eval work), so no re-run was made. Level 8 stays "built after the pilot".

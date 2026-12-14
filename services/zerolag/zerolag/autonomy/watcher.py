@@ -3,10 +3,10 @@ doesn't run without DBOS: `ZEROLAG_RUNTIME=inprocess` or no `ZEROLAG_SECRET_KEY`
 
 For each agent with self-improvement on (an `agent_autonomy` row whose mode isn't `off`) and
 each agent with an open watch, under a per-project lock so a slow tick never overlaps the
-next on the same agent: collect its new runs, advance its watch, then start a pending
-rebuild check when its run slot is free. One agent's failure is logged and never stops the
+next on the same agent: collect its new runs, advance its watch, let it start an improvement
+by itself (`autonomy.loop`), then start a pending rebuild check when its run slot is free. One agent's failure is logged and never stops the
 others. Then it sends the notice emails that are due. Runs older than `KEEP_RUNS` go once a
-day."""
+day, and so do old candidates' files and images (`autonomy.tidy.clean_candidates`)."""
 
 import asyncio
 import logging
@@ -29,6 +29,7 @@ KEEP_RUNS = timedelta(days=35)
 
 _locks: dict[str, asyncio.Lock] = {}
 _pruned_on: date | None = None
+_tidied_on: date | None = None
 
 
 def _lock(project_id: str) -> asyncio.Lock:
@@ -43,6 +44,13 @@ async def advance(app: Any, project_id: str, now: datetime) -> None:
     from zerolag.autonomy import watch  # it reverts and redeploys, which import the runtime
 
     await watch.advance(app, project_id, now)
+
+
+async def consider(app: Any, project_id: str, now: datetime) -> str | None:
+    """Start an improvement by itself when a trigger holds (`autonomy.loop`)."""
+    from zerolag.autonomy import loop  # it starts improvements, which import the runtime
+
+    return await loop.consider(app, project_id, now)
 
 
 async def _start_checks(app: Any, project_id: str) -> None:
@@ -84,6 +92,12 @@ async def watch_project(app: Any, project_id: str, now: datetime, watched: bool 
                 await advance(app, project_id, now)
             except Exception:
                 log.exception("the watch of %s couldn't advance", project_id)
+            try:
+                started = await consider(app, project_id, now)
+                if started:
+                    log.info("%s started a %s improvement by itself", project_id, started)
+            except Exception:
+                log.exception("the loop failed for %s", project_id)
         await _start_checks(app, project_id)
 
 
@@ -95,6 +109,18 @@ async def _prune(app: Any, now: datetime) -> None:
         await db.execute(delete(AgentRun).where(AgentRun.created_at < now - KEEP_RUNS))
         await db.commit()
     _pruned_on = now.date()
+
+
+async def _tidy(app: Any, now: datetime) -> None:
+    global _tidied_on
+    if _tidied_on == now.date():
+        return
+    from zerolag.autonomy import tidy
+
+    _tidied_on = now.date()  # a failed build is tried again tomorrow, not every tick
+    n = await tidy.clean_candidates(app, now)
+    if n:
+        log.info("cleaned up %d old candidates", n)
 
 
 async def _projects(app: Any) -> tuple[set[str], set[str]]:
@@ -135,6 +161,10 @@ async def run_watch(app: Any, now: datetime) -> None:
         await _prune(app, now)
     except Exception:
         log.exception("old runs couldn't be deleted")
+    try:
+        await _tidy(app, now)
+    except Exception:
+        log.exception("old candidates couldn't be cleaned up")
 
 
 jobs.register_tick(TICK, EVERY_FIVE_MINUTES, run_watch)

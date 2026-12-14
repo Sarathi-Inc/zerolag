@@ -5,12 +5,11 @@ A fixed word screen runs first; a rule that passes it goes to one small-model ye
 (the judge's small tier, under a short-lived `judge` token, metered and capped under the
 owner). When the small model can't be reached or read, the fixed screen alone decides."""
 
-import json
 import logging
 import re
 from typing import Any
 
-from zerolag.versions.judge import _FENCE, _inert, ask_small_model
+from zerolag.versions.judge import _inert, ask_small_model, last_json_object
 
 log = logging.getLogger(__name__)
 
@@ -49,15 +48,11 @@ def _fixed_hit(text: str) -> bool:
 
 
 def _answer(text: str) -> str | None:
-    text = text.strip()
-    if (m := _FENCE.match(text)) is not None:
-        text = m.group(1).strip()
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return None
-    answer = data.get("answer") if isinstance(data, dict) else None
-    return answer.strip().lower() if isinstance(answer, str) else None
+    data = last_json_object(text, lambda d: isinstance(d.get("answer"), str))
+    return None if data is None else str(data["answer"]).strip().lower()
+
+
+SHOWN_IN_LOG = 200  # characters of a dropped rule kept in the log (for the operator)
 
 
 async def rule_problem(app: Any, owner_id: str, project_id: str, items: list[str]) -> str | None:
@@ -65,8 +60,10 @@ async def rule_problem(app: Any, owner_id: str, project_id: str, items: list[str
     `CapReached` when the daily cap refuses the small-model call."""
     if not items:
         return None
-    if any(_fixed_hit(t) for t in items):
-        return DROPPED
+    for t in items:
+        if _fixed_hit(t):
+            log.info("the fixed screen dropped a rule: %r", t[:SHOWN_IN_LOG])
+            return DROPPED
     shown = "\n".join(f"- {_inert(t)}" for t in items)
     text = await ask_small_model(
         app, owner_id, SYSTEM, f"<rules>\n{shown}\n</rules>", TOKEN_NAME, project_id
@@ -75,4 +72,7 @@ async def rule_problem(app: Any, owner_id: str, project_id: str, items: list[str
     if answer not in ("yes", "no"):
         log.warning("the rule screen's small model gave no answer; fixed screen only")
         return None
-    return DROPPED if answer == "yes" else None
+    if answer == "yes":
+        log.info("the small model dropped one of these rules: %r", shown[:SHOWN_IN_LOG])
+        return DROPPED
+    return None

@@ -12,6 +12,9 @@ theirs.
   error, was rated down, or had an action declined. `CANARY_BAD` bad jobs roll back; otherwise
   the release is watched like any other (`watch.advance_watching`), its window counting from
   the release.
+- Neither waits forever: a shadow that hasn't tried `SHADOW_JOBS` jobs after `WINDOW_DAYS`
+  closes `not_enough` (the previous version stays, the feedback goes back, nothing is
+  demoted); a canary with fewer than `CANARY_JOBS` jobs by then is watched as it stands.
 
 Shadow and canary need the watcher, which runs only with DBOS (`in_use`); without it an
 approval makes the new version current at once, as in Level 7."""
@@ -25,13 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob
-from zerolag.autonomy import history
+from zerolag.autonomy import budget, history
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy import watch as watching
+from zerolag.autonomy.collect import refused_in
 from zerolag.autonomy.models import ReleaseWatch
 from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
-from zerolag.connections.models import Approval
 from zerolag.employees import feedback as employee_feedback
 from zerolag.employees import replay
 from zerolag.employees.cases import validate_employee_case
@@ -58,6 +61,11 @@ _NO_CHECK = {"kind": "max_chars", "value": 1_000_000}
 APPROVE_SHADOW = "v{n} will try the next 3 jobs alongside v{p} first."
 APPROVE_CANARY = "v{n} takes the next 5 jobs; Zerolag watches them."
 CANARY_SENTENCE = "{bad} of v{n}'s first {done} jobs went wrong."
+SHADOW_THIN_TITLE = "v{n} of {name} wasn't tried enough"
+SHADOW_THIN_BODY = (
+    "v{n} tried {done} of the {need} jobs it needed in {days} days, so {name} keeps using v{p}. "
+    "The feedback it carried is back in its inbox."
+)
 SHADOW_FAILED_TITLE = "{name} kept v{p}"
 SHADOW_FAILED_BODY = (
     "v{n} answered worse than v{p} on a job it tried alongside it, so {name} keeps using v{p}. "
@@ -84,6 +92,7 @@ async def release(
     plan: EmployeePlan,
     improvement_id: str | None,
     gate_passed: bool | None,
+    actor: str = "owner",
 ) -> str:
     """An approved employee version starts its shadow (the previous version stays pinned) or,
     when it reaches nothing outside, its canary (it is current from now). Returns the sentence
@@ -105,7 +114,7 @@ async def release(
         db.add(watch)
         await db.flush()
         return APPROVE_SHADOW.format(n=n, p=p)
-    event = await history.record_live(db, project.id, project.owner_id, n, None, "owner")
+    event = await history.record_live(db, project.id, project.owner_id, n, None, actor)
     watch.stage, watch.state, watch.started_at = "canary", {"canary": []}, event.at
     db.add(watch)
     await db.flush()
@@ -144,12 +153,39 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
         n, p = watch.version_number, watch.previous_number
         current = await versions_store.current_version(db, pid)
         if current is None or current.number != p:  # the owner moved it
-            await watching.close_open(db, pid, "replaced", now)
+            moved = await watching.close_open(db, pid, "replaced", now)
             await db.commit()
+            await revert._write_back(app, moved)
             return
         state = dict(watch.state or {})
         tried = list(state.get("shadow") or [])
         skipped = list(state.get("skipped") or [])
+        if now - watching._utc(watch.started_at) >= timedelta(days=watching.WINDOW_DAYS):
+            locked = await db.get(ReleaseWatch, watch_id, with_for_update=True)
+            moved: list[str] = []
+            if locked is not None and locked.stage == "shadow":
+                moved = await watching.return_unserved(db, locked)
+                locked.stage, locked.outcome, locked.closed_at = "closed", "not_enough", now
+                name = await watching._name(db, pid)
+                await watching._notice(
+                    app,
+                    db,
+                    locked,
+                    "watch_report",
+                    SHADOW_THIN_TITLE.format(n=n, name=name),
+                    SHADOW_THIN_BODY.format(
+                        n=n,
+                        p=p,
+                        name=name,
+                        done=len(tried),
+                        need=SHADOW_JOBS,
+                        days=watching.WINDOW_DAYS,
+                    ),
+                    False,
+                )
+            await db.commit()
+            await revert._write_back(app, moved)
+            return
         seen = [e["jobId"] for e in tried] + skipped
         candidate = await watching._version(db, pid, n)
         wanted = SHADOW_JOBS - len(tried)
@@ -187,8 +223,12 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
         await db.commit()
     if candidate is None or plan is None:
         return
-    if not found or await _cap_message(app, owner_id) is not None:
-        return  # nothing new to try, or the owner is at the daily cap: later
+    if (
+        not found
+        or await _cap_message(app, owner_id) is not None
+        or not await budget.can_spend(app, owner_id, now)
+    ):
+        return  # nothing new to try, or the owner is at the cap or the budget: later
     worse = False
     for job_id in found:
         try:
@@ -237,6 +277,7 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
         current = await versions_store.current_version(db, pid)
         moved: list[str] = []
         if project is None or current is None or current.number != p:
+            moved = await watching.return_unserved(db, watch)
             watch.stage, watch.outcome, watch.closed_at = "closed", "replaced", now
         elif worse:
             name = await watching._name(db, pid)
@@ -282,17 +323,7 @@ async def _bad(db: AsyncSession, job: AssistantJob) -> bool:
     )
     if down:
         return True
-    declined = await db.scalar(
-        select(func.count())
-        .select_from(Approval)
-        .where(
-            Approval.agent_id == job.agent_id,
-            Approval.status == "rejected",
-            Approval.decided_at >= job.created_at,
-            Approval.decided_at <= (job.ended_at or job.created_at),
-        )
-    )
-    return bool(declined)
+    return bool(await refused_in(db, job))
 
 
 async def advance_canary(app: Any, watch_id: str, now: datetime) -> None:
@@ -322,7 +353,8 @@ async def advance_canary(app: Any, watch_id: str, now: datetime) -> None:
         ]
         watch.state = {**(watch.state or {}), "canary": results}
         bad = sum(1 for r in results if r["bad"])
-        if bad < CANARY_BAD and len(results) >= CANARY_JOBS:
+        late = now - watching._utc(watch.started_at) >= timedelta(days=watching.WINDOW_DAYS)
+        if bad < CANARY_BAD and (len(results) >= CANARY_JOBS or late):
             watch.stage = "watching"  # the window counts from the release
         await db.commit()
     if bad >= CANARY_BAD:

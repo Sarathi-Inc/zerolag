@@ -411,10 +411,15 @@ def after_plan_version(app: Any, project_id: str, owner_id: str) -> None:
 
 
 async def generate_if_due(app: Any, project_id: str, owner_id: str) -> None:
-    """What `after_plan_version` does, awaited in the caller's task (a rebuild check runs
-    after it, on the same run slot). Never raises (a cancel goes on)."""
+    """What `after_plan_version` does, awaited by the caller (a rebuild check runs after it,
+    on the same run slot). It runs as one of this module's tasks, so `stop_all` stops it at
+    shutdown like any other generation; the caller then sees the cancel. Never raises
+    otherwise."""
     if app.state.settings.pools_on_plan:
-        await _maybe_generate(app, project_id, owner_id)
+        task = asyncio.create_task(_maybe_generate(app, project_id, owner_id))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+        await task
 
 
 async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:

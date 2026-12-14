@@ -13,8 +13,13 @@ import {
   followImprovement,
   suggestText,
   IMPROVE_POLL_MS,
+  builderAskHref,
+  builderAskText,
+  copyBuilderRequest,
   type ImprovePanelViewProps,
 } from "@/components/studio/improve-panel";
+import { askPrefill } from "@/lib/builder-ask";
+import { Composer } from "@/components/studio/composer";
 import { ChangesList } from "@/components/studio/project-changes";
 import { FeedbackList, type FeedbackListProps } from "@/components/studio/project-feedback";
 import { SavedTestsView, knownFailing, type SavedTestsViewProps } from "@/components/studio/saved-tests";
@@ -163,6 +168,59 @@ describe("Improve review", () => {
     expect(noRetry).not.toContain("Try again");
   });
 
+  it("turns a failure rules can't fix into a builder request, prefilled", () => {
+    const reason = "It needs a refund tool <b>now</b> & more.";
+    const failed = imp({
+      status: "failed",
+      error: "The improver couldn't fix this with rules alone: It needs a refund tool. Change the plan in the builder instead.",
+      canRetry: false,
+      builderRequest: reason,
+    });
+    const h = html({ projectId: "prj 1", employee: true, latest: { improvement: failed, waitingFixes: 0, suggest: false } });
+    const text = "My agent's tests fail and learned rules can't fix it: It needs a refund tool <b>now</b> & more. Please change the plan so it can.";
+    expect(builderAskText(reason)).toBe(text);
+    const href = builderAskHref("prj 1", reason);
+    expect(href).toBe(`/agents/new/prj%201?ask=${encodeURIComponent(text)}`);
+    expect(h).toContain("Open the builder");
+    const shown = /href="([^"]*)"/.exec(h.slice(h.indexOf("Builder request")))?.[1];
+    expect(shown?.replaceAll("&#x27;", "'").replaceAll("&amp;", "&")).toBe(href);
+    // the reason is model text: shown escaped, as plain text
+    expect(h).toContain("It needs a refund tool &lt;b&gt;now&lt;/b&gt; &amp; more.");
+    expect(h).not.toContain("<b>now</b>");
+    // the builder's composer starts with it; the owner still presses Send
+    expect(askPrefill(new URLSearchParams(href.split("?")[1]))).toBe(text);
+    expect(askPrefill(new URLSearchParams(""))).toBe("");
+    expect(askPrefill(new URLSearchParams(`ask=${"x".repeat(5000)}`)).length).toBe(2000);
+    // no builder request: no button
+    expect(html({ projectId: "p1", employee: true, latest: { improvement: { ...failed, builderRequest: null }, waitingFixes: 0, suggest: false } })).not.toContain("Open the builder");
+    expect(h).not.toContain("Copy request");
+  });
+
+  it("offers a chat or io agent's builder request to copy, not the builder (closed after approval)", async () => {
+    const reason = "It needs a refund tool <b>now</b> & more.";
+    const failed = imp({ status: "failed", error: "x", canRetry: false, builderRequest: reason });
+    const h = html({ projectId: "p1", latest: { improvement: failed, waitingFixes: 0, suggest: false } });
+    expect(h).not.toContain("Open the builder");
+    expect(h).not.toContain("/agents/new/");
+    expect(h).toContain("Copy request");
+    expect(h).toContain("Changing a built agent&#x27;s plan in the builder is coming later.");
+    expect(h).toContain("It needs a refund tool &lt;b&gt;now&lt;/b&gt; &amp; more.");
+    expect(h).not.toContain("<b>now</b>");
+    // Copy request copies the same message the builder would get
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await copyBuilderRequest(reason);
+    expect(writeText).toHaveBeenCalledWith(builderAskText(reason));
+  });
+
+  it("never prefills a disabled composer", () => {
+    const on = renderToStaticMarkup(createElement(Composer, { placeholder: "Message Zerolag…", onSubmit: () => {}, initialValue: "Please change the plan." }));
+    expect(on).toContain("Please change the plan.");
+    const off = renderToStaticMarkup(createElement(Composer, { placeholder: "This plan is approved.", onSubmit: () => {}, disabled: true, initialValue: "Please change the plan." }));
+    expect(off).not.toContain("Please change the plan.");
+    expect(off).toContain("This plan is approved.");
+  });
+
   it("shows Improve and the suggest banner when nothing is open", () => {
     const h = html({ latest: { improvement: null, waitingFixes: 4, suggest: true } });
     expect(h).toContain(">Improve<");
@@ -181,6 +239,26 @@ describe("Improve review", () => {
 
   it("reads counts without a proposed version", () => {
     expect(compareText(imp({ proposedVersion: null }))).toBe("v5: 14/17 → candidate: 16/17");
+  });
+});
+
+describe("Improving by itself in the panel", () => {
+  it("says what started an improvement the agent started by itself", () => {
+    expect(html({ latest: { improvement: imp({ trigger: "weekly" }), waitingFixes: 0, suggest: false } })).toContain(
+      "Started by itself: the weekly check found a test that broke",
+    );
+    expect(html({ latest: { improvement: imp({ status: "running", stage: "Writing new rules", trigger: "tidy" }), waitingFixes: 0, suggest: false } })).toContain(
+      "Started by itself: a rule nobody needed for 90 days",
+    );
+    expect(html({ latest: { improvement: imp({ trigger: "owner" }), waitingFixes: 0, suggest: false } })).not.toContain("Started by");
+  });
+
+  it("shows why a waiting proposal asks, above Approve", () => {
+    const reason = "Its rules are about actions that reach outside or about approvals.";
+    const h = html({ latest: { improvement: imp({ askReason: reason, trigger: "fixes" }), waitingFixes: 0, suggest: false } });
+    expect(h).toContain(reason);
+    expect(h.indexOf(reason)).toBeLessThan(h.indexOf(">Approve<"));
+    expect(html()).not.toContain("reach outside");
   });
 });
 

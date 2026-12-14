@@ -906,3 +906,151 @@ def test_0036_backfills_deploy_events() -> None:
         run("SELECT to_regclass('deploy_events') IS NULL AND to_regclass('notices') IS NULL")
     ) == [(True,)]
     command.upgrade(cfg, "head")
+
+
+def test_0037_marks_old_agent_moves_as_rollbacks() -> None:
+    """Until 0037 the agent moved itself only to roll back: those events read `rollback`; the
+    owner's don't. Approved improvements were the owner's. The downgrade undoes it."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0036")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+            "transcript, created_at, updated_at) VALUES ('p1', 'u1', 't', 'p', "
+            "'ready', '[]', '[]', now(), now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO deploy_events (id, project_id, owner_id, version_number, build_id, "
+            "actor, at) VALUES ('d1', 'p1', 'u1', 2, NULL, 'owner', now()), "
+            "('d2', 'p1', 'u1', 1, NULL, 'agent', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_versions (id, project_id, owner_id, number, build_id, "
+            "prd_version, rules, kind, summary, created_at) VALUES "
+            "('e1', 'p1', 'u1', 1, NULL, 1, '', 'plan', 's', now())"
+        )
+    )
+    asyncio.run(
+        run(
+            "INSERT INTO improvements (id, project_id, owner_id, status, attempt, "
+            "base_version_id, old_rules, live_passed, live_total, candidate_passed, "
+            "candidate_total, regressions, feedback_ids, trigger, created_at) VALUES "
+            "('i1', 'p1', 'u1', 'approved', 1, 'e1', '', 0, 0, 0, 0, 0, '[]', 'owner', now()), "
+            "('i2', 'p1', 'u1', 'failed', 1, 'e1', '', 0, 0, 0, 0, 0, '[]', 'owner', now())"
+        )
+    )
+    command.upgrade(cfg, "0037")
+    assert asyncio.run(run("SELECT id, actor, rollback FROM deploy_events ORDER BY id")) == [
+        ("d1", "owner", False),
+        ("d2", "agent", True),
+    ]
+    assert asyncio.run(run("SELECT id, released_by FROM improvements ORDER BY id")) == [
+        ("i1", "owner"),
+        ("i2", None),
+    ]
+    assert (
+        asyncio.run(run("SELECT auto_started FROM agent_autonomy")) == []
+    )  # no rows; the column defaults to 0
+    command.downgrade(cfg, "0036")
+    assert asyncio.run(run("SELECT id, actor FROM deploy_events ORDER BY id")) == [
+        ("d1", "owner"),
+        ("d2", "agent"),
+    ]
+    command.upgrade(cfg, "head")
+
+
+def test_0038_gives_every_chat_io_and_employee_agent_an_autonomy_row() -> None:
+    """Agents made before rows were made for them get the default (Earned, Suggest); a task
+    agent, a project without a plan and an existing row are left alone."""
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+
+    async def run(sql: str) -> list:
+        engine = create_async_engine(migrate_url)
+        async with engine.begin() as conn:
+            result = await conn.execute(text(sql))
+            rows = result.all() if result.returns_rows else []
+        await engine.dispose()
+        return rows
+
+    command.upgrade(cfg, "0037")
+    asyncio.run(
+        run(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "VALUES ('u1', 'a@x.io', 'x', now())"
+        )
+    )
+    for pid in ("chat", "io", "emp", "task", "bare", "off", "old"):
+        asyncio.run(
+            run(
+                "INSERT INTO projects (id, owner_id, title, prompt, status, messages, "
+                f"transcript, created_at, updated_at) VALUES ('{pid}', 'u1', 't', 'p', "
+                "'ready', '[]', '[]', now(), now())"
+            )
+        )
+    plans = [
+        ("chat", 1, "chat"),
+        ("io", 1, "io"),
+        ("emp", 1, "employee"),
+        ("task", 1, "task"),
+        ("off", 1, "chat"),
+        ("old", 1, "task"),  # the latest plan decides
+        ("old", 2, "chat"),
+    ]
+    for pid, version, template in plans:
+        asyncio.run(
+            run(
+                "INSERT INTO prd_versions (id, project_id, owner_id, version, data, created_at) "
+                f"VALUES ('{pid}{version}', '{pid}', 'u1', {version}, "
+                f'\'{{"template": "{template}"}}\', now())'
+            )
+        )
+    asyncio.run(
+        run(
+            "INSERT INTO agent_autonomy (project_id, owner_id, mode, standing, clean_releases, "
+            "pools_status, paused_after_rollbacks, auto_started, created_at, updated_at) VALUES "
+            "('off', 'u1', 'off', 'suggest', 0, 'none', false, 0, now(), now())"
+        )
+    )
+    command.upgrade(cfg, "0038")
+    assert asyncio.run(
+        run("SELECT project_id, mode, standing FROM agent_autonomy ORDER BY project_id")
+    ) == [
+        ("chat", "earned", "suggest"),
+        ("emp", "earned", "suggest"),
+        ("io", "earned", "suggest"),
+        ("off", "off", "suggest"),
+        ("old", "earned", "suggest"),
+    ]
+    command.downgrade(cfg, "0037")
+    command.upgrade(cfg, "head")

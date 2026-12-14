@@ -20,8 +20,18 @@ const ICON: Record<Need["kind"], { icon: LucideIcon; tint: string }> = {
 const key = (n: Need, i: number) =>
   `${n.kind}-${"notice_id" in n ? n.notice_id : "agent_id" in n && n.agent_id ? n.agent_id : "app" in n ? `${n.app}-${n.label ?? ""}` : ""}-${i}`;
 
+/** Notices shown in Needs you, newest first; older ones stay in each agent's Learning tab. */
+export const MAX_NOTICES = 10;
+
+/** The needs to show: every other kind, and the first `MAX_NOTICES` notices. */
+export function shownNeeds(needs: Need[]): Need[] {
+  let notices = 0;
+  return needs.filter((n) => n.kind !== "notice" || ++notices <= MAX_NOTICES);
+}
+
 /** What needs the person now: one row per thing, each linking to where it is handled. */
-export function NeedsYou({ needs }: { needs: Need[] }) {
+export function NeedsYou({ needs: all }: { needs: Need[] }) {
+  const needs = shownNeeds(all);
   return (
     <section aria-labelledby="needs-h">
       <h2 id="needs-h" className="mb-3.5 text-[17px] font-bold tracking-tight text-text">

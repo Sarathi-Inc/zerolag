@@ -1,7 +1,52 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import { revertToVersion } from "@/lib/data";
 import { feedHref, feedText, openNotice, type FeedItem } from "@/lib/home";
+import { ConfirmDialog } from "@/components/studio/confirm-dialog";
+import { undoQuestion } from "@/components/studio/release-watch";
+import { Button } from "@/components/ui/button";
+
+/** Undo a release the agent made by itself: the same revert as Go back, to the version it was
+ *  released over. */
+export async function undoReleased(item: Pick<FeedItem, "agent_id" | "undo_to">) {
+  if (!item.agent_id || item.undo_to == null) return;
+  return revertToVersion(item.agent_id, item.undo_to);
+}
+
+/** Undo on a release made by itself, asked first. */
+function UndoRelease({ item }: { item: FeedItem }) {
+  const [asking, setAsking] = useState(false);
+  const [done, setDone] = useState(false);
+  if (item.undo_to == null || !item.agent_id || done) return null;
+  return (
+    <>
+      <Button size="sm" variant="secondary" className="mt-1.5" onClick={() => setAsking(true)}>
+        Undo
+      </Button>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title={undoQuestion(item.undo_to)}
+        description="History is kept: going back is added to the list, and you can switch again."
+        confirmLabel="Undo"
+        onConfirm={async () => {
+          try {
+            await undoReleased(item);
+            openNotice(item.notice_id);
+            setDone(true);
+            toast.success(`Went back to v${item.undo_to}.`);
+          } catch (e) {
+            toast.error(errorMessage(e, "Zerolag couldn't go back — try again."));
+          }
+        }}
+      />
+    </>
+  );
+}
 
 const TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
 const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
@@ -43,7 +88,7 @@ export function RecentActivity({ feed }: { feed: FeedItem[] }) {
               >
                 {initials(item.agent_name)}
               </span>
-              <p>
+              <div>
                 <time dateTime={item.at} className="mb-0.5 block font-mono text-[11.5px] font-medium text-ink-3">
                   {when(item.at)}
                 </time>
@@ -54,7 +99,8 @@ export function RecentActivity({ feed }: { feed: FeedItem[] }) {
                 >
                   {feedText(item)}
                 </Link>
-              </p>
+                {item.notice_kind === "released" ? <UndoRelease item={item} /> : null}
+              </div>
             </li>
           ))}
         </ol>

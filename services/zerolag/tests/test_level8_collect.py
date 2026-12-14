@@ -348,3 +348,80 @@ async def test_thumbs_down_counts_runs_not_feedback_items(app, fleet):
         stats = await collect.window_stats(s, pid, 2, T0, None)
     assert stats.thumbs_down == 2
     assert stats.thumbs_down < watch.COUNT_MIN
+
+
+# --- plan 3 carry-overs -----------------------------------------------------------------------
+
+
+def _job_row(employee, oid, pid, created, ended, status="done") -> AssistantJob:
+    return AssistantJob(
+        thread_id=employee.chat_thread_id,
+        owner_id=oid,
+        agent_id=pid,
+        kind="employee",
+        model="m",
+        max_steps=5,
+        max_usd=Decimal(1),
+        max_seconds=60,
+        input_json="x",
+        status=status,
+        created_at=created,
+        ended_at=ended,
+    )
+
+
+async def test_declined_approval_counts_for_one_job(app):
+    """Two jobs overlap; the declined action belongs to the one that started last of those
+    running when it was declined."""
+    oid = await _owner(app)
+    employee = await _employee(app, oid)
+    pid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        first = _job_row(employee, oid, pid, T0, T0 + timedelta(minutes=10))
+        second = _job_row(employee, oid, pid, T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+        s.add_all([first, second])
+        s.add(
+            Approval(
+                owner_id=oid,
+                agent_id=pid,
+                status="rejected",
+                dedupe_key="d1",
+                expires_at=T0 + timedelta(days=1),
+                decided_at=T0 + timedelta(minutes=7),
+            )
+        )
+        await s.commit()
+        first_id, second_id = first.id, second.id
+    assert await collect.collect(app, pid, NOW) == 2
+    rows = {r.run_id: r for r in await _rows(app, pid)}
+    assert (rows[first_id].refused, rows[second_id].refused) == (0, 1)
+
+
+async def test_many_runs_between_ticks_are_logged(app, fleet, monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(collect, "PAGE_LIMIT", 2)
+    monkeypatch.setattr(collect, "MAX_PAGES", 2)
+    pid, _oid, agent = await _agent(app, fleet)
+    agent.runs = [_raw(n) for n in range(5)]  # more than 2 pages of 2
+    with caplog.at_level(logging.WARNING, logger="zerolag.autonomy.collect"):
+        assert await collect.collect(app, pid, NOW) == 4
+    lines = [r.getMessage() for r in caplog.records if r.name == "zerolag.autonomy.collect"]
+    assert len(lines) == 1 and pid in lines[0]
+
+    # an AI employee's jobs: more than one tick takes
+    caplog.clear()
+    monkeypatch.setattr(collect, "JOBS_MAX", 3)
+    oid = await _owner(app)
+    employee = await _employee(app, oid)
+    epid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        for i in range(4):
+            start = T0 + timedelta(minutes=i)
+            s.add(_job_row(employee, oid, epid, start, start + timedelta(seconds=30)))
+        await s.commit()
+    with caplog.at_level(logging.WARNING, logger="zerolag.autonomy.collect"):
+        assert await collect.collect(app, epid, NOW) == 3
+        assert await collect.collect(app, epid, NOW) == 1  # the rest next tick
+    lines = [r.getMessage() for r in caplog.records if r.name == "zerolag.autonomy.collect"]
+    assert len(lines) == 1 and epid in lines[0]
