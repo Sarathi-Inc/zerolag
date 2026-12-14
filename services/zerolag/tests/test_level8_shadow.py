@@ -343,7 +343,7 @@ async def test_canary_two_bad_jobs_roll_back(app, monkeypatch):
             select(DeployEvent).where(DeployEvent.project_id == pid).order_by(DeployEvent.at.desc())
         )
     assert row.standing == "suggest"
-    assert (last.version_number, last.actor) == (1, "agent")
+    assert (last.version_number, last.actor, last.rollback) == (1, "agent", True)
 
 
 async def test_canary_clean_moves_to_watching(app, monkeypatch):

@@ -142,7 +142,15 @@ async def revert_to(
         if actor == "owner":
             await _undo_watch(db, app, project.id, current)
         if employee:  # its jobs read the pinned rules from now
-            await history.record_live(db, project.id, project.owner_id, version.number, None, actor)
+            await history.record_live(
+                db,
+                project.id,
+                project.owner_id,
+                version.number,
+                None,
+                actor,
+                rollback=actor == "agent",  # the agent reverts only to roll back
+            )
         runtime = await db.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
         deployed = runtime is not None and runtime.deployed_status == "running"
         build_id = version.build_id
@@ -154,7 +162,7 @@ async def revert_to(
     if deployed:
         try:
             # "owner" is the default (the owner's redeploy is called as it always was)
-            moved_by = {} if actor == "owner" else {"actor": actor}
+            moved_by = {} if actor == "owner" else {"actor": actor, "rollback": True}
             await deploy._start_deploy(app, project_id, False, build_id=build_id, **moved_by)
         except deploy._NotReady:
             raise Refused(409, deploy.NOT_READY_MESSAGE) from None

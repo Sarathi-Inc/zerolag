@@ -21,8 +21,18 @@ from zerolag.autonomy.models import Notice
 log = logging.getLogger(__name__)
 
 # Kinds that are emailed and shown in Home's "Needs you"; the rest are in-app, in the feed.
-EMAILED = ("rolled_back", "rollback_failed", "shadow_failed", "canary_failed", "paused")
-IN_APP = ("watch_report", "rebuild_warning")
+EMAILED = (
+    "rolled_back",
+    "rollback_failed",
+    "shadow_failed",
+    "canary_failed",
+    "paused",
+    "released",
+    "needs_you",
+    "builder_request",
+    "judge_check",
+)
+IN_APP = ("watch_report", "rebuild_warning", "promoted", "drift")
 DRAIN_BATCH = 20
 MAX_TRIES = 3
 # Wait after the 1st and 2nd failed tries; the 3rd failure marks the email failed.

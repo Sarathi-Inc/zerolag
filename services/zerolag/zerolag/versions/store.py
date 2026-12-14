@@ -89,6 +89,9 @@ async def add_version(
     settings: Any,
     summary: str | None = None,
     copy_cases: bool = True,
+    *,
+    actor: str = "owner",
+    reason: str | None = None,
 ) -> AgentVersion:
     """Make a ready build the project's next version, note it in the Changes list, clear the
     pin and copy the build's own test cases into the saved set. The caller holds the
@@ -110,7 +113,14 @@ async def add_version(
     db.add(version)
     await db.flush()
     await record_change(
-        db, build.project_id, build.owner_id, "version", summary, version_number=version.number
+        db,
+        build.project_id,
+        build.owner_id,
+        "version",
+        summary,
+        version_number=version.number,
+        actor=actor,
+        reason=reason,
     )
     project = await db.get(Project, build.project_id)
     if project is not None:
@@ -128,6 +138,9 @@ async def add_employee_version(
     rules: str,
     kind: str,
     summary: str | None = None,
+    *,
+    actor: str = "owner",
+    reason: str | None = None,
 ) -> AgentVersion:
     """Make plan `prd_version` with learned `rules` an AI employee's next version (it is never
     built), note it in the Changes list and clear the pin. No test cases are copied: an
@@ -145,7 +158,16 @@ async def add_employee_version(
     )
     db.add(version)
     await db.flush()
-    await record_change(db, project_id, owner_id, "version", summary, version_number=version.number)
+    await record_change(
+        db,
+        project_id,
+        owner_id,
+        "version",
+        summary,
+        version_number=version.number,
+        actor=actor,
+        reason=reason,
+    )
     project = await db.get(Project, project_id)
     if project is not None:
         project.current_version_id = None

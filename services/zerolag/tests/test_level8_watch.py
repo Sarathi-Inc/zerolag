@@ -303,7 +303,7 @@ async def test_rules_release_that_gets_worse_rolls_back(
     assert (await runtime(app, pid)).deployed_build_id == b1
     async with app.state.sessionmaker() as s:
         last = await history.last_event(s, pid)
-        assert (last.version_number, last.actor) == (1, "agent")
+        assert (last.version_number, last.actor, last.rollback) == (1, "agent", True)
         change = await s.scalar(
             select(AgentChange)
             .where(AgentChange.project_id == pid, AgentChange.kind == "revert")

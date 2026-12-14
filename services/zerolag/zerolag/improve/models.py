@@ -19,8 +19,9 @@ from zerolag.db import Base
 from zerolag.ids import new_id
 
 IMPROVEMENT_STATUSES = ("running", "review", "failed", "approved", "discarded")
-# What started it: the owner, or (Level 8) new fixes, the weekly check or drift.
-IMPROVEMENT_TRIGGERS = ("owner", "fixes", "weekly", "drift")
+# What started it: the owner, or (Level 8) new fixes, the weekly check, drift or a clean-up.
+IMPROVEMENT_TRIGGERS = ("owner", "fixes", "weekly", "drift", "tidy")
+RELEASERS = ("owner", "agent")
 
 
 def _now() -> datetime:
@@ -37,6 +38,10 @@ class Improvement(Base):
         CheckConstraint(_in("status", IMPROVEMENT_STATUSES), name="ck_improvements_status"),
         CheckConstraint("attempt BETWEEN 1 AND 3", name="ck_improvements_attempt"),
         CheckConstraint(_in("trigger", IMPROVEMENT_TRIGGERS), name="ck_improvements_trigger"),
+        CheckConstraint(
+            f"released_by IS NULL OR {_in('released_by', RELEASERS)}",
+            name="ck_improvements_released_by",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("imp"))
@@ -77,3 +82,9 @@ class Improvement(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Level 8 plan 3: the improver's own short reason when rules can't fix it (untrusted model
+    # text: shown in Zerolag only, never emailed), who released it, and why an agent at
+    # Automatic still asked.
+    builder_request: Mapped[str | None] = mapped_column(Text, default=None)
+    released_by: Mapped[str | None] = mapped_column(String, default=None)
+    ask_reason: Mapped[str | None] = mapped_column(Text, default=None)

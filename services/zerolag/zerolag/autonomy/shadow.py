@@ -92,6 +92,7 @@ async def release(
     plan: EmployeePlan,
     improvement_id: str | None,
     gate_passed: bool | None,
+    actor: str = "owner",
 ) -> str:
     """An approved employee version starts its shadow (the previous version stays pinned) or,
     when it reaches nothing outside, its canary (it is current from now). Returns the sentence
@@ -113,7 +114,7 @@ async def release(
         db.add(watch)
         await db.flush()
         return APPROVE_SHADOW.format(n=n, p=p)
-    event = await history.record_live(db, project.id, project.owner_id, n, None, "owner")
+    event = await history.record_live(db, project.id, project.owner_id, n, None, actor)
     watch.stage, watch.state, watch.started_at = "canary", {"canary": []}, event.at
     db.add(watch)
     await db.flush()

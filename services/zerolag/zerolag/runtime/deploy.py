@@ -256,6 +256,7 @@ class _Plan:
     webhook_secret: str | None = field(default=None, repr=False)
     new_secret: bool = False
     actor: str = "owner"  # who moved the agent to this build (its deploy history)
+    rollback: bool = False  # the agent's own rollback (never watched)
 
 
 async def _build_to_deploy(
@@ -297,6 +298,7 @@ async def _prepare(
     rotate_secret: bool = False,
     build_id: str | None = None,
     actor: str = "owner",
+    rollback: bool = False,
 ) -> _Plan:
     """The quick part, answered to the request: check the build, fix the slug, choose the
     key (kept from the running container unless it is new or rotated) and, for a `task`
@@ -350,6 +352,7 @@ async def _prepare(
             webhook_secret=secret,
             new_secret=new_secret,
             actor=actor,
+            rollback=rollback,
         )
         runtime.deployed_status = "deploying"
         # Stored now: the key is shown in this answer, before the agent has started.
@@ -444,7 +447,9 @@ async def _record_live(s: Any, plan: _Plan) -> None:
     last = await history.last_event(s, plan.project_id)
     if last is not None and last.version_number == number:
         return
-    await history.record_live(s, plan.project_id, plan.owner_id, number, plan.build_id, plan.actor)
+    await history.record_live(
+        s, plan.project_id, plan.owner_id, number, plan.build_id, plan.actor, rollback=plan.rollback
+    )
 
 
 async def _deploy(
@@ -455,10 +460,11 @@ async def _deploy(
     rotate_secret: bool = False,
     build_id: str | None = None,
     actor: str = "owner",
+    rollback: bool = False,
 ) -> None:
     """`_prepare`, whose outcome answers the request through `ready`, then `_finish`."""
     try:
-        plan = await _prepare(app, project_id, rotate_key, rotate_secret, build_id, actor)
+        plan = await _prepare(app, project_id, rotate_key, rotate_secret, build_id, actor, rollback)
         async with app.state.sessionmaker() as s:
             runtime = await s.get(AgentRuntime, plan.runtime_id)
             assert runtime is not None
@@ -580,16 +586,18 @@ async def _start_deploy(
     rotate_secret: bool = False,
     build_id: str | None = None,
     actor: str = "owner",
+    rollback: bool = False,
 ) -> tuple[AgentRuntime, str | None, str | None]:
     """Start a deploy; answer as soon as its quick part is done (the rest carries on):
     the runtime, and the key and webhook secret when they were made. `actor` is who moved the
-    agent ("agent" for a rollback), kept in the deploy history."""
+    agent ("agent" for a rollback or an automatic release, `rollback` telling them apart),
+    kept in the deploy history."""
     ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     ready.add_done_callback(_retrieve_future)
     _track(
         app,
         project_id,
-        _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id, actor),
+        _deploy(app, project_id, rotate_key, ready, rotate_secret, build_id, actor, rollback),
     )
     return await asyncio.shield(ready)
 

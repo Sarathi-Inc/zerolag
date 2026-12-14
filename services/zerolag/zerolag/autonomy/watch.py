@@ -1,8 +1,8 @@
 """Watch windows (Level 8): every release is watched on real runs, and a rules-only release
 that makes things worse is rolled back by itself.
 
-- A new deploy event (the owner's deploy, rebuild, approval or revert; never the agent's own
-  rollback) opens a watch: `rules` for an approved improvement on the same plan as the
+- A new deploy event (the owner's deploy, rebuild, approval or revert, or an automatic
+  release; never the agent's own rollback) opens a watch: `rules` for an approved improvement on the same plan as the
   version before it, live for the first time; `owner` otherwise. A watch still open closes
   `replaced`: the agent never rolls back to a version the owner has moved off.
 - Judged once the new version has `JUDGE_MIN_RUNS` runs, against the previous version's last
@@ -183,8 +183,9 @@ async def close_open(db: AsyncSession, project_id: str, outcome: str, now: datet
 async def open_for_event(db: AsyncSession, event: DeployEvent) -> ReleaseWatch | None:
     """The watch on the release `event` made, or None: the agent's own rollback, the agent's
     first version (nothing to compare it with), or the same version again. Any open watch
-    closes `replaced`. The caller commits."""
-    if event.actor == "agent":
+    closes `replaced`. An automatic release (actor `agent`, not a rollback) is watched like the
+    owner's approval. The caller commits."""
+    if event.rollback:
         return None
     before = await db.scalar(
         select(DeployEvent)
