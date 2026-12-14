@@ -10,6 +10,8 @@ from zerolag.improve import gate as gate_mod
 from zerolag.improve import run as improve_run
 from zerolag.improve.gate import (
     BLOCKING_FOR_OWNER,
+    MAX_TOTAL_RATIO,
+    RULE_TEXT,
     RULES,
     GateInputs,
     evaluate_gate,
@@ -350,7 +352,8 @@ async def test_approve_needs_accept_for_warnings(app, monkeypatch):
     r = await c.post(_url(pid, f"/{row.id}/approve"), json={})
     assert r.status_code == 409
     assert r.json()["detail"] == (
-        "This proposal has warnings: it costs or takes over 20% more than the live version. "
+        "This proposal has warnings: it costs or takes over 20% more than the live version on "
+        "tests both pass, or over twice as much overall. "
         "Approve again to accept them."
     )
     async with app.state.sessionmaker() as s:
@@ -520,3 +523,139 @@ def test_reach_ignores_tool_order():
 
     assert improve_run._reach_view(files("a", "b")) == improve_run._reach_view(files("b", "a"))
     assert improve_run._reach_view(files("a", "b")) != improve_run._reach_view(files("a", "c"))
+
+
+def test_fixed_cases_costing_far_more_fail():
+    # a rule that costs 5x on the kind of question it fixes, with no case of that kind that both
+    # versions pass: the 2x bound over every entry still catches it
+    assert MAX_TOTAL_RATIO == 2.0
+    fixed = entry(live=False, liveCost=0.01, candidateCost=0.05)
+    steady = entry(liveCost=0.01, candidateCost=0.01)
+    r = evaluate_gate(inputs([fixed, steady]))
+    assert r.failed_rule == "cost_time"
+    slow = entry(live=False, liveSeconds=2.0, candidateSeconds=10.0)
+    assert evaluate_gate(inputs([slow, entry()])).failed_rule == "cost_time"
+
+
+def test_this_rounds_eval_figures_pass():
+    # the loop evals' Ticket writer and Reply writer: +31% cost, +26% time over every entry,
+    # no rise on the cases both versions pass
+    tickets = [
+        entry(
+            live=False,
+            liveCost=0.01224,
+            candidateCost=0.025088,
+            liveSeconds=2.21,
+            candidateSeconds=3.33,
+        ),
+        entry(
+            live=False,
+            liveCost=0.039044,
+            candidateCost=0.026728,
+            liveSeconds=5.86,
+            candidateSeconds=4.18,
+        ),
+        entry(
+            live=False,
+            liveCost=0.012932,
+            candidateCost=0.025098,
+            liveSeconds=2.60,
+            candidateSeconds=3.16,
+        ),
+        entry(
+            pool="hidden",
+            live=False,
+            liveCost=0.012868,
+            candidateCost=0.025044,
+            liveSeconds=2.95,
+            candidateSeconds=4.30,
+        ),
+        entry(
+            pool="hidden",
+            live=False,
+            liveCost=0.01397,
+            candidateCost=0.02478,
+            liveSeconds=3.68,
+            candidateSeconds=2.92,
+        ),
+        entry(
+            pool="core",
+            coreRuns=[True] * 3,
+            liveCost=0.011742,
+            candidateCost=0.011558,
+            liveSeconds=2.61,
+            candidateSeconds=1.46,
+        ),
+        entry(
+            pool="core",
+            coreRuns=[True] * 3,
+            liveCost=0.011954,
+            candidateCost=0.0116,
+            liveSeconds=2.12,
+            candidateSeconds=1.20,
+        ),
+    ]
+    assert evaluate_gate(inputs(tickets)).passed
+    replies = [
+        entry(
+            live=False,
+            liveCost=0.012454,
+            candidateCost=0.014092,
+            liveSeconds=3.15,
+            candidateSeconds=3.94,
+        ),
+        entry(
+            live=False,
+            liveCost=0.012012,
+            candidateCost=0.01422,
+            liveSeconds=2.27,
+            candidateSeconds=3.85,
+        ),
+        entry(
+            live=False,
+            liveCost=0.012866,
+            candidateCost=0.013084,
+            liveSeconds=2.95,
+            candidateSeconds=2.77,
+        ),
+        entry(
+            pool="hidden",
+            live=False,
+            liveCost=0.012814,
+            candidateCost=0.014132,
+            liveSeconds=2.66,
+            candidateSeconds=4.01,
+        ),
+        entry(
+            pool="hidden",
+            live=False,
+            liveCost=0.012632,
+            candidateCost=0.01356,
+            liveSeconds=2.48,
+            candidateSeconds=3.01,
+        ),
+        entry(
+            pool="core",
+            coreRuns=[True] * 3,
+            liveCost=0.01101,
+            candidateCost=0.011238,
+            liveSeconds=0.94,
+            candidateSeconds=0.99,
+        ),
+        entry(
+            pool="core",
+            coreRuns=[True] * 3,
+            liveCost=0.011056,
+            candidateCost=0.011304,
+            liveSeconds=1.12,
+            candidateSeconds=0.99,
+        ),
+    ]
+    assert evaluate_gate(inputs(replies)).passed
+
+
+def test_the_cost_sentence_names_both_bounds():
+    assert RULE_TEXT["cost_time"] == (
+        "it costs or takes over 20% more than the live version on tests both pass, "
+        "or over twice as much overall"
+    )

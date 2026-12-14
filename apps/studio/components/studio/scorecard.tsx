@@ -9,7 +9,7 @@ const RULE_TEXT: Record<string, string> = {
   regression: "it breaks tests that passed before",
   quality: "its replies score lower than the live version's",
   anchors: "the scorer disagrees with your own ratings",
-  cost_time: "it costs or takes over 20% more than the live version",
+  cost_time: "it costs or takes over 20% more than the live version on tests both pass, or over twice as much overall",
   reach: "it changes more than the learned rules",
   size: "it changes too many rules",
   clean: "a rule talks about tests or approvals",

@@ -51,7 +51,9 @@ describe("Scorecard", () => {
   it("shows the failed rule in plain words", () => {
     const h = html(card({ failedRule: "core", failed: ["core", "gain"] }));
     expect(h).toContain("Didn&#x27;t pass: a core test failed");
-    expect(ruleText("cost_time")).toBe("it costs or takes over 20% more than the live version");
+    expect(ruleText("cost_time")).toBe(
+      "it costs or takes over 20% more than the live version on tests both pass, or over twice as much overall",
+    );
   });
 
   it("says when core tests fail on the live version too, as a warning", () => {
