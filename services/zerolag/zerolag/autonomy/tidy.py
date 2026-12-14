@@ -10,9 +10,10 @@ gone).
 
 `stale_item`: a learned rule whose exact text has been in every version of the last
 `RULE_DAYS` days (it was already in the version live `RULE_DAYS` ago) and that no approved
-improvement wrote since. The loop proposes removing it (trigger `tidy`, at most once per
-`TIDY_EVERY`): one `remove` operation, no improver call, measured and gated as usual. Such a
-proposal always waits for the owner (`TIDY_SENTENCE`)."""
+improvement wrote since, and whose removal the owner didn't discard in that time (discarding a
+removal keeps the rule and starts its 90 days again). The loop proposes removing it (trigger
+`tidy`, at most once per `TIDY_EVERY`): one `remove` operation, no improver call, measured and
+gated as usual. Such a proposal always waits for the owner (`TIDY_SENTENCE`)."""
 
 import logging
 from datetime import datetime, timedelta
@@ -159,6 +160,7 @@ async def stale_item(db: AsyncSession, project_id: str, now: datetime) -> str | 
             return None
         have = set(await _items(db, v))
         candidates = [t for t in candidates if t in have]
+    # Rarely reachable (the item was in every version since the cutoff), kept as the spec's rule.
     written: set[str] = set()
     for row in await db.scalars(
         select(Improvement).where(
@@ -169,7 +171,19 @@ async def stale_item(db: AsyncSession, project_id: str, now: datetime) -> str | 
     ):
         old = set(rule_items(row.old_rules or ""))
         written |= {t for t in rule_items(row.new_rules or "") if t not in old}
-    return next((t for t in candidates if t not in written), None)
+    # A removal the owner discarded means they kept the rule: its 90 days start again then.
+    kept: set[str] = set()
+    for row in await db.scalars(
+        select(Improvement).where(
+            Improvement.project_id == project_id,
+            Improvement.trigger == "tidy",
+            Improvement.status == "discarded",
+            Improvement.finished_at > cutoff,
+        )
+    ):
+        new = set(rule_items(row.new_rules or ""))
+        kept |= {t for t in rule_items(row.old_rules or "") if t not in new}
+    return next((t for t in candidates if t not in written and t not in kept), None)
 
 
 def remove_op(rules: str, item: str) -> list[dict[str, Any]] | None:

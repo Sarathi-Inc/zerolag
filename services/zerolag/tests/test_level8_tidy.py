@@ -308,3 +308,36 @@ async def test_the_watcher_cleans_candidates_once_a_day(app, monkeypatch):
     await watcher.run_watch(app, now + timedelta(minutes=5))
     await watcher.run_watch(app, now + timedelta(days=1))
     assert calls == [now, now + timedelta(days=1)]
+
+
+async def _discard(app, iid, at) -> None:
+    """The owner's Discard, as the route stores it."""
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Improvement, iid)
+        row.status, row.finished_at = "discarded", at
+        await s.commit()
+
+
+async def test_a_rule_the_owner_kept_restarts_its_90_days(app, monkeypatch):
+    _oid, pid, _v2, _judge = await _agent(app, monkeypatch, tables=(FIXED[0], FIXED[0]))
+    await _with_rules(app, pid, RULES, [100, 60])
+    now = _now()
+    assert await loop.consider(app, pid, now) == "tidy"
+    await _idle()
+    (row,) = await _improvements(app, pid)
+    assert row.new_rules == "- Mention the order number."  # removing "Keep replies short."
+    await _discard(app, row.id, now)
+
+    # the owner kept it: 30 days on, the agent doesn't ask about that rule again
+    later = now + timedelta(days=31)
+    async with app.state.sessionmaker() as s:
+        assert await tidy.stale_item(s, pid, later) == "Mention the order number."
+    assert await loop.consider(app, pid, later) == "tidy"
+    await _idle()
+    second = (await _improvements(app, pid))[-1]
+    assert "Keep replies short." in second.new_rules
+    # 90 days after the owner kept it, it may be asked about again
+    await _discard(app, second.id, later)
+    async with app.state.sessionmaker() as s:
+        assert await tidy.stale_item(s, pid, later) is None
+        assert await tidy.stale_item(s, pid, now + timedelta(days=91)) == "Keep replies short."
