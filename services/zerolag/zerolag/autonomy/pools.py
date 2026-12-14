@@ -55,11 +55,13 @@ NO_PLAN = "Approve the plan first."
 WRITER_UNREACHED = "Zerolag couldn't reach the model to write tests for this agent. Try again."
 NONE_KEPT = "None of the tests written for this agent caught a broken version of it. Try again."
 GEN_FAILED = "Writing tests for this agent didn't finish. Try again."
-INTERRUPTED = "Writing tests for this agent was interrupted. Try again."
+INTERRUPTED = "Zerolag restarted while writing tests. Try again."
 PARTIAL = (
     "Zerolag kept {core} core and {hidden} hidden tests that catch mistakes; this agent needs at "
     "least {need_core} core and {need_hidden} hidden. Try again to write more."
 )
+FAILED_REAL = "{n} written tests failed on your agent as it is and weren't kept."
+FAILED_REAL_ONE = "1 written test failed on your agent as it is and wasn't kept."
 WROTE = "Zerolag wrote {core} core and {hidden} hidden tests for this agent."
 
 SYSTEM = (
@@ -300,12 +302,24 @@ async def proven(
 ) -> list[dict[str, Any]]:
     """The cases that fail on the broken agent and pass on the real one, in order. Only cases
     with teeth are run on the real agent."""
+    return (await _prove(app, project_id, owner_id, cases))[0]
+
+
+async def _prove(
+    app: Any, project_id: str, owner_id: str, cases: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """(`proven`'s cases, how many with teeth failed on the real agent)."""
     if not cases:
-        return []
+        return [], 0
     bite = [c for c, ok in zip(cases, await teeth(app, project_id, owner_id, cases)) if ok]
     if not bite:
-        return []
-    return [c for c, ok in zip(bite, await holds(app, project_id, owner_id, bite)) if ok]
+        return [], 0
+    kept = [c for c, ok in zip(bite, await holds(app, project_id, owner_id, bite)) if ok]
+    return kept, len(bite) - len(kept)
+
+
+def _failed_real(n: int) -> str:
+    return FAILED_REAL_ONE if n == 1 else FAILED_REAL.format(n=n)
 
 
 # ---- generation in the background
@@ -322,6 +336,16 @@ async def wait_idle() -> None:
     """Wait for every generation going in this process (tests)."""
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
+
+
+async def stop_all() -> None:
+    """Cancel every generation going in this process and wait for them (app shutdown). Each
+    records itself as failed with `INTERRUPTED` and frees the agent's run slot."""
+    tasks = list(_tasks)
+    for t in tasks:
+        t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _spawn(coro: Any) -> None:
@@ -439,6 +463,8 @@ async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
                         need_hidden=READY_HIDDEN,
                     ),
                 )
+            if status == "failed" and have["failed_real"]:
+                error = f"{error} {_failed_real(have['failed_real'])}"
         except (PoolsFailed, CapReached, StartFailed, SearchUnavailable, ConnectionsError) as e:
             status, error = "failed", str(e) or GEN_FAILED
         except asyncio.CancelledError:  # a shutdown: record it, then let the cancel go on
@@ -454,7 +480,8 @@ async def _generate_held(app: Any, project_id: str, owner_id: str) -> None:
 
 async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
     """Write and store the missing pool cases (existing ones are kept); how many core and
-    hidden cases the agent has after. One Changes line notes what was stored."""
+    hidden cases the agent has after, and (`failed_real`) how many written cases with teeth
+    failed on the real agent and were dropped. One Changes line notes what was stored."""
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         plan = await saved.plan_data(db, project_id)
@@ -466,18 +493,22 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
     wanted = {"core": N_CORE, "hidden": N_HIDDEN}
     total = len(rows)
     wrote = {"core": 0, "hidden": 0}
+    failed_real = 0
     for pool in ("core", "hidden"):
         n = wanted[pool] - have[pool]
         if n <= 0 or total >= saved.MAX_SAVED_CASES:  # nothing missing, or no room left
             continue
         written = await write_pool_cases(app, project_id, owner_id, plan, pool, n, existing)
-        kept = await proven(app, project_id, owner_id, written)
+        kept, dropped = await _prove(app, project_id, owner_id, written)
+        failed_real += dropped
         # the toothless, failing-on-the-real-agent and dropped ones, written once more
         if (missing := n - len(kept)) > 0:
             again = await write_pool_cases(
                 app, project_id, owner_id, plan, pool, missing, existing + written
             )
-            kept += await proven(app, project_id, owner_id, again)
+            more, dropped = await _prove(app, project_id, owner_id, again)
+            kept += more
+            failed_real += dropped
         stored = await _store(app, project_id, owner_id, pool, kept[:n])
         have[pool] += stored
         wrote[pool] += stored
@@ -485,7 +516,7 @@ async def _generate(app: Any, project_id: str, owner_id: str) -> dict[str, int]:
         existing += kept
     if wrote["core"] or wrote["hidden"]:
         await _note(app, project_id, owner_id, WROTE.format(**wrote))
-    return have
+    return {**have, "failed_real": failed_real}
 
 
 async def _note(app: Any, project_id: str, owner_id: str, summary: str) -> None:

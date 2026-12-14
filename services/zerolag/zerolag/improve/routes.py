@@ -66,6 +66,7 @@ NO_GAIN = "This proposal doesn't pass more saved tests than the live version."
 STALE = "The agent changed since this proposal was made. Start a new one."
 STALE_REASON = "The agent changed since this proposal was made."
 NO_CANDIDATE = "This proposal's candidate is gone. Start a new one."
+SCORECARD_UNREADABLE = "This proposal's scorecard can't be read. Discard it and improve again."
 NOT_RETRYABLE = "This proposal can't be tried again."
 OUT_OF_TRIES = "This proposal has had its 3 tries. Discard it and start again."
 NOT_DISCARDABLE = "Only a proposal waiting for review or one that failed can be discarded."
@@ -151,7 +152,11 @@ def _gate_failed(row: Improvement, card: dict[str, Any] | None) -> tuple[list[st
 
 
 def _blocked_sentence(row: Improvement, card: dict[str, Any] | None) -> str | None:
-    """The sentence refusing an approval the gate (or, before it, Level 7) can't allow."""
+    """The sentence refusing an approval the gate (or, before it, Level 7) can't allow. A
+    scorecard that was sealed but can't be opened refuses plainly: its warnings can't be
+    shown, so they can't be accepted."""
+    if row.scorecard_ciphertext is not None and card is None:
+        return SCORECARD_UNREADABLE
     if row.gate_passed is None:
         if row.regressions > 0:
             return HAS_REGRESSIONS

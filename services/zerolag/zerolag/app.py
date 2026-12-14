@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
+from zerolag.autonomy import pools
 from zerolag.autonomy.routes import router as autonomy_router
 from zerolag.browser import runs as browser_runs
 from zerolag.browser.routes import router as browser_router
@@ -105,6 +106,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             try:
                 await improve_run.stop_all()  # before builds: a run awaits its candidate build
+                await pools.stop_all()  # each records the restart and frees its run slot
                 await stop_builds()
                 await stop_jobs(app)
             finally:

@@ -558,3 +558,21 @@ async def test_retry_refused_on_an_older_template(app, monkeypatch):
     async with app.state.sessionmaker() as s:
         assert (await s.get(Improvement, iid)).attempt == 1
     assert not runs.busy(pid)
+
+
+async def test_approve_with_unreadable_scorecard_refuses_plainly(app, monkeypatch):
+    c, _oid, pid, v2, iid, _ids, _fr = await _reviewed(app, monkeypatch)
+    async with app.state.sessionmaker() as s:
+        row = await s.get(Improvement, iid)
+        assert row.gate_passed is not None
+        row.scorecard_ciphertext = "garbage"
+        await s.commit()
+    sentence = "This proposal's scorecard can't be read. Discard it and improve again."
+    got = (await c.get(_url(pid, f"/{iid}"))).json()
+    assert got["canApprove"] is False
+    for body in ({}, {"acceptWarnings": True}):
+        r = await c.post(_url(pid, f"/{iid}/approve"), json=body)
+        assert (r.status_code, r.json()["detail"]) == (409, sentence)
+    assert (await c.get(f"/api/projects/{pid}/changes")).json()["current"] == v2.number
+    r = await c.post(_url(pid, f"/{iid}/discard"), json={})
+    assert r.status_code == 200

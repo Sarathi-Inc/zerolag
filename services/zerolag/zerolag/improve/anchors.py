@@ -67,10 +67,13 @@ async def load_anchors(
 
 async def anchor_agreement(
     app: Any, owner_id: str, project_id: str, job: str, anchors: list[Anchor]
-) -> tuple[int, int]:
+) -> tuple[int, int] | None:
     """(agreed, judged): how many anchors the scorer agrees with, out of those it scored (a
-    score of `PASS_SCORE` or more is a pass; an unscored anchor isn't judged). Raises
+    score of `PASS_SCORE` or more is a pass; an unscored anchor isn't judged). None, with no
+    model call, when there are fewer than `MIN_ANCHORS` (too few to judge the scorer). Raises
     `CapReached` when the daily cap refuses a call."""
+    if len(anchors) < MIN_ANCHORS:
+        return None
     agreed = judged = 0
     for a in anchors:
         score = await score_reply(app, owner_id, job, a.input, a.output, project_id=project_id)
