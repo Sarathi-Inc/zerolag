@@ -206,6 +206,8 @@ async def _json(request: Request, scope: OwnerScope, row: Improvement) -> dict[s
         "gatePassed": row.gate_passed,
         "gateRule": row.gate_rule,
         "scorecard": card,
+        # the improver's own reason when rules can't fix it: model text, shown as plain text
+        "builderRequest": row.builder_request,
         "createdAt": _iso(row.created_at),
         "finishedAt": _iso(row.finished_at),
     }

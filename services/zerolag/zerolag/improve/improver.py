@@ -96,6 +96,16 @@ class CannotImprove(Exception):
     """str(e) is the plain sentence shown to the owner."""
 
 
+class CannotWithRules(CannotImprove):
+    """The improver says learned rules can't fix it (it needs a tool, an app or new
+    instructions). `reason` is its own short reason, cut to `MAX_REASON`: untrusted model
+    text, shown in Zerolag only (escaped as plain text), never emailed."""
+
+    def __init__(self, sentence: str, reason: str):
+        super().__init__(sentence)
+        self.reason = reason
+
+
 def shown_failures(failures: list[str]) -> list[str]:
     """Failures as the improver may see them: a judge failure (its reason quotes the rubric)
     becomes one fixed sentence."""
@@ -169,9 +179,10 @@ def _parse(text: str, current: str) -> Proposal:
             raise CannotImprove(UNREAD)
         if not reason.endswith((".", "!", "?")):
             reason += "."
-        raise CannotImprove(
+        raise CannotWithRules(
             f"The improver couldn't fix this with rules alone: {reason} "
-            "Change the plan in the builder instead."
+            "Change the plan in the builder instead.",
+            reason[:MAX_REASON],
         )
     ops, sentence = data.get("ops"), data.get("sentence")
     if not isinstance(ops, list) or not isinstance(sentence, str):

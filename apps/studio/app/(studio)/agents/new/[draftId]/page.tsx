@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { notFound, useParams } from "next/navigation";
+import { notFound, useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, CloudOff } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
@@ -29,6 +29,7 @@ import { BuildProgress } from "@/components/studio/build-progress";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
+import { askPrefill } from "@/lib/builder-ask";
 import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
@@ -93,10 +94,13 @@ const stored = (d: Draft, text: string, before: number) =>
 function DraftView({
   initial,
   firstMessage,
+  ask = "",
   onLost,
 }: {
   initial: Draft;
   firstMessage: string | null;
+  /** text the composer starts with (`?ask=`, e.g. a builder request); never sent by itself */
+  ask?: string;
   /** the project can't be read any more (404) or the API is unreachable */
   onLost: (why: "missing" | "failed") => void;
 }) {
@@ -407,6 +411,7 @@ function DraftView({
               autoFocus
               busy={thinking || streaming}
               disabled={approved && !employeeActive}
+              initialValue={ask}
               onSubmit={send}
             />
           </div>
@@ -436,7 +441,17 @@ function DraftView({
 type Loaded = { id: string } & ({ draft: Draft; first: string | null } | { missing: true } | { failed: true });
 
 export default function Page() {
+  // `?ask=` is read on the client: the rest of the page doesn't wait for it
+  return (
+    <Suspense>
+      <DraftPage />
+    </Suspense>
+  );
+}
+
+function DraftPage() {
   const { draftId } = useParams<{ draftId: string }>();
+  const ask = askPrefill(useSearchParams());
   const [state, setState] = useState<Loaded | null>(null);
   const [attempt, setAttempt] = useState(0);
   const onLost = useCallback(
@@ -498,5 +513,5 @@ export default function Page() {
     );
   }
   if ("missing" in state) notFound();
-  return <DraftView key={state.draft.id} initial={state.draft} firstMessage={state.first} onLost={onLost} />;
+  return <DraftView key={state.draft.id} initial={state.draft} firstMessage={state.first} ask={ask} onLost={onLost} />;
 }

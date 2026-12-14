@@ -27,6 +27,8 @@ import yaml
 from sqlalchemy import select
 
 from zerolag.assistant.runtime import seal
+from zerolag.autonomy import notices
+from zerolag.builder.models import Project
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.employees.prompt import system_prompt
@@ -45,7 +47,13 @@ from zerolag.generate.templates import SLOT_PATHS
 from zerolag.improve import store
 from zerolag.improve.anchors import anchor_agreement, load_anchors
 from zerolag.improve.gate import GateInputs, evaluate_gate
-from zerolag.improve.improver import CannotImprove, FailingCase, propose, shown_failures
+from zerolag.improve.improver import (
+    CannotImprove,
+    CannotWithRules,
+    FailingCase,
+    propose,
+    shown_failures,
+)
 from zerolag.improve.models import Improvement
 from zerolag.runtime import images
 from zerolag.versions import cases as saved
@@ -65,6 +73,14 @@ NOTHING_TO_LEARN = (
 )
 CORE_RUNS = 3  # a core case passes only when every one of these candidate runs passes cleanly
 CORE_NOT_STEADY = "It didn't pass all 3 runs on the candidate."
+
+# An improvement the agent started that rules can't fix: the owner hears it needs the builder
+# (never the improver's reason, which is model text shown only in Zerolag).
+BUILDER_REQUEST_TITLE = "{name} needs a change only the builder can make"
+BUILDER_REQUEST_BODY = (
+    "Zerolag couldn't fix {name}'s failing tests with learned rules. "
+    "Open the builder to change its plan."
+)
 
 STAGE_LIVE = "Running the saved tests on v{n}"
 STAGE_RULES = "Writing new rules"
@@ -149,7 +165,12 @@ async def _update(app: Any, improvement_id: str, **fields: Any) -> None:
         await s.commit()
 
 
-async def _fail(app: Any, improvement_id: str, error: str) -> None:
+async def _fail(
+    app: Any, improvement_id: str, error: str, builder_request: str | None = None
+) -> None:
+    """End the run as failed with `error`. With `builder_request` (rules can't fix it), keep
+    the improver's reason for the owner's builder request, and when the agent started it by
+    itself, tell the owner it needs the builder."""
     try:
         async with app.state.sessionmaker() as s:
             row = await s.get(Improvement, improvement_id)
@@ -157,6 +178,23 @@ async def _fail(app: Any, improvement_id: str, error: str) -> None:
                 return
             row.status, row.error, row.stage = "failed", error, None
             row.finished_at = datetime.now(UTC)
+            if builder_request is not None:
+                row.builder_request = builder_request
+                if row.trigger != "owner":
+                    name = (
+                        await s.scalar(select(Project.title).where(Project.id == row.project_id))
+                        or "Your agent"
+                    )
+                    await notices.add(
+                        s,
+                        row.owner_id,
+                        row.project_id,
+                        "builder_request",
+                        BUILDER_REQUEST_TITLE.format(name=name),
+                        BUILDER_REQUEST_BODY.format(name=name),
+                        True,
+                        settings=app.state.settings,
+                    )
             await s.commit()
     except Exception:
         # The row stays `running`; a read finds no run here and ends it as interrupted.
@@ -171,6 +209,8 @@ async def _run(app: Any, improvement_id: str) -> None:
         await _improve(app, improvement_id)
     except _Gone:
         return
+    except CannotWithRules as e:
+        await _fail(app, improvement_id, str(e), builder_request=e.reason)
     except (
         _Fail,
         CannotImprove,

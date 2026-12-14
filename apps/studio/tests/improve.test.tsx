@@ -13,8 +13,11 @@ import {
   followImprovement,
   suggestText,
   IMPROVE_POLL_MS,
+  builderAskHref,
+  builderAskText,
   type ImprovePanelViewProps,
 } from "@/components/studio/improve-panel";
+import { askPrefill } from "@/lib/builder-ask";
 import { ChangesList } from "@/components/studio/project-changes";
 import { FeedbackList, type FeedbackListProps } from "@/components/studio/project-feedback";
 import { SavedTestsView, knownFailing, type SavedTestsViewProps } from "@/components/studio/saved-tests";
@@ -161,6 +164,33 @@ describe("Improve review", () => {
     expect(h).toContain(">Improve<"); // a failed one doesn't block a new start
     const noRetry = html({ latest: { improvement: { ...failed, canRetry: false }, waitingFixes: 0, suggest: false } });
     expect(noRetry).not.toContain("Try again");
+  });
+
+  it("turns a failure rules can't fix into a builder request, prefilled", () => {
+    const reason = "It needs a refund tool <b>now</b> & more.";
+    const failed = imp({
+      status: "failed",
+      error: "The improver couldn't fix this with rules alone: It needs a refund tool. Change the plan in the builder instead.",
+      canRetry: false,
+      builderRequest: reason,
+    });
+    const h = html({ projectId: "prj 1", latest: { improvement: failed, waitingFixes: 0, suggest: false } });
+    const text = "My agent's tests fail and learned rules can't fix it: It needs a refund tool <b>now</b> & more. Please change the plan so it can.";
+    expect(builderAskText(reason)).toBe(text);
+    const href = builderAskHref("prj 1", reason);
+    expect(href).toBe(`/agents/new/prj%201?ask=${encodeURIComponent(text)}`);
+    expect(h).toContain("Open the builder");
+    const shown = /href="([^"]*)"/.exec(h.slice(h.indexOf("Builder request")))?.[1];
+    expect(shown?.replaceAll("&#x27;", "'").replaceAll("&amp;", "&")).toBe(href);
+    // the reason is model text: shown escaped, as plain text
+    expect(h).toContain("It needs a refund tool &lt;b&gt;now&lt;/b&gt; &amp; more.");
+    expect(h).not.toContain("<b>now</b>");
+    // the builder's composer starts with it; the owner still presses Send
+    expect(askPrefill(new URLSearchParams(href.split("?")[1]))).toBe(text);
+    expect(askPrefill(new URLSearchParams(""))).toBe("");
+    expect(askPrefill(new URLSearchParams(`ask=${"x".repeat(5000)}`)).length).toBe(2000);
+    // no builder request: no button
+    expect(html({ projectId: "p1", latest: { improvement: { ...failed, builderRequest: null }, waitingFixes: 0, suggest: false } })).not.toContain("Open the builder");
   });
 
   it("shows Improve and the suggest banner when nothing is open", () => {

@@ -83,6 +83,9 @@ export interface Improvement {
   gatePassed?: boolean | null;
   gateRule?: string | null;
   scorecard?: Scorecard | null;
+  /** the improver's own reason when learned rules can't fix it (model text: shown as plain
+   *  text only, never as markup); null otherwise */
+  builderRequest?: string | null;
   createdAt: string | null;
   finishedAt: string | null;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
@@ -17,7 +18,8 @@ import {
 } from "@/lib/data";
 import { inputPreview } from "@/components/studio/saved-tests";
 import { Scorecard, warningsOf } from "@/components/studio/scorecard";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { builderAskPath } from "@/lib/builder-ask";
 import { cn } from "@/lib/utils";
 
 export const IMPROVE_POLL_MS = 3000;
@@ -32,6 +34,13 @@ export const canImprove = (template: string) => template === "chat" || template 
 const subject = (employee: boolean) => (employee ? "AI employee" : "agent");
 
 /** The banner shown when Zerolag suggests improving. */
+/** The builder chat message for a failure learned rules can't fix (the owner still sends it). */
+export const builderAskText = (reason: string) =>
+  `My agent's tests fail and learned rules can't fix it: ${reason} Please change the plan so it can.`;
+
+/** The agent's builder chat with that message in its composer. */
+export const builderAskHref = (projectId: string, reason: string) => builderAskPath(projectId, builderAskText(reason));
+
 export const suggestText = (n: number, employee = false) => `${n} fixes from feedback are waiting. Improve the ${subject(employee)}?`;
 
 /** "v5: 14/17 → v6: 16/17", the live version against the candidate. */
@@ -281,6 +290,8 @@ export interface ImprovePanelViewProps {
   onDiscard: (reason: string) => void;
   /** an AI employee: the copy names it (it is never built or deployed) */
   employee?: boolean;
+  /** the agent, for its builder chat ("Open the builder" on a builder request) */
+  projectId?: string;
 }
 
 function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
@@ -378,6 +389,17 @@ export function ImprovePanelView(p: ImprovePanelViewProps) {
           <p role="alert" className="text-[15px] text-danger">
             {imp.error ?? "The improvement couldn't finish."}
           </p>
+          {imp.builderRequest && p.projectId ? (
+            <div role="region" aria-label="Builder request" className="flex flex-col gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
+              <p className="text-[13px] text-muted">Learned rules can&apos;t fix this. The improver says:</p>
+              <p className="text-[13px] text-text">{imp.builderRequest}</p>
+              <div>
+                <Link href={builderAskHref(p.projectId, imp.builderRequest)} className={buttonVariants({ size: "sm" })}>
+                  Open the builder
+                </Link>
+              </div>
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             {imp.canRetry ? (
               <Button variant="secondary" disabled={p.busy} onClick={p.onRetry}>
@@ -468,6 +490,7 @@ export function ImprovePanel({
   return (
     <ImprovePanelView
       employee={employee}
+      projectId={projectId}
       latest={latest}
       sentence={sentence}
       busy={busy}
