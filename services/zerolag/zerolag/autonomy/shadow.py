@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob
-from zerolag.autonomy import history
+from zerolag.autonomy import budget, history
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy import watch as watching
 from zerolag.autonomy.collect import refused_in
@@ -223,8 +223,12 @@ async def advance_shadow(app: Any, watch_id: str, now: datetime) -> None:
         await db.commit()
     if candidate is None or plan is None:
         return
-    if not found or await _cap_message(app, owner_id) is not None:
-        return  # nothing new to try, or the owner is at the daily cap: later
+    if (
+        not found
+        or await _cap_message(app, owner_id) is not None
+        or not await budget.can_spend(app, owner_id, now)
+    ):
+        return  # nothing new to try, or the owner is at the cap or the budget: later
     worse = False
     for job_id in found:
         try:

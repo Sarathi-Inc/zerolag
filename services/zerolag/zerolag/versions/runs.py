@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from zerolag.assistant.runtime import seal
+from zerolag.assistant.runtime import seal, unseal
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import replay
 from zerolag.employees.identity import load_plan
@@ -278,3 +278,60 @@ def end_if_interrupted(run: CaseRun) -> bool:
         return False
     run.status, run.error, run.finished_at = "failed", INTERRUPTED, datetime.now(UTC)
     return True
+
+
+# --- the weekly re-run (Level 8) ---------------------------------------------------------------
+
+
+async def last_passed(
+    db: Any, settings: Any, project_id: str, version_number: int
+) -> dict[str, bool]:
+    """{case id: passed} from the version's last finished run; empty when it has none or its
+    results can't be opened."""
+    run = await db.scalar(
+        select(CaseRun)
+        .where(
+            CaseRun.project_id == project_id,
+            CaseRun.version_number == version_number,
+            CaseRun.status == "done",
+            CaseRun.results_json.is_not(None),
+        )
+        .order_by(CaseRun.finished_at.desc(), CaseRun.created_at.desc())
+        .limit(1)
+    )
+    if run is None or run.results_json is None:
+        return {}
+    try:
+        results = unseal(run.results_json, settings)
+    except (ConnectionsError, ValueError):
+        return {}
+    if not isinstance(results, list):
+        return {}
+    return {
+        str(r["caseId"]): bool(r.get("passed"))
+        for r in results
+        if isinstance(r, dict) and r.get("caseId")
+    }
+
+
+async def store_run(
+    app: Any, project_id: str, owner_id: str, version_number: int, results: list[dict[str, Any]]
+) -> str:
+    """Store a finished run of the version's saved cases (the agent's weekly re-run) as the
+    owner's own runs are stored; returns its id."""
+    now = datetime.now(UTC)
+    async with app.state.sessionmaker() as s:
+        run = CaseRun(
+            project_id=project_id,
+            owner_id=owner_id,
+            version_number=version_number,
+            status="done",
+            results_json=seal(results, app.state.settings),
+            total=len(results),
+            passed=sum(1 for r in results if r.get("passed")),
+            created_at=now,
+            finished_at=now,
+        )
+        s.add(run)
+        await s.commit()
+        return run.id
