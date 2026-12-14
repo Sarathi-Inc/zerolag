@@ -410,6 +410,13 @@ def after_plan_version(app: Any, project_id: str, owner_id: str) -> None:
     _spawn(_maybe_generate(app, project_id, owner_id))
 
 
+async def generate_if_due(app: Any, project_id: str, owner_id: str) -> None:
+    """What `after_plan_version` does, awaited in the caller's task (a rebuild check runs
+    after it, on the same run slot). Never raises (a cancel goes on)."""
+    if app.state.settings.pools_on_plan:
+        await _maybe_generate(app, project_id, owner_id)
+
+
 async def _maybe_generate(app: Any, project_id: str, owner_id: str) -> None:
     from zerolag.autonomy.models import AgentAutonomy
 

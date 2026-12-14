@@ -617,18 +617,23 @@ async def _finish(
         return
     if new_version:
         await close_proposals(app, project_id)
-    if plan_version:
-        _after_plan_version(app, project_id, owner_id)
     if checked is not None and app.state.settings.rebuild_check_on_build:
-        _start_check(app, project_id, checked)
+        # one task: the agent's tests are written first (when due), then the check runs; both
+        # need the agent's one run slot, so they never race for it
+        _start_check(app, project_id, owner_id, checked, pools_first=plan_version)
+    elif plan_version:
+        _after_plan_version(app, project_id, owner_id)
 
 
-def _start_check(app: FastAPI, project_id: str, number: int) -> None:
-    """Check the rebuild against the saved tests in the background. Never raises."""
+def _start_check(
+    app: FastAPI, project_id: str, owner_id: str, number: int, *, pools_first: bool
+) -> None:
+    """Check the rebuild against the saved tests in the background, after writing the agent's
+    Hidden and Core tests when that is due. Never raises."""
     from zerolag.versions import rebuild_check  # it runs the agent, which imports the build
 
     try:
-        rebuild_check.start(app, project_id, number)
+        rebuild_check.start(app, project_id, number, owner_id=owner_id if pools_first else None)
     except Exception:
         log.exception("could not start the rebuild check of project %s", project_id)
 

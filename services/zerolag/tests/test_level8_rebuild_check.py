@@ -264,3 +264,50 @@ async def test_running_check_goes_back_to_pending_at_startup(app, monkeypatch):
     async with app.router.lifespan_context(app):
         assert (await _version(app, pid, 2)).check_status == "pending"
     await c.aclose()
+
+
+async def test_rebuild_writes_pools_first_then_checks(app, monkeypatch):
+    """Both need the agent's one run slot: after a plan rebuild of an agent with no Core
+    tests, its tests are written first and the check runs after, so neither is dropped."""
+    from test_level8_pool_generation import FakeTeeth, FakeWriter, _fake
+
+    from zerolag.autonomy import pools
+    from zerolag.autonomy.models import AgentAutonomy
+
+    app.state.settings = app.state.settings.model_copy(
+        update={"rebuild_check_on_build": True, "pools_on_plan": True}
+    )
+    c, oid, pid = await _agent(app, cases=1)
+    await pools.wait_idle()  # v1's own pool writing, if any, is done
+    async with app.state.sessionmaker() as s:
+        for row in await versions_store_rows(s, pid):
+            if row.pool != "learn":
+                await s.delete(row)
+        auto = await s.get(AgentAutonomy, pid)
+        if auto is not None:
+            auto.pools_status, auto.pools_error = "none", None
+        await s.commit()
+    _fake(monkeypatch, FakeWriter(), FakeTeeth())
+    order: list[str] = []
+    generate = pools.generate_pools
+
+    async def spy_generate(*a, **k):
+        order.append("pools")
+        await generate(*a, **k)
+
+    async def fake_runs(app_, project_id, owner_id, build_id, case_ids=None, rules=None):
+        order.append("check")
+        return []
+
+    monkeypatch.setattr(pools, "generate_pools", spy_generate)
+    monkeypatch.setattr(rebuild_check, "run_saved", fake_runs)
+    await _ready_build(app, pid, oid)
+    await rebuild_check.wait_idle()
+    await pools.wait_idle()
+    async with app.state.sessionmaker() as s:
+        auto = await s.get(AgentAutonomy, pid)
+        assert (auto.pools_status, auto.pools_error) == ("ready", None)
+    assert (await _version(app, pid, 2)).check_status == "done"
+    assert order == ["pools", "check", "check"]
+    assert not runs.busy(pid)
+    await c.aclose()

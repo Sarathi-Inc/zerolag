@@ -43,11 +43,23 @@ async def mark_pending(db: AsyncSession, version: AgentVersion, base_number: int
     version.check_ciphertext = None
 
 
-def start(app: Any, project_id: str, version_number: int) -> None:
-    """Run the check in the background (it stays `pending` when the run slot is busy)."""
-    task = asyncio.create_task(run_check(app, project_id, version_number))
+def start(app: Any, project_id: str, version_number: int, *, owner_id: str | None = None) -> None:
+    """Run the check in the background (it stays `pending` when the run slot is busy). With
+    `owner_id`, the agent's Hidden and Core tests are written first when that is due (a new
+    plan version): both need the agent's one run slot, so they run one after the other."""
+    task = asyncio.create_task(_pools_then_check(app, project_id, version_number, owner_id))
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
+
+
+async def _pools_then_check(
+    app: Any, project_id: str, version_number: int, owner_id: str | None
+) -> None:
+    if owner_id is not None:
+        from zerolag.autonomy import pools  # pools run the agent, which imports the build
+
+        await pools.generate_if_due(app, project_id, owner_id)  # never raises
+    await run_check(app, project_id, version_number)
 
 
 async def wait_idle() -> None:
