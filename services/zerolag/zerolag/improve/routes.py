@@ -384,6 +384,11 @@ async def retry_improvement(
         row.attempt += 1
         row.status, row.stage, row.error, row.finished_at = "running", None, None, None
         row.builder_request = None  # a new attempt: an old request mustn't show under it
+        # The owner's Retry makes it the owner's: it waits for them and never releases by
+        # itself. A removal of an unused rule keeps its trigger (it always asks anyway).
+        if row.trigger != "tidy":
+            row.trigger = "owner"
+        row.ask_reason = None
         await db.commit()
     except BaseException:
         runs.release(project.id)

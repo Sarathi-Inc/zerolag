@@ -32,6 +32,19 @@ from zerolag.improve.models import Improvement
 from zerolag.versions import store as versions_store
 from zerolag.versions.models import AgentChange, AgentVersion
 
+REAL_READY = decide.ready_to_release
+
+
+@pytest.fixture(autouse=True)
+def _runner_on_and_ready(monkeypatch):
+    """Automatic release needs the background runner (DBOS) and enough proof on the card; the
+    tests here give both unless they test their absence."""
+    from zerolag.autonomy import loop
+
+    monkeypatch.setattr(loop, "in_use", lambda app: True)
+    monkeypatch.setattr(decide, "ready_to_release", lambda card: True)
+
+
 OUTSIDE_RULE = {
     "ops": [{"op": "add", "text": "Always email the customer a receipt."}],
     "sentence": "Emails the customer a receipt.",
@@ -405,3 +418,76 @@ async def test_always_ask_screen_lets_plain_rules_through(app):
             s, _rules_row("- Be kind.", "- Be kind.\n- Ask for the order number."), None
         )
     assert reason is None
+
+
+async def test_not_enough_proof_on_the_card_asks(app, monkeypatch):
+    # the scorer couldn't be checked against 3 of the owner's ratings, or the tests shrank
+    monkeypatch.setattr(decide, "ready_to_release", REAL_READY)
+    await _asked(app, monkeypatch, decide.NOT_READY)
+    assert decide.NOT_READY == (
+        "It needs at least 3 of your own ratings checked, 3 core tests and 5 hidden tests "
+        "before it releases its changes by itself."
+    )
+
+
+async def test_without_the_background_runner_it_asks(app, monkeypatch):
+    from zerolag.autonomy import loop
+
+    monkeypatch.setattr(loop, "in_use", lambda app: False)
+    await _asked(app, monkeypatch, decide.NO_RUNNER)
+    assert decide.NO_RUNNER == "Zerolag's background runner is off, so it asks before every change."
+
+
+async def test_an_owner_retry_never_releases_by_itself(app, monkeypatch):
+    fr = FakeRuns(*FIXED)
+    c, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr, judge=Judge(GOOD))
+    async with app.state.sessionmaker() as s:
+        (await autonomy_store.ensure_row(s, pid, oid)).standing = "automatic"
+        row = Improvement(
+            project_id=pid,
+            owner_id=oid,
+            base_version_id=v2.id,
+            status="failed",
+            trigger="fixes",
+            old_rules="",
+            new_rules="- Ask for the order number.",
+            error="The candidate didn't build.",
+        )
+        s.add(row)
+        await s.commit()
+        iid = row.id
+    r = await c.post(f"/api/projects/{pid}/improvements/{iid}/retry", json={})
+    assert r.status_code == 202, r.text
+    await asyncio.wait_for(improve_run.wait_idle(), 30)
+    await c.aclose()
+    row = await _row(app, iid)
+    assert (row.status, row.trigger, row.released_by) == ("review", "owner", None)
+    assert await _current(app, pid) == v2.number
+    assert [x.kind for x in await _notices(app, pid)] == []
+
+
+async def test_an_unexpected_error_leaves_it_for_the_owner(app, monkeypatch):
+    async def broken(*a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(release_mod, "release", broken)
+    c, _oid, pid, _v2, iid = await _proposal(app, monkeypatch)
+    await c.aclose()
+    row = await _row(app, iid)
+    assert (row.status, row.released_by, row.ask_reason) == ("review", None, decide.UNEXPECTED)
+    (n,) = [x for x in await _notices(app, pid) if x.kind == "needs_you"]
+    assert n.body == decide.UNEXPECTED
+    async with app.state.sessionmaker() as s:
+        assert await decide.undecided(s, pid) is None  # decided: not retried every tick
+
+
+def test_ready_to_release_needs_three_ratings_checked_on_this_card():
+    def card(judged):
+        return {
+            "pools": {"core": {"total": 3}, "hidden": {"total": 5}},
+            "anchors": {"agreed": judged, "judged": judged, "ready": judged >= 3},
+        }
+
+    assert REAL_READY(card(3)) is True
+    assert REAL_READY(card(2)) is False  # one rating's score couldn't be read
+    assert REAL_READY(None) is False

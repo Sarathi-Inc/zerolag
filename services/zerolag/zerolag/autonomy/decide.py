@@ -69,6 +69,19 @@ PAUSED = "Improving by itself is paused, so it asks before every change."
 NOT_STANDARD = "It doesn't meet the release standard: {rule}."
 AT_SUGGEST = "Agents at Suggest ask before every change."
 NOT_RELEASED = "It couldn't be released by itself: {sentence}"
+NOT_READY = (
+    "It needs at least 3 of your own ratings checked, 3 core tests and 5 hidden tests before it "
+    "releases its changes by itself."
+)
+NO_RUNNER = "Zerolag's background runner is off, so it asks before every change."
+UNEXPECTED = "Something went wrong while it was releasing this change, so it asks you instead."
+
+
+def ready_to_release(card: dict[str, Any] | None) -> bool:
+    """Enough proof on this proposal's own scorecard to release it without the owner: at least
+    3 of the owner's ratings actually checked, 3 core and 5 hidden tests (`gate`)."""
+    return card is not None and gate.ready_for_automatic(card)
+
 
 RELEASED_TITLE = "{name} released v{n} by itself"
 RELEASED_BODY = (
@@ -191,8 +204,38 @@ async def may_release_itself(db: AsyncSession, project_id: str) -> bool:
     )
 
 
+async def _ask_if_undecided(app: Any, improvement_id: str, name: str, reason: str) -> None:
+    """Leave a proposal still in review and undecided for the owner, with `reason`."""
+    async with app.state.sessionmaker() as db:
+        row = await db.get(Improvement, improvement_id, with_for_update=True)
+        if row is not None and row.status == "review" and row.ask_reason is None:
+            await _ask(db, app.state.settings, row, name, reason)
+        await db.commit()
+
+
 async def after_review(app: Any, improvement_id: str) -> None:
-    """The agent's own proposal reached review: release it or ask (see the module)."""
+    """The agent's own proposal reached review: release it or ask (see the module). An
+    unexpected error leaves it for the owner (decided), so the loop doesn't retry it every
+    tick."""
+    try:
+        await _after_review(app, improvement_id)
+    except Exception:
+        log.exception("improvement %s couldn't be decided", improvement_id)
+        try:
+            async with app.state.sessionmaker() as db:
+                row = await db.get(Improvement, improvement_id)
+                pid = row.project_id if row is not None else None
+                await db.commit()
+            if pid is not None:
+                async with app.state.sessionmaker() as db:
+                    name = await _name(db, pid)
+                    await db.commit()
+                await _ask_if_undecided(app, improvement_id, name, UNEXPECTED)
+        except Exception:
+            log.exception("improvement %s couldn't be left for the owner", improvement_id)
+
+
+async def _after_review(app: Any, improvement_id: str) -> None:
     settings = app.state.settings
     async with app.state.sessionmaker() as db:
         row = await db.get(Improvement, improvement_id)
@@ -226,12 +269,18 @@ async def after_review(app: Any, improvement_id: str) -> None:
             )
         automatic = standing == "automatic" and mode == "earned"
         if automatic and reason is None:
+            from zerolag.autonomy import loop  # it starts improvements, which import this
+
             if not allowed:
                 reason = PAUSED
+            elif not loop.in_use(app):  # nothing automatic happens without DBOS
+                reason = NO_RUNNER
             elif not row.gate_passed:
                 first = row.gate_rule or (failed[0] if failed else None)
                 rule = gate.RULE_TEXT.get(first or "", "it didn't pass the release gate")
                 reason = NOT_STANDARD.format(rule=rule)
+            elif not ready_to_release(card):
+                reason = NOT_READY
         if not automatic or reason is not None:
             await _ask(db, settings, row, name, reason or AT_SUGGEST)
             await db.commit()
@@ -239,7 +288,11 @@ async def after_review(app: Any, improvement_id: str) -> None:
         await db.commit()
     try:
         await release_mod.release(app, improvement_id, "agent", False)
-    except Refused as e:
+    except Exception as e:
+        if not isinstance(e, Refused):
+            log.exception("automatic release of %s failed", improvement_id)
+            await _ask_if_undecided(app, improvement_id, name, UNEXPECTED)
+            return
         # the owner moved first (the proposal is closed or released: their move stands), or it
         # can't be released now (busy, demoted, unreadable): then it waits for the owner
         log.info("automatic release of %s refused: %s", improvement_id, e.sentence)

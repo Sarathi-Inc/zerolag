@@ -37,6 +37,10 @@ async def test_autonomy_counts_todays_automatic_improvements(app, monkeypatch):
 
 
 async def test_home_reports_a_release_with_undo_and_a_promotion(app, monkeypatch):
+    from zerolag.autonomy import loop
+
+    monkeypatch.setattr(loop, "in_use", lambda app_: True)  # releasing by itself needs DBOS
+    monkeypatch.setattr(decide, "ready_to_release", lambda card: True)
     c, oid, pid, v2, iid = await _proposal(app, monkeypatch)
     row = await _row(app, iid)
     assert (row.status, row.released_by) == ("approved", "agent")
