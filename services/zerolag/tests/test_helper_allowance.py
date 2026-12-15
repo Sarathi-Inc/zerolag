@@ -180,12 +180,14 @@ async def test_owner_sets_and_clears_the_allowance(app, settings):
     body = (await owner.get(f"/api/projects/{pid}/sharing")).json()
     assert body["helperAllowanceUsd"] == "5.00" and body["helperAllowanceIsDefault"] is True
     assert body["helpersSpentTodayUsd"] == "0.00"
+    assert body["helperAllowanceDefaultUsd"] == "5.00"
     r = await owner.put(
         f"/api/projects/{pid}/sharing/allowance", json={"helperAllowanceUsd": "7.50"}
     )
     assert r.status_code == 200, r.text
     assert r.json()["helperAllowanceUsd"] == "7.50"
     assert r.json()["helperAllowanceIsDefault"] is False
+    assert r.json()["helperAllowanceDefaultUsd"] == "5.00"
     assert set(r.json()) >= {"collaborators", "links", "helpersSpentTodayUsd"}
     async with app.state.sessionmaker() as s:
         assert await helper_allowance(s, pid, settings) == Decimal("7.50")
@@ -372,6 +374,7 @@ async def test_owner_build_counts_nothing(app, upstream_mock):
     assert ("builder", None, None) in spent
     body = (await owner.get(f"/api/projects/{pid}/sharing")).json()
     assert body["helpersSpentTodayUsd"] == "0.00"
+    assert body["helperAllowanceDefaultUsd"] == "5.00"
 
 
 async def test_collaborator_build_stops_on_the_allowance(app, upstream_mock):

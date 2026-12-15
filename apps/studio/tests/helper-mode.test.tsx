@@ -55,6 +55,7 @@ const sharing: Sharing = {
   links: [],
   helperAllowanceUsd: "5.00",
   helperAllowanceIsDefault: true,
+  helperAllowanceDefaultUsd: "5.00",
   helpersSpentTodayUsd: "1.25",
 };
 

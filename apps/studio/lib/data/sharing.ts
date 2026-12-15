@@ -22,6 +22,8 @@ export interface Sharing {
   /** what collaborators may cause on this agent each day, "5.00" (the default when IsDefault) */
   helperAllowanceUsd: string;
   helperAllowanceIsDefault: boolean;
+  /** the default allowance, "5.00" */
+  helperAllowanceDefaultUsd: string;
   /** what collaborators caused on this agent today */
   helpersSpentTodayUsd: string;
 }
@@ -33,7 +35,7 @@ export interface NewInviteLink {
   expiresAt: string;
 }
 
-export type InviteState = "ok" | "expired" | "used" | "cancelled" | "own" | "employee" | "full";
+export type InviteState = "ok" | "expired" | "used" | "cancelled" | "own" | "full";
 
 /** POST /api/invites/preview: what the link leads to. Title, owner and project are null for a
  *  link that expired, was used or was cancelled. */
@@ -47,7 +49,7 @@ export interface InvitePreview {
 }
 
 /** A row of GET /api/projects/shared: the list row, with who shared it. */
-export type SharedProject = ProjectSummary & { ownerEmail: string };
+export type SharedProject = ProjectSummary & { ownerEmail: string; isEmployee: boolean };
 
 /** Shown in the Share dialog. */
 export const SHARE_NOTE =

@@ -71,6 +71,7 @@ async def allowance_view(
     return {
         "helperAllowanceUsd": _usd(await helper_allowance(db, project_id, settings)),
         "helperAllowanceIsDefault": row is None or row.helper_allowance_usd is None,
+        "helperAllowanceDefaultUsd": _usd(settings.helper_allowance_usd),
         "helpersSpentTodayUsd": _usd(
             await helper_spent_today(db, project_id, datetime.now(UTC), owner_id=owner_id)
         ),

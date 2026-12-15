@@ -71,7 +71,7 @@ function AllowanceField(p: SharePanelProps) {
         <Input
           id="helper-allowance"
           inputMode="decimal"
-          placeholder={`$${s.helperAllowanceIsDefault ? s.helperAllowanceUsd : "5.00"}`}
+          placeholder={`$${s.helperAllowanceDefaultUsd}`}
           value={p.allowance}
           onChange={(e) => p.onAllowance(e.target.value)}
           aria-invalid={p.allowanceError ? true : undefined}

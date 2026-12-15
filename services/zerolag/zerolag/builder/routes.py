@@ -213,7 +213,7 @@ async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]
 @router.get("/shared")
 async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
-    each with its owner's email. An AI employee, or an agent whose owner is disabled, is left
+    each with its owner's email and `isEmployee`. An agent whose owner is disabled is left
     out (`sharing.access`)."""
     db = scope.db
     found = (
@@ -225,7 +225,6 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
                 ProjectCollaborator.user_id == user.id,
                 Project.kind == "agent",
                 User.disabled_at.is_(None),
-                ~select(Employee.project_id).where(Employee.project_id == Project.id).exists(),
             )
             .order_by(Project.updated_at.desc())
         )
@@ -237,7 +236,14 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
         rows += await _rows(db, user, mine, owner_id)
     order = {p.id: i for i, (p, _) in enumerate(found)}
     rows.sort(key=lambda r: order[r["id"]])
-    return [{**r, "ownerEmail": owners[r["id"]]} for r in rows]
+    employees = set(
+        (
+            await db.scalars(
+                select(Employee.project_id).where(Employee.project_id.in_(list(owners)))
+            )
+        ).all()
+    )
+    return [{**r, "ownerEmail": owners[r["id"]], "isEmployee": r["id"] in employees} for r in rows]
 
 
 async def _rows(

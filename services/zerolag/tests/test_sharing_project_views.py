@@ -108,9 +108,21 @@ async def test_shared_list(app):
     (row,) = r.json()
     assert row["id"] == pid and row["ownerEmail"] == await _email(app, oid)
     (owner_row,) = [p for p in own if p["id"] == pid]
-    assert {k: v for k, v in row.items() if k != "ownerEmail"} == owner_row
+    assert row["isEmployee"] is False
+    assert {k: v for k, v in row.items() if k not in ("ownerEmail", "isEmployee")} == owner_row
     assert pid not in [p["id"] for p in (await helper.get("/api/projects")).json()]
     assert (await owner.get("/api/projects/shared")).json() == []
+
+
+async def test_shared_list_marks_an_ai_employee(app):
+    from zerolag.employees.models import Employee
+
+    _owner, oid, helper, _hid, pid = await _shared(app)
+    async with app.state.sessionmaker() as s:
+        s.add(Employee(project_id=pid, owner_id=oid, prd_version=1, status="active"))
+        await s.commit()
+    (row,) = (await helper.get("/api/projects/shared")).json()
+    assert row["id"] == pid and row["isEmployee"] is True
 
 
 async def test_shared_list_leaves_out_a_disabled_owners_agents(app):
