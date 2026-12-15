@@ -331,3 +331,15 @@ async def test_the_draft_payload_has_change(app):
     r = await c.get(f"/api/projects/{pid}")
     assert r.status_code == 200
     assert r.json()["change"]["phase"] == "stable"
+
+
+async def test_the_draft_payload_says_if_it_has_a_ready_build(app):
+    from zerolag.builder.routes import _draft
+
+    async with app.state.sessionmaker() as s:
+        p, o = await _project(s)
+        await s.commit()
+        assert (await _draft(s, p, app.state.settings))["hasReadyBuild"] is False
+        await _build(s, p, o)
+        await s.commit()
+        assert (await _draft(s, p, app.state.settings))["hasReadyBuild"] is True

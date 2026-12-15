@@ -2,6 +2,8 @@
 // shapes mirror it (ModelToken, UsageReport, Model); the rest follow the
 // Level 1 design and may be reshaped behind the seam later.
 
+import type { DraftChange } from "../agent-change";
+
 export type Status =
   | "connected"
   | "enabled"
@@ -341,6 +343,10 @@ export interface Draft {
   knowledgeMissing?: string[];
   /** the latest build, or null before the plan is approved */
   build: Build | null;
+  /** a change to a built chat, io or task agent, or null */
+  change: DraftChange | null;
+  /** a ready build exists: the agent is built and its chat takes change requests */
+  hasReadyBuild: boolean;
   createdAt: string;
   updatedAt: string;
 }

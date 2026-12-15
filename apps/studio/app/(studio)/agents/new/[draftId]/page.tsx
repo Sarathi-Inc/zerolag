@@ -10,6 +10,7 @@ import {
   SKIP_REPLY,
   advanceDraft,
   approvePrd,
+  deployProject,
   getBuild,
   getDraft,
   rebuild,
@@ -30,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
 import { askPrefill } from "@/lib/builder-ask";
+import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard } from "@/lib/agent-change";
 import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
@@ -81,7 +83,7 @@ function EmptyConversation() {
 const conversing = (d: Draft) => d.status === "conversing" || d.status === "prd";
 
 /** The person's last message has no reply yet: a turn is (or was) running on the server. */
-const awaitingReply = (d: Draft) => conversing(d) && d.messages.at(-1)?.role === "user";
+const awaitingReply = (d: Draft) => (conversing(d) || d.hasReadyBuild) && d.messages.at(-1)?.role === "user";
 
 /** A failure that says nothing about whether the server got the message: a 5xx (e.g. the
  *  proxy timing out on a long turn) or no response at all. */
@@ -126,8 +128,14 @@ function DraftView({
   const { firstUnseen, streaming, markSeen } = useReveal(messages);
 
   const prd = draft.prd;
-  const reviewing = draft.status === "prd";
-  const approved = !conversing(draft);
+  /** a change to a built agent waits for approval, like a plan under review */
+  const changeWaiting = draft.change?.phase === "waiting";
+  const reviewing = draft.status === "prd" || changeWaiting;
+  const approved = !conversing(draft) && !changeWaiting;
+  /** a built chat, io or task agent: a message plans a change to it */
+  const builtChat = canChat(draft);
+  const card = changeCard(draft.change);
+  const changePhase = draft.change?.phase;
   /** an approved AI employee: no build; a message plans a change (a new version to approve) */
   const employeeActive = isActiveEmployeePlan(draft);
   const employeePlan = prd?.template === "employee";
@@ -270,6 +278,41 @@ function DraftView({
     };
   }, [watching, initial.id, onLost]);
 
+  // A change that builds or is checked moves on its own: the draft is polled until it settles.
+  useEffect(() => {
+    if ((changePhase !== "building" && changePhase !== "checking") || watching) return;
+    let live = true;
+    const timer = setInterval(() => {
+      getDraft(initial.id).then(
+        (now) => {
+          if (!live) return;
+          setDraft(now);
+          setBuild(now.build);
+        },
+        () => {},
+      );
+    }, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [changePhase, watching, initial.id]);
+
+  const [deploying, setDeploying] = useState(false);
+  /** Redeploys (or deploys) the current build, then reads the draft again. */
+  async function deployChange() {
+    if (deploying) return;
+    setDeploying(true);
+    try {
+      await deployProject(draft.id);
+    } catch (e) {
+      toast(detailOf(e));
+    }
+    const now = await getDraft(draft.id).catch(() => null);
+    if (now) setDraft(now);
+    setDeploying(false);
+  }
+
   const retryFlight = useRef(false);
   /** Try again (or a first build of a plan approved before builds existed). */
   async function buildAgain() {
@@ -338,7 +381,9 @@ function DraftView({
 
   const placeholder = employeeActive
     ? EMPLOYEE_CHANGE_PLACEHOLDER
-    : approved
+    : builtChat && approved
+      ? BUILT_CHANGE_PLACEHOLDER
+      : approved
       ? APPROVED_PLACEHOLDER
       : reviewing
         ? CHANGES_PLACEHOLDER
@@ -385,6 +430,35 @@ function DraftView({
                       retrying={retrying}
                     />
                   ) : null}
+                  {card ? (
+                    <div
+                      role="status"
+                      className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4 text-[15px] text-text"
+                    >
+                      <span className={card.tone === "problem" ? "font-medium" : undefined}>{card.text}</span>
+                      {card.lines.length ? (
+                        <ul className="list-disc pl-5 text-muted">
+                          {card.lines.map((l) => (
+                            <li key={l}>{l}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {card.action === "redeploy" || card.action === "deploy" ? (
+                        <div>
+                          <Button size="sm" onClick={deployChange} disabled={deploying}>
+                            {card.action === "redeploy" ? "Redeploy" : "Deploy"}
+                          </Button>
+                        </div>
+                      ) : null}
+                      {card.action === "fix" ? (
+                        <div>
+                          <Button variant="secondary" size="sm" onClick={() => composerRef.current?.focus()}>
+                            Tell me what to fix
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {buildLost ? (
                     <div role="status" className="flex flex-wrap items-center gap-3 text-[13px] text-muted">
                       <span>{BUILD_LOST}</span>
@@ -410,8 +484,8 @@ function DraftView({
               placeholder={placeholder}
               autoFocus
               busy={thinking || streaming}
-              disabled={approved && !employeeActive}
-              initialValue={approved && !employeeActive ? "" : ask}
+              disabled={approved && !employeeActive && !builtChat}
+              initialValue={approved && !employeeActive && !builtChat ? "" : ask}
               onSubmit={send}
             />
           </div>

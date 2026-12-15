@@ -113,6 +113,7 @@ async def _draft(db: AsyncSession, project: Project, settings: Any) -> dict[str,
         "updatedAt": _iso(project.updated_at),
         "build": await build_summary(db, project.id),
         "change": await change_view(db, project, settings),
+        "hasReadyBuild": await has_ready_build(db, project.id),
     }
 
 
