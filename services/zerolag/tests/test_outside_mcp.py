@@ -260,17 +260,21 @@ async def test_the_bare_path_answers_without_a_redirect(client, mcp_running, out
     assert r.status_code == 404  # REST's catch-all, never the MCP server
 
 
-async def test_the_lifespan_runs_the_session_manager(settings, upstream_mock, fake_target):
-    from zerolag.app import create_app
+async def test_any_method_meets_the_guard_then_the_transport(
+    client, mcp_running, outside_employee_key
+):
+    employee, _key, plaintext = outside_employee_key
+    url = f"{_base(employee)}/mcp"
+    r = await client.put(url, json={})
+    assert (r.status_code, r.json()) == (401, {"detail": BAD_KEY})
+    _assert_public_headers(r)
+    r = await client.put(url, json={}, headers=_auth(plaintext))
+    assert r.status_code == 405  # the transport's own answer, past the guard
+    _assert_public_headers(r)
 
-    app = create_app(
-        settings,
-        upstream=upstream_mock.client,
-        provider_keys={"openai": "k"},
-        target=fake_target,
-        agent_http=fake_target.client(),
-    )
-    async with app.router.lifespan_context(app):
-        assert app.state.outside_mcp.session_manager._task_group is not None
-    await app.state.agent_http.aclose()
-    await app.state.engine.dispose()
+
+async def test_the_lifespan_runs_the_session_manager(app, outside_employee_key):
+    employee, _key, plaintext = outside_employee_key
+    async with app.router.lifespan_context(app), mcp_session(app, employee, plaintext) as mcp:
+        tools = (await mcp.list_tools()).tools
+    assert [t.name for t in tools] == TOOLS

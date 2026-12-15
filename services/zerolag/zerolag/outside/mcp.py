@@ -83,6 +83,7 @@ def build(app: FastAPI) -> tuple[MCPServer, Starlette]:
 
         return await _guarded(cancel())
 
+    # Must stay even though the route doesn't serve this app: it creates `session_manager`.
     inner = server.streamable_http_app(
         stateless_http=True,
         json_response=True,
@@ -96,4 +97,4 @@ def route(server: MCPServer) -> Route:
     """The guarded route. The session manager's handler doesn't read the path, so the route
     calls it directly (no path rewrite); a `Route`, not a `Mount`, so the bare path answers."""
     endpoint = KeyGuard(server.session_manager.handle_request)
-    return Route(PATH, endpoint=endpoint, methods=["GET", "POST", "DELETE"])
+    return Route(PATH, endpoint=endpoint)  # every method: the guard first, then the transport
