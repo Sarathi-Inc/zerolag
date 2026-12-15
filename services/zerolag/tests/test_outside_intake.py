@@ -45,8 +45,6 @@ async def test_start_refuses_past_the_hourly_limit(
     with pytest.raises(OutsideRefused) as e:
         await intake.start(running_app, employee, key, {"input": "Sort."}, None)
     assert (e.value.status, e.value.sentence, e.value.retry_after) == (429, TOO_FAST, 60)
-    # a repeated idempotency key is still answered past the limit
-    await intake.start(running_app, employee, key, {"input": "Sort."}, "k") if False else None
 
 
 async def test_own_task_hides_another_keys_task(running_app, outside_employee_key):
