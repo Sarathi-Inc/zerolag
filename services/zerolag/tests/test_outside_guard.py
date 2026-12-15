@@ -251,7 +251,7 @@ async def test_card_mode_needs_no_key_but_outside_access_on(
     assert r.json()["key_id"] is None and r.json()["size"] == 0
     r = await guarded.post(url, content=b"{}")
     assert r.status_code == 405
-    assert r.headers["allow"] == "GET"
+    assert r.headers["allow"] == "GET, HEAD"
     _assert_public_headers(r)
     for slug in ("nobody", "Bad_Slug"):
         r = await guarded.get(f"/employees/{slug}/card")
@@ -265,6 +265,9 @@ async def test_card_mode_needs_no_key_but_outside_access_on(
     assert (r.status_code, r.json()) == (404, {"detail": NOT_FOUND})
     _assert_public_headers(r)
     assert card_echo.calls == 1
+    # HEAD is let through to the card like GET (access is off now, so it is a 404)
+    r = await guarded.head(url)
+    assert r.status_code == 404
     assert app.state.outside_hits == {}  # no rate limit in card mode
 
 

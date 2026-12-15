@@ -268,9 +268,14 @@ class EmployeeTaskHandler(RequestHandler):
         if not 1 <= size <= MAX_PAGE:
             raise InvalidParamsError(BAD_PAGE_SIZE)
         # A2A's failed is ours failed, stopped and expired
-        statuses = [ours for ours, theirs in STATES.items() if theirs == params.status] or None
+        # no status asked for: no filter; a state we never produce: an empty page
+        statuses: list[str] | None = None
+        if params.status != TaskState.TASK_STATE_UNSPECIFIED:
+            statuses = [ours for ours, theirs in STATES.items() if theirs == params.status]
 
         async def page() -> ListTasksResponse:
+            if statuses == []:
+                return ListTasksResponse(tasks=[], next_page_token="", page_size=size)
             key = self._caller(context).key
             nxt: str | None = None
             if params.context_id:
@@ -360,7 +365,7 @@ def agent_card(name: str, description: str, version: int, url: str) -> AgentCard
             AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version="1.0"),
             AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version="0.3"),
         ],
-        capabilities=AgentCapabilities(streaming=False, push_notifications=True),
+        capabilities=AgentCapabilities(streaming=False, push_notifications=False),
         default_input_modes=["text/plain", "application/json"],
         default_output_modes=["text/plain"],
         skills=[

@@ -138,9 +138,9 @@ class KeyGuard:
             CALLER.reset(token)
 
     async def _card(self, scope, receive: Receive, send: Send, request: Request, slug: str):
-        if request.method != "GET":
+        if request.method not in ("GET", "HEAD"):
             answer = routes._error(405, ONLY_GET)
-            answer.headers["allow"] = "GET"
+            answer.headers["allow"] = "GET, HEAD"
             await answer(scope, receive, send)
             return
         on = None

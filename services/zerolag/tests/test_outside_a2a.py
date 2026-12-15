@@ -192,7 +192,7 @@ async def test_the_card_is_public_and_shows_only_name_role_and_one_skill(
     assert [
         (i["url"], i["protocolBinding"], i["protocolVersion"]) for i in card["supportedInterfaces"]
     ] == [(url, "JSONRPC", "1.0"), (url, "JSONRPC", "0.3")]
-    assert card["capabilities"] == {"streaming": False, "pushNotifications": True}
+    assert card["capabilities"] == {"streaming": False, "pushNotifications": False}
     assert [(s["id"], s["name"]) for s in card["skills"]] == [("task", "Hand it a task")]
     assert card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"]["scheme"] == "bearer"
     body = r.text.lower()
@@ -575,3 +575,17 @@ def test_a2a_task_maps_every_status():
     done = a2a_task(_view("succeeded", result={"text": "All sorted.", "data": None}))
     assert [p.text for p in done.artifacts[0].parts] == ["All sorted."]
     assert not a2a_task(_view("running")).artifacts
+
+
+async def test_listing_without_a_status_does_not_filter_and_unproduced_states_are_empty(
+    client, outside_employee_key
+):
+    employee, _key, plaintext = outside_employee_key
+    sent = await _call(client, employee, plaintext, "SendMessage", {"message": _message()})
+    tid = sent["result"]["task"]["id"]
+    for params in ({}, {"status": "TASK_STATE_UNSPECIFIED"}):
+        r = await _call(client, employee, plaintext, "ListTasks", params)
+        assert [t["id"] for t in r["result"]["tasks"]] == [tid]
+    for state in ("TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"):
+        r = await _call(client, employee, plaintext, "ListTasks", {"status": state})
+        assert r["result"].get("tasks", []) == []

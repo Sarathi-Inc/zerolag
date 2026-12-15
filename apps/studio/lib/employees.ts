@@ -346,11 +346,11 @@ export function outsideSnippet(baseUrl: string): string {
   ].join("\n");
 }
 
-/** The config an MCP client (Claude Desktop, Cursor…) takes; the key stays a placeholder. */
+/** The config an MCP client (Claude Code, Cursor and other MCP clients) takes; the key stays a placeholder. */
 export function mcpSnippet(baseUrl: string): string {
   const slug = baseUrl.replace(/\/+$/, "").split("/").pop() ?? "employee";
   return JSON.stringify(
-    { mcpServers: { [slug]: { url: `${baseUrl}/mcp`, headers: { Authorization: "Bearer <your key>" } } } },
+    { mcpServers: { [slug]: { type: "http", url: `${baseUrl}/mcp`, headers: { Authorization: "Bearer <your key>" } } } },
     null,
     2,
   );

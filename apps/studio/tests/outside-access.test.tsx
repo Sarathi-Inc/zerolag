@@ -102,6 +102,7 @@ describe("Outside access", () => {
     expect(mcp).toEqual({
       mcpServers: {
         "inbox-helper": {
+          type: "http",
           url: "https://zl.example/employees/inbox-helper/mcp",
           headers: { Authorization: "Bearer <your key>" },
         },

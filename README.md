@@ -481,16 +481,17 @@ key, and its thread is read-only.
 The same keys, limits, approvals and privacy apply. A task started over MCP or A2A is the same
 task as one started over REST, and each caller sees only the tasks of its own key.
 
-**MCP** at `$BASE/mcp` (streamable HTTP). Add this to an MCP client (Claude Desktop, Cursor…),
+**MCP** at `$BASE/mcp` (streamable HTTP). Add this to an MCP client (Claude Code, Cursor and other MCP clients),
 with one of your keys:
 
 ```json
-{"mcpServers": {"<slug>": {"url": "http://localhost:8000/employees/<slug>/mcp",
+{"mcpServers": {"<slug>": {"type": "http",
+                           "url": "http://localhost:8000/employees/<slug>/mcp",
                            "headers": {"Authorization": "Bearer <your key>"}}}}
 ```
 
-Three tools: `start_task(input, data?)`, `get_task(task_id)` and `cancel_task(task_id)`. They return
-the same task as REST. A failure is a tool error such as
+Three tools: `start_task(input, data?)`, `get_task(task_id)` and `cancel_task(task_id)`. `start_task`
+returns the task's id and status; `get_task` and `cancel_task` return the same task as REST. A failure is a tool error such as
 `Error executing tool get_task: <plain sentence>`. There is no idempotency key over MCP.
 
 **A2A** (versions 1.0 and 0.3) at `$BASE/a2a`, with a public card at
@@ -507,11 +508,18 @@ curl -s $BASE/a2a -H "Authorization: Bearer $KEY" -H 'content-type: application/
   -d '{"jsonrpc": "2.0", "id": 2, "method": "tasks/get", "params": {"id": "etk_…"}}'
 ```
 
-- **Methods:** `message/send`, `tasks/get`, `tasks/cancel` and `tasks/list` (your own tasks;
-  the context id is the task id; artifacts only when you ask with `include_artifacts`).
-- **`message/send`:** text parts make the input, the first data part is the task's `data`, a
-  push-notification URL in the configuration is the webhook, and `messageId` (up to 200
-  characters) is the idempotency key.
+- **Methods:** A2A 1.0 clients may call `SendMessage`, `GetTask`, `CancelTask` and `ListTasks`;
+  0.3 clients `message/send`, `tasks/get`, `tasks/cancel` and `tasks/list`. You see only your own
+  tasks; the `contextId` is the task id; artifacts come back only when you ask with
+  `includeArtifacts`.
+- **Sending:** text parts make the input, the first data part is the task's `data`, and
+  `messageId` (up to 200 characters) is the idempotency key. A `taskPushNotificationConfig` URL in
+  the send configuration is the task's webhook. It gets Zerolag's signed Standard Webhooks message
+  (see Webhooks under Outside access above), not an A2A push, so the card says
+  `pushNotifications: false`. `tasks/pushNotificationConfig/get` and `list` return the URL set at
+  send.
+- **Refusals:** the hourly, queue and spending-cap refusals come back as InvalidParams errors
+  carrying the plain sentence.
 - **States:** `queued` is `submitted`, `running` is `working`, `waiting` is `input-required`,
   `succeeded` is `completed`, `failed`, `stopped` and `expired` are `failed`, and `cancelled` is
   `canceled`.
