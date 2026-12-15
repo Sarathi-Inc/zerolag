@@ -21,7 +21,8 @@ from zerolag.generate.build import (
     plan_template_rebuild,
     start_build,
 )
-from zerolag.sharing.access import Agent
+from zerolag.proxy.limits import for_collaborator
+from zerolag.sharing.access import Agent, actor_of
 
 router = APIRouter(prefix="/api/projects", tags=["builds"])
 
@@ -34,7 +35,10 @@ async def get_build(access: Agent) -> dict[str, Any]:
     build = await latest_build(db, project.id)
     if build is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return {**(await build_summary(db, project.id) or {}), "round": build.round}
+    out = {**(await build_summary(db, project.id) or {}), "round": build.round}
+    if access.role == "collaborator":  # the owner's spending refusal stays theirs
+        out["error"] = for_collaborator(out.get("error"))
+    return out
 
 
 @router.post("/{project_id}/rebuild")
@@ -51,10 +55,10 @@ async def rebuild(
     if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
-        await start_build(request.app, db, project, latest.version)
+        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await draft(db, project)
+    return await draft(db, project, access.role == "collaborator")
 
 
 @router.post("/{project_id}/rebuild-template")
@@ -74,8 +78,8 @@ async def rebuild_template(
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
         slots, warning, prd_version = await plan_template_rebuild(db, project.id)
-        await start_build(request.app, db, project, prd_version, slots)
+        await start_build(request.app, db, project, prd_version, slots, actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    out = await draft(db, project)
+    out = await draft(db, project, access.role == "collaborator")
     return {**out, "warning": warning} if warning else out

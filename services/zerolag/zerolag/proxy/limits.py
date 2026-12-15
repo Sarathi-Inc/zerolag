@@ -109,6 +109,19 @@ def limit_code(text: str | None) -> LimitCode | None:
     return None
 
 
+# What one of an agent's collaborators sees in place of the owner's spending refusal: never
+# the owner's amount, renewal time or admin contact.
+OWNER_LIMIT_MESSAGE = (
+    "This agent's owner has reached their spending limit for today. Try again later."
+)
+
+
+def for_collaborator(text: str | None) -> str | None:
+    """`text` as one of the agent's collaborators sees it: the owner's spending refusal
+    (any form, stored or new) becomes `OWNER_LIMIT_MESSAGE`; anything else is unchanged."""
+    return OWNER_LIMIT_MESSAGE if is_limit_refusal(text) else text
+
+
 def studio_sentence(text: str, settings: Settings) -> str:
     """A stored sentence as the Studio shows it: a spending refusal gains the contact."""
     code = limit_code(text)

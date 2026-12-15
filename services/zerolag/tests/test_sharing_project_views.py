@@ -19,7 +19,7 @@ from test_feedback_items import (
 )
 from test_generate_build import _login, _project
 from test_improve_api import FIXED, REGRESSED, _url
-from test_improve_run import FakeRuns, _items, _setup
+from test_improve_run import FakeRuns, _items, _old_stamp, _setup
 from test_prd import prd_data
 from test_sharing_routes import _join
 from test_sharing_routes_open import EDITED_CASE, KNOWS_HR, NEW_CASE, _learning, _tool, _tooled
@@ -28,14 +28,17 @@ from zerolag.accounts.models import User
 from zerolag.autonomy import decide
 from zerolag.autonomy import store as autonomy_store
 from zerolag.builder import loop as builder_loop
+from zerolag.builder.models import PrdVersion, Project
 from zerolag.feedback import sorter
 from zerolag.feedback.models import FeedbackItem
+from zerolag.generate.models import Build
 from zerolag.improve import run as improve_run
 from zerolag.improve import start as improve_start
 from zerolag.improve.models import Improvement
+from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import issue_token
-from zerolag.versions.models import AgentChange, SavedCase
+from zerolag.versions.models import AgentChange, AgentVersion, CaseRun, SavedCase
 
 
 @pytest.fixture(autouse=True)
@@ -308,7 +311,8 @@ async def _at_automatic(app, oid, pid) -> None:
 
 async def _decided(app, monkeypatch, trigger="fixes", prepare=None):
     """A built agent at Automatic whose improvement (started by `trigger`) reaches review and
-    is decided; `prepare(app, oid, pid, ids)` runs before it starts."""
+    is decided; `prepare(app, oid, pid, ids, cases, owner)` runs before it
+    starts."""
     fr = FakeRuns(*FIXED)
     c, oid, pid, _v2, _fb, _judge = await _setup(app, monkeypatch, fr)
     await _at_automatic(app, oid, pid)
@@ -317,7 +321,7 @@ async def _decided(app, monkeypatch, trigger="fixes", prepare=None):
         [("b1", "b", "case_added", "Say sorry."), ("c1", "c", "case_added", None)],
     )  # fmt: skip
     if prepare is not None:
-        await prepare(app, oid, pid, ids, fr.ids)
+        await prepare(app, oid, pid, ids, fr.ids, c)
     row = await improve_start.start(app, pid, trigger)
     await asyncio.wait_for(improve_run.wait_idle(), 30)
     await c.aclose()
@@ -334,19 +338,19 @@ async def test_collaborator_started_improvement_never_auto_releases(
         assert await decide.undecided(s, row.project_id) is None
 
 
-async def _collaborator_feedback(app, oid, pid, ids, _cases):
+async def _collaborator_feedback(app, oid, pid, ids, _cases, _owner=None):
     async with app.state.sessionmaker() as s:
         (await s.get(FeedbackItem, ids["c1"])).source = "collaborator"
         await s.commit()
 
 
-async def _collaborator_case(app, oid, pid, ids, cases):
+async def _collaborator_case(app, oid, pid, ids, cases, _owner=None):
     async with app.state.sessionmaker() as s:
         (await s.get(SavedCase, cases["a"])).source = "collaborator"
         await s.commit()
 
 
-async def _collaborator_removed_a_case(app, oid, pid, ids, cases):
+async def _collaborator_removed_a_case(app, oid, pid, ids, cases, _owner=None):
     async with app.state.sessionmaker() as s:
         s.add(
             AgentChange(
@@ -370,7 +374,7 @@ async def test_collaborator_input_always_asks(app, monkeypatch, _automatic_ready
     assert (row.status, row.released_by, row.ask_reason) == (
         "review",
         None,
-        "It learned from a collaborator's feedback or tests, not yours.",
+        decide.FROM_COLLABORATORS,
     )
 
 
@@ -393,3 +397,235 @@ async def test_shared_is_not_read_as_a_project_id(app):
     owner, _oid = await _login(app)
     r = await owner.get("/api/projects/shared")
     assert (r.status_code, r.json()) == (200, [])
+
+
+# --- versions a collaborator makes are theirs, and always ask -------------------------------
+
+
+async def _base_made_by_collaborator(app, oid, pid, ids, cases, _owner=None):
+    """A collaborator removed a case, then rebuilt: the current version is theirs."""
+    await _collaborator_removed_a_case(app, oid, pid, ids, cases)
+    async with app.state.sessionmaker() as s:
+        current = await s.scalar(
+            select(AgentVersion)
+            .where(AgentVersion.project_id == pid)
+            .order_by(AgentVersion.number.desc())
+            .limit(1)
+        )
+        change = await s.scalar(
+            select(AgentChange).where(
+                AgentChange.project_id == pid,
+                AgentChange.kind == "version",
+                AgentChange.version_number == current.number,
+            )
+        )
+        change.actor = "collaborator"
+        change.created_at = datetime.now(UTC)  # made after the removal
+        await s.commit()
+
+
+async def _collaborator_accepted_feedback(app, oid, pid, ids, cases, owner):
+    from zerolag.feedback import store as fb_store
+
+    helper, _hid = await _join(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        item = FeedbackItem(
+            project_id=pid,
+            owner_id=oid,
+            source="owner",
+            origin="activity",
+            run_id="run_accept",
+            rating="down",
+            content_ciphertext=fb_store.seal_content({"correction": None}, app.state.settings),
+        )
+        s.add(item)
+        await s.commit()
+        fid = item.id
+    case = {"example": 0, "input": "Accepted one", "checks": [{"kind": "contains", "value": "x"}]}
+    r = await helper.post(f"/api/projects/{pid}/feedback/{fid}/accept", json={"case": case})
+    assert r.status_code == 200, r.text
+    async with app.state.sessionmaker() as s:
+        made = await s.get(SavedCase, (await s.get(FeedbackItem, fid)).case_id)
+        assert made.source == "collaborator"
+    await helper.aclose()
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [_base_made_by_collaborator, _collaborator_accepted_feedback],
+    ids=["removed-then-rebuilt", "accepted-feedback"],
+)
+async def test_collaborator_versions_and_accepts_always_ask(
+    app, monkeypatch, _automatic_ready, prepare
+):
+    row = await _decided(app, monkeypatch, prepare=prepare)
+    assert (row.status, row.released_by, row.ask_reason) == (
+        "review",
+        None,
+        decide.FROM_COLLABORATORS,
+    )
+
+
+async def test_owner_version_after_a_collaborator_removal_releases(
+    app, monkeypatch, _automatic_ready
+):
+    """Rule (c) is anchored at the last version not made by a collaborator."""
+
+    async def removed_long_ago(app, oid, pid, ids, cases, _owner=None):
+        async with app.state.sessionmaker() as s:
+            s.add(
+                AgentChange(
+                    project_id=pid,
+                    owner_id=oid,
+                    kind="case_removed",
+                    summary="Removed a saved test case.",
+                    actor="collaborator",
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
+            await s.commit()
+
+    row = await _decided(app, monkeypatch, prepare=removed_long_ago)
+    assert (row.status, row.released_by) == ("approved", "agent")
+
+
+async def test_collaborator_builds_record_their_version(app, monkeypatch):
+    from zerolag.builder import routes as builder_routes
+    from zerolag.generate import build as build_mod
+    from zerolag.generate import routes as generate_routes
+    from zerolag.versions.store import add_version  # noqa: F401  (the path under test)
+
+    seen: list[str] = []
+
+    async def capture(app_, db, project, prd_version, slots=None, actor="owner"):
+        seen.append(actor)
+        raise build_mod.BuildConflict("captured")
+
+    monkeypatch.setattr(builder_routes, "start_build", capture)
+    monkeypatch.setattr(generate_routes, "start_build", capture)
+    fr = FakeRuns(*FIXED)
+    owner, _oid, pid, _v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    helper, _hid = await _join(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        for v in await s.scalars(select(PrdVersion).where(PrdVersion.project_id == pid)):
+            v.approved_at = datetime.now(UTC)
+        built = list(await s.scalars(select(Build.id).where(Build.project_id == pid)))
+        await s.commit()
+    for bid in built:  # so a template rebuild has something to do
+        await _old_stamp(app, bid)
+    for path in ("rebuild", "rebuild-template"):
+        r = await helper.post(f"/api/projects/{pid}/{path}", json={})
+        assert (r.status_code, r.json()["detail"]) == (409, "captured"), (path, r.text)
+        r = await owner.post(f"/api/projects/{pid}/{path}", json={})
+        assert r.status_code == 409, r.text
+    assert seen == ["collaborator", "owner", "collaborator", "owner"]
+    await owner.aclose()
+    await helper.aclose()
+
+
+async def test_collaborator_approve_records_their_version(app, monkeypatch):
+    from test_generate_build import _project as _plan_project
+
+    from zerolag.builder import routes as builder_routes
+    from zerolag.generate import build as build_mod
+
+    seen: list[str] = []
+
+    async def capture(app_, db, project, prd_version, slots=None, actor="owner"):
+        seen.append(actor)
+        raise build_mod.BuildConflict("captured")
+
+    monkeypatch.setattr(builder_routes, "start_build", capture)
+    owner, oid = await _login(app)
+    pid = await _plan_project(app, oid)
+    helper, _hid = await _join(app, owner, pid)
+    r = await helper.post(f"/api/projects/{pid}/approve", json={})
+    assert r.status_code == 409, r.text
+    assert seen == ["collaborator"]
+
+
+async def test_run_build_records_the_actor_on_the_version(app, monkeypatch):
+    from zerolag.generate import build as build_mod
+
+    async def fake_rebuild(app, state, slots):
+        return None
+
+    monkeypatch.setattr(build_mod, "_rebuild", fake_rebuild)
+    _c, oid = await _login(app)
+    pid = await _project(app, oid, status="approved")
+    async with app.state.sessionmaker() as s:
+        b = Build(project_id=pid, owner_id=oid, prd_version=1)
+        s.add(b)
+        await s.commit()
+        bid = b.id
+    await build_mod.run_build(app, pid, bid, {"prompt.md": "x"}, actor="collaborator")
+    async with app.state.sessionmaker() as s:
+        (change,) = await s.scalars(
+            select(AgentChange).where(AgentChange.project_id == pid, AgentChange.kind == "version")
+        )
+    assert change.actor == "collaborator"
+
+
+# --- the owner's limit stays theirs ------------------------------------------------------------
+
+REFUSAL = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC."
+
+
+async def test_collaborator_improvement_start_hides_the_owners_limit(app, monkeypatch):
+    fr = FakeRuns(*FIXED)
+    owner, oid, pid, _v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    helper, _hid = await _join(app, owner, pid)
+    await _spent(app, oid)
+    r = await helper.post(_url(pid), json={})
+    assert (r.status_code, r.json()) == (429, {"detail": OWNER_LIMIT_MESSAGE})
+    r = await owner.post(_url(pid), json={})
+    assert r.status_code == 429 and r.json()["detail"].startswith("You've reached")
+    await owner.aclose()
+    await helper.aclose()
+
+
+async def test_collaborator_improvement_retry_hides_the_owners_limit(app, monkeypatch):
+    owner, helper, oid, pid, _v2, iid = await _helper_improvement(app, monkeypatch, REGRESSED)
+    await _spent(app, oid)
+    r = await helper.post(_url(pid, f"/{iid}/retry"), json={})
+    assert (r.status_code, r.json()) == (429, {"detail": OWNER_LIMIT_MESSAGE})
+    r = await owner.post(_url(pid, f"/{iid}/retry"), json={})
+    assert r.status_code == 429 and r.json()["detail"].startswith("You've reached")
+    await owner.aclose()
+    await helper.aclose()
+
+
+async def test_stored_refusals_are_hidden_from_a_collaborator(app, monkeypatch):
+    """A build's error, the owner's refused turns in the chat, a saved-test run's error and an
+    improvement's error: a collaborator never sees the owner's amount or contact."""
+    fr = FakeRuns(*FIXED)
+    owner, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    helper, _hid = await _join(app, owner, pid)
+    async with app.state.sessionmaker() as s:
+        build = await s.scalar(
+            select(Build).where(Build.project_id == pid).order_by(Build.created_at.desc()).limit(1)
+        )
+        build.error = REFUSAL
+        project = await s.get(Project, pid)
+        project.messages = [
+            *project.messages,
+            {"id": "msg_x", "role": "assistant", "text": REFUSAL},
+        ]
+        run = CaseRun(project_id=pid, owner_id=oid, version_number=1, status="failed")
+        run.error = REFUSAL
+        imp = Improvement(
+            project_id=pid, owner_id=oid, status="failed", base_version_id=v2.id, error=REFUSAL
+        )
+        s.add_all([run, imp])
+        await s.commit()
+        rid, iid = run.id, imp.id
+    for client, expected in ((helper, OWNER_LIMIT_MESSAGE), (owner, REFUSAL)):
+        project = (await client.get(f"/api/projects/{pid}")).json()
+        assert project["build"]["error"] == expected
+        assert project["messages"][-1]["text"] == expected
+        assert (await client.get(f"/api/projects/{pid}/build")).json()["error"] == expected
+        got = (await client.get(f"/api/projects/{pid}/cases/runs/{rid}")).json()
+        assert got["error"] == expected
+        assert (await client.get(_url(pid, f"/{iid}"))).json()["error"] == expected
+    await owner.aclose()
+    await helper.aclose()

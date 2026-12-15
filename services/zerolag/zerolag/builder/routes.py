@@ -34,9 +34,10 @@ from zerolag.generate.models import Build
 from zerolag.http import require_json
 from zerolag.knowledge.plan import missing_names
 from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
+from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent
+from zerolag.sharing.access import Agent, actor_of
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
@@ -100,22 +101,38 @@ async def _knowledge_missing(
     return await missing_names(db, owner_id, names)
 
 
-async def _draft(db: AsyncSession, project: Project) -> dict[str, Any]:
+def _hide_owner_limit(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The builder chat as a collaborator sees it: the owner's spending refusals (from the
+    owner's own turns) never show the owner's amount or admin contact."""
+    return [
+        {**m, "text": for_collaborator(m.get("text"))}
+        if m.get("role") == "assistant" and is_limit_refusal(m.get("text"))
+        else m
+        for m in messages
+    ]
+
+
+async def _draft(db: AsyncSession, project: Project, collaborator: bool = False) -> dict[str, Any]:
+    """The project in the Studio's `Draft` shape; `collaborator`: as one of the agent's
+    collaborators sees it (the owner's spending refusals hidden)."""
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
+    build = await build_summary(db, project.id)
+    if collaborator and build is not None:
+        build["error"] = for_collaborator(build["error"])
     return {
         "id": project.id,
         "prompt": project.prompt,
         "title": project.title,
         "status": project.status,
-        "messages": project.messages,
+        "messages": _hide_owner_limit(project.messages) if collaborator else project.messages,
         "prd": latest.data if latest else None,
         "knowledgeMissing": await _knowledge_missing(
             db, project.owner_id, latest.data if latest else None
         ),
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
-        "build": await build_summary(db, project.id),
+        "build": build,
     }
 
 
@@ -246,7 +263,7 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
 @router.get("/{project_id}")
 async def get_project(access: Agent) -> dict[str, Any]:
     """The project, with what the signed-in person may do on it (`access`)."""
-    out = await _draft(access.scope.db, access.project)
+    out = await _draft(access.scope.db, access.project, access.role == "collaborator")
     out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
     return out
 
@@ -319,7 +336,7 @@ async def send_message(
     project = access.project
     author = access.user.email if access.role == "collaborator" else None
     await _turn(request, access.scope, project, body.text, author)
-    return await _draft(access.scope.db, project)
+    return await _draft(access.scope.db, project, access.role == "collaborator")
 
 
 @router.post("/{project_id}/approve")
@@ -373,7 +390,7 @@ async def approve_project(
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
             pools.after_plan_version(request.app, project.id, project.owner_id)
-        return await _draft(db, project)
+        return await _draft(db, project, access.role == "collaborator")
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
@@ -381,10 +398,10 @@ async def approve_project(
     latest.approved_at = datetime.now(UTC)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
-        await start_build(request.app, db, project, latest.version)
+        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await _draft(db, project)
+    return await _draft(db, project, access.role == "collaborator")
 
 
 async def _override_tier(

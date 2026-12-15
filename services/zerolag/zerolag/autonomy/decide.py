@@ -62,7 +62,10 @@ _OUTSIDE = re.compile(
 )
 
 FROM_CALLERS = "It learned from your users' feedback, not yours."
-FROM_COLLABORATORS = "It learned from a collaborator's feedback or tests, not yours."
+FROM_COLLABORATORS = (
+    "A collaborator shaped this change (their feedback, saved tests or version), not you. "
+    "Editing or removing a collaborator's saved test makes it yours."
+)
 OUTSIDE = "Its rules are about actions that reach outside or about approvals."
 SCORER = "The scorer disagrees with your own ratings."
 TOO_BIG = "It changes too many rules."
@@ -132,8 +135,9 @@ def _reaches_outside(text: str, apps: list[str]) -> bool:
 
 async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) -> bool:
     """A collaborator shaped what it learned or how it is judged: their feedback behind it,
-    a saved case of theirs (added or edited by them), or a saved case they changed or removed
-    since its base version."""
+    a saved case of theirs (added, edited or accepted by them), its base version made by
+    them (a plan they approved or a rebuild), or a saved case they changed or removed since
+    the last version that wasn't theirs."""
     if ids and await db.scalar(
         select(FeedbackItem.id)
         .where(FeedbackItem.id.in_(ids), FeedbackItem.source == "collaborator")
@@ -146,14 +150,32 @@ async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) 
         .limit(1)
     ):
         return True
+    made = select(AgentChange.actor, AgentChange.created_at).where(
+        AgentChange.project_id == row.project_id, AgentChange.kind == "version"
+    )
     base = await db.get(AgentVersion, row.base_version_id)
+    if base is not None:
+        by = await db.scalar(
+            made.with_only_columns(AgentChange.actor)
+            .where(AgentChange.version_number == base.number)
+            .order_by(AgentChange.created_at.desc())
+            .limit(1)
+        )
+        if by == "collaborator":
+            return True
+    since = await db.scalar(
+        made.with_only_columns(AgentChange.created_at)
+        .where(AgentChange.actor != "collaborator")
+        .order_by(AgentChange.created_at.desc())
+        .limit(1)
+    )
     changed = select(AgentChange.id).where(
         AgentChange.project_id == row.project_id,
         AgentChange.actor == "collaborator",
         AgentChange.kind.in_(("case_added", "case_edited", "case_removed")),
     )
-    if base is not None:
-        changed = changed.where(AgentChange.created_at >= base.created_at)
+    if since is not None:
+        changed = changed.where(AgentChange.created_at >= since)
     return await db.scalar(changed.limit(1)) is not None
 
 

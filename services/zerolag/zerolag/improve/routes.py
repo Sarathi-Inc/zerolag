@@ -32,6 +32,7 @@ from zerolag.improve import release as release_mod
 from zerolag.improve import run as improve_run
 from zerolag.improve import start as start_mod
 from zerolag.improve.models import Improvement
+from zerolag.proxy.limits import for_collaborator
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
 from zerolag.versions import runs
@@ -202,9 +203,9 @@ async def _json(
         "regressions": row.regressions,
         "results": results,
         "feedback": feedback,
-        "error": error,
+        "error": for_collaborator(error) if collaborator else error,  # the owner's refusal
         "canApprove": row.status == "review" and blocked is None and not collaborator,
-        "approveBlocked": blocked,
+        "approveBlocked": for_collaborator(blocked) if collaborator else blocked,
         "canRetry": _retryable(row, card) and row.attempt < MAX_ATTEMPTS,
         "trigger": row.trigger,
         "gatePassed": row.gate_passed,
@@ -282,7 +283,8 @@ async def start_improvement(
         # A collaborator's improvement is theirs: like the owner's, it waits for the owner.
         started = await start_mod.start(request.app, project.id, actor_of(access))
     except start_mod.Refused as e:
-        raise HTTPException(status_code=e.status, detail=e.sentence) from None
+        detail = for_collaborator(e.sentence) if access.role == "collaborator" else e.sentence
+        raise HTTPException(status_code=e.status, detail=detail) from None
     row = await scope.get(Improvement, started.id)
     out = await _json(request, scope, row, access.role == "collaborator")
     await scope.db.commit()
@@ -383,7 +385,8 @@ async def retry_improvement(
         raise HTTPException(status_code=409, detail=TEMPLATE_FIRST_MESSAGE)
     capped = await _cap_reached(scope, request, project.owner_id)
     if capped:
-        raise HTTPException(status_code=429, detail=capped)
+        detail = for_collaborator(capped) if access.role == "collaborator" else capped
+        raise HTTPException(status_code=429, detail=detail)
     if not runs.reserve(project.id):
         raise HTTPException(status_code=409, detail=runs.BUSY)
     try:

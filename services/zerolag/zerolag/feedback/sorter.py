@@ -351,7 +351,8 @@ async def _add_for_owner(
                 settings,
                 project,
                 item.owner_id,
-                "feedback",
+                # a collaborator's case is theirs (`autonomy.decide` asks about it)
+                "collaborator" if item.source == "collaborator" else "feedback",
                 draft,
                 ADDED_SUMMARY,
                 actor=item.source,  # the owner, or the collaborator who rated it

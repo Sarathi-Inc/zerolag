@@ -18,6 +18,7 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
+from zerolag.proxy.limits import for_collaborator
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of
@@ -345,7 +346,9 @@ async def start_run(
     return {"id": run.id}
 
 
-async def _run_json(scope: OwnerScope, request: Request, run: CaseRun) -> dict[str, Any]:
+async def _run_json(
+    scope: OwnerScope, request: Request, run: CaseRun, collaborator: bool = False
+) -> dict[str, Any]:
     if runs.end_if_interrupted(run):  # cut off by a restart: no run here owns it
         await scope.db.commit()
     results: list[Any] = []
@@ -362,7 +365,8 @@ async def _run_json(scope: OwnerScope, request: Request, run: CaseRun) -> dict[s
         "passed": run.passed,
         "total": run.total,
         "results": results,
-        "error": error,
+        # the owner's spending refusal stays theirs
+        "error": for_collaborator(error) if collaborator else error,
     }
 
 
@@ -377,7 +381,7 @@ async def get_latest_run(access: Agent, request: Request) -> dict[str, Any]:
     )
     if run is None:
         raise HTTPException(status_code=404, detail="No test runs yet for this agent.")
-    return await _run_json(scope, request, run)
+    return await _run_json(scope, request, run, access.role == "collaborator")
 
 
 @router.get("/{project_id}/cases/runs/{run_id}")
@@ -386,4 +390,4 @@ async def get_run(run_id: str, access: Agent, request: Request) -> dict[str, Any
     run = await scope.get(CaseRun, run_id)
     if run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Not found")
-    return await _run_json(scope, request, run)
+    return await _run_json(scope, request, run, access.role == "collaborator")

@@ -45,8 +45,10 @@ async def add_as_test(
     """Make `draft` (the item's checked case) a saved case of the agent, linked to the item
     (`case_added`); returns the case. `actor` is who added it ("collaborator" for one of the
     agent's collaborators). Raises `CaseRefused` or `ConnectionsError`. The caller commits."""
+    # A collaborator's accepted case is theirs (`autonomy.decide` asks about it).
+    source = "collaborator" if actor == "collaborator" else "feedback"
     row = await versions_store.add_saved_case(
-        db, settings, project, project.owner_id, "feedback", draft, ADDED_SUMMARY, pool, actor
+        db, settings, project, project.owner_id, source, draft, ADDED_SUMMARY, pool, actor
     )
     item.case_id = row.id
     set_status(item, "case_added")

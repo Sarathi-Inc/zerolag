@@ -29,7 +29,7 @@ from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
 from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
 from zerolag.models_catalog.routing import resolve_model_name
-from zerolag.proxy.limits import limit_message
+from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 
 __all__ = [
     "ERROR_MESSAGE",
@@ -60,13 +60,6 @@ class TurnError(Exception):
 
     def __init__(self) -> None:
         super().__init__(self.message)
-
-
-# A collaborator's turn refused by the owner's spending limit: never the owner's amount or
-# admin contact.
-OWNER_LIMIT_MESSAGE = (
-    "This agent's owner has reached their spending limit for today. Try again later."
-)
 
 
 class BusyError(TurnError):
