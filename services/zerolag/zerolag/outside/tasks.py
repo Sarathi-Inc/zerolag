@@ -63,11 +63,18 @@ KEY_NAME_MAX = 60
 
 QUEUE_FULL = "This AI employee has too many tasks waiting. Try again later."
 EXPIRED = "This task waited 24 hours without starting."
+NOT_STARTED = "This task couldn't be started."
 
 OPEN = ("queued", "running", "waiting")
 ENDED = ("succeeded", "failed", "cancelled", "stopped", "expired")
-# Refusals that mean "no slot now": the task stays queued.
-CAPACITY = (jobs.OUTSIDE_BUSY, jobs.OUTSIDE_WAITING_FULL, jobs.TOO_MANY_JOBS)
+# Refusals that mean "not now": the task stays queued (a paused employee's too, until it is
+# resumed or the task expires).
+CAPACITY = (
+    jobs.OUTSIDE_BUSY,
+    jobs.OUTSIDE_WAITING_FULL,
+    jobs.TOO_MANY_JOBS,
+    jobs.EMPLOYEE_PAUSED,
+)
 LIMITS = (jobs.STEP_LIMIT, jobs.SPEND_LIMIT, jobs.TIME_LIMIT)
 DECISIONS = {
     "pending": "pending",
@@ -212,13 +219,28 @@ async def on_job_event(job_id: str, event: dict) -> None:
     if app is None:
         return
     async with app.state.sessionmaker() as db:
-        job = await db.get(AssistantJob, job_id)
-        if job is None or not job.outside:
+        found = (
+            await db.execute(
+                select(AssistantJob.thread_id, AssistantJob.outside).where(
+                    AssistantJob.id == job_id
+                )
+            )
+        ).first()
+        if found is None or not found.outside:
             return
         task = await db.scalar(
-            select(EmployeeTask).where(EmployeeTask.thread_id == job.thread_id).with_for_update()
+            select(EmployeeTask).where(EmployeeTask.thread_id == found.thread_id).with_for_update()
         )
         if task is None:
+            return
+        # The job as it is now, read under the task's lock: an older event's view of it (a
+        # `waiting` heard after the resume) never moves the task back.
+        job = await db.scalar(
+            select(AssistantJob)
+            .where(AssistantJob.id == job_id)
+            .execution_options(populate_existing=True)
+        )
+        if job is None:
             return
         if event.get("kind") == "tool_call" and task.status in OPEN:
             seq = int(event.get("seq") or 0)
@@ -358,22 +380,31 @@ async def _try_start(app: Any, task_id: str) -> str:
                     delete(AssistantThread).where(AssistantThread.id == task.thread_id)
                 )
             employee = await db.get(Employee, task.employee_id)
-            key = await db.get(EmployeeKey, task.key_id)
-            assert employee is not None and key is not None
-            given = jobs.unseal(task.input_json, settings) or {}
-            text = str(given.get("input") or "")
-            title = title_for(text)
-            thread = AssistantThread(
-                owner_id=task.owner_id, agent_id=employee.project_id, outside=True, title=title
-            )
-            db.add(thread)
-            await db.flush()
-            await jobs.post_message(db, settings, thread.id, "text", {"text": title})
-            task.thread_id = thread.id
-            thread_id, owner_id, agent_id = thread.id, task.owner_id, employee.project_id
-            messages = outside_messages(text, given.get("data"), key_label(key.name))
-            limits = _job_limits(task.limits_json)
-            await db.commit()
+            if employee is None or employee.status != "active":
+                return "queued"  # paused: it waits for the resume (or expires)
+            try:
+                key = await db.get(EmployeeKey, task.key_id)
+                if key is None:
+                    raise LookupError("the task's key is gone")
+                given = jobs.unseal(task.input_json, settings) or {}
+                text = str(given.get("input") or "")
+                title = title_for(text)
+                thread = AssistantThread(
+                    owner_id=task.owner_id, agent_id=employee.project_id, outside=True, title=title
+                )
+                db.add(thread)
+                await db.flush()
+                await jobs.post_message(db, settings, thread.id, "text", {"text": title})
+                task.thread_id = thread.id
+                thread_id, owner_id, agent_id = thread.id, task.owner_id, employee.project_id
+                messages = outside_messages(text, given.get("data"), key_label(key.name))
+                limits = _job_limits(task.limits_json)
+                await db.commit()
+            except Exception as exc:  # noqa: BLE001 - never block the queue behind it
+                log.error("an outside task couldn't be prepared: %s", type(exc).__name__)
+                await db.rollback()
+                await _fail(app, task_id, NOT_STARTED)
+                return "skip"
         try:
             job_id = await jobs.start_job(
                 app,
@@ -399,15 +430,16 @@ async def _try_start(app: Any, task_id: str) -> str:
                     await _set_status(db, task, "failed", None)
                 await db.commit()
             return "skip" if ended else "queued"
-        except Exception:
-            log.exception("could not start an outside task")
+        except Exception as exc:  # noqa: BLE001 - never block the queue behind it
+            log.error("an outside task couldn't be started: %s", type(exc).__name__)
             async with sm() as db:
                 if not await db.scalar(
                     select(AssistantJob.id).where(AssistantJob.thread_id == thread_id)
                 ):
                     await db.execute(delete(AssistantThread).where(AssistantThread.id == thread_id))
                     await db.commit()
-            return "queued"
+            await _fail(app, task_id, NOT_STARTED)  # unless its job already ended it
+            return "skip"
         async with sm() as db:
             task = await db.scalar(
                 select(EmployeeTask).where(EmployeeTask.id == task_id).with_for_update()
@@ -423,11 +455,27 @@ async def _try_start(app: Any, task_id: str) -> str:
     return "started"
 
 
+async def _fail(app: Any, task_id: str, sentence: str) -> None:
+    """End a still-queued task `failed` with `sentence`."""
+    async with app.state.sessionmaker() as db:
+        task = await db.scalar(
+            select(EmployeeTask).where(EmployeeTask.id == task_id).with_for_update()
+        )
+        if task is not None and task.status == "queued":
+            task.result_json = jobs.seal({"result": None, "error": sentence}, app.state.settings)
+            await _set_status(db, task, "failed", None)
+        await db.commit()
+
+
 async def _start_queued(app: Any, employee_id: str) -> None:
-    """Start the employee's queued tasks, oldest first, until one finds no slot."""
+    """Start the employee's queued tasks, oldest first, until one finds no slot. A paused
+    employee's tasks stay queued."""
     tried: set[str] = set()
     while True:
         async with app.state.sessionmaker() as db:
+            status = await db.scalar(select(Employee.status).where(Employee.id == employee_id))
+            if status != "active":
+                return
             ids = list(
                 (
                     await db.scalars(

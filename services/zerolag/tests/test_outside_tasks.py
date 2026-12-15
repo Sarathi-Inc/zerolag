@@ -368,16 +368,65 @@ async def test_a_failure_ends_the_task_failed(running_app, outside_employee):
     assert (await ot.view(app, done))["error"] == "The model couldn't answer."
 
 
-async def test_a_paused_employee_fails_the_task_with_the_sentence(running_app, outside_employee):
-    app = running_app
-    employee, key = outside_employee
+async def _set_employee_status(app, employee, status: str) -> None:
     async with app.state.sessionmaker() as db:
         row = await keys.owned_employee(db, employee.owner_id, employee.project_id)
-        row.status = "paused"
+        row.status = status
         await db.commit()
-    task = await _create(app, employee, key)
-    assert task.status == "failed" and task.thread_id is None
-    assert (await ot.view(app, task))["error"] == jobs.EMPLOYEE_PAUSED
+
+
+async def test_a_paused_employees_tasks_stay_queued_until_resumed_or_expired(
+    running_app, outside_employee
+):
+    app = running_app
+    employee, key = outside_employee
+    Script(app, [FINAL])
+    await _set_employee_status(app, employee, "paused")
+    old = await _create(app, employee, key, "the old one")
+    assert old.status == "queued" and old.thread_id is None and old.job_id is None
+    await ot.drain(app, old.created_at + timedelta(hours=23))
+    assert (await _task(app, old.id)).status == "queued"
+    assert not await ot.try_start(app, old.id)  # direct starts wait too, no thread left
+    assert (await _task(app, old.id)).thread_id is None
+    await ot.drain(app, old.created_at + timedelta(hours=24, minutes=1))
+    assert (await _task(app, old.id)).status == "expired"
+    task = await _create(app, employee, key, "the new one")
+    assert task.status == "queued"
+    await _set_employee_status(app, employee, "active")
+    await ot.drain(app, task.created_at)
+    done = await _until(app, task.id, "succeeded")
+    assert done.job_id is not None
+
+
+async def test_a_task_that_cant_be_started_fails_and_the_queue_moves_on(
+    running_app, outside_employee, monkeypatch
+):
+    app = running_app
+    employee, key = outside_employee
+    Script(app, [FINAL])
+    await _set_employee_status(app, employee, "paused")  # queue three without starting
+    broken = await _create(app, employee, key, "broken input")
+    refused = await _create(app, employee, key, "start_job breaks")
+    fine = await _create(app, employee, key, "fine")
+    async with app.state.sessionmaker() as db:
+        row = await db.get(EmployeeTask, broken.id)
+        row.input_json = "not a sealed value"
+        await db.commit()
+    real = jobs.start_job
+
+    async def flaky(app_, **kw):
+        if "start_job breaks" in kw["messages"][0]["content"]:
+            raise LookupError("no such thread")
+        return await real(app_, **kw)
+
+    monkeypatch.setattr(jobs, "start_job", flaky)
+    await _set_employee_status(app, employee, "active")
+    await ot.drain(app, fine.created_at)
+    for task in (broken, refused):
+        failed = await _task(app, task.id)
+        assert failed.status == "failed" and failed.thread_id is None
+        assert (await ot.view(app, failed))["error"] == "This task couldn't be started."
+    assert (await _until(app, fine.id, "succeeded")).status == "succeeded"
 
 
 async def test_the_callers_limits_only_lower_the_employees(running_app, outside_employee):
@@ -454,3 +503,37 @@ async def test_drain_records_an_end_the_observer_missed(running_app, outside_emp
     assert [k for _, k, _ in await _events(app, done.id)][-1] == "status"
     assert len(await _events(app, done.id)) == 4
     assert await _deliveries(app, done.id) == ["ended"]
+
+
+async def test_a_stale_waiting_event_never_moves_a_running_task_back(running_app, outside_employee):
+    app = running_app
+    employee, key = outside_employee
+    opened = gate(app, [FINAL])
+    task = await _create(app, employee, key)
+    assert (await _job(app, task.job_id)).status == "running"
+    before = await _events(app, task.id)
+    await ot.on_job_event(task.job_id, {"kind": "status", "status": "waiting"})
+    assert (await _task(app, task.id)).status == "running"
+    assert await _events(app, task.id) == before
+    opened.set()
+    await _until(app, task.id, "succeeded")
+
+
+async def test_cancelling_a_task_waiting_on_an_approval_expires_the_approval(krunning):
+    from zerolag.connections.models import Approval
+
+    app = krunning
+    employee, key = await _outside(app, KB_PLAN)
+    Script(app, [PLAN], [_write()], [FINAL])
+    task = await _create(app, employee, key, "Save the Acme note.", webhook_url=HOOK)
+    waiting = await _until(app, task.id, "waiting")
+    approval, _item = await _card(app, waiting.thread_id)
+    asked = await ot.cancel(app, waiting)
+    assert asked.cancel_requested and asked.status == "waiting"
+    done = await _until(app, task.id, *ot.ENDED)
+    assert done.status == "cancelled"
+    async with app.state.sessionmaker() as db:
+        assert (await db.get(Approval, approval.id)).status == "expired"
+    view = await ot.view(app, done)
+    assert view["approvals"] == [{"title": 'Save "Acme" to Clients', "decision": "timed_out"}]
+    assert await _deliveries(app, task.id) == ["waiting", "ended"]
