@@ -20,6 +20,11 @@ export interface UsageToday {
   agent_cap_usd: string;
   remaining_usd: string;
   resets_at: string;
+  /** the monthly limit, or null for none */
+  monthly_cap_usd?: string | null;
+  month_spent_usd?: string;
+  /** a full sentence (renewal time, who to ask) while spending is refused, else null */
+  limit_message?: string | null;
 }
 
 export async function getUsageToday(): Promise<UsageToday> {

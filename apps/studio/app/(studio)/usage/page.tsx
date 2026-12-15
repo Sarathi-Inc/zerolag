@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { BarChart3, CloudOff } from "lucide-react";
-import { agentShareLine, getUsageReport, type UsageReport, type UsageSource } from "@/lib/data";
+import { agentShareLine, getUsageReport, getUsageToday, type UsageReport, type UsageSource, type UsageToday } from "@/lib/data";
 import { compactTokens, formatUsd } from "@/lib/money";
 import { PageHeader } from "@/components/studio/page-header";
 import { UsageChart } from "@/components/studio/usage-chart";
@@ -94,7 +94,7 @@ function Breakdown({ title, rows, note }: { title: string; rows: Row[]; note?: s
 const linkClass =
   "rounded-sm text-primary-ink hover:underline focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none";
 
-function Today({ report }: { report: UsageReport | null }) {
+function Today({ report, extra }: { report: UsageReport | null; extra: UsageToday | null }) {
   const spent = report?.today.spentUsd ?? 0;
   const cap = report?.today.capUsd ?? 0;
   const pct = cap > 0 ? Math.min(100, (spent / cap) * 100) : 0;
@@ -128,6 +128,11 @@ function Today({ report }: { report: UsageReport | null }) {
             Resets at 00:00 UTC ({untilReset(report.today.resetsAt)}).
           </p>
           <p className="text-xs text-muted">{agentShareLine(report.today)}</p>
+          {extra?.monthly_cap_usd != null && extra.month_spent_usd !== undefined ? (
+            <p className="mt-1 text-xs text-muted">
+              This month: {formatUsd(Number(extra.month_spent_usd))} of {formatUsd(Number(extra.monthly_cap_usd))}.
+            </p>
+          ) : null}
         </>
       ) : (
         <Skeleton className="mt-2 h-20 rounded-input" />
@@ -139,6 +144,7 @@ function Today({ report }: { report: UsageReport | null }) {
 export default function Page() {
   const [report, setReport] = useState<UsageReport | null>(null);
   const [failed, setFailed] = useState(false);
+  const [extra, setExtra] = useState<UsageToday | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -146,6 +152,11 @@ export default function Page() {
     getUsageReport(DAYS).then(
       (r) => live && setReport(r),
       () => live && setFailed(true),
+    );
+    // the limit sentence and monthly figures are extras: the page works without them
+    getUsageToday().then(
+      (t) => live && setExtra(t),
+      () => {},
     );
     return () => {
       live = false;
@@ -177,7 +188,12 @@ export default function Page() {
         </div>
       ) : (
         <div className="mt-6 flex flex-col gap-6">
-          <Today report={report} />
+          {extra?.limit_message ? (
+            <p role="alert" className="rounded-card border border-border bg-surface-muted p-4 text-[15px] text-text">
+              {extra.limit_message}
+            </p>
+          ) : null}
+          <Today report={report} extra={extra} />
 
           {empty ? (
             <EmptyState
