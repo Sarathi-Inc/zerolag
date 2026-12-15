@@ -198,3 +198,11 @@ async def test_login_not_gated_by_allowlist(client, invite_client):
         "/api/auth/login", json={"email": "alice@example.com", "password": PW}
     )
     assert r.status_code == 200
+
+
+async def test_me_gives_the_public_gateway_address(client, app, monkeypatch):
+    monkeypatch.setattr(app.state.settings, "public_base_url", "https://api.example.com/")
+    await _signup(client, "gw@example.com")
+    assert (await client.get("/api/auth/me")).json()[
+        "gateway_url"
+    ] == "https://api.example.com/gateway"

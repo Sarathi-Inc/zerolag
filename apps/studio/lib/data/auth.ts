@@ -10,6 +10,8 @@ export interface Me {
   is_founding_admin?: boolean;
   /** the monthly spending limit; null means no monthly limit */
   monthly_cap_usd?: string | null;
+  /** the model gateway's public address, for Settings and its code snippets */
+  gateway_url?: string;
 }
 
 export const AUTH_ERRORS = {
@@ -23,24 +25,32 @@ export function authMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return AUTH_ERRORS.duplicate;
     // the API's own sentence: "Sign-up is by invitation only." or "This account is disabled. Contact …"
-    if (err.status === 403) return err.fromApi && err.detail ? err.detail : AUTH_ERRORS.inviteOnly;
+    if (err.status === 403)
+      return err.fromApi && err.detail ? err.detail : AUTH_ERRORS.inviteOnly;
     if (err.status === 401) return AUTH_ERRORS.badCredentials;
   }
   return errorMessage(err, "Couldn't reach Zerolag. Try again.");
 }
 
 export const signUp = (email: string, password: string) =>
-  api<{ id: string; email: string }>("/api/auth/signup", { method: "POST", body: { email, password } });
+  api<{ id: string; email: string }>("/api/auth/signup", {
+    method: "POST",
+    body: { email, password },
+  });
 
 export const signIn = (email: string, password: string) =>
-  api<unknown>("/api/auth/login", { method: "POST", body: { email, password } });
+  api<unknown>("/api/auth/login", {
+    method: "POST",
+    body: { email, password },
+  });
 
 export const signOut = () => api<void>("/api/auth/logout", { method: "POST" });
 
 export const me = () => api<Me>("/api/auth/me");
 
 /** Sets the account-wide time zone (an IANA name such as "Asia/Kolkata"). */
-export const setTimezone = (timezone: string) => api<Me>("/api/auth/me", { method: "PATCH", body: { timezone } });
+export const setTimezone = (timezone: string) =>
+  api<Me>("/api/auth/me", { method: "PATCH", body: { timezone } });
 
 /** This browser's IANA time zone, or null when it can't tell. */
 export function browserZone(): string | null {
@@ -52,7 +62,10 @@ export function browserZone(): string | null {
 }
 
 /** The zone to set on the first Studio load: the browser's, only while the account has none. */
-export function zoneToSet(user: Pick<Me, "timezone">, browser: string | null): string | null {
+export function zoneToSet(
+  user: Pick<Me, "timezone">,
+  browser: string | null,
+): string | null {
   return !user.timezone && browser ? browser : null;
 }
 
