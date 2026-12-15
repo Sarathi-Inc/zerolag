@@ -4,7 +4,10 @@ A task from outside Zerolag is an ordinary `employee` job (`start_job(outside=Tr
 own outside thread, opened by "From outside: <first 6 words>". When no outside slot is free
 it waits `queued`: a per-employee FIFO of up to MAX_QUEUED tasks, started oldest first by
 `drain` (the minute tick `outside.drain`, and right after any outside job ends). A task queued
-for QUEUE_HOURS without starting ends `expired`.
+for QUEUE_HOURS without starting ends `expired`. Revoking a key ends that key's queued tasks
+`cancelled`, and turning outside access off ends all of them (`cancel_queued`, no webhook: the
+caller's key is gone); a task found that way when it would start is ended the same way. Tasks
+already running carry on.
 
 The task follows its job through the runtime's observer. Observer events can come twice (a
 step run again after a restart) and a `running` one can be missed after a crash, so the job
@@ -27,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,6 +66,8 @@ KEY_NAME_MAX = 60
 
 QUEUE_FULL = "This AI employee has too many tasks waiting. Try again later."
 EXPIRED = "This task waited 24 hours without starting."
+KEY_REVOKED = "This task was cancelled because its key was revoked."
+ACCESS_OFF = "This task was cancelled because outside access was turned off."
 NOT_STARTED = "This task couldn't be started."
 
 OPEN = ("queued", "running", "waiting")
@@ -150,10 +155,15 @@ def _spent(job: AssistantJob | None) -> float:
 
 
 async def _set_status(
-    db: AsyncSession, task: EmployeeTask, status: str, job: AssistantJob | None
+    db: AsyncSession,
+    task: EmployeeTask,
+    status: str,
+    job: AssistantJob | None,
+    notify: bool = True,
 ) -> None:
     """Move the task to `status` (a no-op when it is there already), with its event and,
-    for a webhook caller, its delivery: once on the first wait, once at the end."""
+    for a webhook caller (unless `notify` is False), its delivery: once on the first wait,
+    once at the end."""
     if task.status == status:
         return
     task.status = status
@@ -162,7 +172,7 @@ async def _set_status(
     if status in ENDED:
         task.ended_at = _now()
     await _append(db, task.id, "status", {"status": status, "spent_usd": _spent(job)})
-    if task.webhook_url:
+    if task.webhook_url and notify:
         if status == "waiting" and not task.notified_waiting:
             task.notified_waiting = True
             db.add(WebhookDelivery(task_id=task.id, event="waiting"))
@@ -261,6 +271,32 @@ async def on_job_event(job_id: str, event: dict) -> None:
 
 
 jobs.register_observer(on_job_event)
+
+
+# --- revoked keys and outside access turned off ------------------------------------------------
+
+
+async def _end_cancelled(
+    db: AsyncSession, task: EmployeeTask, sentence: str, settings: Any
+) -> None:
+    """End a locked queued task `cancelled` with `sentence`, sending no webhook."""
+    task.result_json = jobs.seal({"result": None, "error": sentence}, settings)
+    await _set_status(db, task, "cancelled", None, notify=False)
+
+
+async def cancel_queued(
+    db: AsyncSession, settings: Any, employee_id: str, key_id: str | None = None
+) -> None:
+    """End the employee's queued tasks (only `key_id`'s when given) `cancelled`, in the
+    caller's transaction: its key was revoked, or outside access was turned off."""
+    stmt = select(EmployeeTask).where(
+        EmployeeTask.employee_id == employee_id, EmployeeTask.status == "queued"
+    )
+    if key_id is not None:
+        stmt = stmt.where(EmployeeTask.key_id == key_id)
+    sentence = KEY_REVOKED if key_id is not None else ACCESS_OFF
+    for task in (await db.scalars(stmt.order_by(EmployeeTask.id).with_for_update())).all():
+        await _end_cancelled(db, task, sentence, settings)
 
 
 # --- creating and starting ---------------------------------------------------------------------
@@ -380,10 +416,16 @@ async def _try_start(app: Any, task_id: str) -> str:
                     delete(AssistantThread).where(AssistantThread.id == task.thread_id)
                 )
             employee = await db.get(Employee, task.employee_id)
+            key = await db.get(EmployeeKey, task.key_id)
+            gone = employee is not None and not employee.outside_enabled
+            revoked = key is not None and key.revoked_at is not None
+            if gone or revoked:  # waiting tasks never start once access or the key is gone
+                await _end_cancelled(db, task, ACCESS_OFF if gone else KEY_REVOKED, settings)
+                await db.commit()
+                return "skip"
             if employee is None or employee.status != "active":
                 return "queued"  # paused: it waits for the resume (or expires)
             try:
-                key = await db.get(EmployeeKey, task.key_id)
                 if key is None:
                     raise LookupError("the task's key is gone")
                 given = jobs.unseal(task.input_json, settings) or {}
@@ -446,7 +488,7 @@ async def _try_start(app: Any, task_id: str) -> str:
             )
             job = await db.get(AssistantJob, job_id)
             if task is not None and job is not None:
-                if task.status == "cancelled":  # cancelled while it was starting
+                if task.status not in OPEN:  # cancelled or expired while it was starting
                     await jobs.request_stop(db, owner_id, job_id)
                 else:
                     await _sync(db, app, task, job)
@@ -502,24 +544,10 @@ async def _start_queued(app: Any, employee_id: str) -> None:
 
 
 async def drain(app: Any, now: datetime) -> None:
-    """Expire tasks queued over QUEUE_HOURS, reconcile open tasks with their jobs, then start
-    queued tasks, oldest first per employee, until one finds no slot."""
+    """Reconcile open tasks with their jobs, expire tasks queued over QUEUE_HOURS (never one
+    whose job was made), then start queued tasks, oldest first per employee, until one finds
+    no slot."""
     sm = app.state.sessionmaker
-    async with sm() as db:
-        stale = (
-            await db.scalars(
-                select(EmployeeTask)
-                .where(
-                    EmployeeTask.status == "queued",
-                    EmployeeTask.created_at <= now - timedelta(hours=QUEUE_HOURS),
-                )
-                .with_for_update(skip_locked=True)
-            )
-        ).all()
-        for task in stale:
-            task.result_json = jobs.seal({"result": None, "error": EXPIRED}, app.state.settings)
-            await _set_status(db, task, "expired", None)
-        await db.commit()
     async with sm() as db:
         pairs = (
             await db.execute(
@@ -540,6 +568,26 @@ async def drain(app: Any, now: datetime) -> None:
                 await db.commit()
         except Exception:
             log.exception("could not reconcile an outside task")
+    async with sm() as db:
+        stale = (
+            await db.scalars(
+                select(EmployeeTask)
+                .where(
+                    EmployeeTask.status == "queued",
+                    EmployeeTask.created_at <= now - timedelta(hours=QUEUE_HOURS),
+                    # One whose job was made (a start in progress, or cut off) is followed
+                    # instead: its job says how it ended.
+                    ~exists().where(
+                        AssistantJob.thread_id == EmployeeTask.thread_id,
+                    ),
+                )
+                .with_for_update(skip_locked=True)
+            )
+        ).all()
+        for task in stale:
+            task.result_json = jobs.seal({"result": None, "error": EXPIRED}, app.state.settings)
+            await _set_status(db, task, "expired", None)
+        await db.commit()
     async with sm() as db:
         employees = (
             await db.execute(

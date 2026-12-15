@@ -57,14 +57,15 @@ async def _state(request: Request, db: Db, owner: User, project_id: str) -> dict
         .where(EmployeeKey.employee_id == employee.id, EmployeeKey.revoked_at.is_(None))
         .order_by(EmployeeKey.created_at, EmployeeKey.id)
     )
-    tasks = await db.scalars(
-        select(EmployeeTask)
+    tasks = await db.execute(
+        select(EmployeeTask, EmployeeKey.name)
+        .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
         .where(EmployeeTask.employee_id == employee.id)
         .order_by(EmployeeTask.created_at.desc(), EmployeeTask.id)
         .limit(RECENT_TASKS)
     )
     recent = []
-    for t in tasks:
+    for t, key_name in tasks.all():
         body = unseal(t.input_json, settings) or {}
         text = body.get("input") if isinstance(body, dict) else ""
         recent.append(
@@ -74,6 +75,7 @@ async def _state(request: Request, db: Db, owner: User, project_id: str) -> dict
                 "thread_id": t.thread_id,
                 "created_at": _iso(t.created_at),
                 "title": " ".join(str(text or "").split()[:6]),
+                "key_name": key_name,  # kept after the key is revoked
             }
         )
     base = settings.public_base_url.rstrip("/")
@@ -111,9 +113,9 @@ async def enable(project_id: str, request: Request, db: Db, owner: Owner) -> dic
 
 
 @router.post("/disable")
-async def disable(project_id: str, db: Db, owner: Owner) -> dict[str, bool]:
+async def disable(project_id: str, request: Request, db: Db, owner: Owner) -> dict[str, bool]:
     try:
-        await keys.disable(db, owner.id, project_id)
+        await keys.disable(db, owner.id, project_id, request.app.state.settings)
     except OutsideRefused as e:
         raise _refuse(e) from None
     return {"enabled": False}
@@ -129,9 +131,9 @@ async def create_key(project_id: str, body: KeyBody, db: Db, owner: Owner) -> di
 
 
 @router.delete("/keys/{key_id}", status_code=204)
-async def revoke_key(project_id: str, key_id: str, db: Db, owner: Owner) -> None:
+async def revoke_key(project_id: str, key_id: str, request: Request, db: Db, owner: Owner) -> None:
     try:
-        await keys.revoke_key(db, owner.id, project_id, key_id)
+        await keys.revoke_key(db, owner.id, project_id, key_id, request.app.state.settings)
     except OutsideRefused as e:
         raise _refuse(e) from None
 

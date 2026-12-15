@@ -26,10 +26,12 @@ import {
   NEW_CONVERSATION_CONFIRM,
   getEmployee,
   newConversation,
+  outsideHref,
   runAnchor,
   whenWords,
   type EmployeeSummary,
   type Routine,
+  type RoutineRun,
 } from "@/lib/employees";
 import { deleteThreadMemories, notifyIfMemoryMessages } from "@/lib/memory";
 import { cn } from "@/lib/utils";
@@ -46,13 +48,23 @@ export interface ThreadEntry {
   id: string;
   label: string;
   routine: boolean;
+  /** an outside task's thread: "From outside · <key name>", shown under its label */
+  from?: string;
 }
 
-/** The employee's threads: its chat first, then one per routine (those not yet opened are left out). */
-export function threadEntries(chatThreadId: string | null, routines: Pick<Routine, "name" | "thread_id">[]): ThreadEntry[] {
+/** The employee's threads: its chat first, then one per routine (those not yet opened are left
+ *  out), then its recent tasks from outside, newest first. */
+export function threadEntries(
+  chatThreadId: string | null,
+  routines: Pick<Routine, "name" | "thread_id">[],
+  runs: Pick<RoutineRun, "thread_id" | "routine_name" | "outside" | "title">[] = [],
+): ThreadEntry[] {
   const out: ThreadEntry[] = [];
   if (chatThreadId) out.push({ id: chatThreadId, label: "Chat", routine: false });
   for (const r of routines) if (r.thread_id) out.push({ id: r.thread_id, label: r.name, routine: true });
+  for (const r of runs)
+    if (r.outside && !out.some((e) => e.id === r.thread_id))
+      out.push({ id: r.thread_id, label: r.title || "Task", routine: false, from: r.routine_name });
   return out;
 }
 
@@ -66,10 +78,11 @@ export function EmployeeThreadList({
   current: string | null;
 }) {
   const routines = entries.filter((e) => e.routine);
+  const outside = entries.filter((e) => e.from);
   const link = (e: ThreadEntry) => (
     <Link
       key={e.id}
-      href={`/agents/${projectId}?thread=${encodeURIComponent(e.id)}`}
+      href={e.from ? outsideHref(projectId, e.id) : `/agents/${projectId}?thread=${encodeURIComponent(e.id)}`}
       aria-current={e.id === current ? "page" : undefined}
       className={cn(
         "block truncate rounded-button px-3 py-2 text-[14px] text-text hover:bg-surface-muted",
@@ -77,15 +90,22 @@ export function EmployeeThreadList({
       )}
     >
       {e.label}
+      {e.from ? <span className="block truncate text-[12px] font-normal text-muted">{e.from}</span> : null}
     </Link>
   );
   return (
     <nav aria-label="Threads" className="flex flex-col gap-1">
-      {entries.filter((e) => !e.routine).map(link)}
+      {entries.filter((e) => !e.routine && !e.from).map(link)}
       {routines.length ? (
         <>
           <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">Routines</p>
           {routines.map(link)}
+        </>
+      ) : null}
+      {outside.length ? (
+        <>
+          <p className="mt-3 px-3 text-[12px] font-medium tracking-wide text-muted uppercase">From outside</p>
+          {outside.map(link)}
         </>
       ) : null}
     </nav>
@@ -171,11 +191,12 @@ export function EmployeeChat({
   outside?: boolean;
 }) {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
+  const [runs, setRuns] = useState<RoutineRun[]>([]);
   // A new conversation replaces the chat thread until the employee list next loads.
   const [freshChat, setFreshChat] = useState<string | null>(null);
   const [asking, setAsking] = useState<"new" | "forget" | null>(null);
   const chatThreadId = freshChat ?? employee.chat_thread_id;
-  const entries = threadEntries(chatThreadId, routines ?? []);
+  const entries = threadEntries(chatThreadId, routines ?? [], runs);
   // A run's link names its thread; once the routines are known, an unknown one opens the chat.
   const known = !thread || outside || routines === null || entries.some((e) => e.id === thread);
   const current = thread && known ? thread : chatThreadId;
@@ -184,7 +205,11 @@ export function EmployeeChat({
   useEffect(() => {
     let live = true;
     getEmployee(employee.id).then(
-      (d) => live && setRoutines(d.routines),
+      (d) => {
+        if (!live) return;
+        setRoutines(d.routines);
+        setRuns(d.runs ?? []);
+      },
       () => {},
     );
     return () => {

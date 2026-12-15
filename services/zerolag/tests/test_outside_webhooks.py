@@ -334,6 +334,21 @@ async def test_no_secret_or_access_off_gives_up_without_sending(app):
     assert all(r.gave_up_at is not None for r in await _rows(app, task.id))
 
 
+async def test_a_revoked_keys_delivery_gives_up_without_sending(app):
+    employee, task = await _ended_task(app)
+    await _due(app, task.id, T0)
+    async with app.state.sessionmaker() as db:
+        await keys.revoke_key(
+            db, employee.owner_id, employee.project_id, task.key_id, app.state.settings
+        )
+        await db.commit()
+    server = Receiver(200)
+    await wh.deliver_due(app, T0, resolver=public, client_factory=server.factory())
+    assert server.seen == []
+    [row] = await _rows(app, task.id)
+    assert row.gave_up_at is not None and row.delivered_at is None and row.attempts == 0
+
+
 async def test_a_secret_that_wont_unseal_gives_up_without_sending(app):
     employee, task = await _ended_task(app)
     await _due(app, task.id, T0)

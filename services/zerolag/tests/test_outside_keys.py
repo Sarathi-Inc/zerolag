@@ -273,6 +273,66 @@ async def test_recent_tasks_carry_their_thread_id(app, employee):
         thread_id = thread.id
     got = (await c.get(_url(emp))).json()["recent_tasks"]
     assert sorted(t["thread_id"] or "" for t in got) == sorted(["", thread_id])
+    assert {t["key_name"] for t in got} == {"Zapier"}
+    assert (await c.delete(_url(emp, f"/keys/{key.id}"))).status_code == 204
+    got = (await c.get(_url(emp))).json()["recent_tasks"]
+    assert {t["key_name"] for t in got} == {"Zapier"}  # kept after the key is revoked
+
+
+async def test_outside_runs_show_in_the_employees_runs_with_their_key(app, employee):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from zerolag.assistant.models import AssistantJob, AssistantThread
+    from zerolag.outside.models import EmployeeTask
+
+    c, emp = employee
+    await c.post(_url(emp, "/enable"))
+    async with app.state.sessionmaker() as db:
+        key, _ = await keys.create_key(db, emp.owner_id, emp.project_id, "Billing backend")
+        thread = AssistantThread(
+            owner_id=emp.owner_id,
+            agent_id=emp.project_id,
+            title="From outside: Sort the new leads",
+            outside=True,
+        )
+        db.add(thread)
+        await db.flush()
+        db.add(
+            EmployeeTask(
+                employee_id=emp.id,
+                owner_id=emp.owner_id,
+                key_id=key.id,
+                thread_id=thread.id,
+                status="succeeded",
+                input_json=jobs.seal({"input": "Sort the new leads"}, app.state.settings),
+                limits_json={},
+            )
+        )
+        db.add(
+            AssistantJob(
+                thread_id=thread.id,
+                owner_id=emp.owner_id,
+                agent_id=emp.project_id,
+                kind="employee",
+                model="m",
+                status="done",
+                outside=True,
+                max_steps=1,
+                max_usd=Decimal(1),
+                max_seconds=60,
+                input_json=jobs.seal([], app.state.settings),
+                ended_at=datetime.now(UTC),
+            )
+        )
+        await db.commit()
+        thread_id = thread.id
+    await c.delete(_url(emp, f"/keys/{key.id}"))  # the name stays on its runs
+    runs = (await c.get(f"/api/employees/{emp.id}")).json()["runs"]
+    assert [
+        (r["routine_name"], r["routine_id"], r["outside"], r["title"], r["thread_id"], r["status"])
+        for r in runs
+    ] == [("From outside · Billing backend", None, True, "Sort the new leads", thread_id, "done")]
 
 
 async def test_the_owner_opens_an_outside_thread_and_another_owner_cannot(app, employee):
@@ -293,3 +353,29 @@ async def test_the_owner_opens_an_outside_thread_and_another_owner_cannot(app, e
         assert (await other.get(f"/api/assistant/threads/{thread_id}")).status_code == 404
     finally:
         await other.aclose()
+
+
+async def test_a_message_to_an_outside_thread_is_refused_409(app, employee):
+    from sqlalchemy import func
+
+    from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantThread
+
+    c, emp = employee
+    async with app.state.sessionmaker() as db:
+        thread = AssistantThread(
+            owner_id=emp.owner_id, agent_id=emp.project_id, title="From outside: x", outside=True
+        )
+        db.add(thread)
+        await db.commit()
+        thread_id = thread.id
+    r = await c.post(f"/api/assistant/threads/{thread_id}/messages", json={"message": "hi"})
+    assert (r.status_code, r.json()) == (
+        409,
+        {"detail": "This thread shows a task from outside Zerolag. Ask in the chat instead."},
+    )
+    async with app.state.sessionmaker() as db:  # nothing was written
+        for model in (AssistantMessage, AssistantJob):
+            count = await db.scalar(
+                select(func.count()).select_from(model).where(model.thread_id == thread_id)
+            )
+            assert count == 0

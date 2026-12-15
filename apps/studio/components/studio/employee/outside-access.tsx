@@ -7,12 +7,14 @@ import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import {
   OUTSIDE_OFF_NOTE,
+  REVOKE_NOTE,
   ROTATE_CONFIRM,
   SHOWN_ONCE,
   TURN_OFF_CONFIRM,
   createOutsideKey,
   disableOutsideAccess,
   enableOutsideAccess,
+  fromOutside,
   getOutsideAccess,
   outsideHref,
   outsideSnippet,
@@ -127,6 +129,7 @@ export function OutsideAccessView(p: OutsideViewProps) {
         ) : (
           <p className="text-muted">No keys yet. Make one for each piece of software.</p>
         )}
+        {data.keys.length ? <p className="text-[13px] text-muted">{REVOKE_NOTE}</p> : null}
         {p.newKey ? (
           <OnceBox label={`Key “${p.newKey.name}”`} value={p.newKey.plaintext} onDone={p.onCloseKey} />
         ) : (
@@ -190,7 +193,7 @@ export function OutsideAccessView(p: OutsideViewProps) {
                   )}
                 </span>
                 <span className="text-[13px] text-muted">
-                  {outsideStatus(t.status)}
+                  {fromOutside(t.key_name)} · {outsideStatus(t.status)}
                   {t.created_at ? ` · ${whenWords(t.created_at)}` : ""}
                 </span>
               </li>

@@ -32,7 +32,7 @@ from zerolag.assistant import runtime as jobs
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.models import Employee
 from zerolag.outside import tasks as ot
-from zerolag.outside.models import EmployeeTask, WebhookDelivery
+from zerolag.outside.models import EmployeeKey, EmployeeTask, WebhookDelivery
 from zerolag.tools import public_fetch
 
 log = logging.getLogger(__name__)
@@ -217,18 +217,23 @@ async def _send_one(
     async with app.state.sessionmaker() as db:
         found = (
             await db.execute(
-                select(WebhookDelivery, EmployeeTask, Employee)
+                select(WebhookDelivery, EmployeeTask, Employee, EmployeeKey.revoked_at)
                 .join(EmployeeTask, EmployeeTask.id == WebhookDelivery.task_id)
                 .join(Employee, Employee.id == EmployeeTask.employee_id)
+                .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
                 .where(WebhookDelivery.id == delivery_id)
             )
         ).one_or_none()
     if found is None:
         return None
-    delivery, task, employee = found
-    secret = _secret_of(employee, app.state.settings) if employee.outside_enabled else None
+    delivery, task, employee, revoked_at = found
+    live = employee.outside_enabled and revoked_at is None
+    secret = _secret_of(employee, app.state.settings) if live else None
     if not secret or not task.webhook_url:
-        log.warning("webhook %s not sent: outside access is off or has no secret", delivery.id)
+        log.warning(
+            "webhook %s not sent: outside access is off, its key is revoked, or no secret",
+            delivery.id,
+        )
         return "gave_up"
     body = _body(app, delivery.event, await ot.view(app, task), employee.slug)
     stamp = int(time.time())

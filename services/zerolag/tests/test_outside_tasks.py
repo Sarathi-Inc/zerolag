@@ -537,3 +537,126 @@ async def test_cancelling_a_task_waiting_on_an_approval_expires_the_approval(kru
     view = await ot.view(app, done)
     assert view["approvals"] == [{"title": 'Save "Acme" to Clients', "decision": "timed_out"}]
     assert await _deliveries(app, task.id) == ["waiting", "ended"]
+
+
+# --- revoked keys and outside access turned off -----------------------------------------------
+
+
+async def _queue_two_behind_two_busy(app, employee, key, other_key=None):
+    """Two running tasks hold both slots; returns (busy, queued with `key`, queued with
+    `other_key` or None)."""
+    busy = [await _create(app, employee, key, f"busy {i}", webhook_url=HOOK) for i in range(2)]
+    mine = await _create(app, employee, key, "queued on this key", webhook_url=HOOK)
+    other = None
+    if other_key is not None:
+        other = await _create(app, employee, other_key, "queued on another key", webhook_url=HOOK)
+    assert mine.status == "queued"
+    return busy, mine, other
+
+
+async def _cancelled_quietly(app, task_id: str, sentence: str) -> None:
+    task = await _task(app, task_id)
+    assert task.status == "cancelled" and task.ended_at is not None
+    assert task.thread_id is None and task.job_id is None  # it never started
+    view = await ot.view(app, task)
+    assert view["error"] == sentence and view["result"] is None
+    assert [(k, b["status"]) for _, k, b in await _events(app, task_id)] == [
+        ("status", "queued"),
+        ("status", "cancelled"),
+    ]
+    assert await _deliveries(app, task_id) == []  # no webhook: the caller's key is gone
+
+
+async def test_revoking_a_key_cancels_its_queued_tasks_and_drain_never_starts_them(
+    running_app, outside_employee
+):
+    app = running_app
+    employee, key = outside_employee
+    async with app.state.sessionmaker() as db:
+        other, _ = await keys.create_key(db, employee.owner_id, employee.project_id, "Other")
+        await db.commit()
+    opened = gate(app, [FINAL])
+    busy, mine, kept = await _queue_two_behind_two_busy(app, employee, key, other)
+    async with app.state.sessionmaker() as db:
+        await keys.revoke_key(
+            db, employee.owner_id, employee.project_id, key.id, app.state.settings
+        )
+        await db.commit()
+    await _cancelled_quietly(app, mine.id, ot.KEY_REVOKED)
+    assert ot.KEY_REVOKED == "This task was cancelled because its key was revoked."
+    assert (await _task(app, kept.id)).status == "queued"  # another key's task waits on
+    assert [(await _task(app, t.id)).status for t in busy] == ["running", "running"]
+    opened.set()  # running tasks carry on
+    for task in busy:
+        await _until(app, task.id, "succeeded")
+    await ot.drain(app, mine.created_at)
+    assert (await _until(app, kept.id, "succeeded")).status == "succeeded"
+    await _cancelled_quietly(app, mine.id, ot.KEY_REVOKED)
+
+
+async def test_turning_outside_access_off_cancels_every_queued_task(running_app, outside_employee):
+    app = running_app
+    employee, key = outside_employee
+    opened = gate(app, [FINAL])
+    busy, mine, _ = await _queue_two_behind_two_busy(app, employee, key)
+    async with app.state.sessionmaker() as db:
+        await keys.disable(db, employee.owner_id, employee.project_id, app.state.settings)
+        await db.commit()
+    await _cancelled_quietly(app, mine.id, ot.ACCESS_OFF)
+    assert ot.ACCESS_OFF == "This task was cancelled because outside access was turned off."
+    opened.set()
+    for task in busy:  # running tasks carry on
+        await _until(app, task.id, "succeeded")
+    await ot.drain(app, mine.created_at)
+    await _cancelled_quietly(app, mine.id, ot.ACCESS_OFF)
+
+
+@pytest.mark.parametrize("how", ["revoked", "off"])
+async def test_drain_cancels_a_queued_task_whose_key_or_access_is_gone(
+    running_app, outside_employee, how
+):
+    """As if the revoke raced the queue: the task is still queued when its start comes."""
+    app = running_app
+    employee, key = outside_employee
+    Script(app, [FINAL])
+    await _set_employee_status(app, employee, "paused")
+    task = await _create(app, employee, key, webhook_url=HOOK)
+    assert task.status == "queued"
+    async with app.state.sessionmaker() as db:
+        row = await keys.owned_employee(db, employee.owner_id, employee.project_id)
+        row.status = "active"
+        if how == "off":
+            row.outside_enabled = False
+        else:
+            k = await db.get(type(key), key.id)
+            k.revoked_at = task.created_at
+        await db.commit()
+    await ot.drain(app, task.created_at)
+    await _cancelled_quietly(app, task.id, ot.KEY_REVOKED if how == "revoked" else ot.ACCESS_OFF)
+
+
+async def test_drain_never_expires_a_task_whose_job_was_made(running_app, outside_employee):
+    """A task still `queued` whose job exists (its start was cut off before the task was
+    updated) is followed to its job's end, not expired."""
+    app = running_app
+    employee, key = outside_employee
+    Script(app, [FINAL])
+    task = await _create(app, employee, key)
+    done = await _until(app, task.id, "succeeded")
+    await _until_job_done(app, done.job_id)
+    async with app.state.sessionmaker() as db:  # as if the start never recorded its job
+        row = await db.get(EmployeeTask, done.id)
+        row.status, row.ended_at, row.result_json, row.started_at = "queued", None, None, None
+        await db.commit()
+    await ot.drain(app, done.created_at + timedelta(hours=25))
+    again = await _task(app, done.id)
+    assert again.status == "succeeded"
+    assert (await ot.view(app, again))["result"] == {"text": "Done.", "data": None}
+
+
+async def _until_job_done(app, job_id: str) -> None:
+    loop = asyncio.get_running_loop()
+    end = loop.time() + 15
+    while (await _job(app, job_id)).status not in ("done", "error", "stopped"):
+        assert loop.time() < end
+        await asyncio.sleep(0.05)

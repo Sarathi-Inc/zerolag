@@ -96,8 +96,14 @@ export interface Routine {
 
 export interface RoutineRun {
   job_id: string;
-  routine_id: string;
+  /** null for a task from outside */
+  routine_id: string | null;
+  /** a routine's name, or "From outside · <key name>" */
   routine_name: string;
+  /** a task from outside Zerolag: its thread opens with `outsideHref` */
+  outside?: boolean;
+  /** an outside task's first words */
+  title?: string;
   thread_id: string;
   status: JobStatus;
   steps: number;
@@ -109,7 +115,7 @@ export interface RoutineRun {
 
 export interface EmployeeDetail extends EmployeeSummary {
   routines: Routine[];
-  /** the last 20 runs, newest first */
+  /** the last 20 runs (routines' and outside tasks'), newest first */
   runs: RoutineRun[];
 }
 
@@ -205,8 +211,10 @@ export function runAnchor(messages: Msg[], startedAt: string | null): string | n
   return found;
 }
 
-/** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run. */
-export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at">): string {
+/** Where a run is shown: its routine's thread in the employee's chat, scrolled to the run, or an
+ *  outside task's own thread. */
+export function runHref(projectId: string, run: Pick<RoutineRun, "thread_id" | "started_at" | "outside">): string {
+  if (run.outside) return outsideHref(projectId, run.thread_id);
   const q = new URLSearchParams({ thread: run.thread_id });
   if (run.started_at) q.set("at", run.started_at);
   return `/agents/${projectId}?${q.toString()}`;
@@ -282,6 +290,8 @@ export interface OutsideTask {
   created_at: string | null;
   /** the first words of the task */
   title: string;
+  /** the name of the key it came with (kept after the key is revoked) */
+  key_name: string;
 }
 export interface OutsideAccess {
   enabled: boolean;
@@ -310,7 +320,10 @@ export const OUTSIDE_OFF_NOTE =
 export const ROTATE_CONFIRM = "The old secret stops working at once. Update your software with the new one.";
 export const SHOWN_ONCE = "Copy it now: it won't be shown again.";
 export const TURN_OFF_CONFIRM =
-  "Every key is revoked, so your software can't hand this AI employee new tasks. Turning it on again needs new keys. Tasks already running carry on.";
+  "Every key is revoked and waiting tasks are cancelled. Tasks already running carry on. Turning it on again needs new keys.";
+export const REVOKE_NOTE = "Revoking a key cancels its waiting tasks. Tasks already running carry on.";
+/** Where an outside task came from, as Activity and the task list show it. */
+export const fromOutside = (keyName: string) => `From outside · ${keyName}`;
 export const OUTSIDE_STATUS: Record<string, string> = {
   queued: "Waiting to start",
   running: "Working",

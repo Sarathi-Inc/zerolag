@@ -71,7 +71,11 @@ async def enable(
     return employee
 
 
-async def disable(db: AsyncSession, owner_id: str, project_id: str) -> None:
+async def disable(db: AsyncSession, owner_id: str, project_id: str, settings: Any) -> None:
+    """Switch outside access off: every key is revoked and every queued task ends
+    `cancelled` (no webhook). Tasks already running carry on."""
+    from zerolag.outside import tasks  # tasks imports this module
+
     employee = await owned_employee(db, owner_id, project_id, lock=True)
     employee.outside_enabled = False
     await db.execute(
@@ -79,6 +83,7 @@ async def disable(db: AsyncSession, owner_id: str, project_id: str) -> None:
         .where(EmployeeKey.employee_id == employee.id, EmployeeKey.revoked_at.is_(None))
         .values(revoked_at=datetime.now(UTC))
     )
+    await tasks.cancel_queued(db, settings, employee.id)
 
 
 async def create_key(
@@ -101,7 +106,13 @@ async def create_key(
     return key, plaintext
 
 
-async def revoke_key(db: AsyncSession, owner_id: str, project_id: str, key_id: str) -> None:
+async def revoke_key(
+    db: AsyncSession, owner_id: str, project_id: str, key_id: str, settings: Any
+) -> None:
+    """Revoke a key: its queued tasks end `cancelled` (no webhook). Tasks already running
+    carry on."""
+    from zerolag.outside import tasks  # tasks imports this module
+
     employee = await owned_employee(db, owner_id, project_id)
     key = await db.scalar(
         select(EmployeeKey).where(EmployeeKey.id == key_id, EmployeeKey.employee_id == employee.id)
@@ -110,6 +121,7 @@ async def revoke_key(db: AsyncSession, owner_id: str, project_id: str, key_id: s
         raise OutsideRefused(404, NOT_FOUND)
     if key.revoked_at is None:
         key.revoked_at = datetime.now(UTC)
+    await tasks.cancel_queued(db, settings, employee.id, key.id)
 
 
 async def rotate_webhook_secret(

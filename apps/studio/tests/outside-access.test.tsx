@@ -11,6 +11,8 @@ vi.mock("sonner", () => ({ toast: () => {} }));
 import { OutsideAccessView, type OutsideViewProps } from "@/components/studio/employee/outside-access";
 import {
   OUTSIDE_OFF_NOTE,
+  REVOKE_NOTE,
+  TURN_OFF_CONFIRM,
   outsideHref,
   outsideSnippet,
   type OutsideAccess,
@@ -38,8 +40,8 @@ const on: OutsideAccess = {
   keys: [{ id: "ekey_1", name: "Zapier", created_at: "2026-12-14T10:00:00Z", last_used_at: null }],
   has_webhook_secret: true,
   recent_tasks: [
-    { id: "etk_1", status: "succeeded", thread_id: "ath_1", created_at: "2026-12-14T10:00:00Z", title: "Summarise the inbox" },
-    { id: "etk_2", status: "queued", thread_id: null, created_at: "2026-12-14T10:01:00Z", title: "Queued one" },
+    { id: "etk_1", status: "succeeded", thread_id: "ath_1", created_at: "2026-12-14T10:00:00Z", title: "Summarise the inbox", key_name: "Zapier" },
+    { id: "etk_2", status: "queued", thread_id: null, created_at: "2026-12-14T10:01:00Z", title: "Queued one", key_name: "Billing backend" },
   ],
 };
 const props = (data: OutsideAccess, over: Partial<OutsideViewProps> = {}): OutsideViewProps => ({
@@ -91,6 +93,20 @@ describe("Outside access", () => {
     expect(snippet).toContain("curl -X POST https://zl.example/employees/inbox-helper/v1/tasks");
     expect(snippet).toContain("Bearer $KEY");
     expect(html(props(on))).toContain("https://zl.example/employees/inbox-helper/v1/tasks");
+  });
+
+  it("says which key each recent task came from", () => {
+    const out = html(props(on));
+    expect(out).toContain("From outside · Zapier");
+    expect(out).toContain("From outside · Billing backend");
+  });
+
+  it("says what revoking a key and turning access off do to waiting tasks", () => {
+    expect(html(props(on))).toContain(REVOKE_NOTE);
+    expect(html(props({ ...on, keys: [] }))).not.toContain(REVOKE_NOTE);
+    expect(TURN_OFF_CONFIRM).toBe(
+      "Every key is revoked and waiting tasks are cancelled. Tasks already running carry on. Turning it on again needs new keys.",
+    );
   });
 
   it("links recent tasks that have a thread, and not queued ones", () => {

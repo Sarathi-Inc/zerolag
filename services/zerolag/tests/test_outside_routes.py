@@ -257,7 +257,9 @@ async def test_a_key_revoked_mid_stream_closes_the_stream_and_401s_after(
         assert app.state.outside_streams == {employee.id: 1}
         assert app.state.outside_key_streams == {key.id: 1}
         async with app.state.sessionmaker() as db:
-            await keys.revoke_key(db, employee.owner_id, employee.project_id, key.id)
+            await keys.revoke_key(
+                db, employee.owner_id, employee.project_id, key.id, app.state.settings
+            )
             await db.commit()
         r = await asyncio.wait_for(stream, 5)
         assert r.status_code == 200
@@ -517,7 +519,7 @@ async def test_disabling_outside_access_answers_404(client, outside_employee_key
     app = client._transport.app
     employee, _key, plaintext = outside_employee_key
     async with app.state.sessionmaker() as db:
-        await keys.disable(db, employee.owner_id, employee.project_id)
+        await keys.disable(db, employee.owner_id, employee.project_id, app.state.settings)
         await db.commit()
     base = _base(employee)
     for method, url in (
