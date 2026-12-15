@@ -23,7 +23,7 @@ from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
 from zerolag.http import require_json
-from zerolag.outside.models import EmployeeKey, EmployeeTask
+from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
 
 MSG_NOT_FOUND = "That wasn't found."
 RUNS_SHOWN = 20
@@ -193,8 +193,12 @@ async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner)
         dict(
             (
                 await db.execute(
-                    select(EmployeeTask.thread_id, EmployeeKey.name)
-                    .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+                    select(
+                        EmployeeTask.thread_id,
+                        func.coalesce(EmployeeKey.name, PersonalToken.name),
+                    )
+                    .outerjoin(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+                    .outerjoin(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
                     .where(EmployeeTask.thread_id.in_(outside_threads))
                 )
             ).all()

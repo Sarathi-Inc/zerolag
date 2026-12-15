@@ -132,3 +132,12 @@ async def reachable(db: AsyncSession, token: PersonalToken) -> list[Employee]:
     if not token.all_employees:
         stmt = stmt.where(Employee.id.in_(token.employee_ids or []))
     return list(await db.scalars(stmt.order_by(Employee.created_at, Employee.id)))
+
+
+async def authenticate_and_commit(app: Any, bearer: str | None) -> PersonalToken:
+    """`authenticate` in its own session, its `last_used_at` write committed before the
+    caller answers. Raises OutsideRefused (401) for a token that isn't live."""
+    async with app.state.sessionmaker() as db:
+        token = await authenticate(db, bearer, datetime.now(UTC))
+        await db.commit()
+        return token

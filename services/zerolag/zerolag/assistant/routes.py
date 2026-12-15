@@ -29,6 +29,7 @@ from zerolag.assistant.models import (
     message_text,
 )
 from zerolag.http import require_json
+from zerolag.outside.models import EmployeeTask, PersonalToken
 
 MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
@@ -39,6 +40,7 @@ MSG_ARCHIVED = "This conversation was closed. Reload to continue in the new one.
 JOB_KIND = "assistant"
 EMPLOYEE_JOB_KIND = "employee"  # a thread with an agent id is an AI employee's
 CONTEXT_CAP = 20_000
+FROM_OUTSIDE = "From outside · "
 TITLE_MAX = 60
 
 UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
@@ -254,7 +256,9 @@ async def list_threads(
     q: Annotated[str, Query(max_length=200)] = "",
 ) -> dict[str, Any]:
     """The Assistant's own threads (AI employees' show in their workspace), newest first, a
-    page at a time, archived ones included; `q` matches titles, case-insensitively."""
+    page at a time, archived ones included; `q` matches titles, case-insensitively. Delegate
+    tasks a personal token started are listed too (read-only), with `source` "From outside ·
+    <token name>"; `source` is None for the owner's own threads."""
     where = [AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None)]
     q = q.strip()
     if q:
@@ -282,6 +286,15 @@ async def list_threads(
             )
         )
         latest = {tid: (status, bool(flag)) for tid, status, flag in found.all()}
+    outside_ids = [t.id for t in rows if t.outside]
+    sources: dict[str, str] = {}
+    if outside_ids:
+        named = await db.execute(
+            select(EmployeeTask.thread_id, PersonalToken.name)
+            .join(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
+            .where(EmployeeTask.thread_id.in_(outside_ids))
+        )
+        sources = {tid: FROM_OUTSIDE + name for tid, name in named.all()}
     threads = []
     for t in rows:
         status, asked_question = latest.get(t.id, (None, False))
@@ -295,6 +308,8 @@ async def list_threads(
                 "state": _state(status, asked_question),
                 "private": t.private,
                 "read_outside_data": t.read_outside_data,
+                "outside": t.outside,
+                "source": (sources.get(t.id) or "From outside") if t.outside else None,
             }
         )
     return {"threads": threads, "total": total or 0, "page": page, "per": per}

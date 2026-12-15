@@ -32,7 +32,7 @@ from zerolag.connections.models import Approval, ApprovalItem, StandingPermissio
 from zerolag.connections.service import connection_for, provider_for
 from zerolag.http import require_json
 from zerolag.memory.store import propose_correction
-from zerolag.outside.models import EmployeeKey, EmployeeTask
+from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
 
 log = logging.getLogger(__name__)
 
@@ -110,17 +110,19 @@ FROM_OUTSIDE = "From outside · "
 
 
 async def _sources(db: AsyncSession, approvals_: list[Approval]) -> dict[str, str]:
-    """For approvals an outside task's job asked for: "From outside · <key name>", one query."""
+    """For approvals an outside task's job asked for: "From outside · <key or token name>",
+    one query."""
     ids = [a.id for a in approvals_]
     if not ids:
         return {}
     rows = await db.execute(
-        select(AssistantStep.approval_id, EmployeeKey.name)
+        select(AssistantStep.approval_id, func.coalesce(EmployeeKey.name, PersonalToken.name))
         .join(EmployeeTask, EmployeeTask.job_id == AssistantStep.job_id)
-        .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+        .outerjoin(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+        .outerjoin(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
         .where(AssistantStep.approval_id.in_(ids))
     )
-    return {aid: FROM_OUTSIDE + name for aid, name in rows.all() if aid}
+    return {aid: FROM_OUTSIDE + name for aid, name in rows.all() if aid and name}
 
 
 def _agent_name(a: Approval, names: dict[str, str]) -> str:
