@@ -152,14 +152,19 @@ async def _caller(request: Request, slug: str) -> tuple[Employee, EmployeeKey]:
 # --- the request body ------------------------------------------------------------------------
 
 
-async def _body(request: Request) -> dict[str, Any]:
+async def _raw_body(request: Request) -> bytes:
+    """The whole body, at most 1 MB, arriving within BODY_TIMEOUT_S. Raises OutsideRefused."""
     try:
         async with asyncio.timeout(BODY_TIMEOUT_S):
-            raw = await _read_body(request, MAX_BODY)
+            return await _read_body(request, MAX_BODY)
     except _TooLarge:
         raise OutsideRefused(413, TOO_LARGE_MESSAGE) from None
     except TimeoutError:
         raise OutsideRefused(408, SLOW_BODY_MESSAGE) from None
+
+
+async def _body(request: Request) -> dict[str, Any]:
+    raw = await _raw_body(request)
 
     def no_constants(name: str) -> None:
         raise ValueError(name)
