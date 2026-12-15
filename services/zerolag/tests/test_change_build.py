@@ -214,4 +214,5 @@ async def test_a_build_failed_agent_with_a_waiting_change_can_approve_it(app, up
     async with app.state.sessionmaker() as s:
         b = await s.scalar(select(Build).where(Build.project_id == pid, Build.prd_version == 2))
         assert b.status == "ready"
+    assert await _status(app, pid) == "ready"
     await c.aclose()

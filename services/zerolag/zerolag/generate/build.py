@@ -613,8 +613,11 @@ async def _finish(
                     new_version = True
                     plan_version, owner_id = kind == "plan", build.owner_id
             project = await s.get(Project, project_id)
-            if not candidate and project is not None and project.status == "building":
-                project.status = status
+            if not candidate and project is not None:
+                if project.status == "building":
+                    project.status = status
+                elif status == "ready" and project.status == "build_failed":
+                    project.status = "ready"  # a change built on a failed agent made it usable
             await s.commit()
     except Exception:
         log.exception("could not record the outcome of build %s", build_id)
