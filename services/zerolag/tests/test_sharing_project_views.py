@@ -706,3 +706,28 @@ async def test_collaborator_activity_and_task_events_hide_the_limit(
         assert "$0.50" in mine.text, (path, mine.text)
     await owner.aclose()
     await helper.aclose()
+
+
+async def test_message_and_approve_replies_carry_access(app, monkeypatch, upstream_mock):
+    from test_generate_build import _project as _plan_project
+
+    from zerolag.builder import routes as builder_routes
+
+    async def no_build(app_, db, project, prd_version, slots=None, actor="owner"):
+        return None
+
+    monkeypatch.setattr(builder_routes, "start_build", no_build)
+    Script(upstream_mock, *[_msg([tool("ask_question", QUESTION)]) for _ in range(2)])
+    owner, oid = await _login(app)
+    pid = await _plan_project(app, oid)
+    helper, _hid = await _join(app, owner, pid)
+    owner_email = await _email(app, oid)
+    for client, role in ((owner, "owner"), (helper, "collaborator")):
+        want = {"role": role, "ownerEmail": owner_email}
+        r = await client.post(f"/api/projects/{pid}/messages", json={"text": "Hello"})
+        assert r.status_code == 200, r.text
+        assert r.json()["access"] == want
+        assert (await client.get(f"/api/projects/{pid}")).json() == r.json()
+        r = await client.post(f"/api/projects/{pid}/approve", json={})
+        assert r.status_code == 200, r.text
+        assert r.json()["access"] == want

@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from zerolag.builder.routes import CurrentUser, Json, draft
+from zerolag.builder.routes import CurrentUser, Json, agent_view
 from zerolag.builder.tools import latest_version
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
@@ -58,7 +58,7 @@ async def rebuild(
         await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await draft(db, project, access.role == "collaborator")
+    return await agent_view(access, project)
 
 
 @router.post("/{project_id}/rebuild-template")
@@ -81,5 +81,5 @@ async def rebuild_template(
         await start_build(request.app, db, project, prd_version, slots, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    out = await draft(db, project, access.role == "collaborator")
+    out = await agent_view(access, project)
     return {**out, "warning": warning} if warning else out

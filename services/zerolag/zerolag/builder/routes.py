@@ -37,7 +37,7 @@ from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, actor_of
+from zerolag.sharing.access import Agent, AgentAccess, actor_of
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
@@ -134,9 +134,6 @@ async def _draft(db: AsyncSession, project: Project, collaborator: bool = False)
         "updatedAt": _iso(project.updated_at),
         "build": build,
     }
-
-
-draft = _draft  # for the build routes
 
 
 def _start_from(text: str):
@@ -260,12 +257,17 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
     return {project_id: status for project_id, status in rows}
 
 
+async def agent_view(access: AgentAccess, project: Project | None = None) -> dict[str, Any]:
+    """The draft as the signed-in person sees it, with what they may do on it (`access`)."""
+    out = await _draft(access.scope.db, project or access.project, access.role == "collaborator")
+    out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
+    return out
+
+
 @router.get("/{project_id}")
 async def get_project(access: Agent) -> dict[str, Any]:
     """The project, with what the signed-in person may do on it (`access`)."""
-    out = await _draft(access.scope.db, access.project, access.role == "collaborator")
-    out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
-    return out
+    return await agent_view(access)
 
 
 @router.get("/{project_id}/usage")
@@ -336,7 +338,7 @@ async def send_message(
     project = access.project
     author = access.user.email if access.role == "collaborator" else None
     await _turn(request, access.scope, project, body.text, author)
-    return await _draft(access.scope.db, project, access.role == "collaborator")
+    return await agent_view(access, project)
 
 
 @router.post("/{project_id}/approve")
@@ -390,7 +392,7 @@ async def approve_project(
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
             pools.after_plan_version(request.app, project.id, project.owner_id)
-        return await _draft(db, project, access.role == "collaborator")
+        return await agent_view(access, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
@@ -401,7 +403,7 @@ async def approve_project(
         await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await _draft(db, project, access.role == "collaborator")
+    return await agent_view(access, project)
 
 
 async def _override_tier(
