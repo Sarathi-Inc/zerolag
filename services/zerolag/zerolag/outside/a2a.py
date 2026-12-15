@@ -95,6 +95,7 @@ MORE_INPUT = "A task from outside can't take more input. Start a new task."
 NO_LIVE = "Live updates aren't available; use tasks/get or a webhook."
 WEBHOOKS_AT_SEND = "Webhooks are set when the task is sent."
 NO_WEBHOOK = "This task has no webhook."
+NO_EXTENDED_CARD = "This AI employee has no extended card."
 BAD_PAGE_SIZE = "The page size must be a whole number from 1 to 100."
 ONLY_POST = "Only POST is allowed here."
 WAITING = "Waiting for the owner's approval."
@@ -146,6 +147,19 @@ def a2a_task(view: dict) -> A2ATask:
             new_text_artifact("result", result["text"], artifact_id=f"{task_id}-result")
         )
     return out
+
+
+def _whole(value: Any) -> Any:
+    """A data part's JSON with whole-number floats back as ints: protobuf's `Value` holds every
+    number as a double, so `{"n": 1}` arrives as `{"n": 1.0}`. Integers beyond 2**53 have
+    already lost precision by then."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {name: _whole(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_whole(item) for item in value]
+    return value
 
 
 def _error(exc: OutsideRefused) -> A2AError:
@@ -215,7 +229,7 @@ class EmployeeTaskHandler(RequestHandler):
             body: dict[str, Any] = {"input": get_message_text(message)}
             for part in message.parts:
                 if part.WhichOneof("content") == "data":
-                    body["data"] = json_format.MessageToDict(part.data)
+                    body["data"] = _whole(json_format.MessageToDict(part.data))
                     break
             url = params.configuration.task_push_notification_config.url
             if url:
@@ -246,7 +260,10 @@ class EmployeeTaskHandler(RequestHandler):
     async def on_list_tasks(
         self, params: ListTasksRequest, context: ServerCallContext
     ) -> ListTasksResponse:
-        """This key's tasks, newest first; `page_token` is REST's cursor."""
+        """This key's tasks, newest first; `page_token` is REST's cursor. A `context_id` is a
+        task id (each task is its own context): the list is that task, if it is this key's.
+        Artifacts only with `include_artifacts`. `status_timestamp_after` is ignored: a task
+        keeps no time of its last status change."""
         size = params.page_size or DEFAULT_PAGE
         if not 1 <= size <= MAX_PAGE:
             raise InvalidParamsError(BAD_PAGE_SIZE)
@@ -255,14 +272,24 @@ class EmployeeTaskHandler(RequestHandler):
 
         async def page() -> ListTasksResponse:
             key = self._caller(context).key
-            tasks, nxt = await routes.page_tasks(
-                self.app, key, statuses, size, params.page_token or None
-            )
-            return ListTasksResponse(
-                tasks=[await self._view(t) for t in tasks],
-                next_page_token=nxt or "",
-                page_size=size,
-            )
+            nxt: str | None = None
+            if params.context_id:
+                try:
+                    tasks = [await intake.own_task(self.app, key, params.context_id)]
+                except OutsideRefused as exc:
+                    if exc.status != 404:
+                        raise
+                    tasks = []
+                tasks = [t for t in tasks if statuses is None or t.status in statuses]
+            else:
+                tasks, nxt = await routes.page_tasks(
+                    self.app, key, statuses, size, params.page_token or None
+                )
+            views = [await self._view(t) for t in tasks]
+            if not params.include_artifacts:
+                for view in views:
+                    del view.artifacts[:]
+            return ListTasksResponse(tasks=views, next_page_token=nxt or "", page_size=size)
 
         return await self._run(page())
 
@@ -318,7 +345,7 @@ class EmployeeTaskHandler(RequestHandler):
     async def on_get_extended_agent_card(
         self, params: GetExtendedAgentCardRequest, context: ServerCallContext
     ) -> AgentCard:
-        raise ExtendedAgentCardNotConfiguredError
+        raise ExtendedAgentCardNotConfiguredError(NO_EXTENDED_CARD)
 
 
 # --- the card --------------------------------------------------------------------------------

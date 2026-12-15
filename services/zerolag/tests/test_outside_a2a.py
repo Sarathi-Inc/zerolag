@@ -16,7 +16,7 @@ import pytest_asyncio
 from conftest import TEST_DB_URL
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import PLAN, Script
@@ -47,6 +47,7 @@ DBOS_DB = "zerolag_dbos_test_outside_a2a"
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 V1 = {"A2A-Version": "1.0"}
 HOOK = "https://hooks.example.com/zerolag"
+DATA = {"n": 1, "nested": {"xs": [2, 2.5]}}
 MORE_INPUT = "A task from outside can't take more input. Start a new task."
 NO_LIVE = "Live updates aren't available; use tasks/get or a webhook."
 WEBHOOKS_AT_SEND = "Webhooks are set when the task is sent."
@@ -54,6 +55,8 @@ UNEXPECTED = "Something went wrong. Try again."
 TASK_NOT_FOUND_CODE = -32001
 INVALID_PARAMS_CODE = -32602
 UNSUPPORTED_CODE = -32004
+EXTENDED_CARD_CODE = -32007
+EXTENDED_CARD_MESSAGE = "This AI employee has no extended card."
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -241,7 +244,7 @@ async def test_message_send_starts_a_task_and_returns_it(client, outside_employe
     app = client._transport.app
     employee, key, plaintext = outside_employee_key
     params = {
-        "message": _message("Sort the new leads.", {"n": 1}, message_id="order-42"),
+        "message": _message("Sort the new leads.", DATA, message_id="order-42"),
         "configuration": {"taskPushNotificationConfig": {"url": HOOK, "token": "t-1"}},
     }
     sent = await _call(client, employee, plaintext, "SendMessage", params)
@@ -253,8 +256,11 @@ async def test_message_send_starts_a_task_and_returns_it(client, outside_employe
     assert row.key_id == key.id and row.idempotency_key == "order-42" and row.webhook_url == HOOK
     assert jobs.unseal(row.input_json, app.state.settings) == {
         "input": "Sort the new leads.",
-        "data": {"n": 1},
+        "data": DATA,
     }
+    stored = jobs.unseal(row.input_json, app.state.settings)["data"]
+    assert type(stored["n"]) is int and type(stored["nested"]["xs"][0]) is int
+    assert type(stored["nested"]["xs"][1]) is float
     got = await _call(
         client,
         employee,
@@ -320,6 +326,25 @@ async def test_a_completed_task_carries_its_result_as_an_artifact(client, runnin
     assert artifact["parts"] == [{"text": "Done."}]
     again = await _call(client, employee, plaintext, "CancelTask", {"id": task_id})
     assert again["result"]["status"]["state"] == "TASK_STATE_COMPLETED"  # ended: unchanged
+    another = {"message": _message("Another.", message_id="m-2")}
+    other_id = (await _call(client, employee, plaintext, "SendMessage", another))["result"]["task"][
+        "id"
+    ]
+    assert other_id != task_id
+    (listed,) = (await _call(client, employee, plaintext, "ListTasks", {"contextId": task_id}))[
+        "result"
+    ]["tasks"]
+    assert listed["id"] == task_id and "artifacts" not in listed  # not asked for
+    with_artifacts = {"contextId": task_id, "includeArtifacts": True}
+    (listed,) = (await _call(client, employee, plaintext, "ListTasks", with_artifacts))["result"][
+        "tasks"
+    ]
+    (artifact,) = listed["artifacts"]
+    assert artifact["artifactId"] == f"{task_id}-result"
+    assert [p["text"] for p in artifact["parts"]] == ["Done."]
+    everything = await _call(client, employee, plaintext, "ListTasks", {})
+    assert {t["id"] for t in everything["result"]["tasks"]} == {task_id, other_id}
+    assert all("artifacts" not in t for t in everything["result"]["tasks"])
 
 
 async def test_cancel_and_list_this_keys_tasks(client, outside_employee_key):
@@ -389,6 +414,8 @@ async def test_another_keys_task_is_task_not_found(client, two_keys_one_employee
     assert own["result"]["id"] == theirs_id
     listed = await _call(client, employee, plaintext, "ListTasks", {})
     assert [t["id"] for t in listed["result"]["tasks"]] == [mine_id]
+    by_context = await _call(client, employee, other_plain, "ListTasks", {"contextId": mine_id})
+    assert by_context["result"].get("tasks", []) == []  # another key's task: not listed
     listed = await _call(client, employee, other_plain, "ListTasks", {})
     assert [t["id"] for t in listed["result"]["tasks"]] == [theirs_id]
     # the first key's task is untouched by the other key's cancel
@@ -415,7 +442,7 @@ async def test_streaming_is_unsupported_with_a_sentence(client, outside_employee
     r = await _call(client, employee, plaintext, "SubscribeToTask", {"id": "etk_x"})
     assert _err(r) == (UNSUPPORTED_CODE, NO_LIVE)
     r = await _call(client, employee, plaintext, "GetExtendedAgentCard", {})
-    assert "error" in r
+    assert _err(r) == (EXTENDED_CARD_CODE, EXTENDED_CARD_MESSAGE)
     assert await _count(app) == 0
 
 
@@ -458,6 +485,48 @@ async def test_v03_clients_get_the_same_answers(client, outside_employee_key):
         headers=_auth(plaintext),
     )
     assert NO_LIVE in stream.text
+
+
+async def test_listing_failed_tasks_takes_failed_stopped_and_expired(client, outside_employee_key):
+    app = client._transport.app
+    employee, _key, plaintext = outside_employee_key
+    ids = {}
+    for status in ("failed", "stopped", "expired", "cancelled", "succeeded", "queued"):
+        sent = await _call(
+            client, employee, plaintext, "SendMessage", {"message": _message(message_id=status)}
+        )
+        ids[status] = sent["result"]["task"]["id"]
+        async with app.state.sessionmaker() as db:
+            await db.execute(
+                update(EmployeeTask).where(EmployeeTask.id == ids[status]).values(status=status)
+            )
+            await db.commit()
+    r = await _call(client, employee, plaintext, "ListTasks", {"status": "TASK_STATE_FAILED"})
+    got = {t["id"] for t in r["result"]["tasks"]}
+    assert got == {ids["failed"], ids["stopped"], ids["expired"]}
+
+
+def test_the_call_context_never_holds_the_key():
+    from starlette.requests import Request
+
+    from zerolag.outside.a2a import _ContextBuilder
+    from zerolag.outside.guard import STATE_KEY
+
+    who = object()
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/employees/x/a2a",
+        "headers": [
+            (b"authorization", b"Bearer zle_secret"),
+            (b"a2a-version", b"1.0"),
+        ],
+        "state": {STATE_KEY: who},
+    }
+    context = _ContextBuilder().build(Request(scope))
+    assert context.state[STATE_KEY] is who
+    assert {name.lower() for name in context.state["headers"]} == {"a2a-version"}
+    assert "zle_secret" not in repr(context.state)
 
 
 # ---- the mapping
