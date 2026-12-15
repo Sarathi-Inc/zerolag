@@ -37,6 +37,7 @@ SUMMARY_MAX = 160
 _FENCE = re.compile(r"\A```(?:json)?[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 LABELS = ("fix", "preference", "duplicate", "suspicious")
 ADDED_SUMMARY = "Added a saved test case from your feedback."
+CAPPED_NOTE = "Couldn't sort: a spending limit was reached."
 # The owner's own ratings whose case is added at once: their Test runs, and an AI employee's
 # chat answers and routine runs (the owner's own employee).
 OWNER_ADDS = ("test", "chat", "routine")
@@ -293,7 +294,9 @@ async def sort_item(app: Any, item_id: str) -> bool:
         if project is None:
             return False
         if verdict is None:
-            item.status_note = capped
+            # Never the refusal itself: it can carry the admin's contact, and the note can be
+            # pushed to the agent and on to its callers.
+            item.status_note = CAPPED_NOTE if capped is not None else None
         else:
             await _apply(db, settings, project, item, verdict)
         await db.commit()

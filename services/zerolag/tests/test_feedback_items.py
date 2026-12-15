@@ -183,12 +183,36 @@ async def test_injection_is_data_in_the_block(app, agent_runs):
 
 
 async def test_cap_refusal_leaves_it_unlabelled(app, agent_runs):
-    cap = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
+    # The refusal the Studio would show carries the admin's contact: the stored note, which
+    # can be pushed to the agent and on to its callers, never does.
+    cap = (
+        "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec"
+        " (in 3 h 12 m). To raise it, contact boss@x.io."
+    )
     c, _oid, pid = await _setup(app, agent_runs, Judge(error=ModelError(cap)))
     await _rate(c, pid)
     await sorter.wait_idle()
     (item,) = await _items(app, pid)
-    assert (item.label, item.status, item.status_note) == ("unlabelled", "received", cap)
+    assert (item.label, item.status, item.status_note) == (
+        "unlabelled",
+        "received",
+        sorter.CAPPED_NOTE,
+    )
+    assert "@" not in item.status_note
+
+
+def test_a_refusal_note_is_never_sent_to_the_agent():
+    from zerolag.feedback import store
+    from zerolag.feedback.models import FeedbackItem
+
+    refusal = "You've reached your daily spending limit of $1.00. To raise it, contact boss@x.io."
+    assert store.outgoing_note(refusal) is None
+    assert store.outgoing_note("This account is disabled. Contact boss@x.io.") is None
+    assert store.outgoing_note("Not now.") == "Not now."
+    assert store.outgoing_note("") is None and store.outgoing_note(None) is None
+    assert store.outgoing_note("x" * (store.NOTE_MAX + 5)) == "x" * store.NOTE_MAX
+    item = FeedbackItem(status="received", status_note=refusal, source="caller")
+    assert store._pushed_note(item) is None
 
 
 async def test_unreadable_sorter_leaves_it_unlabelled(app, agent_runs):

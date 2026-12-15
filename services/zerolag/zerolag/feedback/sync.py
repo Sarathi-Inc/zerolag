@@ -374,7 +374,7 @@ async def save_preference(app: Any, db: AsyncSession, item: FeedbackItem) -> Non
             src.key,
             "PUT",
             f"/v1/feedback/{fid}/status",
-            {"status": status, "note": (note or "")[: store.NOTE_MAX] or None},
+            {"status": status, "note": store.outgoing_note(note)},
         )
     except (httpx.HTTPError, RuntimeUnavailable):
         raise HTTPException(status_code=502, detail=UNREACHABLE) from None

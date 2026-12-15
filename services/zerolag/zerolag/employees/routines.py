@@ -41,6 +41,7 @@ from croniter import croniter
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.identity import AgentIdentity
 from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
@@ -151,7 +152,12 @@ async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
         base = (
             select(EmployeeRoutine.id, EmployeeRoutine.next_run_at)
             .join(Employee, Employee.id == EmployeeRoutine.employee_id)
-            .where(Employee.status == "active", EmployeeRoutine.enabled.is_(True))
+            .join(User, User.id == Employee.owner_id)
+            .where(
+                Employee.status == "active",
+                EmployeeRoutine.enabled.is_(True),
+                User.disabled_at.is_(None),  # a disabled account's routines wait, unchanged
+            )
         )
         due = list(
             (
@@ -167,7 +173,9 @@ async def _due(app: Any, now: datetime) -> list[tuple[str, datetime | None]]:
             await db.execute(
                 select(EmployeeRoutine, Employee.owner_id)
                 .join(Employee, Employee.id == EmployeeRoutine.employee_id)
+                .join(User, User.id == Employee.owner_id)
                 .where(
+                    User.disabled_at.is_(None),
                     Employee.status == "active",
                     EmployeeRoutine.enabled.is_(True),
                     EmployeeRoutine.kind == "new_mail",

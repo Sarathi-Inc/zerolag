@@ -356,6 +356,10 @@ def test_is_limit_refusal():
         "Deployed agents have used their share of today's limit ($12.00). It renews …",
         "This account is disabled.",
         "This account is disabled. Contact boss@x.io.",
+        # sentences stored before the admin page
+        "Daily spend limit of $5.00 reached. It resets at midnight UTC.",
+        "Today's spend limit for deployed agents ($2.50) is used up.",
+        "You've reached today's spend limit of $5.00.",
     ):
         assert is_limit_refusal(text)
     for text in (None, "", "Something went wrong.", "Too many requests for this agent."):
@@ -370,6 +374,9 @@ def test_limit_code_and_studio_sentence():
         "agent_share_limit"
     )
     assert limit_code("This account is disabled.") == "account_disabled"
+    assert limit_code("Daily spend limit of $5.00 reached.") == "daily_limit"
+    assert limit_code("You've reached today's spend limit of $5.00.") == "daily_limit"
+    assert limit_code("Today's spend limit for deployed agents ($2.50).") == "agent_share_limit"
     assert limit_code("The page didn't load.") is None and limit_code(None) is None
     boss = _limits(admin_emails=CONTACT)
     assert studio_sentence(daily, boss) == f"{daily} To raise it, contact {CONTACT}."

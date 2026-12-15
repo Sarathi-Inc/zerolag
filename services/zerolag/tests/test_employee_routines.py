@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from test_assistant_brain import Script, use
 from test_employees import _employee, _messages, _owner, _plan, _routines, _until
 
+from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.models import AssistantJob, AssistantMessage, AssistantThread
 from zerolag.config import Settings
@@ -369,6 +370,23 @@ async def test_a_paused_employee_runs_nothing(running, mailbox):
     await _set(app, weekly.id, next_run_at=MONDAY_8_IST)
     async with app.state.sessionmaker() as db:
         await db.execute(update(Employee).where(Employee.id == employee.id).values(status="paused"))
+        await db.commit()
+    await routines.tick(app, MONDAY_8_IST + timedelta(seconds=5))
+    assert await _jobs_on(app, await _thread_of(app, weekly.id)) == []
+    rows = await _routines(app, employee)
+    assert rows["weekly"].next_run_at == MONDAY_8_IST and rows["weekly"].last_outcome is None
+    assert rows["new_mail"].cursor_json is None and mailbox.fetches() == []
+
+
+async def test_a_disabled_owners_routines_run_nothing(running, mailbox):
+    app = running
+    owner_id, employee = await _setup(app, WEEKLY, NEW_MAIL)
+    weekly = await _routine(app, employee, "weekly")
+    await _set(app, weekly.id, next_run_at=MONDAY_8_IST)
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            update(User).where(User.id == owner_id).values(disabled_at=datetime.now(UTC))
+        )
         await db.commit()
     await routines.tick(app, MONDAY_8_IST + timedelta(seconds=5))
     assert await _jobs_on(app, await _thread_of(app, weekly.id)) == []

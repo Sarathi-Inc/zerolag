@@ -31,7 +31,14 @@ _PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
     (_SHARE, "agent_share_limit"),
     (DISABLED, "account_disabled"),
 )
-LIMIT_PREFIXES = tuple(prefix for prefix, _ in _PREFIX_CODES)
+# Sentences stored before the admin page (run errors, feedback notes): recognised, never made.
+_LEGACY_PREFIX_CODES: tuple[tuple[str, LimitCode], ...] = (
+    ("Daily spend limit of $", "daily_limit"),
+    ("Today's spend limit for deployed agents", "agent_share_limit"),
+    ("You've reached today's spend limit of ", "daily_limit"),
+)
+_ALL_PREFIX_CODES = _PREFIX_CODES + _LEGACY_PREFIX_CODES
+LIMIT_PREFIXES = tuple(prefix for prefix, _ in _ALL_PREFIX_CODES)
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
@@ -96,7 +103,7 @@ def limit_code(text: str | None) -> LimitCode | None:
     """The refusal's code from its sentence, or None when `text` isn't a refusal. For stored
     public sentences the Studio shows with the contact (`with_contact`)."""
     if isinstance(text, str):
-        for prefix, code in _PREFIX_CODES:
+        for prefix, code in _ALL_PREFIX_CODES:
             if text.startswith(prefix):
                 return code
     return None

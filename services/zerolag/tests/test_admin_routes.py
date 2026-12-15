@@ -4,6 +4,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from test_route_sweep import _PARAM, _api_routes
 
 from zerolag.accounts.invites import add_invite
 from zerolag.accounts.models import Invite, LoginSession, User
@@ -76,17 +77,16 @@ async def _fresh(db, uid):
     )
 
 
-async def test_non_admin_gets_403(plain):
+async def test_non_admin_gets_403(app2, plain):
+    """Every /api/admin/* route, every method, refuses a signed-in plain user."""
     c, _ = plain
-    for method, url in [
-        ("GET", "/api/admin/users"),
-        ("GET", "/api/admin/invites"),
-        ("DELETE", "/api/admin/invites/a@b.io"),
-    ]:
-        r = await c.request(method, url)
-        assert r.status_code == 403 and r.json()["detail"] == "Only admins can do that."
-    r = await c.post("/api/admin/invites", json={"email": "a@b.io"})
-    assert r.status_code == 403
+    routes = [(m, p) for m, p in _api_routes(app2) if p.startswith("/api/admin/")]
+    assert {m for m, _ in routes} >= {"GET", "POST", "DELETE", "PATCH"}
+    for method, path in routes:
+        url = _PARAM.sub("x", path)
+        r = await c.request(method, url, json={}, headers={"Content-Type": "application/json"})
+        assert r.status_code == 403, f"{method} {path} -> {r.status_code}"
+        assert r.json()["detail"] == "Only admins can do that."
 
 
 async def test_signed_out_gets_401(app2):
@@ -269,3 +269,23 @@ async def test_bad_email_not_stored(founder, db, path):
     c, _ = founder
     await c.post(path, json={"email": "x@@y"})
     assert await db.scalar(select(Invite).where(Invite.email == "x@@y")) is None
+
+
+async def test_the_api_lifespan_seeds_signup_emails(settings, upstream_mock, fake_target):
+    application = create_app(
+        settings.model_copy(update={"signup_emails": "Seed-One@x.io, seed-two@x.io"}),
+        upstream=upstream_mock.client,
+        target=fake_target,
+        agent_http=fake_target.client(),
+    )
+    try:
+        seeded = Invite.email.in_(["seed-one@x.io", "seed-two@x.io"])
+        async with (
+            application.router.lifespan_context(application),
+            application.state.sessionmaker() as s,
+        ):
+            emails = set(await s.scalars(select(Invite.email).where(seeded)))
+        assert emails == {"seed-one@x.io", "seed-two@x.io"}
+    finally:
+        await application.state.agent_http.aclose()
+        await application.state.engine.dispose()

@@ -14,7 +14,11 @@ from zerolag.accounts.routes import _EMAIL_RE
 from zerolag.http import require_json
 from zerolag.proxy.limits import effective_cap, monthly_cap, spent_this_month, spent_today
 
-router = APIRouter(prefix="/api/admin")
+# Both checks sit on the router, so a new route can't forget them: the CSRF guard first (it
+# only looks at body-carrying methods), then admins only.
+router = APIRouter(
+    prefix="/api/admin", dependencies=[Depends(require_json), Depends(require_admin)]
+)
 
 Admin = Annotated[User, Depends(require_admin)]
 _CAP = Field(ge=0, le=10000)
@@ -54,11 +58,11 @@ async def _row(db, user: User, settings, now: datetime) -> dict:
 
 
 @router.get("/invites")
-async def list_invites(_: Admin, db: Db) -> dict:
+async def list_invites(db: Db) -> dict:
     return {"invites": await invites.list_invites(db)}
 
 
-@router.post("/invites", status_code=201, dependencies=[Depends(require_json)])
+@router.post("/invites", status_code=201)
 async def add_invite(body: InviteIn, admin: Admin, db: Db) -> dict:
     email = service.normalize_email(body.email)
     if len(email) > 254 or not _EMAIL_RE.match(email):
@@ -68,20 +72,20 @@ async def add_invite(body: InviteIn, admin: Admin, db: Db) -> dict:
 
 
 @router.delete("/invites/{email}", status_code=204)
-async def remove_invite(email: str, _: Admin, db: Db) -> None:
+async def remove_invite(email: str, db: Db) -> None:
     if not await invites.remove_invite(db, email):
         raise HTTPException(404, "That email isn't invited.")
 
 
 @router.get("/users")
-async def list_users(request: Request, _: Admin, db: Db) -> dict:
+async def list_users(request: Request, db: Db) -> dict:
     settings, now = request.app.state.settings, datetime.now(UTC)
     users = (await db.scalars(select(User).order_by(User.created_at, User.id))).all()
     # One spend lookup pair per user: fine for a small team; group the queries if it grows.
     return {"users": [await _row(db, u, settings, now) for u in users]}
 
 
-@router.patch("/users/{user_id}", dependencies=[Depends(require_json)])
+@router.patch("/users/{user_id}")
 async def patch_user(user_id: str, body: UserPatch, request: Request, admin: Admin, db: Db) -> dict:
     settings = request.app.state.settings
     sent = body.model_fields_set

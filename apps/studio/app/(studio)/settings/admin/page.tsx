@@ -84,8 +84,8 @@ export default function Page() {
             title="Users"
             description={
               me.is_founding_admin
-                ? "Admins can invite people and disable accounts. Only you set spending limits."
-                : "Admins can invite people and disable accounts. Spending limits are set by the founder."
+                ? "Admins can invite people and disable accounts. Only founding admins set spending limits."
+                : "Admins can invite people and disable accounts. Spending limits are set by founding admins."
             }
           >
             {users ? (
