@@ -39,7 +39,9 @@ def hash_token(token: str) -> str:
 
 
 async def signup(db: AsyncSession, settings: Settings, email: str, password: str) -> User:
-    if not settings.signup_allowed(email):
+    from zerolag.accounts import invites  # here: invites imports this module
+
+    if not await invites.signup_allowed(db, settings, email):
         raise InviteOnly
     user = User(email=normalize_email(email), password_hash=hash_password(password))
     db.add(user)

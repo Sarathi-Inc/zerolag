@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
+from zerolag.accounts.invites import seed_invites
 from zerolag.accounts.routes import router as auth_router
 from zerolag.assistant import runtime as jobs
 from zerolag.assistant.routes import router as assistant_router
@@ -82,6 +83,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await browser_runs.recover(app)  # interrupted browser jobs end; sessions close
     except Exception:
         log.exception("could not recover browser jobs")
+    try:
+        async with app.state.sessionmaker() as session:
+            await seed_invites(session, app.state.settings)
+            await session.commit()
+    except Exception:
+        log.exception("could not seed invites")
     await _start_jobs(app)  # the Assistant's durable jobs: unfinished ones resume
     await preview.startup(app)  # orphaned preview containers go; the idle reaper starts
     await deploy.startup(app)  # deployed agents keep running; vanished ones are marked failed
