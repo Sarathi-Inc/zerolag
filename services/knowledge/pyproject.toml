@@ -17,10 +17,16 @@ dependencies = [
   "rapidfuzz>=3",
   "numpy>=1.26",
   "scipy>=1.11",
+  # Docling pulls these in. Listed here only so Linux installs the CPU-only builds (see
+  # [tool.uv.sources]): the GPU builds add ~2.5 GB of CUDA libraries a CPU server never uses.
+  "torch>=2.15",
+  "torchvision>=0.29",
 ]
 
 [tool.uv.sources]
 zerolag-ontology = { workspace = true }
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [project.scripts]
 zk = "zerolag_knowledge.cli:main"

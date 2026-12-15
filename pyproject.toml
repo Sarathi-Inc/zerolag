@@ -6,6 +6,13 @@ requires-python = ">=3.12"
 [tool.uv.workspace]
 members = ["services/*"]
 
+# PyTorch's CPU-only wheels, used for torch and torchvision on Linux only
+# (services/knowledge/pyproject.toml). macOS wheels from PyPI are already CPU-only.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.ruff]
 line-length = 100
 # Pinned renders the template tests compare against, byte for byte.
