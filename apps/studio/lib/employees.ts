@@ -1,6 +1,6 @@
 import type { EmployeeRoutinePlan } from "@/lib/data";
 import { api } from "./api";
-import type { JobStatus, Msg } from "./assistant";
+import type { JobStatus, Msg, Thread } from "./assistant";
 
 // AI employees: a routine's timing in plain words. A cron line is never shown to people.
 
@@ -136,6 +136,44 @@ export const newConversation = (id: string) =>
 export const NEW_CONVERSATION_CONFIRM =
   "Start a new conversation? The current one is kept for search but no longer shown here.";
 
+// --- Helper mode: a collaborator tests a shared AI employee in their own conversation --------
+
+/** GET /{project id}/helper-thread: the collaborator's own conversation (made on first open). */
+export type HelperThread = Thread & { threadId: string };
+
+/** A row of GET /{project id}/helper-threads (the owner only), newest first. */
+export interface HelperThreadRow {
+  threadId: string;
+  helperEmail: string;
+  updatedAt: string;
+  /** ended with New conversation, or the collaborator left */
+  archived: boolean;
+}
+
+const P = (projectId: string) => `${E}/${encodeURIComponent(projectId)}`;
+export const getHelperThread = (projectId: string) => api<HelperThread>(`${P(projectId)}/helper-thread`);
+/** Ends the collaborator's conversation and starts a new one; the new thread's id. */
+export const newHelperConversation = (projectId: string) =>
+  api<{ id: string }>(`${P(projectId)}/helper-thread/new`, { method: "POST" }).then((r) => r.id);
+export const listHelperThreads = (projectId: string) => api<HelperThreadRow[]>(`${P(projectId)}/helper-threads`);
+
+export const HELPER_CHAT_NOTE =
+  "This is your own test conversation. It doesn't remember the owner here, and anything in the owner's apps waits for their approval.";
+export const HELPER_THREAD_NOTE = "This is a collaborator's test conversation. Only they can write in it.";
+export const HELPER_NEW_CONFIRM = "Start a new conversation? This one ends, and the owner can still read it.";
+/** What a collaborator sees on an approval in their conversation (they can't open the owner's). */
+export const OWNER_APPROVES = "Waiting for the owner to approve.";
+
+/** The AI employee behind a project, or null (also when it can't be read: the page then shows it
+ *  as an ordinary agent rather than failing). The owner's comes from their list; a collaborator
+ *  reads the shared one by its project id. */
+export function loadEmployee(projectId: string, collaborator: boolean): Promise<EmployeeSummary | null> {
+  const found: Promise<EmployeeSummary | null> = collaborator
+    ? getEmployee(projectId)
+    : listEmployees().then((all) => employeeFor(all, projectId));
+  return found.catch(() => null);
+}
+
 /** The employee behind a project, if the project is one. */
 export const employeeFor = (all: EmployeeSummary[], projectId: string) =>
   all.find((e) => e.agent_id === projectId) ?? null;
@@ -143,6 +181,9 @@ export const employeeFor = (all: EmployeeSummary[], projectId: string) =>
 export const EMPLOYEE_BADGE = "AI employee";
 export const PAUSED_BANNER =
   "This agent is paused, so its routines don't run. Running work finishes, and you can still chat with it.";
+/** The paused banner: a collaborator can't test a paused employee, and only the owner resumes it. */
+export const pausedBannerText = (collaborator: boolean) =>
+  collaborator ? "This AI employee is paused. Its owner can resume it." : PAUSED_BANNER;
 export const ROUTINE_THREAD_NOTE = "This thread shows a routine's runs. Ask in the chat instead.";
 export const NO_ROUTINES = "No routines: it works when you message it in the chat.";
 export const NO_RUNS = "No runs yet. Use Run now to try a routine.";
@@ -270,6 +311,8 @@ export const isActiveEmployeePlan = (d: { status: string; prd: { template: strin
   d.status === "ready" && d.prd?.template === "employee";
 
 export const EMPLOYEE_CHANGE_PLACEHOLDER = "Describe what should change…";
+/** A collaborator's change to an AI employee: only the owner puts it live (the approve route says the same). */
+export const OWNER_PUTS_LIVE = "Only the owner can put a change to an AI employee live. They'll see it waiting.";
 export const EMPLOYEE_ACTIVE_NOTE = "This AI employee is working on its approved plan. Describe a change to plan a new version.";
 
 // --- Outside access: other software hands the employee tasks with a key ---------------------

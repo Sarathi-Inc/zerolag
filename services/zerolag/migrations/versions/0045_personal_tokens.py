@@ -3,15 +3,15 @@
 A task from outside is started by an employee key or by a personal token (exactly one); a
 token's task may have no employee (a Delegate task) and may end with a sealed question.
 
-Revision ID: 0043
-Revises: 0042
+Revision ID: 0045
+Revises: 0044
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0043"
-down_revision = "0042"
+revision = "0045"
+down_revision = "0044"
 branch_labels = None
 depends_on = None
 

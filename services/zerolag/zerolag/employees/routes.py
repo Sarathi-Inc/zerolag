@@ -1,7 +1,9 @@
 """/api/employees: the owner's AI employees, their routines and runs.
 
 Session only, like the Assistant: a model token never reads or drives them. Every row is
-scoped to the signed-in owner (another owner's id is "not found"). Writes are committed
+scoped to the signed-in owner (another owner's id is "not found"), except helper mode: a
+collaborator an AI employee is shared with reads its summary (by project id) and has their
+own test conversation (`/{project_id}/helper-thread`); the owner lists those. Writes are committed
 before the response is sent. Chatting with an employee goes through
 `POST /api/assistant/threads/{id}/messages` on its chat thread (the job kind follows the
 thread's agent id).
@@ -17,13 +19,21 @@ from sqlalchemy import func, or_, select, update
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
 from zerolag.assistant import runtime as jobs
-from zerolag.assistant.models import ACTIVE, AssistantJob, AssistantMessage, AssistantThread
+from zerolag.assistant.models import (
+    ACTIVE,
+    AssistantJob,
+    AssistantMessage,
+    AssistantThread,
+    on_helper_thread,
+)
 from zerolag.assistant.routes import _job, _latest_job, _msg, session_only
 from zerolag.employees import routines
 from zerolag.employees.models import Employee, EmployeeRoutine
 from zerolag.employees.names import employee_name
 from zerolag.http import require_json
 from zerolag.outside.models import FROM_OUTSIDE, EmployeeKey, EmployeeTask, PersonalToken
+from zerolag.proxy.limits import json_for_collaborator
+from zerolag.sharing.access import AgentAccess, OwnerAgent, agent_access
 
 MSG_NOT_FOUND = "That wasn't found."
 RUNS_SHOWN = 20
@@ -104,7 +114,9 @@ async def _busy_agents(db: Db, owner: User) -> set[str]:
         (
             await db.scalars(
                 select(AssistantJob.agent_id).where(
-                    AssistantJob.owner_id == owner.id, AssistantJob.status.in_(ACTIVE)
+                    AssistantJob.owner_id == owner.id,
+                    AssistantJob.status.in_(ACTIVE),
+                    ~on_helper_thread(),  # a collaborator's test isn't the employee at work
                 )
             )
         ).all()
@@ -129,6 +141,7 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
                     AssistantJob.owner_id == owner.id,
                     AssistantJob.agent_id.in_([e.project_id for e in rows]),
                     AssistantJob.status.in_(("done", "error")),
+                    ~on_helper_thread(),
                 )
                 .group_by(AssistantJob.agent_id)
             )
@@ -145,8 +158,59 @@ async def list_employees(db: Db, owner: Owner) -> dict[str, Any]:
     }
 
 
+async def _shared_employee(db: Db, user: User, project_id: str) -> tuple[Employee, AgentAccess]:
+    """The AI employee behind `project_id` for a collaborator it is shared with; anything
+    else (the owner, a stranger, a plain agent) is not found."""
+    try:
+        access = await agent_access(project_id, db, user)
+    except HTTPException:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND) from None
+    employee = await db.scalar(
+        select(Employee).where(
+            Employee.project_id == access.project.id, Employee.owner_id == access.owner.id
+        )
+    )
+    if access.role != "collaborator" or employee is None:
+        raise HTTPException(status_code=404, detail=MSG_NOT_FOUND)
+    return employee, access
+
+
+async def _live_helper_thread(
+    db: Db, employee: Employee, helper_id: str, lock: bool = False
+) -> AssistantThread | None:
+    stmt = select(AssistantThread).where(
+        AssistantThread.agent_id == employee.project_id,
+        AssistantThread.owner_id == employee.owner_id,
+        AssistantThread.helper_user_id == helper_id,
+        AssistantThread.archived_at.is_(None),
+    )
+    return await db.scalar(stmt.with_for_update() if lock else stmt)
+
+
+async def _collaborator_summary(db: Db, user: User, project_id: str) -> dict[str, Any]:
+    """What a collaborator sees of a shared AI employee: its summary, never the owner's chat
+    thread, routines or runs (those run on the owner's apps)."""
+    employee, _access = await _shared_employee(db, user, project_id)
+    thread = await _live_helper_thread(db, employee, user.id)
+    latest = await _latest_job(db, thread.id) if thread is not None else None
+    busy = latest is not None and latest.status in ACTIVE
+    return {
+        **_summary(employee, await _name(db, employee), busy),
+        "chat_thread_id": None,
+        "routines": [],
+        "runs": [],
+    }
+
+
 @router.get("/{employee_id}")
 async def get_employee(employee_id: str, request: Request, db: Db, owner: Owner) -> dict[str, Any]:
+    """The owner's AI employee by its id; for a collaborator it is shared with, by its
+    project id (`_collaborator_summary`)."""
+    found = await db.scalar(
+        select(Employee.id).where(Employee.id == employee_id, Employee.owner_id == owner.id)
+    )
+    if found is None:
+        return await _collaborator_summary(db, owner, employee_id)
     employee = await _employee(db, owner, employee_id)
     rows = (
         await db.scalars(
@@ -341,6 +405,112 @@ async def new_conversation(employee_id: str, db: Db, owner: Owner) -> dict[str, 
     out = {"id": thread.id}
     await db.commit()
     return out
+
+
+# --- a collaborator's own test conversation (helper mode) -----------------------------------
+
+
+def _thread_view(thread: AssistantThread, rows: list, job: AssistantJob | None, settings) -> dict:
+    """A helper thread as its collaborator sees it: the owner's spending refusal never shows
+    (only `OWNER_LIMIT_MESSAGE`)."""
+    return {
+        "id": thread.id,
+        "threadId": thread.id,
+        "title": thread.title,
+        "messages": json_for_collaborator([_msg(r, settings) for r in rows]),
+        "job": json_for_collaborator(_job(job)),
+    }
+
+
+async def _new_helper_thread(db: Db, employee: Employee, helper_id: str) -> AssistantThread:
+    """A fresh helper thread: owned by the owner's account, never a routine's or an outside
+    task's, marked with the collaborator."""
+    thread = AssistantThread(
+        owner_id=employee.owner_id,
+        title="",
+        agent_id=employee.project_id,
+        helper_user_id=helper_id,
+    )
+    db.add(thread)
+    await db.flush()
+    return thread
+
+
+@router.get("/{project_id}/helper-thread")
+async def helper_thread(project_id: str, request: Request, db: Db, user: Owner) -> dict[str, Any]:
+    """The collaborator's live test conversation with a shared AI employee (made on first
+    use): the same shape as the owner's `GET /{id}/thread`."""
+    employee, _access = await _shared_employee(db, user, project_id)
+    thread = await _live_helper_thread(db, employee, user.id)
+    if thread is None:
+        # The employee row is locked, so two first opens make one thread.
+        await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
+        thread = await _live_helper_thread(db, employee, user.id)
+        if thread is None:
+            thread = await _new_helper_thread(db, employee, user.id)
+        await db.commit()
+    rows = (
+        await db.scalars(
+            select(AssistantMessage)
+            .where(AssistantMessage.thread_id == thread.id)
+            .order_by(AssistantMessage.created_at, AssistantMessage.id)
+        )
+    ).all()
+    out = _thread_view(
+        thread, list(rows), await _latest_job(db, thread.id), request.app.state.settings
+    )
+    await db.commit()
+    return out
+
+
+@router.post("/{project_id}/helper-thread/new", status_code=201)
+async def new_helper_conversation(project_id: str, db: Db, user: Owner) -> dict[str, str]:
+    """Archive the collaborator's test conversation (kept for the owner) and start a new one."""
+    employee, _access = await _shared_employee(db, user, project_id)
+    await db.scalar(select(Employee.id).where(Employee.id == employee.id).with_for_update())
+    current = await _live_helper_thread(db, employee, user.id, lock=True)
+    if current is not None:
+        busy = await db.scalar(
+            select(AssistantJob.id)
+            .where(AssistantJob.thread_id == current.id, AssistantJob.status.in_(ACTIVE))
+            .limit(1)
+        )
+        if busy is not None:
+            raise HTTPException(status_code=409, detail=NEW_CONVERSATION_BUSY)
+        current.archived_at = datetime.now(UTC)
+        await db.flush()
+    thread = await _new_helper_thread(db, employee, user.id)
+    out = {"id": thread.id}
+    await db.commit()
+    return out
+
+
+@router.get("/{project_id}/helper-threads")
+async def helper_threads(access: OwnerAgent, db: Db) -> list[dict[str, Any]]:
+    """The owner's view of collaborators' test conversations with this AI employee, newest
+    first (archived ones and removed collaborators' included). Each opens read-only through
+    the thread routes."""
+    rows = (
+        await db.execute(
+            select(AssistantThread, User.email)
+            .join(User, User.id == AssistantThread.helper_user_id)
+            .where(
+                AssistantThread.agent_id == access.project.id,
+                AssistantThread.owner_id == access.owner.id,
+                AssistantThread.helper_user_id.is_not(None),
+            )
+            .order_by(AssistantThread.updated_at.desc(), AssistantThread.id.desc())
+        )
+    ).all()
+    return [
+        {
+            "threadId": t.id,
+            "helperEmail": email,
+            "updatedAt": _iso(t.updated_at),
+            "archived": t.archived_at is not None,
+        }
+        for t, email in rows
+    ]
 
 
 async def _owned_routine(

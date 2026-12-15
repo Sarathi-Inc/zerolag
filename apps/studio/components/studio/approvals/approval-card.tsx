@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CheckCircle2, Clock, Pencil, TriangleAlert, XCircle } from "lucide-react";
 import { errorMessage } from "@/lib/api";
 import {
+  askedWhile,
   DECLINE_REASON_HINT,
   DECLINE_REASON_LABEL,
   DECLINE_REASON_MAX,
@@ -159,6 +160,12 @@ export function DeclineReason({
   );
 }
 
+/** Which collaborator's test asked for it; nothing for the owner's own. */
+export function RequestedBy({ approval }: { approval: Pick<Approval, "requestedByEmail"> }) {
+  if (!approval.requestedByEmail) return null;
+  return <p className="mt-0.5 text-xs text-muted">{askedWhile(approval.requestedByEmail)}</p>;
+}
+
 /** One approval: what will happen (app, action, exact details) first, the agent's own words second. */
 export function ApprovalCard({
   id,
@@ -287,6 +294,7 @@ export function ApprovalCard({
         <div className="min-w-0">
           <h3 className="text-[15px] font-semibold text-text">{approval.agent_name} wants to do this</h3>
           {approval.source ? <p className="mt-0.5 text-xs text-muted">{approval.source}</p> : null}
+          <RequestedBy approval={approval} />
           <p className="mt-0.5 flex items-center gap-1 text-xs text-muted">
             <Clock className="size-3.5" aria-hidden="true" />
             {open ? expiresIn(approval.expires_at) : STATUS_WORDS[approval.status]}

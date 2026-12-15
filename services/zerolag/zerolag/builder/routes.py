@@ -18,8 +18,13 @@ from zerolag.builder.change import change_view, has_ready_build, is_built_agent,
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
-from zerolag.builder.roster import roster, week_start
-from zerolag.builder.tools import NO_SHARED_EMPLOYEE, latest_version
+from zerolag.builder.roster import helper_runs, roster, week_start
+from zerolag.builder.tools import (
+    EMPLOYEE_OWNER_ADDS_ONLY,
+    OWNER_MAKES_EMPLOYEES,
+    collaborator_refusal,
+    latest_version,
+)
 from zerolag.employees.identity import activate
 from zerolag.employees.models import Employee
 from zerolag.employees.plan import EMPLOYEE
@@ -38,7 +43,7 @@ from zerolag.models_catalog.catalog import NoModelForTier, TierDisabled
 from zerolag.proxy.limits import for_collaborator, is_limit_refusal
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope, owner_scope
-from zerolag.sharing.access import Agent, AgentAccess, actor_of
+from zerolag.sharing.access import Agent, AgentAccess, actor_of, actor_user_id_of
 from zerolag.sharing.models import ProjectCollaborator
 from zerolag.usage.summary import usage_summary
 from zerolag.versions.store import current_version
@@ -60,6 +65,7 @@ ACCOUNT_FIGURES = ("accountSpentUsd", "capUsd", "agentSpentUsd", "agentCapUsd")
 APPROVED_MESSAGE = "This plan is already approved."
 NO_TIER_MESSAGE = "That model size isn't available right now."
 NO_PLAN_MESSAGE = "There's no plan to approve yet."
+OWNER_PUTS_LIVE = "Only the owner can put a change to an AI employee live. They'll see it waiting."
 
 
 class CreateBody(BaseModel):
@@ -165,8 +171,10 @@ async def _turn(
     project: Project,
     text: str,
     author_email: str | None = None,
+    actor_user_id: str | None = None,
 ) -> None:
-    """`author_email`: a collaborator's turn (their email is kept on their message)."""
+    """`author_email`: a collaborator's turn (their email is kept on their message);
+    `actor_user_id`: that collaborator (their turn counts toward the helper allowance)."""
     try:
         await run_turn(
             request.app,
@@ -176,6 +184,7 @@ async def _turn(
             _start_from(text),
             collaborator=author_email is not None,
             author_email=author_email,
+            actor_user_id=actor_user_id,
         )
     except TurnError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -205,8 +214,9 @@ async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]
 @router.get("/shared")
 async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
-    each with its owner's email. An AI employee, or an agent whose owner is disabled, is left
-    out (`sharing.access`)."""
+    each with its owner's email and `isEmployee`; `needs_you` is always false and
+    `runs_week` counts only the person's own test conversations' finished jobs. An agent
+    whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
     found = (
         await db.execute(
@@ -217,7 +227,6 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
                 ProjectCollaborator.user_id == user.id,
                 Project.kind == "agent",
                 User.disabled_at.is_(None),
-                ~select(Employee.project_id).where(Employee.project_id == Project.id).exists(),
             )
             .order_by(Project.updated_at.desc())
         )
@@ -229,7 +238,25 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
         rows += await _rows(db, user, mine, owner_id)
     order = {p.id: i for i, (p, _) in enumerate(found)}
     rows.sort(key=lambda r: order[r["id"]])
-    return [{**r, "ownerEmail": owners[r["id"]]} for r in rows]
+    employees = set(
+        (
+            await db.scalars(
+                select(Employee.project_id).where(Employee.project_id.in_(list(owners)))
+            )
+        ).all()
+    )
+    # The owner's signals stay theirs: a collaborator sees only their own tests' runs.
+    own = await helper_runs(db, user.id, list(owners), week_start(user.timezone, datetime.now(UTC)))
+    return [
+        {
+            **r,
+            "needs_you": False,
+            "runs_week": own.get(r["id"], 0),
+            "ownerEmail": owners[r["id"]],
+            "isEmployee": r["id"] in employees,
+        }
+        for r in rows
+    ]
 
 
 async def _rows(
@@ -350,9 +377,35 @@ async def send_message(
     _user: CurrentUser, _json: Json, access: Agent, request: Request, body: MessageBody
 ) -> dict[str, Any]:
     project = access.project
-    author = access.user.email if access.role == "collaborator" else None
-    await _turn(request, access.scope, project, body.text, author)
+    helper = access.user if access.role == "collaborator" else None
+    await _turn(
+        request,
+        access.scope,
+        project,
+        body.text,
+        helper.email if helper else None,
+        helper.id if helper else None,
+    )
     return await agent_view(access, request.app.state.settings, project)
+
+
+async def _collaborator_employee_refusal(db: Any, project: Project, latest: Any) -> str | None:
+    """A collaborator approving an AI employee's plan: only a plan they could have made
+    (`collaborator_refusal`) against the version the employee runs now; never one that
+    turns a plain agent into an employee."""
+    employee = await db.scalar(select(Employee).where(Employee.project_id == project.id))
+    if employee is None:
+        return OWNER_MAKES_EMPLOYEES
+    active = await db.scalar(
+        select(PrdVersion).where(
+            PrdVersion.project_id == project.id, PrdVersion.version == employee.prd_version
+        )
+    )
+    try:
+        prd = PrdView.model_validate(latest.data)
+    except ValueError:
+        return EMPLOYEE_OWNER_ADDS_ONLY
+    return collaborator_refusal(active.data if active else None, prd, True)
 
 
 @router.post("/{project_id}/approve")
@@ -388,6 +441,7 @@ async def approve_project(
                 project,
                 latest.version,
                 actor=actor_of(access),
+                actor_user_id=actor_user_id_of(access),
                 keep_status=True,
             )
         except BuildConflict as exc:
@@ -397,8 +451,17 @@ async def approve_project(
         access.role == "collaborator"
         and latest is not None
         and latest.data.get("template") == EMPLOYEE
-    ):  # an AI employee can't be shared yet: only its owner may activate one
-        raise HTTPException(status_code=403, detail=NO_SHARED_EMPLOYEE)
+    ):  # helper mode: checked against the employee's active plan, as `submit_prd` does
+        refusal = await _collaborator_employee_refusal(db, project, latest)
+        if refusal is not None:
+            raise HTTPException(status_code=403, detail=refusal)
+        # Helper mode: a change they could make still waits for the owner to put it live
+        # (it would drive the owner's routines and outside tasks), as the owner's Agents list
+        # and Home show (`roster.waiting_for_owner`).
+        raise HTTPException(
+            status_code=409,
+            detail=APPROVED_MESSAGE if latest.approved_at is not None else OWNER_PUTS_LIVE,
+        )
     if (
         project.status == "ready"
         and latest is not None
@@ -415,7 +478,7 @@ async def approve_project(
         latest.approved_at = datetime.now(UTC)
         await _retitle(db, project)
         before = await current_version(db, project.id)
-        await activate(db, project, latest.version)
+        await activate(db, project, latest.version, actor=actor_of(access))
         after = await current_version(db, project.id)
         project.status = "ready"
         await db.commit()
@@ -435,7 +498,14 @@ async def approve_project(
     latest.approved_at = datetime.now(UTC)
     await _retitle(db, project)
     try:  # sets `building`, commits, then runs the build in the background
-        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
+        await start_build(
+            request.app,
+            db,
+            project,
+            latest.version,
+            actor=actor_of(access),
+            actor_user_id=actor_user_id_of(access),
+        )
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return await agent_view(access, request.app.state.settings, project)

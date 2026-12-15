@@ -68,6 +68,7 @@ async def index_batch(app: FastAPI, *, limit: int, owner_id: str | None = None) 
                     AssistantMessage.kind.in_(KINDS),
                     AssistantThread.private.is_(False),
                     AssistantThread.outside.is_(False),
+                    AssistantThread.helper_user_id.is_(None),
                     User.memory_enabled.is_(True),
                 )
                 .where(*([] if owner_id is None else [AssistantThread.owner_id == owner_id]))
@@ -145,6 +146,7 @@ async def search(
                 HistoryEntry.embedding.is_not(None),
                 AssistantThread.private.is_(False),
                 AssistantThread.outside.is_(False),
+                AssistantThread.helper_user_id.is_(None),
                 HistoryEntry.thread_id != exclude_thread_id,
             )
             .order_by(HistoryEntry.embedding.cosine_distance(vector))

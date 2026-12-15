@@ -79,11 +79,12 @@ async def run_task_cases(
     on_started: OnStarted | None = None,
     project_id: str | None = None,
     tools: Sequence[str] = (),
+    actor_user_id: str | None = None,
 ) -> list[CaseResult]:
     """Start the agent from `files` as a process, check /health (then call `on_started`),
     run every case as a task (a failure is rerun once; passing then marks it flaky) and
     call `on_case` after each. Raises `StartFailed`, `CapReached` and `SearchUnavailable`
-    as `runner.run_cases` does."""
+    as `runner.run_cases` does. `actor_user_id`: the collaborator who started the build."""
     tmp = Path(tempfile.mkdtemp(prefix="zerolag-task-build-"))
     token_id: str | None = None
     relay: GatewayRelay | None = None
@@ -99,6 +100,7 @@ async def run_task_cases(
             tools,
             max_tool_calls=plan.limits.tool_calls,
             long_running=True,
+            actor_user_id=actor_user_id,
         )
         relay = GatewayRelay(app)
         relay_url = await relay.start()
@@ -122,6 +124,7 @@ async def run_task_cases(
             timeout=httpx2.Timeout(30.0),
         ) as client:
             run = _Run(app, owner_id, plan, agent, relay, client)
+            run.token_id = token_id
             results: list[CaseResult] = []
             for index, case in enumerate(cases):
                 result = await run.case(index, case)
@@ -309,6 +312,7 @@ class _Run:
         client: httpx2.AsyncClient,
     ) -> None:
         self.app, self.owner_id, self.plan = app, owner_id, plan
+        self.token_id: str | None = None  # the run's token (a helper allowance check)
         self.agent, self.relay, self.client = agent, relay, client
         self.abandoned: list[str] = []  # tasks left behind by a failed restart
 
@@ -370,7 +374,7 @@ class _Run:
         if _search_down(trace):
             raise SearchUnavailable()
         if self.relay.refused > refused_before and (
-            message := await _cap_message(self.app, self.owner_id)
+            message := await _cap_message(self.app, self.owner_id, self.token_id)
         ):
             raise CapReached(message)
         failures = await asyncio.to_thread(evaluate_task, case, task_json, trace)

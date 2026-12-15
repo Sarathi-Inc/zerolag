@@ -43,6 +43,7 @@ from zerolag.assistant.models import (
     AssistantMessage,
     AssistantStep,
     AssistantThread,
+    on_helper_thread,
 )
 from zerolag.browser import tools as browser_tools
 from zerolag.browser.models import BrowserRun
@@ -63,6 +64,9 @@ TOO_MANY_WAITING = "You have 20 jobs waiting for your answer. Answer or stop som
 # Internal: the outside layer turns both into a `queued` task.
 OUTSIDE_BUSY = "Outside tasks are using all their slots right now."
 OUTSIDE_WAITING_FULL = "Too many outside tasks are waiting for approval."
+HELPER_BUSY = "Collaborators already have 2 test conversations running. Try again in a moment."
+HELPER_WAITING_FULL = "Collaborators have 5 test conversations waiting. Try again later."
+NOT_SHARED = "That wasn't found."  # a helper thread whose collaborator was just removed
 NO_EMPLOYEE = "That AI employee isn't available."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
@@ -89,6 +93,10 @@ MAX_WAITING_JOBS = 20  # waiting on an approval or a browser job, per owner (not
 MAX_OUTSIDE_RUNNING = 2  # outside callers' jobs running, per owner (within the 3)
 MAX_OUTSIDE_WAITING_PER_AGENT = 10  # outside callers' jobs waiting, per AI employee
 MAX_OUTSIDE_WAITING = 20  # outside callers' jobs waiting, per owner
+# Collaborators' helper-thread jobs, per owner across all helpers: their own slots, never the
+# owner's (the owner's counts above leave them out).
+MAX_HELPER_RUNNING = 2
+MAX_HELPER_WAITING = 5
 MAX_STEPS = 40  # tool calls per job
 MAX_SECONDS = 30 * 60  # active time per job, waits excluded
 POLL_FAST_S = 3.0
@@ -568,6 +576,7 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
             outside=job.outside,  # counted apart from the owner's own work
+            actor_user_id=job.actor_user_id,
         )
         if job.token_id:
             await _revoke(db, job.token_id)
@@ -608,7 +617,7 @@ async def start_job(
 
     `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
     project id: the employee must be the owner's, and the thread that employee's (a routine's
-    thread also needs the employee active, not paused).
+    or a collaborator's helper thread also needs the employee active, not paused).
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
     routines waiting overnight on cards never lock out the person. Waiting jobs have their
@@ -632,21 +641,35 @@ async def start_job(
         # Counted under a per-owner lock, so two requests can't both take the third slot.
         key = f"assistant_jobs:{owner_id}"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+        helping = on_helper_thread().label("helping")
         rows = (
             await db.execute(
                 select(
-                    AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, func.count()
+                    AssistantJob.status,
+                    AssistantJob.outside,
+                    AssistantJob.agent_id,
+                    helping,
+                    func.count(),
                 )
                 .where(AssistantJob.owner_id == owner_id, AssistantJob.status.in_(ACTIVE))
-                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id)
+                .group_by(AssistantJob.status, AssistantJob.outside, AssistantJob.agent_id, helping)
             )
         ).all()
 
-        def count(status: str, *, out: bool | None = None, agent: str | None = None) -> int:
+        def count(
+            status: str,
+            *,
+            out: bool | None = None,
+            agent: str | None = None,
+            helper: bool = False,
+        ) -> int:
             return sum(
                 int(n)
-                for s, o, a, n in rows
-                if s == status and (out is None or o == out) and (agent is None or a == agent)
+                for s, o, a, h, n in rows
+                if s == status
+                and bool(h) == helper
+                and (out is None or o == out)
+                and (agent is None or a == agent)
             )
 
         status = None
@@ -667,12 +690,18 @@ async def start_job(
         )
         if thread is None or thread.agent_id != agent_id or thread.outside != outside:
             raise LookupError("no such thread for this owner and agent")
-        # An employee's routine or outside task needs it active (Delegate is never paused).
+        if thread.helper_user_id is not None and (thread.routine_id is not None or outside):
+            raise LookupError("a helper thread is a chat")
+        if thread.helper_user_id is not None and not await _still_shared(db, thread):
+            # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
+            # passed the route's check just before the collaborator was removed starts nothing.
+            raise JobRefused(NOT_SHARED)
+        helper = thread.helper_user_id is not None  # a collaborator's test: the route checks too
+        # An employee's routine or outside task, or a collaborator's test, needs it active
+        # (Delegate is never paused).
         if (
-            agent_id is not None
-            and (thread.routine_id is not None or outside)
-            and status != "active"
-        ):
+            helper or (agent_id is not None and (thread.routine_id is not None or outside))
+        ) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
@@ -680,9 +709,14 @@ async def start_job(
             .limit(1)
         ):
             raise JobRefused(THREAD_BUSY)
-        if count("running") >= MAX_RUNNING_JOBS:
+        if thread.helper_user_id is not None:
+            if count("running", helper=True) >= MAX_HELPER_RUNNING:
+                raise JobRefused(HELPER_BUSY)
+            if count("waiting", helper=True) >= MAX_HELPER_WAITING:
+                raise JobRefused(HELPER_WAITING_FULL)
+        elif count("running") >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
-        if outside:
+        elif outside:
             if agent_id is None:  # Delegate's outside task: counted under its identity
                 agent_id = (await ensure_identity(db, owner_id)).agent_id
             if count("running", out=True) >= MAX_OUTSIDE_RUNNING:
@@ -710,6 +744,9 @@ async def start_job(
             # Outside data carries over within a thread (memory's trust rule).
             read_outside_data=thread.read_outside_data,
             outside=outside,
+            # A collaborator's helper thread: they caused the job (its spend counts toward the
+            # agent's helper allowance), though it runs as the owner.
+            actor_user_id=thread.helper_user_id,
         )
         db.add(job)
         await db.flush()
@@ -751,6 +788,66 @@ async def request_stop(db: AsyncSession, owner_id: str, job_id: str) -> bool:
         )
     ).rowcount
     return bool(changed)
+
+
+async def _still_shared(db: AsyncSession, thread: AssistantThread) -> bool:
+    """The helper thread's collaborator still shares its AI employee, and the owner is active."""
+    from zerolag.accounts.models import User
+    from zerolag.sharing.models import ProjectCollaborator
+
+    shared = await db.scalar(
+        select(ProjectCollaborator.user_id).where(
+            ProjectCollaborator.project_id == thread.agent_id,
+            ProjectCollaborator.user_id == thread.helper_user_id,
+        )
+    )
+    owner = await db.get(User, thread.owner_id)
+    return shared is not None and owner is not None and owner.disabled_at is None
+
+
+async def stop_helper_jobs(
+    db: AsyncSession, owner_id: str, agent_id: str, helper_user_id: str
+) -> list[str]:
+    """A collaborator removed from (or leaving) an AI employee: ask each of their active
+    helper-thread jobs on it to stop, and expire the approvals those jobs are waiting on now
+    (a waiting job may not wake before the owner sees the card). The threads stay for the
+    owner. Returns the job ids. The caller commits."""
+    from zerolag.browser import runs as browser_runs
+
+    # The lock `start_job` counts under: a helper job is either started before this looks
+    # (and stopped here) or refused there once the removal commits.
+    key = f"assistant_jobs:{owner_id}"
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+    found = list(
+        (
+            await db.scalars(
+                select(AssistantJob)
+                .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+                .where(
+                    AssistantJob.owner_id == owner_id,
+                    AssistantJob.status.in_(ACTIVE),
+                    AssistantThread.agent_id == agent_id,
+                    AssistantThread.owner_id == owner_id,
+                    AssistantThread.helper_user_id == helper_user_id,
+                )
+                .with_for_update(of=AssistantJob)
+            )
+        ).all()
+    )
+    for job in found:
+        job.stop_requested = True
+        approval_ids = (
+            await db.scalars(
+                select(AssistantStep.approval_id).where(
+                    AssistantStep.job_id == job.id, AssistantStep.approval_id.is_not(None)
+                )
+            )
+        ).all()
+        for approval_id in approval_ids:
+            await browser_runs.expire_approval(db, approval_id, owner_id=owner_id)
+        await _expire_job_approvals(db, job)
+    await db.flush()
+    return [j.id for j in found]
 
 
 # --- the workflow and its steps -------------------------------------------------------------

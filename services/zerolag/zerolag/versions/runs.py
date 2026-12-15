@@ -81,9 +81,18 @@ def busy(project_id: str) -> bool:
     return project_id in _active
 
 
-def start(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:
-    """Run in the background; the caller holds the slot, which the run releases."""
-    task = asyncio.create_task(_run(app, run_id, project_id, owner_id, build_id))
+def start(
+    app: Any,
+    run_id: str,
+    project_id: str,
+    owner_id: str,
+    build_id: str | None,
+    actor_user_id: str | None = None,
+) -> None:
+    """Run in the background; the caller holds the slot, which the run releases.
+    `actor_user_id`: the collaborator who started it (its spend counts toward the agent's
+    helper allowance)."""
+    task = asyncio.create_task(_run(app, run_id, project_id, owner_id, build_id, actor_user_id))
     _tasks.add(task)  # a strong reference while it runs
     task.add_done_callback(_tasks.discard)
     # Also frees the slot for a task cancelled before it started (its body never ran).
@@ -129,6 +138,7 @@ async def run_saved(
     build_id: str | None,
     case_ids: list[str] | None = None,
     rules: str | None = None,
+    actor_user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run the agent's saved cases (all, or the given ids) on a build, with the judge; the
     results carry their `caseId` and `pool`. With no build (an AI employee), replay them on the
@@ -136,9 +146,9 @@ async def run_saved(
     only before the cases run. Raises ConnectionsError, CapReached, StartFailed,
     SearchUnavailable, or TimeoutError with the plain sentence when the run's own deadline
     passes. Each result carries its quality score (graded against the agent's job), cost and
-    time."""
+    time. `actor_user_id`: the collaborator who started the run (on the run's token)."""
     if build_id is None:
-        return await _replay_saved(app, project_id, owner_id, case_ids, rules)
+        return await _replay_saved(app, project_id, owner_id, case_ids, rules, actor_user_id)
     async with app.state.sessionmaker() as db:
         job = await _job(db, project_id)
         loaded = await saved.load_cases(db, app, project_id)
@@ -157,9 +167,23 @@ async def run_saved(
                 lambda _result: None,
                 project_id=project_id,
                 tools=tools,
-                judge=partial(judge_check, app, owner_id, project_id=project_id),
+                judge=partial(
+                    judge_check,
+                    app,
+                    owner_id,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
                 token_lifetime=lifetime,
-                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
+                scorer=partial(
+                    score_reply,
+                    app,
+                    owner_id,
+                    job,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
+                actor_user_id=actor_user_id,
             )
     except TimeoutError:  # the run's own deadline (a case's timeout is a failed case)
         minutes = math.ceil(lifetime.total_seconds() / 60)
@@ -207,6 +231,7 @@ async def _replay_saved(
     owner_id: str,
     case_ids: list[str] | None,
     rules: str | None,
+    actor_user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     async with app.state.sessionmaker() as db:
         version = await versions_store.current_version(db, project_id)
@@ -229,7 +254,15 @@ async def _replay_saved(
                 rules,
                 [c for _, c, _ in loaded],
                 lifetime,
-                scorer=partial(score_reply, app, owner_id, job, project_id=project_id),
+                scorer=partial(
+                    score_reply,
+                    app,
+                    owner_id,
+                    job,
+                    project_id=project_id,
+                    actor_user_id=actor_user_id,
+                ),
+                actor_user_id=actor_user_id,
             )
     except TimeoutError:
         minutes = math.ceil(lifetime.total_seconds() / 60)
@@ -237,9 +270,16 @@ async def _replay_saved(
     return _shown(results, loaded)
 
 
-async def _run(app: Any, run_id: str, project_id: str, owner_id: str, build_id: str | None) -> None:
+async def _run(
+    app: Any,
+    run_id: str,
+    project_id: str,
+    owner_id: str,
+    build_id: str | None,
+    actor_user_id: str | None = None,
+) -> None:
     try:
-        shown = await run_saved(app, project_id, owner_id, build_id)
+        shown = await run_saved(app, project_id, owner_id, build_id, actor_user_id=actor_user_id)
         await _finish(
             app,
             run_id,

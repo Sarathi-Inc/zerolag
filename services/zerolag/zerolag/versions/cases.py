@@ -221,3 +221,29 @@ async def _copy(db: AsyncSession, settings: Any, build: Build) -> int:
         total += 1
         added += 1
     return added
+
+
+# The keys of a per-case result a collaborator on an AI employee (helper mode) still sees for
+# a case they can't see: whether it passed, never its input, output, failures or tools.
+HIDDEN_RESULT_KEYS = ("caseId", "index", "passed", "live", "candidate", "regression", "pool")
+
+
+async def collaborator_case_ids(db: AsyncSession, project_id: str) -> set[str]:
+    """The saved cases a collaborator on an AI employee sees: the collaborators' own."""
+    rows = await db.scalars(
+        select(SavedCase.id).where(
+            SavedCase.project_id == project_id, SavedCase.source == "collaborator"
+        )
+    )
+    return set(rows.all())
+
+
+def hide_results(results: list[Any], visible: set[str]) -> list[Any]:
+    """Per-case results with every case outside `visible` cut to its pass or fail."""
+    out: list[Any] = []
+    for r in results:
+        if isinstance(r, dict) and str(r.get("caseId")) not in visible:
+            out.append({k: r[k] for k in HIDDEN_RESULT_KEYS if k in r} | {"hidden": True})
+        else:
+            out.append(r)
+    return out

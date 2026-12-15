@@ -45,7 +45,9 @@ def routine_title(name: str) -> str:
     return ROUTINE_TITLE.format(name=name)
 
 
-async def activate(db: AsyncSession, project: Project, prd_version: int) -> Employee:
+async def activate(
+    db: AsyncSession, project: Project, prd_version: int, *, actor: str = "owner"
+) -> Employee:
     """Create or update the employee from plan `prd_version` of `project`. The caller owns the
     project and commits.
 
@@ -53,7 +55,8 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
     run); a changed schedule is rescheduled (next run cleared for the tick to compute); a
     changed kind also starts its cursor afresh. Dropped routines are deleted (their threads
     and runs stay). The chat thread is created once and each routine gets its own thread.
-    The employee's versions follow (`_sync_version`); closing an improvement made stale by a
+    The employee's versions follow (`_sync_version`), credited to `actor` (who approved
+    the plan: "owner" or "collaborator"); closing an improvement made stale by a
     new plan version is the caller's job, after commit."""
     plan = await load_plan(db, project.id, prd_version)
     owner_id, agent_id = project.owner_id, project.id
@@ -78,7 +81,7 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
     assert employee is not None and employee.owner_id == owner_id
     previous = employee.prd_version
     employee.prd_version = prd_version
-    await _sync_version(db, employee, previous)
+    await _sync_version(db, employee, previous, actor)
 
     if employee.chat_thread_id is None:
         thread = AssistantThread(owner_id=owner_id, title=plan.role.name, agent_id=agent_id)
@@ -98,7 +101,9 @@ async def activate(db: AsyncSession, project: Project, prd_version: int) -> Empl
     return employee
 
 
-async def _sync_version(db: AsyncSession, employee: Employee, previous: int) -> None:
+async def _sync_version(
+    db: AsyncSession, employee: Employee, previous: int, actor: str = "owner"
+) -> None:
     """A new employee gets version 1; a new plan version makes the next version, keeping the
     current version's learned rules. Re-activating the same plan version adds none."""
     current = await versions.current_version(db, employee.project_id)
@@ -112,13 +117,12 @@ async def _sync_version(db: AsyncSession, employee: Employee, previous: int) -> 
             employee.prd_version,
             current.rules or "",
             "plan",
+            actor=actor,
         )
     else:
         return
     # the new version is the one its jobs use from now (the deploy history)
-    await history.record_live(
-        db, employee.project_id, employee.owner_id, made.number, None, "owner"
-    )
+    await history.record_live(db, employee.project_id, employee.owner_id, made.number, None, actor)
 
 
 def _limits(routine: Routine) -> dict[str, Any] | None:

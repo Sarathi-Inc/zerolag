@@ -15,6 +15,7 @@ import httpx2
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.proxy.limits import LIMIT_HEADER
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 BASE_URL = "http://zerolag.internal/gateway"
@@ -23,16 +24,30 @@ TOKEN_NAME = "Builder session"
 
 @asynccontextmanager
 async def builder_client(
-    app: FastAPI, db: AsyncSession, owner_id: str, *, long_running: bool = False
+    app: FastAPI,
+    db: AsyncSession,
+    owner_id: str,
+    *,
+    long_running: bool = False,
+    agent_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> AsyncIterator[anthropic.AsyncAnthropic]:
     """`db` is the caller's session; it is not used for the token. The token is issued and
     revoked in short sessions of their own, committed at once, because the gateway
     authenticates it on another connection while the caller's transaction is still open.
-    `long_running`: the build of a `task` agent (its token lives as long as that build)."""
+    `long_running`: the build of a `task` agent (its token lives as long as that build).
+    `agent_id` and `actor_user_id`: a collaborator's turn on that agent (its spend counts
+    toward the agent's helper allowance)."""
     del db
     async with app.state.sessionmaker() as s:
         plaintext, row = await issue_token(
-            s, owner_id, "builder", TOKEN_NAME, long_running=long_running
+            s,
+            owner_id,
+            "builder",
+            TOKEN_NAME,
+            long_running=long_running,
+            agent_id=agent_id,
+            actor_user_id=actor_user_id,
         )
         token_id = row.id
         await s.commit()
@@ -46,6 +61,17 @@ async def builder_client(
     finally:
         # Shielded: a cancelled turn must still revoke its token.
         await asyncio.shield(_revoke(app, token_id))
+
+
+def helper_refusal(exc: anthropic.APIStatusError) -> str | None:
+    """The helper allowance's sentence when that is what refused the call (it is the
+    collaborator's own limit, shown as it is), else None."""
+    if exc.response.headers.get(LIMIT_HEADER) != "helper_limit":
+        return None
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body.get("error") if isinstance(body.get("error"), dict) else body
+    sentence = error.get("message") if isinstance(error, dict) else None
+    return sentence if isinstance(sentence, str) else None
 
 
 async def _revoke(app: FastAPI, token_id: str) -> None:

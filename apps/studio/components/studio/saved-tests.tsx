@@ -6,7 +6,7 @@ import {
   addCase,
   getCaseRun,
   getLatestCaseRun,
-  listCases,
+  listSavedCases,
   removeCase,
   startCaseRun,
   updateCase,
@@ -35,6 +35,12 @@ export function inputPreview(c: { input?: unknown }): string {
   else if (Array.isArray(i) && i.length) text = String((i[i.length - 1] as { content?: unknown })?.content ?? "");
   return text.length > 100 ? `${text.slice(0, 100)}…` : text;
 }
+
+/** A result row of one of the owner's tests a collaborator can't see (pass or fail only). */
+export const HIDDEN_CASE = "One of the owner's tests";
+
+/** Under a collaborator's saved tests: how many of the owner's aren't shown. */
+export const hiddenNote = (n: number) => `${n} of the owner's tests ${n === 1 ? "isn't" : "aren't"} shown.`;
 
 /** The kinds of checks a case makes, in plain words. */
 export function checksSummary(c: Record<string, unknown>): string {
@@ -144,6 +150,8 @@ export interface SavedTestsViewProps {
   collaborator?: boolean;
   /** which pool is shown (default: all) */
   poolFilter?: PoolFilter;
+  /** a collaborator on an AI employee: how many of the owner's tests aren't shown */
+  hiddenCount?: number;
   onPoolFilter?: (pool: PoolFilter) => void;
 }
 
@@ -165,10 +173,10 @@ function RunResults({ run }: { run: CaseRun }) {
           <li key={r.index} className="flex flex-col gap-1 p-3">
             <p className="text-[13px] text-text">
               <span className="mr-2 font-medium">{r.passed ? (r.flaky ? "Flaky" : "Pass") : "Fail"}</span>
-              {inputPreview(r)}
+              {r.hidden ? HIDDEN_CASE : inputPreview(r)}
             </p>
             {r.needs_documents ? <p className="text-[13px] text-muted">Needs the agent&apos;s documents to run.</p> : null}
-            {r.failures.map((f, i) => (
+            {(r.failures ?? []).map((f, i) => (
               <p key={i} className="text-[13px] text-danger">
                 {f}
               </p>
@@ -209,6 +217,7 @@ export function SavedTestsView(p: SavedTestsViewProps) {
               {p.error}
             </p>
           ) : null}
+          {p.hiddenCount ? <p className="text-[13px] text-muted">{hiddenNote(p.hiddenCount)}</p> : null}
           {p.cases.length === 0 ? (
             <p className="text-[15px] text-muted">
               {p.employee
@@ -347,25 +356,30 @@ export function SavedTests({
   const [runId, setRunId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<SavedCase | null>(null);
   const [poolFilter, setPoolFilter] = useState<PoolFilter>("all");
+  const [hiddenCount, setHiddenCount] = useState(0);
   const live = useRef(true);
+  const show = useCallback((r: { cases: SavedCase[]; hiddenCount: number }) => {
+    setCases(r.cases);
+    setHiddenCount(r.hiddenCount);
+  }, []);
 
   const runVersion = picked ?? current ?? versions[0]?.number ?? null;
 
   const reload = useCallback(async () => {
     try {
-      const next = await listCases(projectId);
-      if (live.current) setCases(next);
+      const next = await listSavedCases(projectId);
+      if (live.current) show(next);
     } catch (e) {
       if (!live.current) return;
       // a 409 here is the agent kind (or key) sentence: show it in place of the section
       setUnavailable(errorMessage(e, "Can't load the saved tests right now."));
     }
-  }, [projectId]);
+  }, [projectId, show]);
 
   useEffect(() => {
     live.current = true;
-    listCases(projectId).then(
-      (next) => live.current && setCases(next),
+    listSavedCases(projectId).then(
+      (next) => live.current && show(next),
       (e) => live.current && setUnavailable(errorMessage(e, "Can't load the saved tests right now.")),
     );
     // pick up the newest run: follow it when it is still going, else show its results
@@ -377,7 +391,7 @@ export function SavedTests({
     return () => {
       live.current = false;
     };
-  }, [projectId]);
+  }, [projectId, show]);
 
   // follow a run until it is done or failed
   useEffect(() => {
@@ -449,6 +463,7 @@ export function SavedTests({
         collaborator={collaborator}
         poolFilter={poolFilter}
         onPoolFilter={setPoolFilter}
+        hiddenCount={hiddenCount}
         cases={cases}
         unavailable={unavailable}
         editor={editor}

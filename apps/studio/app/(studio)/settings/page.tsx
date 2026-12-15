@@ -5,7 +5,14 @@ import Link from "next/link";
 import { ChevronRight, CloudOff, Copy, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
-import { createToken, listTokens, revokeToken, type ModelToken } from "@/lib/data";
+import {
+  createToken,
+  listTokens,
+  revokeToken,
+  type ModelToken,
+} from "@/lib/data";
+import { me } from "@/lib/data/auth";
+import { gatewaySnippets, TOKEN_VAR } from "@/lib/gateway";
 import { useStudio } from "@/lib/store";
 import { PageHeader } from "@/components/studio/page-header";
 import { TokenTable } from "@/components/studio/token-table";
@@ -28,35 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-const GATEWAY_URL = "http://localhost:8000/gateway";
-/** Snippets name the token by this environment variable; the token itself is never in them. */
-const TOKEN_VAR = "ZEROLAG_TOKEN";
 const NAME_MAX = 60;
-
-const SNIPPETS = {
-  python: [
-    "import os",
-    "from anthropic import Anthropic",
-    "",
-    "client = Anthropic(",
-    `    base_url="${GATEWAY_URL}",`,
-    `    api_key=os.environ["${TOKEN_VAR}"],`,
-    ")",
-    "reply = client.messages.create(",
-    '    model="claude-sonnet-5-5",',
-    "    max_tokens=512,",
-    '    messages=[{"role": "user", "content": "Hello"}],',
-    ")",
-    "print(reply.content[0].text)",
-  ].join("\n"),
-  curl: [
-    `curl ${GATEWAY_URL}/v1/messages \\`,
-    `  -H "x-api-key: $${TOKEN_VAR}" \\`,
-    '  -H "anthropic-version: 2023-06-01" \\',
-    '  -H "Content-Type: application/json" \\',
-    `  -d '{"model": "claude-sonnet-5-5", "max_tokens": 512, "messages": [{"role": "user", "content": "Hello"}]}'`,
-  ].join("\n"),
-};
 
 async function copyText(text: string, what: string) {
   try {
@@ -81,13 +60,18 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="rounded-card border border-border bg-surface p-5">
+    <section
+      aria-labelledby={id}
+      className="rounded-card border border-border bg-surface p-5"
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 id={id} className="text-xl font-semibold text-text">
             {title}
           </h2>
-          {description ? <p className="mt-1 text-[13px] text-muted">{description}</p> : null}
+          {description ? (
+            <p className="mt-1 text-[13px] text-muted">{description}</p>
+          ) : null}
         </div>
         {action}
       </div>
@@ -147,10 +131,13 @@ function CreateTokenDialog({
         {plaintext ? (
           <>
             <DialogHeader>
-              <DialogTitle className="text-xl font-semibold">Copy your token</DialogTitle>
+              <DialogTitle className="text-xl font-semibold">
+                Copy your token
+              </DialogTitle>
               <DialogDescription>
-                Copy it now — you won&apos;t see it again. Keep it in the <code className="font-mono">{TOKEN_VAR}</code>{" "}
-                environment variable. Lost it? Revoke it and create another.
+                Copy it now — you won&apos;t see it again. Keep it in the{" "}
+                <code className="font-mono">{TOKEN_VAR}</code> environment
+                variable. Lost it? Revoke it and create another.
               </DialogDescription>
             </DialogHeader>
             <div className="flex gap-2">
@@ -161,7 +148,11 @@ function CreateTokenDialog({
                 className="font-mono text-[13px]"
                 onFocus={(e) => e.currentTarget.select()}
               />
-              <Button variant="secondary" aria-label="Copy token" onClick={() => void copyText(plaintext, "Token")}>
+              <Button
+                variant="secondary"
+                aria-label="Copy token"
+                onClick={() => void copyText(plaintext, "Token")}
+              >
                 <Copy aria-hidden="true" /> Copy
               </Button>
             </div>
@@ -172,11 +163,19 @@ function CreateTokenDialog({
         ) : (
           <form onSubmit={submit} className="grid gap-4">
             <DialogHeader>
-              <DialogTitle className="text-xl font-semibold">Create a model token</DialogTitle>
-              <DialogDescription>Name it after what will use it, so you can tell your tokens apart later.</DialogDescription>
+              <DialogTitle className="text-xl font-semibold">
+                Create a model token
+              </DialogTitle>
+              <DialogDescription>
+                Name it after what will use it, so you can tell your tokens
+                apart later.
+              </DialogDescription>
             </DialogHeader>
             <div className="grid gap-1.5">
-              <label htmlFor="token-name" className="text-[13px] font-medium text-text">
+              <label
+                htmlFor="token-name"
+                className="text-[13px] font-medium text-text"
+              >
                 Token name
               </label>
               <Input
@@ -192,10 +191,16 @@ function CreateTokenDialog({
                 aria-invalid={!!error}
                 aria-describedby={error ? "token-name-error" : undefined}
               />
-              {error ? <FieldError id="token-name-error">{error}</FieldError> : null}
+              {error ? (
+                <FieldError id="token-name-error">{error}</FieldError>
+              ) : null}
             </div>
             <DialogFooter>
-              <Button type="button" variant="secondary" onClick={() => change(false)}>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => change(false)}
+              >
                 Cancel
               </Button>
               <Button type="submit" disabled={busy || !name.trim()}>
@@ -225,6 +230,20 @@ export default function Page() {
       () => setFailed(true),
     );
   }, []);
+
+  /** the gateway's public address, from the server (null while it loads) */
+  const [gatewayUrl, setGatewayUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    me().then(
+      (m) => live && setGatewayUrl(m.gateway_url ?? null),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const snippets = gatewayUrl ? gatewaySnippets(gatewayUrl) : null;
 
   useEffect(() => {
     let live = true;
@@ -275,8 +294,12 @@ export default function Page() {
             className="flex items-center justify-between rounded-card border border-border bg-surface p-5 hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
           >
             <span>
-              <span className="block text-xl font-semibold text-text">Admin</span>
-              <span className="mt-1 block text-[13px] text-muted">Invites, admins, spending limits and disabled accounts.</span>
+              <span className="block text-xl font-semibold text-text">
+                Admin
+              </span>
+              <span className="mt-1 block text-[13px] text-muted">
+                Invites, admins, spending limits and disabled accounts.
+              </span>
             </span>
             <ChevronRight className="size-5 text-muted" aria-hidden="true" />
           </Link>
@@ -295,11 +318,19 @@ export default function Page() {
           <ChevronRight className="size-5 text-muted" aria-hidden="true" />
         </Link>
 
-        <Section id="timezone-h" title="Time zone" description="The one time zone for every agent: schedules and dates use it.">
+        <Section
+          id="timezone-h"
+          title="Time zone"
+          description="The one time zone for every agent: schedules and dates use it."
+        >
           <TimezoneSetting />
         </Section>
 
-        <Section id="self-improvement-h" title="Self-improvement" description="For every agent at once. Each agent's own setting is in its Learning tab.">
+        <Section
+          id="self-improvement-h"
+          title="Self-improvement"
+          description="For every agent at once. Each agent's own setting is in its Learning tab."
+        >
           <PauseSwitch />
         </Section>
 
@@ -311,10 +342,15 @@ export default function Page() {
           <section aria-labelledby="tokens-h">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <h3 id="tokens-h" className="text-[15px] font-semibold text-text">
+                <h3
+                  id="tokens-h"
+                  className="text-[15px] font-semibold text-text"
+                >
                   Model tokens
                 </h3>
-                <p className="mt-1 text-[13px] text-muted">Only the start of each token is kept on screen.</p>
+                <p className="mt-1 text-[13px] text-muted">
+                  Only the start of each token is kept on screen.
+                </p>
               </div>
               <Button onClick={() => setCreating(true)} className="self-start">
                 <Plus aria-hidden="true" /> Create token
@@ -341,16 +377,21 @@ export default function Page() {
               Use the gateway
             </h3>
             <p className="mt-1 text-[13px] text-muted">
-              The gateway speaks the Anthropic Messages API: point any Anthropic client at it, with a model token as the key.
+              The gateway speaks the Anthropic Messages API: point any Anthropic
+              client at it, with a model token as the key.
             </p>
             <div className="mt-3 flex items-center gap-2 rounded-input border border-border bg-surface-muted px-3 py-2">
-              <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">{GATEWAY_URL}</code>
+              <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-text">
+                {gatewayUrl ?? "Loading…"}
+              </code>
               <Button
                 variant="tertiary"
                 size="icon"
                 className="size-8"
                 aria-label="Copy gateway URL"
-                onClick={() => void copyText(GATEWAY_URL, "Gateway URL")}
+                onClick={() => {
+                  if (gatewayUrl) void copyText(gatewayUrl, "Gateway URL");
+                }}
               >
                 <Copy aria-hidden="true" />
               </Button>
@@ -365,16 +406,28 @@ export default function Page() {
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="python">
-                <CodeSnippet code={SNIPPETS.python} language="python" label="Python (anthropic)" />
+                <CodeSnippet
+                  code={snippets?.python ?? ""}
+                  language="python"
+                  label="Python (anthropic)"
+                />
               </TabsContent>
               <TabsContent value="curl">
-                <CodeSnippet code={SNIPPETS.curl} language="bash" label="curl" />
+                <CodeSnippet
+                  code={snippets?.curl ?? ""}
+                  language="bash"
+                  label="curl"
+                />
               </TabsContent>
             </Tabs>
           </section>
         </Section>
       </div>
-      <CreateTokenDialog open={creating} onOpenChange={setCreating} onCreated={load} />
+      <CreateTokenDialog
+        open={creating}
+        onOpenChange={setCreating}
+        onCreated={load}
+      />
     </div>
   );
 }

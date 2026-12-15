@@ -1059,7 +1059,7 @@ def test_0038_gives_every_chat_io_and_employee_agent_an_autonomy_row() -> None:
     command.upgrade(cfg, "head")
 
 
-def test_0043_personal_tokens_upgrade_downgrade() -> None:
+def test_0045_personal_tokens_upgrade_downgrade() -> None:
     """Key tasks survive the round trip; tasks a personal token started go with the tokens."""
     base = make_url(TEST_DB_URL)
     admin_url = base.set(database="postgres").render_as_string(hide_password=False)
@@ -1084,7 +1084,7 @@ def test_0043_personal_tokens_upgrade_downgrade() -> None:
             f"('{tid}', {employee}, 'u1', '{caller}', 'queued', 'x', '{{}}', now())"
         )
 
-    command.upgrade(cfg, "0042")
+    command.upgrade(cfg, "0044")
     for sql in (
         (
             "INSERT INTO users (id, email, password_hash, created_at) "
@@ -1106,7 +1106,7 @@ def test_0043_personal_tokens_upgrade_downgrade() -> None:
         task("t-key", "key_id", "k1"),
     ):
         asyncio.run(run(sql))
-    command.upgrade(cfg, "0043")
+    command.upgrade(cfg, "0045")
     asyncio.run(
         run(
             "INSERT INTO personal_tokens (id, owner_id, name, token_hash, employee_ids, "
@@ -1143,11 +1143,35 @@ def test_0043_personal_tokens_upgrade_downgrade() -> None:
             "0, 10, 1, 600, 'x', now())"
         )
     )
-    command.downgrade(cfg, "0042")
+    command.downgrade(cfg, "0044")
     assert asyncio.run(run("SELECT id FROM employee_tasks")) == [("t-key",)]
     assert asyncio.run(run("SELECT id FROM assistant_threads ORDER BY id")) == [
         ("th-chat",),
         ("th-emp",),
     ]
     assert asyncio.run(run("SELECT id FROM assistant_jobs")) == []
+    command.upgrade(cfg, "head")
+
+
+def test_chain_is_one_line_and_round_trips_from_helper_mode() -> None:
+    """One head; every revision follows the one before it; the newest revisions (helper mode
+    from main, then personal tokens and outside access) downgrade and upgrade again."""
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(ALEMBIC_INI))
+    script = ScriptDirectory.from_config(cfg)
+    assert script.get_heads() == ["0047"]
+    revisions = list(reversed(list(script.walk_revisions())))
+    for n, rev in enumerate(revisions, start=1):
+        assert rev.revision == f"{n:04d}"
+        assert rev.down_revision == (None if n == 1 else f"{n - 1:04d}")
+
+    base = make_url(TEST_DB_URL)
+    admin_url = base.set(database="postgres").render_as_string(hide_password=False)
+    migrate_url = base.set(database=MIGRATE_DB).render_as_string(hide_password=False)
+    asyncio.run(_recreate_database(admin_url))
+    cfg.cmd_opts = None
+    cfg.attributes["url"] = migrate_url
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0042")
     command.upgrade(cfg, "head")

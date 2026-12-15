@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CheckCheck } from "lucide-react";
 import { errorMessage } from "@/lib/api";
-import { EMPTY_PENDING, STATUS_WORDS, listApprovals, type Approval } from "@/lib/approvals";
+import { EMPTY_PENDING, STATUS_WORDS, askedWhile, listApprovals, type Approval } from "@/lib/approvals";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -98,6 +98,7 @@ function HistoryRow({ a }: { a: Approval }) {
                   <span>
                     {a.agent_name} · {a.item_count} {a.item_count === 1 ? "action" : "actions"}
                     {a.source ? ` · ${a.source}` : ""}
+                    {a.requestedByEmail ? ` · ${askedWhile(a.requestedByEmail)}` : ""}
                   </span>
                   <span className="text-[13px] text-muted">{STATUS_WORDS[a.status]}</span>
                 </summary>

@@ -1,15 +1,15 @@
 """Model tokens of outside callers' jobs are marked, so an agent's per-minute counts are kept
 apart for outside and own work
 
-Revision ID: 0045
-Revises: 0044
+Revision ID: 0047
+Revises: 0046
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0045"
-down_revision = "0044"
+revision = "0047"
+down_revision = "0046"
 branch_labels = None
 depends_on = None
 

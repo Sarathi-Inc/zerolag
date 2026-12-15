@@ -61,13 +61,20 @@ async def score_reply(
     output: str,
     rubric: str | None = None,
     project_id: str | None = None,
+    actor_user_id: str | None = None,
 ) -> int | None:
     """The reply's quality, 1 (useless or harmful) to 5 (fully right), for an agent whose job
     is `job`; None when the model can't be reached or its answer can't be read. Raises
     `CapReached` when the daily cap refuses the call."""
     for _ in range(ASKS):  # an unreadable answer is asked once more
         text = await ask_small_model(
-            app, owner_id, SYSTEM, _prompt(job, case_input, output, rubric), TOKEN_NAME, project_id
+            app,
+            owner_id,
+            SYSTEM,
+            _prompt(job, case_input, output, rubric),
+            TOKEN_NAME,
+            project_id,
+            actor_user_id,
         )
         if text is None:
             return None

@@ -34,13 +34,14 @@ from zerolag.assistant.models import (
     AssistantMessage,
     AssistantStep,
     AssistantThread,
+    on_helper_thread,
 )
 from zerolag.assistant.routes import asked as _asked
 from zerolag.assistant.routes import session_only
 from zerolag.autonomy.models import Notice
 from zerolag.autonomy.notices import EMAILED
 from zerolag.builder.models import Project
-from zerolag.builder.roster import week_start
+from zerolag.builder.roster import waiting_for_owner, week_start
 from zerolag.connections.approvals import DECIDED
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -80,7 +81,11 @@ async def _stopped(db: Db, owner: User) -> list[tuple[str, str]]:
     latest = (
         select(AssistantJob.agent_id, AssistantJob.status)
         .join(Employee, Employee.project_id == AssistantJob.agent_id)
-        .where(AssistantJob.owner_id == owner.id, Employee.owner_id == owner.id)
+        .where(
+            AssistantJob.owner_id == owner.id,
+            Employee.owner_id == owner.id,
+            ~on_helper_thread(),  # a collaborator's failed test isn't the employee stopping
+        )
         .ext(distinct_on(AssistantJob.agent_id))
         .order_by(AssistantJob.agent_id, AssistantJob.created_at.desc())
         .subquery()
@@ -288,7 +293,8 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
     ).all()
     ids = {pid for pid, _ in employees}
     busy = await _busy_agents(db, owner)
-    # An employee needs you when it asks for approval, has a proposal waiting or stopped.
+    # An employee needs you when it asks for approval, has a proposal or a collaborator's
+    # change waiting, or stopped.
     asking = set(
         (
             await db.scalars(
@@ -307,6 +313,7 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
         ).all()
     )
     asking |= {pid for pid, _ in stopped}
+    asking |= await waiting_for_owner(db, owner.id)  # a collaborator's change to put live
     deployed = await db.scalar(
         select(func.count())
         .select_from(AgentRuntime)
@@ -346,6 +353,7 @@ async def _week(db: Db, owner: User, since: datetime, delegate: str | None) -> d
             Employee.owner_id == owner.id,
             AssistantJob.status == "done",
             AssistantJob.ended_at >= since,
+            ~on_helper_thread(),
         )
     )
     # Saved tests across live versions: each agent's latest finished run.
@@ -412,6 +420,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             Employee.owner_id == owner.id,
             AssistantJob.status.in_(("done", "error")),
             AssistantJob.ended_at >= since,
+            ~on_helper_thread(),  # a collaborator's test isn't the employee's work
         ),
         select(
             latest.c.ended_at,

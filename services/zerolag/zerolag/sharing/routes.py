@@ -2,17 +2,19 @@
 POST /api/invites/accept (the token travels in the body, never the URL)."""
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
+from zerolag.assistant import runtime as jobs
+from zerolag.builder.models import Project
 from zerolag.http import require_json
 from zerolag.sharing import service
-from zerolag.sharing.access import Agent, OwnerAgent, is_employee_project
+from zerolag.sharing.access import Agent, OwnerAgent
 from zerolag.sharing.models import ProjectCollaborator, ProjectInviteLink
 
 router = APIRouter(tags=["sharing"], dependencies=[Depends(require_json)])
@@ -29,8 +31,6 @@ def _iso(dt: datetime) -> str:
 @router.post("/api/projects/{project_id}/invite-links", status_code=201)
 async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> dict:
     pid = access.project.id
-    if await is_employee_project(db, pid):
-        raise HTTPException(status_code=400, detail=service.MESSAGES["employee"])
     if await service.collaborator_count(db, pid) >= service.MAX_COLLABORATORS:
         raise HTTPException(status_code=409, detail=service.MESSAGES["full"])
     link, token = await service.create_link(db, pid, access.user.id)
@@ -42,8 +42,30 @@ async def create_invite_link(access: OwnerAgent, db: Db, request: Request) -> di
 
 
 @router.get("/api/projects/{project_id}/sharing")
-async def get_sharing(access: OwnerAgent, db: Db) -> dict:
-    pid = access.project.id
+async def get_sharing(access: OwnerAgent, db: Db, request: Request) -> dict:
+    return await _sharing(db, access.project, request)
+
+
+class AllowanceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # "7.50", a number, or null/blank for the default; checked by `service.parse_allowance`.
+    helperAllowanceUsd: Any = Field(...)
+
+
+@router.put("/api/projects/{project_id}/sharing/allowance")
+async def set_allowance(body: AllowanceBody, access: OwnerAgent, db: Db, request: Request) -> dict:
+    try:
+        amount = service.parse_allowance(body.helperAllowanceUsd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    await service.set_allowance(db, access.project.id, amount)
+    await db.commit()
+    return await _sharing(db, access.project, request)
+
+
+async def _sharing(db: Db, project: Project, request: Request) -> dict:
+    """The Share dialog's payload: collaborators, open links and the helper allowance."""
+    pid = project.id
     rows = (
         await db.execute(
             select(ProjectCollaborator, User.email)
@@ -73,6 +95,7 @@ async def get_sharing(access: OwnerAgent, db: Db) -> dict:
             {"id": link.id, "createdAt": _iso(link.created_at), "expiresAt": _iso(link.expires_at)}
             for link in links
         ],
+        **await service.allowance_view(db, pid, project.owner_id, request.app.state.settings),
     }
 
 
@@ -98,6 +121,10 @@ async def remove_collaborator(user_id: str, access: Agent, db: Db) -> Response:
     if row is None:
         raise HTTPException(status_code=404, detail="Not found")
     await db.delete(row)
+    # Their test conversations with an AI employee stay for the owner; anything still running
+    # there stops, and the cards it waits on expire.
+    await jobs.stop_helper_jobs(db, access.owner.id, access.project.id, user_id)
+    await db.commit()
     return Response(status_code=204)
 
 

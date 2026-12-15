@@ -1,8 +1,9 @@
 """Sharing: who else can use one agent, and the single-use links that invite them."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from zerolag.db import Base
@@ -47,3 +48,13 @@ class ProjectInviteLink(Base):
     )
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class ProjectShareSettings(Base):
+    __tablename__ = "project_share_settings"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    # What collaborators may cause on this agent per day (None: the default setting).
+    helper_allowance_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), default=None)

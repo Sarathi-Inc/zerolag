@@ -425,3 +425,40 @@ async def test_many_runs_between_ticks_are_logged(app, fleet, monkeypatch, caplo
         assert await collect.collect(app, epid, NOW) == 1  # the rest next tick
     lines = [r.getMessage() for r in caplog.records if r.name == "zerolag.autonomy.collect"]
     assert len(lines) == 1 and epid in lines[0]
+
+
+async def test_a_collaborators_test_and_declined_cards_stay_out_of_the_owners_jobs(app):
+    """A declined helper card isn't the agent's own refusal, and a collaborator's test job
+    running meanwhile doesn't take the owner's declined action from the owner's job."""
+    from zerolag.accounts.models import User
+    from zerolag.assistant.models import AssistantThread
+
+    oid = await _owner(app)
+    employee = await _employee(app, oid)
+    pid = employee.project_id
+    async with app.state.sessionmaker() as s:
+        helper = User(email="helper-refused@example.com", password_hash="x")
+        s.add(helper)
+        await s.flush()
+        thread = AssistantThread(owner_id=oid, agent_id=pid, helper_user_id=helper.id)
+        s.add(thread)
+        await s.flush()
+        mine = _job_row(employee, oid, pid, T0, T0 + timedelta(minutes=10))
+        theirs = _job_row(employee, oid, pid, T0 + timedelta(minutes=5), T0 + timedelta(minutes=15))
+        theirs.thread_id = thread.id
+        theirs.actor_user_id = helper.id
+        s.add_all([mine, theirs])
+        for key, by, minute in (("owner", None, 7), ("helper", helper.id, 8)):
+            s.add(
+                Approval(
+                    owner_id=oid,
+                    agent_id=pid,
+                    status="rejected",
+                    dedupe_key=key,
+                    requested_by=by,
+                    expires_at=T0 + timedelta(days=1),
+                    decided_at=T0 + timedelta(minutes=minute),
+                )
+            )
+        await s.commit()
+        assert await collect.refused_in(s, mine) == 1

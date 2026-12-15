@@ -101,6 +101,7 @@ async def _remembering(db: AsyncSession, owner_id: str, approvals_: list[Approva
             AssistantStep.approval_id.in_(ids),
             AssistantJob.owner_id == owner_id,
             AssistantThread.private.is_(False),
+            AssistantThread.helper_user_id.is_(None),
         )
     )
     return {i for i in rows.all() if i}
@@ -120,6 +121,15 @@ async def _sources(db: AsyncSession, approvals_: list[Approval]) -> dict[str, st
         .where(AssistantStep.approval_id.in_(ids))
     )
     return {aid: FROM_OUTSIDE + name for aid, name in rows.all() if aid and name}
+
+
+async def _requesters(db: AsyncSession, approvals_: list[Approval]) -> dict[str, str]:
+    """The collaborators whose tests asked for these approvals: user id -> email, one query."""
+    ids = {a.requested_by for a in approvals_ if a.requested_by}
+    if not ids:
+        return {}
+    rows = await db.execute(select(User.id, User.email).where(User.id.in_(ids)))
+    return {uid: email for uid, email in rows.all()}
 
 
 def _agent_name(a: Approval, names: dict[str, str]) -> str:
@@ -165,6 +175,7 @@ def _dto(
     settings,
     detail: bool = False,
     sources: dict[str, str] | None = None,
+    requesters: dict[str, str] | None = None,
 ) -> dict:
     counts: dict[str, int] = {}
     for i in a.items:
@@ -184,6 +195,8 @@ def _dto(
         "items": [_item(i, settings, detail) for i in a.items],
         "remembers": a.id in remembering,
         "source": (sources or {}).get(a.id),
+        # The collaborator who was testing when this was asked (null: the owner's own).
+        "requestedByEmail": (requesters or {}).get(a.requested_by) if a.requested_by else None,
     }
 
 
@@ -219,7 +232,13 @@ async def list_approvals(
     remembering = await _remembering(db, user.id, rows)
     settings = request.app.state.settings
     sources = await _sources(db, rows)
-    return {"approvals": [_dto(a, names, remembering, settings, sources=sources) for a in rows]}
+    requesters = await _requesters(db, rows)
+    return {
+        "approvals": [
+            _dto(a, names, remembering, settings, sources=sources, requesters=requesters)
+            for a in rows
+        ]
+    }
 
 
 @router.get("/approvals/count")
@@ -248,7 +267,15 @@ async def get_approval(approval_id: str, request: Request, db: Db, user: Owner) 
     names = await _agent_names(db, user.id, [a])
     remembering = await _remembering(db, user.id, [a])
     sources = await _sources(db, [a])
-    return _dto(a, names, remembering, request.app.state.settings, detail=True, sources=sources)
+    return _dto(
+        a,
+        names,
+        remembering,
+        request.app.state.settings,
+        detail=True,
+        sources=sources,
+        requesters=await _requesters(db, [a]),
+    )
 
 
 @router.get("/approvals/{approval_id}/items/{item_id}/screenshot")
@@ -342,7 +369,14 @@ async def decide(
     await db.refresh(a)
     names = await _agent_names(db, user.id, [a])
     remembering = await _remembering(db, user.id, [a])
-    dto = _dto(a, names, remembering, settings, sources=await _sources(db, [a]))
+    dto = _dto(
+        a,
+        names,
+        remembering,
+        settings,
+        sources=await _sources(db, [a]),
+        requesters=await _requesters(db, [a]),
+    )
     if a.status in RUNNABLE:
         # The session commits (and closes) before the response, so the runner sees the decision.
         background.add_task(run_approved, request.app, a.id)

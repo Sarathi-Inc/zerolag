@@ -104,6 +104,8 @@ def _me(request: Request, user: User) -> dict:
         "timezone": user.timezone,
         "memory_enabled": user.memory_enabled,
         "memory_sensitive": user.memory_sensitive,
+        # where outside code reaches the model gateway (Settings shows it and its snippets)
+        "gateway_url": f"{settings.public_base_url.rstrip('/')}/gateway",
     }
 
 

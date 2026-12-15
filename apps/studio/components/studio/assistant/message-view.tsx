@@ -22,6 +22,7 @@ import {
 } from "@/lib/assistant";
 import { Button } from "@/components/ui/button";
 import { ApprovalCard } from "@/components/studio/approvals/approval-card";
+import { OWNER_APPROVES } from "@/lib/employees";
 import { MemoryMessage } from "@/components/studio/memory/memory-message";
 import { RunDetail } from "@/components/studio/browser/run-detail";
 import { RateRun } from "@/components/studio/rate-run";
@@ -140,15 +141,27 @@ export interface RateTarget {
   job: Job | null;
 }
 
+/** An approval in a collaborator's own conversation: only the owner can open or answer it, so
+ *  the card's own words show ("Waiting for the owner to approve."). */
+export function HeldForOwner({ text }: { text: string }) {
+  return (
+    <p role="status" className="rounded-card border border-border bg-surface px-4 py-3 text-[15px] text-muted">
+      {text || OWNER_APPROVES}
+    </p>
+  );
+}
+
 /** One chat message, by kind. Ids and addresses are never shown: cards load by id themselves.
- *  With `rate` (an AI employee's thread), a finished job's final answer gets the thumbs. */
-export function MessageView({ msg, all, rate }: { msg: Msg; all: Msg[]; rate?: RateTarget }) {
+ *  With `rate` (an AI employee's thread), a finished job's final answer gets the thumbs.
+ *  `ownerApproves`: a collaborator reads it, and approvals belong to the owner. */
+export function MessageView({ msg, all, rate, ownerApproves = false }: { msg: Msg; all: Msg[]; rate?: RateTarget; ownerApproves?: boolean }) {
   switch (msg.kind) {
     case "plan":
       return <PlanCard steps={planSteps(msg)} current={currentStep(all, msg)} />;
     case "progress":
       return <p className="px-1 text-[13px] text-muted">{str(msg.body.text)}</p>;
     case "approval":
+      if (ownerApproves) return <HeldForOwner text={str(msg.body.text)} />;
       return str(msg.body.approval_id) ? <ApprovalCard id={str(msg.body.approval_id)} compact /> : null;
     case "browser":
       return str(msg.body.run_id) ? <RunDetail id={str(msg.body.run_id)} onBack={() => {}} embedded /> : null;

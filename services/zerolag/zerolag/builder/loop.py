@@ -13,7 +13,8 @@ person's next message is appended to the same user message.
 
 import asyncio
 import logging
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,10 +26,17 @@ from sqlalchemy.orm.attributes import set_committed_value
 from zerolag.accounts.models import User
 from zerolag.builder.capabilities import capabilities, capability_text
 from zerolag.builder.change import is_built_agent, latest_approved
-from zerolag.builder.client import builder_client
+from zerolag.builder.client import builder_client, helper_refusal
 from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
-from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
+from zerolag.builder.tools import (
+    PLAN_MESSAGE,
+    TOOLS,
+    dispatch,
+    is_employee,
+    ui_message,
+    unshared_names,
+)
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 
@@ -89,12 +97,14 @@ async def run_turn(
     *,
     collaborator: bool = False,
     author_email: str | None = None,
+    actor_user_id: str | None = None,
 ) -> Project:
     """`on_message` makes further changes to the project that are committed together with
     the person's message (before the builder is called). `collaborator`: the person is a
     collaborator on the owner's agent (the builder's tools keep the owner's other knowledge
     and apps from them, and the owner's limit stays theirs). `author_email`: who wrote the
-    message, kept on it (a collaborator's; the owner's messages carry none)."""
+    message, kept on it (a collaborator's; the owner's messages carry none). `actor_user_id`:
+    the collaborator, whose turn's spend counts toward the agent's helper allowance."""
     lock = _locks.setdefault(project.id, asyncio.Lock())
     if lock.locked():
         raise BusyError()
@@ -118,7 +128,16 @@ async def run_turn(
             if author_email is not None:
                 user_message["author"] = author_email
             try:
-                await _run(app, db, project, user_text, user_message, on_message, collaborator)
+                await _run(
+                    app,
+                    db,
+                    project,
+                    user_text,
+                    user_message,
+                    on_message,
+                    collaborator,
+                    actor_user_id,
+                )
                 await db.commit()
             except Exception:
                 log.exception("builder turn failed for project %s", project.id)
@@ -174,9 +193,29 @@ _OWNER_LISTS = frozenset({"list_knowledge", "list_connections"})
 LISTED_FOR_OWNER = "Listed earlier for the owner."
 
 
-def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[dict[str, Any]]:
+NOT_SHARED = "[not shared]"
+
+
+def _hide_names(text: str, pattern: re.Pattern[str] | None) -> str:
+    return pattern.sub(NOT_SHARED, text) if pattern else text
+
+
+def _without_owner_lists(
+    transcript: list[dict[str, Any]], upto: int, hidden: Sequence[str] = ()
+) -> list[dict[str, Any]]:
     """A copy of `transcript` in which the results of list_knowledge / list_connections calls
-    in its first `upto` messages read LISTED_FOR_OWNER. The stored transcript is unchanged."""
+    in its first `upto` messages read LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
+    app names the plan doesn't use) read NOT_SHARED in earlier assistant text.
+    The stored transcript is unchanged."""
+    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
+    pattern = (
+        re.compile(
+            r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
+            re.IGNORECASE,
+        )
+        if names
+        else None
+    )
     ids = {
         b.get("id")
         for m in transcript[:upto]
@@ -184,10 +223,26 @@ def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[di
         for b in m["content"]
         if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in _OWNER_LISTS
     }
-    if not ids:
+    if not ids and pattern is None:
         return transcript
     out = []
     for i, m in enumerate(transcript):
+        if i < upto and pattern is not None and m.get("role") == "assistant":
+            content = m.get("content")
+            if isinstance(content, str):
+                m = {**m, "content": _hide_names(content, pattern)}
+            elif isinstance(content, list):
+                m = {
+                    **m,
+                    "content": [
+                        {**b, "text": _hide_names(b["text"], pattern)}
+                        if isinstance(b, dict)
+                        and b.get("type") == "text"
+                        and isinstance(b.get("text"), str)
+                        else b
+                        for b in content
+                    ],
+                }
         if i < upto and m.get("role") == "user" and isinstance(m.get("content"), list):
             m = {
                 **m,
@@ -243,6 +298,7 @@ async def _run(
     user_message: dict[str, Any],
     on_message: Callable[[Project], None] | None,
     collaborator: bool = False,
+    actor_user_id: str | None = None,
 ) -> None:
     """Unexpected exceptions propagate to `run_turn`, which handles them."""
     project.messages = _mark_answer(list(project.messages), user_text)
@@ -265,8 +321,15 @@ async def _run(
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
     replied = False
+    hidden = await unshared_names(db, project) if collaborator else []
     try:
-        async with builder_client(app, db, project.owner_id) as client:
+        async with builder_client(
+            app,
+            db,
+            project.owner_id,
+            agent_id=project.id if actor_user_id is not None else None,
+            actor_user_id=actor_user_id,
+        ) as client:
             calls = invalid = 0
             while True:
                 if calls == MAX_CALLS or invalid > MAX_PRD_RETRIES:
@@ -279,7 +342,7 @@ async def _run(
                     system=system,
                     tools=TOOLS,
                     messages=(
-                        _without_owner_lists(project.transcript, earlier)
+                        _without_owner_lists(project.transcript, earlier, hidden)
                         if collaborator
                         else project.transcript
                     ),
@@ -327,10 +390,13 @@ async def _run(
                     if not replied:
                         _say(project, ui_message("assistant", GAVE_UP_MESSAGE))
                     return
-    except anthropic.RateLimitError:
-        message = await _cap_message(app, db, project.owner_id)
-        if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs
-            message = OWNER_LIMIT_MESSAGE
+    except anthropic.RateLimitError as exc:
+        if (refused := helper_refusal(exc)) is not None:
+            message = refused  # the collaborator's own limit, shown as it is
+        else:
+            message = await _cap_message(app, db, project.owner_id)
+            if collaborator and message != ERROR_MESSAGE:  # the owner's limit stays theirs
+                message = OWNER_LIMIT_MESSAGE
         _say(project, ui_message("assistant", message))
     except anthropic.APIError:
         log.warning("builder model call failed for project %s", project.id, exc_info=True)

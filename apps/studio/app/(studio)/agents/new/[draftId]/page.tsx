@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { notFound, useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, CloudOff } from "lucide-react";
@@ -22,6 +22,7 @@ import {
   type ModelTierName,
 } from "@/lib/data";
 import { DESKTOP, useMediaQuery } from "@/lib/use-media-query";
+import { ConversationLeave } from "@/components/studio/agent-header";
 import { Composer } from "@/components/studio/composer";
 import { Conversation, useReveal } from "@/components/studio/conversation";
 import { PlanCard, PrdPanel } from "@/components/studio/prd-panel";
@@ -33,7 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
 import { askPrefill } from "@/lib/builder-ask";
 import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard, deployCard, deployEnd, type DeployEnd } from "@/lib/agent-change";
-import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
+import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, OWNER_PUTS_LIVE, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
 const BUILD_LOST = "Can't reach Zerolag right now. The build keeps going on our side.";
@@ -51,7 +52,7 @@ const STILL_WORKING = "Still working — refresh in a moment.";
 
 const detailOf = (e: unknown) => errorMessage(e, FAILED);
 
-function Header({ title }: { title: string }) {
+function Header({ title, share }: { title: string; share?: ReactNode }) {
   return (
     <header className="flex items-center gap-2 pb-2">
       <Link
@@ -61,7 +62,8 @@ function Header({ title }: { title: string }) {
       >
         <ArrowLeft className="size-4" aria-hidden="true" />
       </Link>
-      <h1 className="truncate text-xl font-semibold text-text">{title}</h1>
+      <h1 className="min-w-0 flex-1 truncate text-xl font-semibold text-text">{title}</h1>
+      {share}
     </header>
   );
 }
@@ -139,6 +141,8 @@ function DraftView({
   /** an approved AI employee: no build; a message plans a change (a new version to approve) */
   const employeeActive = isActiveEmployeePlan(draft);
   const employeePlan = prd?.template === "employee";
+  /** helper mode: a collaborator plans a change to an AI employee; only the owner puts it live */
+  const ownerPutsLive = employeePlan && draft.access?.role === "collaborator";
   const building = build ? build.status === "building" : draft.status === "building";
   const thinking = !!sending || polling;
   const panelOpen =
@@ -441,7 +445,10 @@ function DraftView({
 
   return (
     <div className="-mb-8 flex h-[calc(100dvh-3.5rem)] flex-col">
-      <Header title={prd?.name ?? "New agent"} />
+      <Header
+        title={prd?.name ?? "New agent"}
+        share={<ConversationLeave projectId={draft.id} name={prd?.name ?? "this agent"} access={draft.access} />}
+      />
       <div className="flex min-h-0 flex-1 gap-6">
         <div className="flex min-w-0 flex-1 flex-col">
           <Conversation
@@ -548,6 +555,7 @@ function DraftView({
             open={panelOpen}
             onClose={closePanel}
             onApprove={reviewing ? approve : null}
+            approvedBy={ownerPutsLive ? OWNER_PUTS_LIVE : undefined}
             onRequestChanges={requestChanges}
             onCloseAutoFocus={(e) => {
               if (!focusComposerOnClose.current) return;
