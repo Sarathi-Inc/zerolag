@@ -1353,7 +1353,8 @@ async def launch(
     import zerolag.assistant.tools
     import zerolag.employees.routines
     import zerolag.employees.spec
-    import zerolag.outside.tasks  # noqa: F401  (its observer and drain tick)
+    import zerolag.outside.tasks
+    import zerolag.outside.webhooks  # noqa: F401  (outside tasks' observer and ticks)
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)

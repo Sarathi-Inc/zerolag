@@ -4,6 +4,7 @@ A key is shown once and stored hashed. An employee is addressed by its slug, ass
 time outside access is switched on and never changed after.
 """
 
+import base64
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -40,7 +41,8 @@ class OutsideRefused(Exception):
 
 
 def new_webhook_secret() -> str:
-    return SECRET_PREFIX + secrets.token_urlsafe(32)
+    """`whsec_` and standard base64 (Standard Webhooks; a url-safe one would not decode)."""
+    return SECRET_PREFIX + base64.b64encode(secrets.token_bytes(24)).decode()
 
 
 async def owned_employee(
