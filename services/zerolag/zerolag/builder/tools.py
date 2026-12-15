@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.builder.capabilities import NOT_YET, Capabilities, capabilities
+from zerolag.builder.change import is_built_agent, latest_approved
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import BUILDER_TOOLS, Prd, PrdView, diff_fields, tier_for
 from zerolag.connections.models import Connection
@@ -30,6 +31,8 @@ STAYS_EMPLOYEE = (
     'This is an AI employee already: keep template "employee" and change its employee '
     "settings instead."
 )
+
+TYPE_STAYS = "To change what kind of agent this is, start a new agent."
 
 Text = Annotated[str, Field(min_length=1)]
 
@@ -299,7 +302,12 @@ async def is_employee(db: AsyncSession, project_id: str) -> bool:
 
 async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any) -> Outcome:
     employee = await is_employee(db, project.id)
-    if project.status not in SUBMIT_STATES and not (employee and project.status == "ready"):
+    built = await is_built_agent(db, project)
+    if (
+        project.status not in SUBMIT_STATES
+        and not built
+        and not (employee and project.status == "ready")
+    ):
         return Outcome("A plan can't be submitted now: this plan is already approved.", True)
     try:
         prd = Prd.model_validate(data)
@@ -307,6 +315,10 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
         return Outcome(_errors(exc), is_error=True, invalid=True)
     if employee and prd.template != EMPLOYEE:
         return Outcome(STAYS_EMPLOYEE, is_error=True, invalid=True)
+    if built:
+        approved = await latest_approved(db, project.id)
+        if approved is not None and prd.template != approved.data["template"]:
+            return Outcome(TYPE_STAYS, is_error=True, invalid=True)
 
     previous = await latest_version(db, project.id)
     version = (previous.version if previous else 0) + 1
@@ -323,7 +335,8 @@ async def submit_prd(data: Any, *, db: AsyncSession, project: Project, app: Any)
             data=view.model_dump(by_alias=True, mode="json"),
         )
     )
-    project.status = "prd"
+    if not built:
+        project.status = "prd"
     await db.flush()
     return Outcome(
         f"Plan saved as version {version} and shown to the person. "

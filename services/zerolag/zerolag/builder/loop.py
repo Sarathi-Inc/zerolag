@@ -24,6 +24,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from zerolag.accounts.models import User
 from zerolag.builder.capabilities import capabilities, capability_text
+from zerolag.builder.change import is_built_agent, latest_approved
 from zerolag.builder.client import builder_client
 from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
@@ -58,8 +59,8 @@ class TurnError(Exception):
 
     message = ""
 
-    def __init__(self) -> None:
-        super().__init__(self.message)
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or self.message)
 
 
 class BusyError(TurnError):
@@ -94,8 +95,16 @@ async def run_turn(
     try:
         async with lock:
             await db.refresh(project)
-            if project.status not in TURN_STATES and not (
-                project.status == "ready" and await is_employee(db, project.id)
+            built = await is_built_agent(db, project)  # a built agent takes change requests
+            if built:
+                from zerolag.generate.build import build_running, busy_message  # import cycle
+
+                if build_running(project.id):
+                    raise BusyError(busy_message(project.id))
+            if (
+                project.status not in TURN_STATES
+                and not built
+                and not (project.status == "ready" and await is_employee(db, project.id))
             ):  # an AI employee's plan can be changed after approval
                 raise WrongStateError()
             snapshot = {a.key: getattr(project, a.key) for a in Project.__mapper__.column_attrs}
@@ -200,7 +209,13 @@ async def _run(
 
     caps = capability_text(capabilities(app.state.catalog, app.state.provider_keys))
     owner = await db.get(User, project.owner_id)
-    system = system_prompt(caps, timezone=(owner.timezone if owner else None) or "UTC")
+    built_template = None
+    if await is_built_agent(db, project):
+        approved = await latest_approved(db, project.id)
+        built_template = approved.data["template"] if approved else None
+    system = system_prompt(
+        caps, timezone=(owner.timezone if owner else None) or "UTC", built_template=built_template
+    )
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
     replied = False

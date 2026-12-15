@@ -231,9 +231,12 @@ def tool_library() -> str:
     )
 
 
-def system_prompt(capability_text: str, timezone: str = "UTC") -> str:
-    """`timezone`: the person's own (IANA), the default for an employee's schedules."""
-    return _PROMPT.format(
+def system_prompt(
+    capability_text: str, timezone: str = "UTC", built_template: str | None = None
+) -> str:
+    """`timezone`: the person's own (IANA), the default for an employee's schedules.
+    `built_template`: set when the agent is already built, which adds how to change it."""
+    prompt = _PROMPT.format(
         capabilities=capability_text,
         opener=OUT_OF_SCOPE_OPENER,
         tool_library=tool_library(),
@@ -245,6 +248,21 @@ def system_prompt(capability_text: str, timezone: str = "UTC") -> str:
             run_limits=employee_run_limits(),
         ),
     )
+    if built_template is not None:
+        prompt += _CHANGING.format(template=built_template)
+    return prompt
+
+
+_CHANGING = """
+
+## Changing a built agent
+
+This agent is already built, so the person can ask you to change it. Each change request gets a \
+new plan: call submit_prd with the whole plan, keeping template "{template}" and the same tools \
+unless the person asks for different ones. The person approves the new plan, Zerolag builds and \
+checks it, and they redeploy it from the chat. The rules for declining what Zerolag can't \
+build yet still apply.
+"""
 
 
 def employee_run_limits() -> str:
