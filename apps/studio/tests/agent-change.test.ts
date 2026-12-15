@@ -3,6 +3,7 @@ import {
   BUILT_CHANGE_PLACEHOLDER,
   canChat,
   changeCard,
+  deployCard,
   warningSentence,
   type DraftChange,
 } from "@/lib/agent-change";
@@ -68,7 +69,7 @@ describe("changeCard", () => {
   });
   it("unstable lists the warnings and asks what to fix", () => {
     const c = changeCard(change({ phase: "unstable", warnings: ["core", "quality"] }));
-    expect(c).toMatchObject({ tone: "problem", action: "fix" });
+    expect(c).toMatchObject({ tone: "problem", text: "This change needs another look.", action: "fix" });
     expect(c?.lines).toEqual(["A core test that passed before now fails.", "Answers scored lower than before."]);
   });
   it("failed shows the error", () => {
@@ -91,5 +92,17 @@ describe("warningSentence", () => {
     expect(warningSentence("quality")).toBe("Answers scored lower than before.");
     expect(warningSentence("cost_time")).toBe("It costs or takes over 20% more than before.");
     expect(warningSentence("whatever")).toBe("A saved test changed.");
+  });
+});
+
+describe("deployCard", () => {
+  it("shows progress with no button while deploying", () => {
+    expect(deployCard("deploying", true)).toEqual({ tone: "progress", text: "Redeploying…", lines: [], action: null });
+    expect(deployCard("deploying", false)).toEqual({ tone: "progress", text: "Deploying…", lines: [], action: null });
+  });
+  it("offers the button again when it failed", () => {
+    const text = "The redeploy didn't finish. The previous version is still live.";
+    expect(deployCard("failed", true)).toEqual({ tone: "problem", text, lines: [], action: "redeploy" });
+    expect(deployCard("failed", false)).toMatchObject({ tone: "problem", text, action: "deploy" });
   });
 });

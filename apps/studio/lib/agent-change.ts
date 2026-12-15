@@ -54,16 +54,29 @@ export function changeCard(c: DraftChange | null): ChangeCard | null {
     case "unstable":
       return {
         tone: "problem",
-        text: "Tell me what to fix.",
+        text: "This change needs another look.",
         lines: c.warnings.map(warningSentence),
         action: "fix",
       };
     case "failed":
       return {
         tone: "problem",
-        text: "Tell me what to fix.",
+        text: "This change needs another look.",
         lines: [c.error ?? "The change could not be built."],
         action: "fix",
       };
   }
+}
+
+/** The card while a deploy of the change runs, or after it ended `failed`. */
+export function deployCard(state: "deploying" | "failed", wasDeployed: boolean): ChangeCard {
+  if (state === "deploying") {
+    return { tone: "progress", text: wasDeployed ? "Redeploying…" : "Deploying…", lines: [], action: null };
+  }
+  return {
+    tone: "problem",
+    text: "The redeploy didn't finish. The previous version is still live.",
+    lines: [],
+    action: wasDeployed ? "redeploy" : "deploy",
+  };
 }

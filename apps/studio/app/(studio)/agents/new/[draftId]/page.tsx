@@ -13,6 +13,7 @@ import {
   deployProject,
   getBuild,
   getDraft,
+  getProjectDeployment,
   rebuild,
   takeQueuedMessage,
   type Build,
@@ -31,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
 import { askPrefill } from "@/lib/builder-ask";
-import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard } from "@/lib/agent-change";
+import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard, deployCard } from "@/lib/agent-change";
 import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
@@ -134,7 +135,6 @@ function DraftView({
   const approved = !conversing(draft) && !changeWaiting;
   /** a built chat, io or task agent: a message plans a change to it */
   const builtChat = canChat(draft);
-  const card = changeCard(draft.change);
   const changePhase = draft.change?.phase;
   /** an approved AI employee: no build; a message plans a change (a new version to approve) */
   const employeeActive = isActiveEmployeePlan(draft);
@@ -298,20 +298,60 @@ function DraftView({
     };
   }, [changePhase, watching, initial.id]);
 
-  const [deploying, setDeploying] = useState(false);
-  /** Redeploys (or deploys) the current build, then reads the draft again. */
+  /** the deploy of the change: running, or ended failed; null before one starts */
+  const [deployState, setDeployState] = useState<"deploying" | "failed" | null>(null);
+  const deployFlight = useRef(false);
+  const wasDeployed = draft.change?.deployed ?? false;
+  /** Starts the deploy; its image build and container swap go on server side, so it's polled. */
   async function deployChange() {
-    if (deploying) return;
-    setDeploying(true);
+    if (deployFlight.current) return;
+    deployFlight.current = true;
+    setDeployState("deploying");
     try {
       await deployProject(draft.id);
     } catch (e) {
       toast(detailOf(e));
+      setDeployState(null);
+      deployFlight.current = false;
     }
-    const now = await getDraft(draft.id).catch(() => null);
-    if (now) setDraft(now);
-    setDeploying(false);
   }
+
+  useEffect(() => {
+    if (deployState !== "deploying") return;
+    let live = true;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        const dep = await getProjectDeployment(initial.id);
+        if (!live) return;
+        failures = 0;
+        if (dep.status !== "deploying") {
+          const now = await getDraft(initial.id).catch(() => null);
+          if (!live) return;
+          if (now) setDraft(now);
+          deployFlight.current = false;
+          setDeployState(dep.status === "failed" ? "failed" : null);
+          return;
+        }
+      } catch {
+        if (!live) return;
+        if (++failures > POLL_RETRIES) {
+          deployFlight.current = false;
+          setDeployState(null);
+          return;
+        }
+      }
+      timer = setTimeout(tick, POLL_MS);
+    };
+    timer = setTimeout(tick, POLL_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [deployState, initial.id]);
+
+  const card = deployState ? deployCard(deployState, wasDeployed) : changeCard(draft.change);
 
   const retryFlight = useRef(false);
   /** Try again (or a first build of a plan approved before builds existed). */
@@ -445,7 +485,7 @@ function DraftView({
                       ) : null}
                       {card.action === "redeploy" || card.action === "deploy" ? (
                         <div>
-                          <Button size="sm" onClick={deployChange} disabled={deploying}>
+                          <Button size="sm" onClick={deployChange}>
                             {card.action === "redeploy" ? "Redeploy" : "Deploy"}
                           </Button>
                         </div>
