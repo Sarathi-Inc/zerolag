@@ -18,7 +18,7 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.feedback import store as feedback_store
 from zerolag.generate.models import Build
 from zerolag.improve import store as improve_store
-from zerolag.proxy.limits import for_collaborator
+from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.runtime.models import AgentRuntime
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import Agent, AgentAccess, OwnerAgent, actor_of, employee_helper
@@ -379,6 +379,8 @@ async def _run_json(
         results = saved.hide_results(
             results, await saved.collaborator_case_ids(scope.db, run.project_id)
         )
+    if collaborator:
+        results = json_for_collaborator(results)
     return {
         "id": run.id,
         "version": run.version_number,

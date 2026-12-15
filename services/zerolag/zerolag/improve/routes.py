@@ -32,7 +32,7 @@ from zerolag.improve import release as release_mod
 from zerolag.improve import run as improve_run
 from zerolag.improve import start as start_mod
 from zerolag.improve.models import Improvement
-from zerolag.proxy.limits import for_collaborator
+from zerolag.proxy.limits import for_collaborator, json_for_collaborator
 from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import (
     Agent,
@@ -189,9 +189,13 @@ async def _json(
         results = saved_cases.hide_results(
             results, await saved_cases.collaborator_case_ids(db, row.project_id)
         )
+    if collaborator:
+        results = json_for_collaborator(results)
     feedback: list[dict[str, Any]] = []
     try:
         feedback = [feedback_store.item_json(item, settings) for item in items]
+        if collaborator:
+            feedback = json_for_collaborator(feedback)
     except ConnectionsError as e:
         error = error or str(e)
     base = await db.get(AgentVersion, row.base_version_id)

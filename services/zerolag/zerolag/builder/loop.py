@@ -13,7 +13,8 @@ person's next message is appended to the same user message.
 
 import asyncio
 import logging
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,7 +29,14 @@ from zerolag.builder.change import is_built_agent, latest_approved
 from zerolag.builder.client import builder_client, helper_refusal
 from zerolag.builder.models import Project
 from zerolag.builder.prompt import system_prompt
-from zerolag.builder.tools import PLAN_MESSAGE, TOOLS, dispatch, is_employee, ui_message
+from zerolag.builder.tools import (
+    PLAN_MESSAGE,
+    TOOLS,
+    dispatch,
+    is_employee,
+    ui_message,
+    unshared_names,
+)
 from zerolag.models_catalog.routing import resolve_model_name
 from zerolag.proxy.limits import OWNER_LIMIT_MESSAGE, limit_message
 
@@ -185,9 +193,29 @@ _OWNER_LISTS = frozenset({"list_knowledge", "list_connections"})
 LISTED_FOR_OWNER = "Listed earlier for the owner."
 
 
-def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[dict[str, Any]]:
+NOT_SHARED = "[not shared]"
+
+
+def _hide_names(text: str, pattern: re.Pattern[str] | None) -> str:
+    return pattern.sub(NOT_SHARED, text) if pattern else text
+
+
+def _without_owner_lists(
+    transcript: list[dict[str, Any]], upto: int, hidden: Sequence[str] = ()
+) -> list[dict[str, Any]]:
     """A copy of `transcript` in which the results of list_knowledge / list_connections calls
-    in its first `upto` messages read LISTED_FOR_OWNER. The stored transcript is unchanged."""
+    in its first `upto` messages read LISTED_FOR_OWNER, and `hidden` (the owner's knowledge and
+    app names the plan doesn't use) read NOT_SHARED in earlier assistant text.
+    The stored transcript is unchanged."""
+    names = sorted({h for h in hidden if h.strip()}, key=len, reverse=True)
+    pattern = (
+        re.compile(
+            r"(?<!\w)(?:" + "|".join(re.escape(n.strip()) for n in names) + r")(?!\w)",
+            re.IGNORECASE,
+        )
+        if names
+        else None
+    )
     ids = {
         b.get("id")
         for m in transcript[:upto]
@@ -195,10 +223,26 @@ def _without_owner_lists(transcript: list[dict[str, Any]], upto: int) -> list[di
         for b in m["content"]
         if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in _OWNER_LISTS
     }
-    if not ids:
+    if not ids and pattern is None:
         return transcript
     out = []
     for i, m in enumerate(transcript):
+        if i < upto and pattern is not None and m.get("role") == "assistant":
+            content = m.get("content")
+            if isinstance(content, str):
+                m = {**m, "content": _hide_names(content, pattern)}
+            elif isinstance(content, list):
+                m = {
+                    **m,
+                    "content": [
+                        {**b, "text": _hide_names(b["text"], pattern)}
+                        if isinstance(b, dict)
+                        and b.get("type") == "text"
+                        and isinstance(b.get("text"), str)
+                        else b
+                        for b in content
+                    ],
+                }
         if i < upto and m.get("role") == "user" and isinstance(m.get("content"), list):
             m = {
                 **m,
@@ -277,6 +321,7 @@ async def _run(
     model = app.state.settings.builder_model
     extras = _request_extras(app, model)
     replied = False
+    hidden = await unshared_names(db, project) if collaborator else []
     try:
         async with builder_client(
             app,
@@ -297,7 +342,7 @@ async def _run(
                     system=system,
                     tools=TOOLS,
                     messages=(
-                        _without_owner_lists(project.transcript, earlier)
+                        _without_owner_lists(project.transcript, earlier, hidden)
                         if collaborator
                         else project.transcript
                     ),

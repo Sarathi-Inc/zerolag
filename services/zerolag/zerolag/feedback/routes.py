@@ -18,8 +18,8 @@ from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees import feedback as employee_feedback
 from zerolag.feedback import sorter, store, sync
 from zerolag.feedback.models import STATUSES, FeedbackItem
+from zerolag.proxy.limits import json_for_collaborator
 from zerolag.runtime import activity
-from zerolag.scoped import OwnerScope
 from zerolag.sharing.access import (
     Agent,
     AgentAccess,
@@ -128,7 +128,7 @@ async def rate_run(
         resort = body.rating == "down" and item.case_id is None
     await db.flush()
     await db.refresh(item)
-    out = store.item_json(item, settings)
+    out = _for(access, store.item_json(item, settings))
     await db.commit()
     if resort:
         sorter.start(app, item.id)
@@ -214,16 +214,22 @@ def _plain(e: ConnectionsError) -> HTTPException:
     return HTTPException(status_code=409, detail=str(e))
 
 
-def _out(item: FeedbackItem, settings: Any) -> dict[str, Any]:
+def _for(access: AgentAccess, out: dict[str, Any]) -> dict[str, Any]:
+    """The item as `access` sees it: a collaborator never reads the owner's spending limit."""
+    return json_for_collaborator(out) if access.role == "collaborator" else out
+
+
+def _out(item: FeedbackItem, settings: Any, access: AgentAccess | None = None) -> dict[str, Any]:
     try:
-        return store.item_json(item, settings)
+        out = store.item_json(item, settings)
+        return _for(access, out) if access is not None else out
     except ConnectionsError as e:
         raise _plain(e) from None
 
 
-async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> dict[str, Any]:
+async def _finish(request: Request, access: AgentAccess, item: FeedbackItem) -> dict[str, Any]:
     """Commit, tell a caller's agent the new status, and answer with the item as it now is."""
-    app, db = request.app, scope.db
+    app, db = request.app, access.scope.db
     iid, caller = item.id, item.source == "caller"
     await db.commit()
     if caller:
@@ -231,7 +237,7 @@ async def _finish(request: Request, scope: OwnerScope, item: FeedbackItem) -> di
     fresh = await db.get(FeedbackItem, iid, populate_existing=True)
     if fresh is None:
         raise HTTPException(status_code=404, detail="Not found")
-    out = _out(fresh, app.state.settings)
+    out = _out(fresh, app.state.settings, access)
     await db.commit()
     return out
 
@@ -295,7 +301,7 @@ async def list_feedback(
     items, unreadable = [], 0
     for r in rows:
         try:
-            items.append(store.item_json(r, settings))
+            items.append(_for(access, store.item_json(r, settings)))
         except ConnectionsError:
             unreadable += 1  # sealed under another key: skipped, not a failure of the list
     last = rows[-1] if more else None
@@ -334,27 +340,25 @@ async def accept_feedback(
             raise HTTPException(status_code=409, detail=str(e)) from None
     except ConnectionsError as e:
         raise _plain(e) from None
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/dismiss")
 async def dismiss_feedback(
     fid: str, _user: CurrentUser, _json: Json, access: Agent, body: DismissBody, request: Request
 ) -> dict[str, Any]:
-    scope = access.scope
     project, _plan = await _inbox_project(access)
     item = await _item(access, project, fid)
     if item.status in VERSION_STATUSES:  # undone by discarding the proposal or reverting
         raise HTTPException(status_code=409, detail=IN_A_VERSION)
     store.set_status(item, "dismissed", (body.reason or "").strip() or None)
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/label")
 async def relabel_feedback(
     fid: str, _user: CurrentUser, _json: Json, access: Agent, body: LabelBody, request: Request
 ) -> dict[str, Any]:
-    scope = access.scope
     project, _plan = await _inbox_project(access)
     item = await _item(access, project, fid)
     item.label, item.label_reason, item.duplicate_of = body.label, None, None
@@ -365,7 +369,7 @@ async def relabel_feedback(
             "fix": "case_waiting" if item.draft_ciphertext is not None else "received",
         }.get(body.label, "received")
         store.set_status(item, status)
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)
 
 
 @router.post("/{project_id}/feedback/{fid}/sort")
@@ -389,7 +393,7 @@ async def sort_feedback(
     fresh = await scope.db.get(FeedbackItem, fid, populate_existing=True)
     if fresh is None:
         raise HTTPException(status_code=404, detail="Not found")
-    return _out(fresh, request.app.state.settings)
+    return _out(fresh, request.app.state.settings, access)
 
 
 @router.post("/{project_id}/feedback/{fid}/save-preference")
@@ -405,4 +409,4 @@ async def save_preference(
     await sync.save_preference(request.app, scope.db, item)  # commits first; raises 409 or 502
     item = await _item(access, project, fid)
     item.status_note = SAVED_NOTE
-    return await _finish(request, scope, item)
+    return await _finish(request, access, item)

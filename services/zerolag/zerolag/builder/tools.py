@@ -456,6 +456,24 @@ async def list_knowledge(
     return Outcome(json.dumps(listed, ensure_ascii=False))
 
 
+async def unshared_names(db: AsyncSession, project: Project) -> list[str]:
+    """Names of the owner's company knowledge bases and connected apps that the latest plan
+    doesn't use: what a collaborator's copy of the conversation must not repeat."""
+    latest = await latest_version(db, project.id)
+    plan = latest.data if latest else None
+    used_kb = {name_key(n) for n in _plan_knowledge(plan)}
+    used_apps = _plan_apps(plan)
+    listed = await list_for_builder(db, project.owner_id, project.id, None)
+    names = [
+        b["name"]
+        for b in listed["company_knowledge"]
+        if isinstance(b.get("name"), str) and name_key(b["name"]) not in used_kb
+    ]
+    apps = await db.scalars(select(Connection.app).where(Connection.owner_id == project.owner_id))
+    names += [a for a in apps if a.strip().lower() not in used_apps]
+    return [n for n in dict.fromkeys(names) if n.strip()]
+
+
 async def list_connections(
     data: Any, *, db: AsyncSession, project: Project, collaborator: bool = False
 ) -> Outcome:

@@ -101,6 +101,58 @@ export function SharingActions({
   );
 }
 
+/** Leaving an agent shared with you: the confirm state and the call, then back to the agents list. */
+function useLeave(projectId: string, name: string) {
+  const router = useRouter();
+  const me = useSession();
+  const [leaving, setLeaving] = useState(false);
+  async function leave() {
+    try {
+      await removeCollaborator(projectId, me.id);
+    } catch (e) {
+      toast(errorMessage(e, "Zerolag couldn't take you off this agent — try again."));
+      return;
+    }
+    toast(`You left ${name}`);
+    router.push("/agents");
+  }
+  return { leaving, setLeaving, leave };
+}
+
+/** Who shared the agent, and Leave: shown to a collaborator only (the owner sees nothing). */
+export function ConversationSharing({ access, onLeave }: { access: ProjectAccess | undefined; onLeave: () => void }) {
+  if (access?.role !== "collaborator") return null;
+  return <SharingActions access={access} onShare={() => {}} onLeave={onLeave} />;
+}
+
+/** The builder conversation's sharing line for a collaborator, with the leave confirmation. */
+export function ConversationLeave({
+  projectId,
+  name,
+  access,
+}: {
+  projectId: string;
+  name: string;
+  access: ProjectAccess | undefined;
+}) {
+  const { leaving, setLeaving, leave } = useLeave(projectId, name);
+  if (access?.role !== "collaborator") return null;
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <ConversationSharing access={access} onLeave={() => setLeaving(true)} />
+      <ConfirmDialog
+        open={leaving}
+        onOpenChange={setLeaving}
+        title={`Leave ${name}?`}
+        description="You'll no longer see or change this agent. Its owner can invite you again."
+        confirmLabel="Leave"
+        destructive
+        onConfirm={leave}
+      />
+    </div>
+  );
+}
+
 /**
  * The header of an agent Zerolag built from a real project. Its Test and Deploy tabs are real;
  * its actions are sharing and back to its conversation. (An AI employee has its own header:

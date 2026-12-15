@@ -81,7 +81,7 @@ async def _shared(app):
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=IDS)
-async def test_collaborator_gets_what_the_owner_gets(app, upstream_mock, method, path, body):
+async def test_collaborator_gets_what_the_owner_gets(app, kdb, upstream_mock, method, path, body):
     Script(upstream_mock)  # a builder turn answers "done"
     owner, _oid, helper, _hid, pid = await _shared(app)
     url = f"/api/projects/{pid}{path}"
@@ -102,7 +102,7 @@ async def test_stranger_still_404(app, upstream_mock, method, path, body):
     assert (r.status_code, r.json()) == (404, {"detail": "Not found"})
 
 
-async def test_builder_turn_cost_lands_on_owner(app, upstream_mock):
+async def test_builder_turn_cost_lands_on_owner(app, kdb, upstream_mock):
     Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
     _owner, oid, helper, _hid, pid = await _shared(app)
     r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "An FAQ bot"})
@@ -112,7 +112,7 @@ async def test_builder_turn_cost_lands_on_owner(app, upstream_mock):
     assert events and all(ev.owner_id == oid for ev in events)
 
 
-async def test_collaborator_sees_only_this_agents_usage(app, upstream_mock):
+async def test_collaborator_sees_only_this_agents_usage(app, kdb, upstream_mock):
     Script(upstream_mock, _msg([tool("ask_question", QUESTION)]))
     owner, _oid, helper, _hid, pid = await _shared(app)
     r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "x"})
@@ -363,6 +363,44 @@ async def test_collaborator_turn_hides_the_owners_earlier_lists(app, kdb, upstre
     async with app.state.sessionmaker() as s:
         stored = json.dumps((await s.get(Project, pid)).transcript)
     assert "Secret ledger" in stored and "hubspot" in stored
+
+
+async def test_collaborator_turn_hides_unused_names_in_earlier_replies(app, kdb, upstream_mock):
+    """Names of the owner's knowledge bases and apps in an earlier assistant reply, that the
+    plan doesn't use, read "[not shared]" in a collaborator's copy; the stored text keeps them."""
+    script = Script(
+        upstream_mock,
+        _msg(
+            [{"type": "text", "text": "You have Secret Ledger and HubSpot, and HR Policies."}],
+            "end_turn",
+        ),
+        _msg([{"type": "text", "text": "Done."}], "end_turn"),
+    )
+    owner, oid, helper, _hid, pid = await _shared(app)
+    async with app.state.sessionmaker() as s:
+        s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="Secret ledger", level="company"))
+        s.add(KnowledgeBase(id=new_id("kb"), account_id=oid, name="HR Policies", level="company"))
+        s.add(Connection(owner_id=oid, provider="composio", app="hubspot", status="active"))
+        plan = (await s.scalars(select(PrdVersion).where(PrdVersion.project_id == pid))).first()
+        plan.data = {
+            **plan.data,
+            "knowledge": {
+                "purpose": "Answers from HR documents.",
+                "ownDocuments": False,
+                "companyKnowledge": ["HR Policies"],
+            },
+        }
+        await s.commit()
+    r = await owner.post(f"/api/projects/{pid}/messages", json={"text": "What do I have?"})
+    assert r.status_code == 200, r.text
+    r = await helper.post(f"/api/projects/{pid}/messages", json={"text": "And now?"})
+    assert r.status_code == 200, r.text
+    seen = json.dumps(script.bodies[1]["messages"])
+    assert "Secret Ledger" not in seen and "HubSpot" not in seen
+    assert "[not shared] and [not shared], and HR Policies." in seen  # the plan's base stays
+    async with app.state.sessionmaker() as s:
+        stored = json.dumps((await s.get(Project, pid)).transcript)
+    assert "Secret Ledger and HubSpot" in stored
 
 
 # --- the remaining agent routes: learning, knowledge, deploy and autonomy -------------------

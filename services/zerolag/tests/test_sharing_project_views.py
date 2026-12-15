@@ -67,7 +67,7 @@ async def _shared(app):
 # --- who wrote it -----------------------------------------------------------------------------
 
 
-async def test_collaborator_message_records_author(app, upstream_mock):
+async def test_collaborator_message_records_author(app, kdb, upstream_mock):
     Script(
         upstream_mock,
         _msg([tool("ask_question", QUESTION)]),
@@ -173,7 +173,7 @@ async def _spent(app, oid: str) -> None:
         await s.commit()
 
 
-async def test_collaborator_sees_a_plain_limit_message(app, upstream_mock):
+async def test_collaborator_sees_a_plain_limit_message(app, kdb, upstream_mock):
     Script(upstream_mock)
     owner, oid, helper, _hid, pid = await _shared(app)
     await _spent(app, oid)
@@ -643,6 +643,47 @@ async def test_stored_refusals_are_hidden_from_a_collaborator(app, monkeypatch):
     await helper.aclose()
 
 
+async def test_per_case_results_and_status_notes_hide_the_limit(app, kdb, monkeypatch):
+    """A saved-test run's and an improvement's per-case results, and a feedback item's status
+    note, can carry the owner's spending refusal: a collaborator reads the plain sentence."""
+    from zerolag.assistant.runtime import seal
+    from zerolag.feedback import store as fb_store
+
+    fr = FakeRuns(*FIXED)
+    owner, oid, pid, v2, _fb, _judge = await _setup(app, monkeypatch, fr)
+    helper, _hid = await _join(app, owner, pid)
+    settings = app.state.settings
+    cases = [{"index": 0, "passed": False, "output": REFUSAL, "error": REFUSAL}]
+    async with app.state.sessionmaker() as s:
+        run = CaseRun(project_id=pid, owner_id=oid, version_number=1, status="failed")
+        run.results_json = seal(cases, settings)
+        imp = Improvement(
+            project_id=pid, owner_id=oid, status="failed", base_version_id=v2.id, error=None
+        )
+        imp.results_ciphertext = seal(cases, settings)
+        item = FeedbackItem(
+            project_id=pid, owner_id=oid, source="owner", run_id="run_x", rating="down",
+            content_ciphertext=fb_store.seal_content({"correction": "x"}, settings),
+            status="received", status_note=REFUSAL,
+        )  # fmt: skip
+        s.add_all([run, imp, item])
+        await s.commit()
+        rid, iid = run.id, imp.id
+    for client, hidden in ((helper, True), (owner, False)):
+        seen = [
+            (await client.get(f"/api/projects/{pid}/cases/runs/{rid}")).text,
+            (await client.get(_url(pid, f"/{iid}"))).text,
+            (await client.get(f"/api/projects/{pid}/feedback")).text,
+        ]
+        for text in seen:
+            if hidden:
+                assert OWNER_LIMIT_MESSAGE in text and "$1.00" not in text, text
+            else:
+                assert "$1.00" in text, text
+    await owner.aclose()
+    await helper.aclose()
+
+
 # --- the owner's limit in a collaborator's Test and Activity views ----------------------------
 
 SHARE_REFUSAL = (
@@ -717,7 +758,7 @@ async def test_collaborator_activity_and_task_events_hide_the_limit(
     await helper.aclose()
 
 
-async def test_message_and_approve_replies_carry_access(app, monkeypatch, upstream_mock):
+async def test_message_and_approve_replies_carry_access(app, kdb, monkeypatch, upstream_mock):
     from test_generate_build import _project as _plan_project
 
     from zerolag.builder import routes as builder_routes

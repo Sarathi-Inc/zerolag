@@ -20,7 +20,7 @@ import {
 } from "@/lib/data";
 import { SharePanel, expiresText } from "@/components/studio/share-dialog";
 import { InviteView } from "@/components/studio/invite-view";
-import { SharingActions } from "@/components/studio/agent-header";
+import { ConversationSharing, SharingActions } from "@/components/studio/agent-header";
 import { SharedRosterRow } from "@/components/studio/agent-row";
 import { OwnerOnly, OWNER_ONLY_DEPLOY } from "@/components/studio/owner-only";
 import { ChangesList, changeLineText } from "@/components/studio/project-changes";
@@ -233,6 +233,19 @@ describe("Agent header sharing", () => {
     expect(h).toContain("Shared by ana@example.com");
     expect(h).toContain("Leave");
     expect(h).not.toContain(">Share<");
+  });
+});
+
+describe("Builder conversation sharing", () => {
+  it("shows who shared it and Leave to a collaborator", () => {
+    const h = render(ConversationSharing, { access: { role: "collaborator", ownerEmail: "ana@example.com" }, onLeave: noop });
+    expect(h).toContain("Shared by ana@example.com");
+    expect(h).toContain("Leave");
+  });
+
+  it("shows the owner nothing", () => {
+    const h = render(ConversationSharing, { access: { role: "owner", ownerEmail: "ana@example.com" }, onLeave: noop });
+    expect(h).toBe("");
   });
 });
 
