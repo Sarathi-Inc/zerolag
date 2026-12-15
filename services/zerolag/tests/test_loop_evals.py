@@ -130,3 +130,44 @@ def test_chat_cases_make_a_plan_that_builds():
             prd, {"prompt.md": case.instructions, "tests/cases.yaml": loop._cases_yaml(case)}
         )
         assert all(r.passed for r in checks.static(prd, files)), case.id
+
+
+def test_concurrency_defaults_to_4():
+    assert loop.parse_args([]).concurrency == 4
+
+
+async def test_run_cases_keeps_case_order_and_limits_concurrency():
+    import asyncio
+
+    running = 0
+    most = 0
+    delays = {"a": 0.05, "b": 0.01, "c": 0.03}
+
+    async def one(case_id: str) -> str:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(delays[case_id])
+        running -= 1
+        return case_id.upper()
+
+    assert await loop.run_cases(["a", "b", "c"], one, 2) == ["A", "B", "C"]
+    assert most == 2
+
+
+async def test_run_cases_below_1_runs_one_at_a_time():
+    import asyncio
+
+    running = 0
+    most = 0
+
+    async def one(case_id: str) -> str:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return case_id
+
+    assert await loop.run_cases(["a", "b"], one, 0) == ["a", "b"]
+    assert most == 1

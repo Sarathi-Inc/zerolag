@@ -21,6 +21,7 @@ import logging
 import os
 import secrets
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -385,7 +386,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--cases", type=Path, default=DEFAULT_CASES, help="case file (YAML)")
     p.add_argument("--case", action="append", default=[], help="a case id to run (repeatable)")
     p.add_argument("--max-usd", type=Decimal, default=DEFAULT_MAX_USD, help="spend per case")
+    p.add_argument("--concurrency", type=int, default=4, help="cases run at once (default 4)")
     return p.parse_args(argv)
+
+
+async def run_cases[C, R](
+    cases: list[C], one: Callable[[C], Awaitable[R]], concurrency: int
+) -> list[R]:
+    """Run `one` over the cases, at most `concurrency` at once (below 1 acts as 1), and return
+    the results in case order. Safe for loop cases: each makes its own owner and agent."""
+    gate = asyncio.Semaphore(max(1, concurrency))
+
+    async def gated(case: C) -> R:
+        async with gate:
+            return await one(case)
+
+    return list(await asyncio.gather(*(gated(c) for c in cases)))
 
 
 def _entry_view(e: dict[str, Any]) -> dict[str, Any]:
@@ -420,18 +436,21 @@ async def run(args: argparse.Namespace) -> int:
     app = create_app(settings, upstream=None)
     docker = os.environ.get("ZEROLAG_DOCKER") == "1"
     results: list[tuple[LoopCase, LoopOutcome | None, list[str]]] = []
+
+    async def one(case: LoopCase) -> tuple[LoopCase, LoopOutcome | None, list[str]]:
+        if case.kind == "chat" and not docker:
+            print(f"SKIP {case.id}: chat agents need ZEROLAG_DOCKER=1", flush=True)
+            return case, None, []
+        outcome = await run_case(app, case)
+        fails = score(case, outcome, args.max_usd)
+        line = "PASS" if not fails else "FAIL"
+        detail = "" if not fails else ": " + "; ".join(fails)
+        print(f"{line} {case.id} (${outcome.cost_usd:.4f}){detail}", flush=True)
+        return case, outcome, fails
+
     try:
-        for case in cases:  # one at a time: each holds its agent's run slot and spends
-            if case.kind == "chat" and not docker:
-                results.append((case, None, []))
-                print(f"SKIP {case.id}: chat agents need ZEROLAG_DOCKER=1", flush=True)
-                continue
-            outcome = await run_case(app, case)
-            fails = score(case, outcome, args.max_usd)
-            results.append((case, outcome, fails))
-            line = "PASS" if not fails else "FAIL"
-            detail = "" if not fails else ": " + "; ".join(fails)
-            print(f"{line} {case.id} (${outcome.cost_usd:.4f}){detail}", flush=True)
+        # Cases run side by side: each has its own owner and agent, and its own spend cap.
+        results = await run_cases(cases, one, args.concurrency)
     finally:
         await stop_builds()
         await app.state.engine.dispose()
