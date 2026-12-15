@@ -1,0 +1,65 @@
+"""One dependency for every agent route: who may act on this agent, and as whom.
+
+A collaborator acts as the owner for that one agent (`scope` is the owner's), so every
+cost lands on the owner. Strangers get 404; owner-only routes refuse collaborators with 403.
+"""
+
+from dataclasses import dataclass
+from typing import Annotated, Literal
+
+from fastapi import Depends, HTTPException
+from sqlalchemy import select
+
+from zerolag.accounts.deps import Db, current_user
+from zerolag.accounts.models import User
+from zerolag.builder.models import Project
+from zerolag.employees.models import Employee
+from zerolag.scoped import OwnerScope
+from zerolag.sharing.models import ProjectCollaborator
+
+
+@dataclass(frozen=True)
+class AgentAccess:
+    scope: OwnerScope
+    project: Project
+    user: User
+    role: Literal["owner", "collaborator"]
+    owner: User
+
+
+async def agent_access(
+    project_id: str, db: Db, user: Annotated[User, Depends(current_user)]
+) -> AgentAccess:
+    project = await db.scalar(
+        select(Project).where(Project.id == project_id, Project.kind == "agent")
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    if project.owner_id == user.id:
+        return AgentAccess(OwnerScope(db, user.id), project, user, "owner", user)
+    shared = await db.scalar(
+        select(ProjectCollaborator).where(
+            ProjectCollaborator.project_id == project.id,
+            ProjectCollaborator.user_id == user.id,
+        )
+    )
+    owner = await db.get(User, project.owner_id) if shared is not None else None
+    if owner is None or owner.disabled_at is not None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return AgentAccess(OwnerScope(db, owner.id), project, user, "collaborator", owner)
+
+
+async def owner_only_access(access: Annotated[AgentAccess, Depends(agent_access)]) -> AgentAccess:
+    if access.role != "owner":
+        raise HTTPException(status_code=403, detail="Only the agent's owner can do that.")
+    return access
+
+
+Agent = Annotated[AgentAccess, Depends(agent_access)]
+OwnerAgent = Annotated[AgentAccess, Depends(owner_only_access)]
+
+
+async def is_employee_project(db, project_id: str) -> bool:
+    return (
+        await db.scalar(select(Employee.project_id).where(Employee.project_id == project_id))
+    ) is not None
