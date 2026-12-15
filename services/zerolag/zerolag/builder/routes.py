@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
+from zerolag.builder.change import has_ready_build
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
@@ -76,6 +77,8 @@ def _iso(dt: datetime) -> str:
 
 
 async def _retitle(db: AsyncSession, project: Project) -> None:
+    if await has_ready_build(db, project.id):  # a built agent keeps its title
+        return
     latest = await latest_version(db, project.id)
     if latest is not None:
         project.title = latest.data["name"]
