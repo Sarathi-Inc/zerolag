@@ -424,7 +424,9 @@ the Assistant.
 Open an employee's **Role** page and switch on **Outside access**. You get a key
 (`zle_…`, **shown once**) and a signing secret (`whsec_…`, shown once, the first time you
 switch it on). You can keep up to 10 keys per employee, revoke one at any time, and make a new
-signing secret. Switching it off stops every key at once. A paused employee refuses calls.
+signing secret. Revoking a key cancels its tasks still waiting in the queue; switching it off
+stops every key at once and cancels every waiting task (no webhook is sent for either). Tasks
+already running carry on. A paused employee refuses calls.
 
 The tasks API lives on the API host, under the employee's slug (`GET $BASE/health` needs no
 key):
@@ -447,11 +449,14 @@ curl -s -X POST $BASE/v1/tasks/etk_…/cancel -H "Authorization: Bearer $KEY"
   `cancelled`, `stopped` (a limit was reached) or `expired` (queued for 24 hours without
   starting). When the employee is busy a task waits in a queue of up to 50, oldest first.
 - **Approvals still apply.** A task that tries to send, change, delete or pay waits for your
-  approval in Zerolag. The caller sees `waiting`, `"waiting_for": "approval"` and the
-  `approvals` list (title and decision). Nothing is done until you approve.
+  approval in Zerolag, unless you chose "always allow" for that action. The caller sees
+  `waiting`, `"waiting_for": "approval"`, and the `approvals` list (title and decision): the
+  entries whose decision is `pending` are what it waits for.
 - **A task** has `id`, `status`, `created_at`, `started_at`, `ended_at`, `result` (`text` and
-  `data`), `cost_usd`, `approvals`, `waiting_for` and `error`. Each caller sees only the tasks
-  made with its own key.
+  `data`; `data` is always `null` for now), `cost_usd`, `approvals`, `waiting_for` and `error`.
+  Each caller sees only the tasks made with its own key.
+- **Privacy:** a task from outside never reads or saves your memory and never searches your
+  past chats, and its thread is left out of history search, like a private chat.
 - **Limits:** input up to 8,000 characters; `limits` takes `max_steps`, `max_usd` and
   `max_minutes`; 60 requests a minute and 20 new tasks an hour per key (`429` with
   `Retry-After`); 5 open event streams per key. Tasks count toward your daily cap and the
@@ -467,7 +472,9 @@ curl -s -X POST $BASE/v1/tasks/etk_…/cancel -H "Authorization: Bearer $KEY"
   `task` and a `result_url`. Failed attempts are retried (7 in all, over 24 hours).
 - **Errors** are `{"detail": "<plain sentence>"}`.
 
-The owner's side is `GET/POST /api/employees/{id}/outside…` in the Studio (session only).
+The owner's side is `GET/POST/DELETE /api/employees/{id}/outside…` in the Studio (session only).
+Each task from outside shows in the employee's Work view under "From outside", named with its
+key, and its thread is read-only.
 
 ### Memory
 
