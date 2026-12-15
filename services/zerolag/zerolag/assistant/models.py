@@ -77,7 +77,8 @@ class AssistantThread(Base):
             "agent_id",
             unique=True,
             postgresql_where=text(
-                "agent_id IS NOT NULL AND routine_id IS NULL AND archived_at IS NULL"
+                "agent_id IS NOT NULL AND routine_id IS NULL AND NOT outside "
+                "AND archived_at IS NULL"
             ),
         ),
         Index(
@@ -101,6 +102,8 @@ class AssistantThread(Base):
     # A tool read data from outside the conversation (mail, pages, app data): memory saves
     # from here on wait for the person's approval.
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # A thread an outside caller's task runs on (one per task): not the employee's chat.
+    outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A private thread has no memory block, no memory tools and no saves.
     private: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Set when the person starts a new conversation: kept for search, no longer shown.
@@ -166,6 +169,8 @@ class AssistantJob(Base):
     stop_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Set once a tool result from outside the conversation has been read in this job.
     read_outside_data: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Started for an outside caller's task (copied from its thread in `start_job`).
+    outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # The job's current in-process model token (never shown; revoked when the job ends).
     token_id: Mapped[str | None] = mapped_column(String, default=None)
     input_json: Mapped[str] = mapped_column(Text)  # Fernet ciphertext: the first messages
