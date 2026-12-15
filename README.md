@@ -451,8 +451,8 @@ the Assistant.
 Open an employee's **Role** page and switch on **Outside access**. You get a key
 (`zle_…`, **shown once**) and a signing secret (`whsec_…`, shown once, the first time you
 switch it on). You can keep up to 10 keys per employee, revoke one at any time, and make a new
-signing secret. Revoking a key cancels its tasks still waiting in the queue; switching it off
-stops every key at once and cancels every waiting task (no webhook is sent for either). Tasks
+signing secret. Revoking a key cancels its tasks still waiting to start; switching it off
+stops every key at once and cancels every task still waiting to start (no webhook is sent for either). Tasks
 already running carry on. A paused employee refuses calls.
 
 The tasks API lives on the API host, under the employee's slug (`GET $BASE/health` needs no

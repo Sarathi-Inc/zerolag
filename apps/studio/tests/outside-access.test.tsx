@@ -127,7 +127,7 @@ describe("Outside access", () => {
     expect(html(props(on))).toContain(REVOKE_NOTE);
     expect(html(props({ ...on, keys: [] }))).not.toContain(REVOKE_NOTE);
     expect(TURN_OFF_CONFIRM).toBe(
-      "Every key is revoked and waiting tasks are cancelled. Tasks already running carry on. Turning it on again needs new keys.",
+      "Every key is revoked and tasks still waiting to start are cancelled. Tasks already running carry on. Turning it on again needs new keys.",
     );
   });
 
