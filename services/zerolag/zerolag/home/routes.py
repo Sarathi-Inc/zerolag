@@ -41,7 +41,7 @@ from zerolag.assistant.routes import session_only
 from zerolag.autonomy.models import Notice
 from zerolag.autonomy.notices import EMAILED
 from zerolag.builder.models import Project
-from zerolag.builder.roster import week_start
+from zerolag.builder.roster import waiting_for_owner, week_start
 from zerolag.connections.approvals import DECIDED
 from zerolag.connections.models import Approval, Connection
 from zerolag.employees.models import Employee
@@ -293,7 +293,8 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
     ).all()
     ids = {pid for pid, _ in employees}
     busy = await _busy_agents(db, owner)
-    # An employee needs you when it asks for approval, has a proposal waiting or stopped.
+    # An employee needs you when it asks for approval, has a proposal or a collaborator's
+    # change waiting, or stopped.
     asking = set(
         (
             await db.scalars(
@@ -312,6 +313,7 @@ async def _team(db: Db, owner: User, stopped: list[tuple[str, str]]) -> dict[str
         ).all()
     )
     asking |= {pid for pid, _ in stopped}
+    asking |= await waiting_for_owner(db, owner.id)  # a collaborator's change to put live
     deployed = await db.scalar(
         select(func.count())
         .select_from(AgentRuntime)

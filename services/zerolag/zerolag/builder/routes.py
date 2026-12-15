@@ -18,7 +18,7 @@ from zerolag.builder.change import change_view, has_ready_build, is_built_agent,
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
-from zerolag.builder.roster import roster, week_start
+from zerolag.builder.roster import helper_runs, roster, week_start
 from zerolag.builder.tools import (
     EMPLOYEE_OWNER_ADDS_ONLY,
     OWNER_MAKES_EMPLOYEES,
@@ -65,6 +65,7 @@ ACCOUNT_FIGURES = ("accountSpentUsd", "capUsd", "agentSpentUsd", "agentCapUsd")
 APPROVED_MESSAGE = "This plan is already approved."
 NO_TIER_MESSAGE = "That model size isn't available right now."
 NO_PLAN_MESSAGE = "There's no plan to approve yet."
+OWNER_PUTS_LIVE = "Only the owner can put a change to an AI employee live. They'll see it waiting."
 
 
 class CreateBody(BaseModel):
@@ -213,8 +214,9 @@ async def list_projects(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]
 @router.get("/shared")
 async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
     """The agents shared with the signed-in person (the same rows as `GET /api/projects`),
-    each with its owner's email and `isEmployee`. An agent whose owner is disabled is left
-    out (`sharing.access`)."""
+    each with its owner's email and `isEmployee`; `needs_you` is always false and
+    `runs_week` counts only the person's own test conversations' finished jobs. An agent
+    whose owner is disabled is left out (`sharing.access`)."""
     db = scope.db
     found = (
         await db.execute(
@@ -243,7 +245,18 @@ async def list_shared(scope: Scope, user: CurrentUser) -> list[dict[str, Any]]:
             )
         ).all()
     )
-    return [{**r, "ownerEmail": owners[r["id"]], "isEmployee": r["id"] in employees} for r in rows]
+    # The owner's signals stay theirs: a collaborator sees only their own tests' runs.
+    own = await helper_runs(db, user.id, list(owners), week_start(user.timezone, datetime.now(UTC)))
+    return [
+        {
+            **r,
+            "needs_you": False,
+            "runs_week": own.get(r["id"], 0),
+            "ownerEmail": owners[r["id"]],
+            "isEmployee": r["id"] in employees,
+        }
+        for r in rows
+    ]
 
 
 async def _rows(
@@ -442,6 +455,13 @@ async def approve_project(
         refusal = await _collaborator_employee_refusal(db, project, latest)
         if refusal is not None:
             raise HTTPException(status_code=403, detail=refusal)
+        # Helper mode: a change they could make still waits for the owner to put it live
+        # (it would drive the owner's routines and outside tasks), as the owner's Agents list
+        # and Home show (`roster.waiting_for_owner`).
+        raise HTTPException(
+            status_code=409,
+            detail=APPROVED_MESSAGE if latest.approved_at is not None else OWNER_PUTS_LIVE,
+        )
     if (
         project.status == "ready"
         and latest is not None
@@ -458,7 +478,7 @@ async def approve_project(
         latest.approved_at = datetime.now(UTC)
         await _retitle(db, project)
         before = await current_version(db, project.id)
-        await activate(db, project, latest.version)
+        await activate(db, project, latest.version, actor=actor_of(access))
         after = await current_version(db, project.id)
         project.status = "ready"
         await db.commit()

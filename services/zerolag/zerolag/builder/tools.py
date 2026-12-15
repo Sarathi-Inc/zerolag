@@ -344,7 +344,7 @@ def _adds_owner_things(previous: dict[str, Any] | None, prd: Prd) -> bool:
     owners = (*APP_TOOLS, *BROWSER_TOOLS)  # the owner's apps and browser sessions
     if any(t in owners and t not in had_tools for t in prd.tools):
         return True
-    apps = {g.app for g in prd.employee.apps} if prd.employee else set()
+    apps = {g.app.strip().lower() for g in prd.employee.apps} if prd.employee else set()
     return not apps <= _plan_apps(previous)
 
 
@@ -428,6 +428,7 @@ async def submit_prd(
             owner_id=project.owner_id,
             version=version,
             data=view.model_dump(by_alias=True, mode="json"),
+            submitted_by="collaborator" if collaborator else "owner",
         )
     )
     if not built:

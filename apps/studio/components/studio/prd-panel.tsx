@@ -36,6 +36,8 @@ export interface PrdPanelProps {
    */
   onApprove: ((tierOverride?: ModelTierName) => Promise<boolean | void>) | null;
   onRequestChanges: () => void;
+  /** Shown instead of Approve when someone else approves this plan (a collaborator on an AI employee). */
+  approvedBy?: string;
   /** Where focus goes when a sheet closes; call preventDefault to take it. */
   onCloseAutoFocus?: (e: Event) => void;
   /** the agent (project) id, for the link to its Setup (where its knowledge is) */
@@ -325,13 +327,26 @@ export function PrdFields({
   );
 }
 
-function Actions({
+export function Actions({
   onApprove,
   onRequestChanges,
+  approvedBy,
   tierOverride,
-}: Pick<PrdPanelProps, "onApprove" | "onRequestChanges"> & { tierOverride?: ModelTierName }) {
+}: Pick<PrdPanelProps, "onApprove" | "onRequestChanges" | "approvedBy"> & { tierOverride?: ModelTierName }) {
   const [clicked, setClicked] = useState(false);
   const once = useRef(false);
+  if (onApprove && approvedBy) {
+    return (
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <p role="status" className="text-[13px] text-muted">
+          {approvedBy}
+        </p>
+        <Button variant="secondary" onClick={onRequestChanges}>
+          Request changes
+        </Button>
+      </div>
+    );
+  }
   if (!onApprove) {
     return (
       <div className="flex items-center gap-2 text-[13px] text-muted">
@@ -375,7 +390,7 @@ function Actions({
  * The plan for review. A side panel beside the chat on desktop, an overlay
  * sheet on tablet and a full-screen sheet on mobile.
  */
-export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCloseAutoFocus, agentId, knowledgeMissing }: PrdPanelProps) {
+export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, approvedBy, onCloseAutoFocus, agentId, knowledgeMissing }: PrdPanelProps) {
   const desktop = useMediaQuery(DESKTOP);
   const mobile = useMediaQuery(MOBILE);
   const titleId = useId();
@@ -421,7 +436,13 @@ export function PrdPanel({ prd, open, onClose, onApprove, onRequestChanges, onCl
   );
   const footer = (
     <div className="border-t border-border px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-      <Actions key={prd.version} onApprove={onApprove} onRequestChanges={onRequestChanges} tierOverride={tierOverride} />
+      <Actions
+        key={prd.version}
+        onApprove={onApprove}
+        onRequestChanges={onRequestChanges}
+        approvedBy={approvedBy}
+        tierOverride={tierOverride}
+      />
     </div>
   );
 

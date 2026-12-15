@@ -34,7 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { prdPanelOpen } from "@/components/studio/prd-open";
 import { askPrefill } from "@/lib/builder-ask";
 import { BUILT_CHANGE_PLACEHOLDER, canChat, changeCard, deployCard, deployEnd, type DeployEnd } from "@/lib/agent-change";
-import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, isActiveEmployeePlan } from "@/lib/employees";
+import { EMPLOYEE_ACTIVE_NOTE, EMPLOYEE_CHANGE_PLACEHOLDER, OWNER_PUTS_LIVE, isActiveEmployeePlan } from "@/lib/employees";
 
 const FAILED = "Something went wrong — try again.";
 const BUILD_LOST = "Can't reach Zerolag right now. The build keeps going on our side.";
@@ -141,6 +141,8 @@ function DraftView({
   /** an approved AI employee: no build; a message plans a change (a new version to approve) */
   const employeeActive = isActiveEmployeePlan(draft);
   const employeePlan = prd?.template === "employee";
+  /** helper mode: a collaborator plans a change to an AI employee; only the owner puts it live */
+  const ownerPutsLive = employeePlan && draft.access?.role === "collaborator";
   const building = build ? build.status === "building" : draft.status === "building";
   const thinking = !!sending || polling;
   const panelOpen =
@@ -553,6 +555,7 @@ function DraftView({
             open={panelOpen}
             onClose={closePanel}
             onApprove={reviewing ? approve : null}
+            approvedBy={ownerPutsLive ? OWNER_PUTS_LIVE : undefined}
             onRequestChanges={requestChanges}
             onCloseAutoFocus={(e) => {
               if (!focusComposerOnClose.current) return;

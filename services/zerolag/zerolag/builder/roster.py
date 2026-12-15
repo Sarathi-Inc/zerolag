@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.assistant.models import AssistantJob, on_helper_thread
+from zerolag.assistant.models import AssistantJob, AssistantThread, on_helper_thread
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
@@ -106,6 +106,27 @@ async def _jobs_done(
     return {pid: int(n) for pid, n in rows.all()}
 
 
+async def helper_runs(
+    db: AsyncSession, user_id: str, ids: list[str], since: datetime
+) -> dict[str, int]:
+    """A collaborator's own finished test jobs (on their helper threads) since `since`: what
+    the shared list counts for them instead of the owner's work."""
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(AssistantJob.agent_id, func.count())
+        .join(AssistantThread, AssistantThread.id == AssistantJob.thread_id)
+        .where(
+            AssistantThread.helper_user_id == user_id,
+            AssistantJob.agent_id.in_(ids),
+            AssistantJob.status == "done",
+            AssistantJob.ended_at >= since,
+        )
+        .group_by(AssistantJob.agent_id)
+    )
+    return {pid: int(n) for pid, n in rows.all()}
+
+
 async def _calls(
     db: AsyncSession, owner_id: str, ids: list[str], since: datetime
 ) -> dict[str, int]:
@@ -128,9 +149,42 @@ async def _calls(
     return {pid: int(n) for pid, n in rows.all()}
 
 
+async def waiting_for_owner(
+    db: AsyncSession, owner_id: str, ids: list[str] | None = None
+) -> set[str]:
+    """AI employees whose latest plan version is a collaborator's change, newer than the one
+    it runs and not yet approved: only the owner can put it live (`approve_project`)."""
+    latest = (
+        select(
+            PrdVersion.project_id,
+            PrdVersion.version,
+            PrdVersion.submitted_by,
+            PrdVersion.approved_at,
+        )
+        .where(PrdVersion.owner_id == owner_id)
+        .ext(distinct_on(PrdVersion.project_id))
+        .order_by(PrdVersion.project_id, PrdVersion.version.desc())
+    )
+    if ids is not None:
+        latest = latest.where(PrdVersion.project_id.in_(ids))
+    plan = latest.subquery()
+    rows = await db.scalars(
+        select(plan.c.project_id)
+        .join(Employee, Employee.project_id == plan.c.project_id)
+        .where(
+            Employee.owner_id == owner_id,
+            plan.c.version > Employee.prd_version,
+            plan.c.submitted_by == "collaborator",
+            plan.c.approved_at.is_(None),
+        )
+    )
+    return set(rows.all())
+
+
 async def _needs_you(db: AsyncSession, owner_id: str, ids: list[str]) -> set[str]:
-    """Waiting on the person: an approval to decide, an improvement to review, or (an AI
-    employee) its latest job ended in an error. Home's team line counts the same."""
+    """Waiting on the person: an approval to decide, an improvement to review, a
+    collaborator's change to put live (`waiting_for_owner`), or (an AI employee) its latest
+    job ended in an error. Home's team line counts the same."""
     asking = set(
         (
             await db.scalars(
@@ -169,6 +223,7 @@ async def _needs_you(db: AsyncSession, owner_id: str, ids: list[str]) -> set[str
     asking |= set(
         (await db.scalars(select(latest.c.agent_id).where(latest.c.status == "error"))).all()
     )
+    asking |= await waiting_for_owner(db, owner_id, ids)
     return {pid for pid in asking if pid}
 
 

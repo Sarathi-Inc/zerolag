@@ -611,7 +611,7 @@ async def start_job(
 
     `agent_id` None: the job runs as the owner's Assistant. Otherwise it is an AI employee's
     project id: the employee must be the owner's, and the thread that employee's (a routine's
-    thread also needs the employee active, not paused).
+    or a collaborator's helper thread also needs the employee active, not paused).
 
     Up to MAX_RUNNING_JOBS running jobs per owner; jobs waiting on an answer don't count, so
     routines waiting overnight on cards never lock out the person. Waiting jobs have their
@@ -688,7 +688,8 @@ async def start_job(
             # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
             # passed the route's check just before the collaborator was removed starts nothing.
             raise JobRefused(NOT_SHARED)
-        if (thread.routine_id is not None or outside) and status != "active":
+        helper = thread.helper_user_id is not None  # a collaborator's test: the route checks too
+        if (thread.routine_id is not None or outside or helper) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)

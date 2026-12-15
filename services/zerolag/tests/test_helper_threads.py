@@ -912,11 +912,28 @@ async def test_collaborator_cannot_widen_an_apps_actions(kdb, app):
     assert out.is_error and out.result.startswith("Only the agent's owner can add")
 
 
-async def test_collaborator_approves_an_employee_plan_change(app):
+async def _versions_made(app, pid: str) -> list[tuple[int, str]]:
+    """The employee's versions as the Changes list credits them: (number, actor)."""
+    from zerolag.versions.models import AgentChange
+
+    async with app.state.sessionmaker() as db:
+        rows = await db.execute(
+            select(AgentChange.version_number, AgentChange.actor)
+            .where(AgentChange.project_id == pid, AgentChange.kind == "version")
+            .order_by(AgentChange.version_number)
+        )
+        return [(n, a) for n, a in rows.all()]
+
+
+async def test_a_collaborators_employee_change_waits_for_the_owner(app):
+    """A collaborator can plan a change to an AI employee but never put it live: approving
+    refuses and changes nothing, the owner sees it waiting and approves it as theirs."""
     from test_builder_employees import employee_prd
     from test_generate_build import PRD
     from test_sharing_routes_open import _plan as store_plan
 
+    from zerolag.autonomy.models import DeployEvent
+    from zerolag.builder.models import PrdVersion, Project
     from zerolag.builder.prd import PrdView
 
     s = await _shared(app)
@@ -926,17 +943,119 @@ async def test_collaborator_approves_an_employee_plan_change(app):
         data = {**employee_prd(employee=employee), "modelTier": PRD["modelTier"], "version": 2}
         return PrdView.model_validate(data).model_dump(by_alias=True, mode="json")
 
-    shorter = {**plan, "role": {**plan["role"], "instructions": "Shorter summaries."}}
-    await store_plan(app, s["pid"], version(shorter), s["oid"])
-    r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
-    assert r.status_code == 200, r.text
-    # a change to its routines the collaborator can't approve
-    await store_plan(app, s["pid"], version({**shorter, "routines": []}), s["oid"])
+    async def latest() -> PrdVersion:
+        async with app.state.sessionmaker() as db:
+            return await db.scalar(
+                select(PrdVersion)
+                .where(PrdVersion.project_id == s["pid"])
+                .order_by(PrdVersion.version.desc())
+                .limit(1)
+            )
+
+    async def needs_you() -> bool:
+        rows = {p["id"]: p for p in (await s["owner"].get("/api/projects")).json()}
+        return rows[s["pid"]]["needs_you"]
+
+    # a change to its routines the collaborator couldn't have made: refused as before
+    routines = {**plan, "role": {**plan["role"], "instructions": "Shorter."}, "routines": []}
+    await store_plan(app, s["pid"], version(routines), s["oid"])
     r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
     assert (r.status_code, r.json()) == (
         403,
         {"detail": "Only the agent's owner can add knowledge, apps or routines."},
     )
+
+    shorter = {**plan, "role": {**plan["role"], "instructions": "Shorter summaries."}}
+    await store_plan(app, s["pid"], version(shorter), s["oid"])
+    waiting = await latest()
+    assert not await needs_you()  # the owner's own draft doesn't ask the owner
+    async with app.state.sessionmaker() as db:
+        (await db.get(PrdVersion, waiting.id)).submitted_by = "collaborator"
+        await db.commit()
+    r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
+    assert (r.status_code, r.json()) == (
+        409,
+        {
+            "detail": "Only the owner can put a change to an AI employee live. "
+            "They'll see it waiting."
+        },
+    )
+    employee = await _row(app, Employee, s["employee"].id)
+    assert employee.prd_version == 1
+    assert (await latest()).approved_at is None
+    assert (await _row(app, Project, s["pid"])).status == "prd"
+    assert await _versions_made(app, s["pid"]) == [(1, "owner")]
+    # the owner sees it waiting: the Agents list and Home's team line
+    assert await needs_you()
+    assert (await s["owner"].get("/api/home")).json()["team"]["needs_you"] == 1
+    # the owner approves it: live, credited to the owner
+    r = await s["owner"].post(f"/api/projects/{s['pid']}/approve", json={})
+    assert r.status_code == 200, r.text
+    assert (await _row(app, Employee, s["employee"].id)).prd_version == waiting.version
+    assert await _versions_made(app, s["pid"]) == [(1, "owner"), (2, "owner")]
+    async with app.state.sessionmaker() as db:
+        actors = (
+            await db.scalars(
+                select(DeployEvent.actor)
+                .where(DeployEvent.project_id == s["pid"])
+                .order_by(DeployEvent.version_number)
+            )
+        ).all()
+    assert actors == ["owner", "owner"]
+    assert not await needs_you()
+    r = await s["helper"].post(f"/api/projects/{s['pid']}/approve", json={})
+    assert (r.status_code, r.json()) == (409, {"detail": "This plan is already approved."})
+
+
+async def test_submit_records_who_submitted_the_plan(kdb, app):
+    from test_sharing_routes_open import dispatch
+
+    from zerolag.builder.models import PrdVersion, Project
+
+    base = await _employee_tooled(kdb)
+    role = {**base["role"], "instructions": "Shorter summaries."}
+    for collaborator, who in ((True, "collaborator"), (False, "owner")):
+        async with kdb() as db:
+            project = await db.get(Project, "a1")
+            out = await dispatch(
+                "submit_prd",
+                _changed(role=role),
+                db=db,
+                project=project,
+                app=app,
+                collaborator=collaborator,
+            )
+            assert not out.is_error, out.result
+            row = await db.scalar(
+                select(PrdVersion)
+                .where(PrdVersion.project_id == "a1")
+                .order_by(PrdVersion.version.desc())
+                .limit(1)
+            )
+            assert (row.version, row.submitted_by) == (2, who)
+            await db.rollback()
+
+
+async def test_collaborator_app_names_compare_like_the_previous_plans(kdb, app):
+    """An app the plan already has, spelled with other case or spaces, adds nothing."""
+    from test_sharing_routes_open import _tool
+
+    from zerolag.builder.prd import Prd
+    from zerolag.builder.tools import _adds_owner_things
+
+    base = await _employee_tooled(kdb)
+    previous = _changed()
+    respelled = Prd.model_validate(_changed(apps=[{"app": " Gmail ", "actions": None}]))
+    assert base["apps"][0]["app"] == "gmail"
+    assert _adds_owner_things(previous, respelled) is False
+    out = await _tool(
+        kdb,
+        "submit_prd",
+        _changed(apps=[{"app": "GMAIL", "actions": None}]),
+        collaborator=True,
+        app=app,
+    )
+    assert not out.is_error, out.result
 
 
 # --- fix round 2: the owner's Home and agents list ignore collaborators' tests ----------------
@@ -993,3 +1112,50 @@ async def test_a_removed_collaborators_late_send_starts_nothing(running):
         assert (
             await db.scalars(select(AssistantJob).where(AssistantJob.thread_id == tid))
         ).all() == []
+
+
+# --- final review: the owner's signals stay the owner's -------------------------------------
+
+
+async def test_the_shared_list_shows_the_collaborator_only_their_own_tests(mapp):
+    from zerolag.connections.models import Approval
+
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    await _done_job(mapp, tid, HELPER_ASK)
+    await _done_job(mapp, s["employee"].chat_thread_id, OWNER_SECRET)
+    await _done_job(mapp, s["employee"].chat_thread_id, OWNER_SECRET)
+    async with mapp.state.sessionmaker() as db:
+        db.add(
+            Approval(
+                owner_id=s["oid"],
+                agent_id=s["pid"],
+                status="pending",
+                dedupe_key="owner-card",
+                expires_at=datetime.now(UTC).replace(year=2100),
+            )
+        )
+        await db.commit()
+    owners = {p["id"]: p for p in (await s["owner"].get("/api/projects")).json()}
+    assert (owners[s["pid"]]["needs_you"], owners[s["pid"]]["runs_week"]) == (True, 2)
+    (row,) = (await s["helper"].get("/api/projects/shared")).json()
+    assert (row["needs_you"], row["runs_week"]) == (False, 1)
+
+
+async def test_start_job_refuses_a_paused_employees_helper_thread(running):
+    """The route checks the pause; `start_job` checks again for a send that raced it."""
+    app = running
+    s = await _shared(app)
+    tid = await _helper_thread(s)
+    async with app.state.sessionmaker() as db:
+        (await db.get(Employee, s["employee"].id)).status = "paused"
+        await db.commit()
+    with pytest.raises(jobs.JobRefused, match="This AI employee is paused."):
+        await jobs.start_job(
+            app,
+            owner_id=s["oid"],
+            thread_id=tid,
+            kind=employee_spec.KIND,
+            messages=[{"role": "user", "content": "Hi"}],
+            agent_id=s["pid"],
+        )

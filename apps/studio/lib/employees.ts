@@ -313,6 +313,8 @@ export const isActiveEmployeePlan = (d: { status: string; prd: { template: strin
   d.status === "ready" && d.prd?.template === "employee";
 
 export const EMPLOYEE_CHANGE_PLACEHOLDER = "Describe what should change…";
+/** A collaborator's change to an AI employee: only the owner puts it live (the approve route says the same). */
+export const OWNER_PUTS_LIVE = "Only the owner can put a change to an AI employee live. They'll see it waiting.";
 export const EMPLOYEE_ACTIVE_NOTE = "This AI employee is working on its approved plan. Describe a change to plan a new version.";
 
 // --- Outside access: other software hands the employee tasks with a key ---------------------

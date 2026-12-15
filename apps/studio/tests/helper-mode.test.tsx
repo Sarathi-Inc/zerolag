@@ -355,3 +355,19 @@ describe("saved tests a collaborator can't see", () => {
     expect(h).toContain("Missing a greeting");
   });
 });
+
+describe("a collaborator's change to an AI employee", () => {
+  it("shows that the owner puts it live instead of Approve", async () => {
+    const { Actions } = await import("@/components/studio/prd-panel");
+    const { OWNER_PUTS_LIVE } = await import("@/lib/employees");
+    const theirs = renderToStaticMarkup(
+      createElement(Actions, { onApprove: async () => true, onRequestChanges: () => {}, approvedBy: OWNER_PUTS_LIVE }),
+    );
+    expect(theirs).toContain(html(OWNER_PUTS_LIVE));
+    expect(theirs).toContain("Request changes");
+    expect(theirs).not.toContain(">Approve<");
+    const owners = renderToStaticMarkup(createElement(Actions, { onApprove: async () => true, onRequestChanges: () => {} }));
+    expect(owners).toContain(">Approve<");
+    expect(owners).not.toContain(html(OWNER_PUTS_LIVE));
+  });
+});
