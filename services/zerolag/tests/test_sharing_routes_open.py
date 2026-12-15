@@ -396,10 +396,20 @@ SHARING = [
     ("DELETE", "/api/projects/{pid}/invite-links/lnk_x", None),
     ("DELETE", "/api/projects/{pid}/collaborators/usr_x", None),
 ]
-# Never shared: the agent's app permissions key on the signed-in person (the owner's apps).
+# Never shared: the agent's app permissions key on the signed-in person (the owner's apps),
+# and an AI employee's outside access (employees can't be shared yet).
+OUTSIDE = [
+    ("GET", "/api/employees/{pid}/outside", None),
+    ("POST", "/api/employees/{pid}/outside/enable", {}),
+    ("POST", "/api/employees/{pid}/outside/disable", {}),
+    ("POST", "/api/employees/{pid}/outside/keys", {"name": "Helper's key"}),
+    ("DELETE", "/api/employees/{pid}/outside/keys/key_x", None),
+    ("POST", "/api/employees/{pid}/outside/webhook-secret", {}),
+]
 NOT_SHARED = [
     ("GET", "/api/agents/{pid}/permissions", None),
     ("DELETE", "/api/agents/{pid}/permissions/gmail/send", None),
+    *OUTSIDE,
 ]
 
 
@@ -532,6 +542,34 @@ async def test_agent_app_permissions_stay_the_owners(app, kdb, _key, method, pat
     seed = await _learning(app)
     r = await _send(seed["helper"], method, _fill(path, seed), body)
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize(("method", "path", "body"), OUTSIDE, ids=_ids(OUTSIDE))
+async def test_employee_outside_access_stays_the_owners(app, kdb, _key, method, path, body):
+    """Even with a collaborator row on an employee's project (which sharing never makes), the
+    outside-access routes answer "not found" and change nothing."""
+    from test_route_sweep import _create_outside
+
+    from zerolag.employees.models import Employee
+    from zerolag.outside.models import EmployeeKey
+    from zerolag.sharing.models import ProjectCollaborator
+
+    owner, oid = await _login(app)
+    pid, verify = await _create_outside(owner)
+    helper, hid = await _login(app)
+    async with app.state.sessionmaker() as s:
+        s.add(ProjectCollaborator(project_id=pid, user_id=hid, added_by=oid))
+        await s.commit()
+    url = path.format(pid=pid)
+    if url.endswith("/key_x"):
+        async with app.state.sessionmaker() as s:
+            emp = await s.scalar(select(Employee.id).where(Employee.project_id == pid))
+            key = await s.scalar(select(EmployeeKey.id).where(EmployeeKey.employee_id == emp))
+        url = url.replace("key_x", key)
+    r = await _send(helper, method, url, body)
+    assert r.status_code == 404, r.text
+    await verify(owner)
+    assert (await owner.get(f"/api/employees/{pid}/outside")).json()["enabled"] is True
 
 
 async def test_collaborators_case_is_the_owners(app, kdb, _key):

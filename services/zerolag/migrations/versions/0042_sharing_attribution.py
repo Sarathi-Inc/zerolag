@@ -1,13 +1,13 @@
 """Sharing: a collaborator's feedback, saved cases, Changes lines and improvements are theirs
 
-Revision ID: 0041
-Revises: 0040
+Revision ID: 0042
+Revises: 0041
 """
 
 from alembic import op
 
-revision = "0041"
-down_revision = "0040"
+revision = "0042"
+down_revision = "0041"
 branch_labels = None
 depends_on = None
 
