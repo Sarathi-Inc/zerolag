@@ -482,6 +482,7 @@ class JobContext:
     thread_id: str
     agent_id: str
     kind: str
+    outside: bool = False  # an outside caller's task (the job row's flag)
 
     @property
     def settings(self) -> Any:
@@ -508,7 +509,9 @@ class JobContext:
 
 
 def _ctx(app: Any, job: AssistantJob) -> JobContext:
-    return JobContext(app, job.id, job.owner_id, job.thread_id, job.agent_id, job.kind)
+    return JobContext(
+        app, job.id, job.owner_id, job.thread_id, job.agent_id, job.kind, bool(job.outside)
+    )
 
 
 async def call_tool(
@@ -548,14 +551,16 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
         if held is not None and held[1] > time.monotonic():
             return identity.with_token(held[0])
         spec = await _spec(app, job)
-        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only). An AI
-        # employee's: `employee` tokens (also the agents' share of it).
+        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only), or
+        # `assistant_outside` for its outside tasks (also the agents' share of it, like every
+        # outside caller's spend). An AI employee's: `employee` tokens (also the agents' share).
         kind = await db.scalar(select(Project.kind).where(Project.id == job.agent_id))
-        purpose, name = (
-            ("assistant", "Assistant job")
-            if kind == ASSISTANT_KIND
-            else ("employee", "Employee job")
-        )
+        if kind != ASSISTANT_KIND:
+            purpose, name = "employee", "Employee job"
+        elif job.outside:
+            purpose, name = "assistant_outside", "Assistant outside job"
+        else:
+            purpose, name = "assistant", "Assistant job"
         plaintext, row = await issue_token(
             db,
             job.owner_id,
@@ -570,6 +575,7 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
             max_tool_calls=MAX_TOOL_CALLS,
             long_running=True,  # all of the Assistant's tokens: the counts are per agent
             expires_at=_now() + TOKEN_LIFETIME,
+            outside=job.outside,  # counted apart from the owner's own work
             actor_user_id=job.actor_user_id,
         )
         if job.token_id:
@@ -618,13 +624,17 @@ async def start_job(
     own cap: at MAX_WAITING_JOBS no new job starts.
 
     `outside`: an outside caller's task. The thread must be an outside one (and an outside
-    job needs one), and the employee active. Outside jobs take at most MAX_OUTSIDE_RUNNING of
-    the running slots (OUTSIDE_BUSY), and have their own waiting caps (OUTSIDE_WAITING_FULL):
-    their waiting jobs never count toward the owner's MAX_WAITING_JOBS."""
+    job needs one), and an employee active. With `agent_id` None it is Delegate's outside
+    task (a personal token's), counted by the outside caps under the Assistant identity.
+    Outside jobs take at most MAX_OUTSIDE_RUNNING of the running slots (OUTSIDE_BUSY), and
+    have their own waiting caps (OUTSIDE_WAITING_FULL): their waiting jobs never count toward
+    the owner's MAX_WAITING_JOBS."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
         raise LookupError(f"no job kind {kind}")
+    if outside and agent_id is None and kind != ASSISTANT_KIND:
+        raise ValueError("an outside job without an AI employee is Delegate's (kind assistant)")
     settings = app.state.settings
     limits = limits or Limits(max_usd=settings.assistant_job_usd)
     async with _sm(app)() as db:
@@ -680,8 +690,6 @@ async def start_job(
         )
         if thread is None or thread.agent_id != agent_id or thread.outside != outside:
             raise LookupError("no such thread for this owner and agent")
-        if outside and agent_id is None:
-            raise LookupError("an outside job needs an AI employee")
         if thread.helper_user_id is not None and (thread.routine_id is not None or outside):
             raise LookupError("a helper thread is a chat")
         if thread.helper_user_id is not None and not await _still_shared(db, thread):
@@ -689,7 +697,11 @@ async def start_job(
             # passed the route's check just before the collaborator was removed starts nothing.
             raise JobRefused(NOT_SHARED)
         helper = thread.helper_user_id is not None  # a collaborator's test: the route checks too
-        if (thread.routine_id is not None or outside or helper) and status != "active":
+        # An employee's routine or outside task, or a collaborator's test, needs it active
+        # (Delegate is never paused).
+        if (
+            helper or (agent_id is not None and (thread.routine_id is not None or outside))
+        ) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
@@ -705,6 +717,8 @@ async def start_job(
         elif count("running") >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
         elif outside:
+            if agent_id is None:  # Delegate's outside task: counted under its identity
+                agent_id = (await ensure_identity(db, owner_id)).agent_id
             if count("running", out=True) >= MAX_OUTSIDE_RUNNING:
                 raise JobRefused(OUTSIDE_BUSY)
             if (

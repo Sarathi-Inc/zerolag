@@ -7,7 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from zerolag.accounts.deps import Db, current_user
 from zerolag.accounts.models import User
@@ -16,7 +16,7 @@ from zerolag.assistant.runtime import unseal
 from zerolag.http import require_json
 from zerolag.outside import keys
 from zerolag.outside.keys import OutsideRefused
-from zerolag.outside.models import EmployeeKey, EmployeeTask
+from zerolag.outside.models import EmployeeKey, EmployeeTask, PersonalToken
 
 router = APIRouter(
     prefix="/api/employees/{project_id}/outside",
@@ -58,8 +58,9 @@ async def _state(request: Request, db: Db, owner: User, project_id: str) -> dict
         .order_by(EmployeeKey.created_at, EmployeeKey.id)
     )
     tasks = await db.execute(
-        select(EmployeeTask, EmployeeKey.name)
-        .join(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+        select(EmployeeTask, func.coalesce(EmployeeKey.name, PersonalToken.name))
+        .outerjoin(EmployeeKey, EmployeeKey.id == EmployeeTask.key_id)
+        .outerjoin(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
         .where(EmployeeTask.employee_id == employee.id)
         .order_by(EmployeeTask.created_at.desc(), EmployeeTask.id)
         .limit(RECENT_TASKS)
@@ -75,7 +76,7 @@ async def _state(request: Request, db: Db, owner: User, project_id: str) -> dict
                 "thread_id": t.thread_id,
                 "created_at": _iso(t.created_at),
                 "title": " ".join(str(text or "").split()[:6]),
-                "key_name": key_name,  # kept after the key is revoked
+                "key_name": key_name,  # the key's or token's, kept after it is revoked
             }
         )
     base = settings.public_base_url.rstrip("/")

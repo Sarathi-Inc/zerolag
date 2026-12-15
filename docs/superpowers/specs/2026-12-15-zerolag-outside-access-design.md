@@ -223,7 +223,11 @@ reach, shown once, `zlp_…`, stored hashed), list, revoke. Each token has:
 - With Delegate on: `ask_delegate(input)` → a Delegate job on a new thread, tagged
   `source = "token"`, with the same outside-task trust rules plus: no tools that create
   employees (`propose_employee` removed), change routines or settings, or change memory
-  without approval. Returns a task.
+  without approval. It never uses the owner's standing permissions: every write, send, delete
+  or pay gets a fresh approval card even when the owner chose "always allow" for Delegate, and
+  a saved website login needs a login card approved within that task (approving it doesn't
+  become a standing permission). Employee keys (Part A) keep their employee's "always allow".
+  Returns a task.
 - `reply(task_id, answer)` (*my call*): when Delegate ends a task with a question
   (`ask_person`), the task ends `succeeded` with `question: "…"` set, and `reply` continues on
   the same thread as a new job, returning a new task. Only the token that started it may reply.

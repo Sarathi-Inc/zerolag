@@ -47,6 +47,9 @@ export interface ThreadSummary {
   private?: boolean;
   created_at?: string;
   state?: ThreadState;
+  /** started by a personal token: read-only, with "From outside · <token name>" in `source` */
+  outside?: boolean;
+  source?: string | null;
 }
 /** One page of Delegate's tasks, newest first. */
 export interface ThreadPage {
@@ -67,6 +70,8 @@ export interface Thread {
   messages: Msg[];
   job: Job | null;
   private?: boolean;
+  outside?: boolean;
+  source?: string | null;
   /** the task's (thread's) jobs together: spend as a decimal string, working time, how many */
   spent_usd?: string;
   seconds?: number;

@@ -84,7 +84,7 @@ def runner(
                 agent_id,
                 data["query"],
                 data["k"],
-                everything=purpose == "assistant",
+                everything=purpose in ("assistant", "assistant_outside"),
             )
         return ToolResult(ok=True, result=result)
 

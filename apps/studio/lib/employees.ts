@@ -213,14 +213,12 @@ export function whenWords(iso: string | null | undefined, timeZone?: string): st
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-GB", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone,
-  });
+  const parts = (o: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("en-GB", { ...o, timeZone }).formatToParts(d);
+  const pick = (ps: Intl.DateTimeFormatPart[], t: string) => ps.find((p) => p.type === t)?.value ?? "";
+  const date = parts({ weekday: "short", day: "numeric", month: "short" });
+  const time = parts({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return `${pick(date, "weekday")} ${pick(date, "day")} ${pick(date, "month")}, ${pick(time, "hour")}:${pick(time, "minute")}`;
 }
 
 /** The routine's last run, in words: its outcome and when, or that it hasn't run. */
@@ -363,8 +361,8 @@ export const OUTSIDE_OFF_NOTE =
 export const ROTATE_CONFIRM = "The old secret stops working at once. Update your software with the new one.";
 export const SHOWN_ONCE = "Copy it now: it won't be shown again.";
 export const TURN_OFF_CONFIRM =
-  "Every key is revoked and waiting tasks are cancelled. Tasks already running carry on. Turning it on again needs new keys.";
-export const REVOKE_NOTE = "Revoking a key cancels its waiting tasks. Tasks already running carry on.";
+  "Every key is revoked and tasks still waiting to start are cancelled. Tasks already running carry on. Turning it on again needs new keys.";
+export const REVOKE_NOTE = "Revoking a key cancels its tasks still waiting to start. Tasks already running carry on.";
 /** Where an outside task came from, as Activity and the task list show it. */
 export const fromOutside = (keyName: string) => `From outside · ${keyName}`;
 export const OUTSIDE_STATUS: Record<string, string> = {

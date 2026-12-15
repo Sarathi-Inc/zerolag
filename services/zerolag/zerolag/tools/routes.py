@@ -205,7 +205,9 @@ async def _limit(
             )
         )
         if (
-            await knowledge_calls_last_minute(db, token.owner_id, token.agent_id)
+            await knowledge_calls_last_minute(
+                db, token.owner_id, token.agent_id, outside=token.outside
+            )
             >= KNOWLEDGE_MINUTE_LIMIT
         ):
             return KNOWLEDGE_TOO_FAST

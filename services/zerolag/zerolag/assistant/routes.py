@@ -30,6 +30,7 @@ from zerolag.assistant.models import (
     message_text,
 )
 from zerolag.http import require_json
+from zerolag.outside.models import FROM_OUTSIDE, EmployeeTask, PersonalToken
 
 MSG_SESSION_ONLY = "Only you can use Delegate."
 MSG_NOT_FOUND = "That wasn't found."
@@ -306,7 +307,9 @@ async def list_threads(
     q: Annotated[str, Query(max_length=200)] = "",
 ) -> dict[str, Any]:
     """The Assistant's own threads (AI employees' show in their workspace), newest first, a
-    page at a time, archived ones included; `q` matches titles, case-insensitively."""
+    page at a time, archived ones included; `q` matches titles, case-insensitively. Delegate
+    tasks a personal token started are listed too (read-only), with `source` "From outside ·
+    <token name>"; `source` is None for the owner's own threads."""
     where = [AssistantThread.owner_id == owner.id, AssistantThread.agent_id.is_(None)]
     q = q.strip()
     if q:
@@ -334,6 +337,7 @@ async def list_threads(
             )
         )
         latest = {tid: (status, bool(flag)) for tid, status, flag in found.all()}
+    sources = await _sources(db, [t.id for t in rows if t.outside])
     threads = []
     for t in rows:
         status, asked_question = latest.get(t.id, (None, False))
@@ -347,6 +351,10 @@ async def list_threads(
                 "state": _state(status, asked_question),
                 "private": t.private,
                 "read_outside_data": t.read_outside_data,
+                "outside": t.outside,
+                "source": (sources.get(t.id) or FROM_OUTSIDE.removesuffix(" · "))
+                if t.outside
+                else None,
             }
         )
     return {"threads": threads, "total": total or 0, "page": page, "per": per}
@@ -359,6 +367,18 @@ async def create_thread(request: Request, db: Db, owner: Owner, body: MessageBod
     await db.flush()
     job_id = await _start(request, db, owner, thread, body.message, undo=[thread])
     return {"thread_id": thread.id, "job_id": job_id}
+
+
+async def _sources(db: Db, outside_ids: list[str]) -> dict[str, str]:
+    """ "From outside · <token name>" by thread id, for the outside threads among `outside_ids`."""
+    if not outside_ids:
+        return {}
+    named = await db.execute(
+        select(EmployeeTask.thread_id, PersonalToken.name)
+        .join(PersonalToken, PersonalToken.id == EmployeeTask.token_id)
+        .where(EmployeeTask.thread_id.in_(outside_ids))
+    )
+    return {tid: FROM_OUTSIDE + name for tid, name in named.all()}
 
 
 @router.get("/threads/{thread_id}")
@@ -390,6 +410,12 @@ async def get_thread(thread_id: str, request: Request, db: Db, owner: Owner) -> 
         "jobs": count,
         "private": thread.private,
         "read_outside_data": thread.read_outside_data,
+        "outside": thread.outside,
+        "source": (
+            (await _sources(db, [thread.id])).get(thread.id) or FROM_OUTSIDE.removesuffix(" · ")
+            if thread.outside
+            else None
+        ),
         "messages": for_viewer(owner, thread, [_msg(r, settings) for r in rows]),
         "job": for_viewer(owner, thread, _job(await _latest_job(db, thread.id))),
     }

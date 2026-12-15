@@ -62,6 +62,8 @@ export interface TaskViewProps {
   messages: Msg[];
   job: Job | null;
   isPrivate: boolean;
+  /** "From outside · <token name>" when a personal token started the task: it opens read-only */
+  source?: string | null;
   /** the task's spend and working time so far, all its jobs */
   totals: { spent: number; seconds: number };
   /** the clock the rail shows (ticks while a job runs) */
@@ -108,6 +110,7 @@ export function DelegateTaskView({
   messages,
   job,
   isPrivate,
+  source = null,
   totals,
   elapsed,
   steps,
@@ -177,21 +180,27 @@ export function DelegateTaskView({
               </Button>
             </div>
           ) : null}
-          <section aria-labelledby="dg-change-h" className="mt-2 flex flex-col gap-2.5">
-            <h2 id="dg-change-h" className="px-1 text-[15px] font-bold tracking-[-0.01em] text-text">
-              Ask for a change
-            </h2>
-            <AssistantComposerView
-              locked={composerLocked(job)}
-              onSend={onSend}
-              onStop={onStop}
-              placeholder={status === "asking" ? "Answer its question…" : "Ask for a change, or answer its question…"}
-              focusKey={status === "asking" ? (askedLive ?? null) : null}
-            />
-            <p className="px-1 text-[12.5px] text-ink-3">
-              Starting a new task clears this page; the receipt stays on Home.
+          {source ? (
+            <p role="note" className="px-1 text-[13px] text-muted">
+              {source}. This task is read-only here.
             </p>
-          </section>
+          ) : (
+            <section aria-labelledby="dg-change-h" className="mt-2 flex flex-col gap-2.5">
+              <h2 id="dg-change-h" className="px-1 text-[15px] font-bold tracking-[-0.01em] text-text">
+                Ask for a change
+              </h2>
+              <AssistantComposerView
+                locked={composerLocked(job)}
+                onSend={onSend}
+                onStop={onStop}
+                placeholder={status === "asking" ? "Answer its question…" : "Ask for a change, or answer its question…"}
+                focusKey={status === "asking" ? (askedLive ?? null) : null}
+              />
+              <p className="px-1 text-[12.5px] text-ink-3">
+                Starting a new task clears this page; the receipt stays on Home.
+              </p>
+            </section>
+          )}
         </div>
         <TaskRail
           status={status}
@@ -225,6 +234,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [isPrivate, setIsPrivate] = useState(false);
+  const [source, setSource] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [base, setBase] = useState({ spent: 0, seconds: 0 });
   const [steps, setSteps] = useState<Record<string, StepSummary[]>>({});
@@ -255,6 +265,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
         setMessages(t.messages);
         setJob(t.job);
         setIsPrivate(!!t.private);
+        setSource(t.outside ? t.source || "From outside" : null);
         setTitle(t.title);
         setBase(taskBase({ spent_usd: t.spent_usd ?? "0", seconds: t.seconds ?? 0, jobs: t.jobs ?? 0 }, t.job));
         last.current = t.messages[t.messages.length - 1]?.id;
@@ -388,6 +399,7 @@ export function DelegateTask({ threadId }: { threadId: string }) {
       messages={messages}
       job={job}
       isPrivate={isPrivate}
+      source={source}
       totals={totals}
       elapsed={elapsed}
       steps={steps}

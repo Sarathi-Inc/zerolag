@@ -191,6 +191,77 @@ async def test_standing_permission_is_per_agent(app, fake):
     assert fake.calls == []
 
 
+async def _issued(app, purpose: str, outside: bool, agent_id="agt_1"):
+    from zerolag.proxy.tokens import issue_token
+
+    _, first = await _agent(app, agent_id)  # the owner, and the agent's app permission
+    async with app.state.sessionmaker() as s:
+        plain, row = await issue_token(
+            s, first.owner_id, purpose, "t", agent_id=agent_id, tools=ALL, outside=outside
+        )
+        await s.commit()
+    return plain, row
+
+
+@pytest.mark.parametrize(
+    ("purpose", "outside", "asks"),
+    [
+        ("assistant_outside", True, True),  # Delegate over a personal token: a fresh card
+        ("assistant", False, False),  # Delegate in the owner's chat: always allowed
+        ("employee", True, False),  # an employee key's task keeps "always allow"
+    ],
+)
+async def test_delegate_over_a_personal_token_never_uses_always_allow(
+    app, fake, purpose, outside, asks
+):
+    plain, row = await _issued(app, purpose, outside)
+    await _connect(app, row.owner_id)
+    async with app.state.sessionmaker() as s:
+        s.add(StandingPermission(owner_id=row.owner_id, agent_id="agt_1", app="gmail", action=SEND))
+        await s.commit()
+    async with _client(app) as c:
+        result = await _send(c, plain)
+    if asks:
+        assert result["status"] == "approval_required"
+        assert fake.calls == []
+        a = await _approval(app, result["approval_id"])
+        assert (a.agent_id, a.token_id, a.status) == ("agt_1", row.id, "pending")
+    else:
+        assert result["ok"] is True and result["result"] == {"sent": True}
+        assert len(fake.calls) == 1
+
+
+async def test_outside_delegate_cards_are_never_shared_and_chat_dedupe_is_unchanged(app, fake):
+    from zerolag.proxy.tokens import issue_token
+
+    _, first = await _agent(app)
+    await _connect(app, first.owner_id)
+    tokens = {}
+    async with app.state.sessionmaker() as s:
+        for name, purpose in (
+            ("chat1", "assistant"),
+            ("chat2", "assistant"),
+            ("out1", "assistant_outside"),
+            ("out2", "assistant_outside"),
+        ):
+            tokens[name], _ = await issue_token(
+                s,
+                first.owner_id,
+                purpose,
+                "t",
+                agent_id="agt_1",
+                tools=ALL,
+                outside=purpose == "assistant_outside",
+            )
+        await s.commit()
+    async with _client(app) as c:
+        ids = {n: (await _send(c, p))["approval_id"] for n, p in tokens.items()}
+        out1_again = (await _send(c, tokens["out1"]))["approval_id"]
+    assert ids["chat1"] == ids["chat2"]  # chat jobs share one card, as before
+    assert len({ids["chat1"], ids["out1"], ids["out2"]}) == 3  # each outside task its own
+    assert out1_again == ids["out1"]  # its own repeat still dedupes
+
+
 async def test_batch_runs_reads_and_asks_for_the_rest(app, fake):
     plain, row = await _agent(app)
     await _connect(app, row.owner_id)

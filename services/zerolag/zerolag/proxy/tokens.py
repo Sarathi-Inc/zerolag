@@ -30,6 +30,7 @@ Purpose = Literal[
     "knowledge",
     "browser",
     "assistant",
+    "assistant_outside",
     "employee",
     "memory",
     "judge",
@@ -39,9 +40,14 @@ Purpose = Literal[
 # owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
 # the deployed agents' share of it. `employee` is an AI employee's job (in-process only): it
 # counts toward the agents' share, so a runaway routine can't use up the person's whole day.
-AGENT_PURPOSES = ("agent", "assistant", "employee")
+# `assistant_outside` is the Assistant's outside task (a personal token's): it acts as the
+# Assistant everywhere, but like every outside caller it spends from the agents' share.
+AGENT_PURPOSES = ("agent", "assistant", "assistant_outside", "employee")
+# Delegate's outside task: it never uses the owner's standing permissions ("always allow",
+# saved logins), so each action it tries waits for a fresh approval.
+OUTSIDE_DELEGATE = "assistant_outside"
 # Purposes whose spend counts toward the agents' share of the daily cap.
-SHARE_PURPOSES = ("agent", "employee")
+SHARE_PURPOSES = ("agent", "assistant_outside", "employee")
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
@@ -88,7 +94,7 @@ class ModelToken(Base):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant',"
-            "'employee','memory','judge','improver')",
+            "'assistant_outside','employee','memory','judge','improver')",
             name="ck_model_tokens_purpose",
         ),
         Index("ix_model_tokens_agent_id_actor_user_id", "agent_id", "actor_user_id"),
@@ -115,6 +121,10 @@ class ModelToken(Base):
     # higher per-minute model and tool limits.
     max_tool_calls: Mapped[int | None] = mapped_column(Integer, default=None)
     long_running: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # An outside caller's job (a key's or a personal token's task, and its browser runs): an
+    # agent's per-minute counts are kept apart for outside and own work, so outside callers
+    # can't use up the owner's own budget.
+    outside: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # A hard end for this one token (a browser run's token: its minutes plus 5; a saved test
     # run's), replacing the purpose's TTL. Null: the purpose's TTL.
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -137,6 +147,7 @@ async def issue_token(
     max_tool_calls: int | None = None,
     long_running: bool = False,
     expires_at: datetime | None = None,
+    outside: bool = False,
     actor_user_id: str | None = None,
 ) -> tuple[str, ModelToken]:
     """Issue a token. All of one agent's tokens must carry the same long_running flag: the
@@ -156,6 +167,7 @@ async def issue_token(
         max_tool_calls=max_tool_calls,
         long_running=long_running,
         expires_at=expires_at,
+        outside=outside,
         actor_user_id=actor_user_id,
         name=name,
         token_hash=hash_token(plaintext),

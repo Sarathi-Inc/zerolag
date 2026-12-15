@@ -505,9 +505,12 @@ async def with_memory(ctx: jobs.JobContext, tools: list[jobs.JobTool]) -> tuple[
 
 
 async def build(ctx: jobs.JobContext) -> jobs.JobSpec:
-    tools, section = await with_memory(ctx, base_tools(ctx.app))
+    tools = base_tools(ctx.app)
+    if ctx.outside:  # an outside task (a personal token's): it can't offer the person a card
+        tools = [t for t in tools if t.name != PROPOSE_EMPLOYEE]
+    tools, section = await with_memory(ctx, tools)
     return jobs.JobSpec(
-        system_prompt=system_prompt(section),
+        system_prompt=system_prompt(section, outside=ctx.outside),
         tools=tools,
         wrap_result=wrap_result,
         around_tool=around_tool,

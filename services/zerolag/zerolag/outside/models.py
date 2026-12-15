@@ -1,7 +1,8 @@
-"""Outside access: keys, tasks, task events and webhook deliveries.
+"""Outside access: keys, personal tokens, tasks, task events and webhook deliveries.
 
-Software outside Zerolag gives an AI employee tasks over REST with a key. A task's input and
-result are stored sealed (Fernet): they hold the caller's data.
+Software outside Zerolag gives an AI employee tasks over REST with a key; the owner's own AI
+tools reach their employees (and Delegate) with a personal token. A task's input, result and
+question are stored sealed (Fernet): they hold the caller's data.
 """
 
 from datetime import UTC, datetime
@@ -31,6 +32,9 @@ TaskStatus = Literal[
 TaskEventKind = Literal["status", "tool_call", "cost"]
 WebhookEvent = Literal["waiting", "ended"]
 
+# How an outside task's key or token is named on approval cards, Work runs and Delegate history.
+FROM_OUTSIDE = "From outside · "
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -50,7 +54,31 @@ class EmployeeKey(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
+class PersonalToken(Base):
+    """The owner's own token (`zlp_…`) for Zerolag's MCP server: shown once, stored hashed,
+    always expiring. It reaches every employee of the owner's, or the chosen ones, and
+    Delegate when `delegate` is on."""
+
+    __tablename__ = "personal_tokens"
+    __table_args__ = (Index("ix_personal_tokens_owner_id", "owner_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ptk"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(60))
+    token_hash: Mapped[str] = mapped_column(String, unique=True)
+    all_employees: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    employee_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # Employee.id values
+    delegate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
 class EmployeeTask(Base):
+    """A task from outside: started by an employee key (`key_id`, always with its employee)
+    or by a personal token (`token_id`; no `employee_id` means a Delegate task)."""
+
     __tablename__ = "employee_tasks"
     __table_args__ = (
         CheckConstraint(
@@ -58,16 +86,30 @@ class EmployeeTask(Base):
             "'stopped','expired')",
             name="ck_employee_tasks_status",
         ),
+        CheckConstraint(
+            "(key_id IS NULL) <> (token_id IS NULL)", name="ck_employee_tasks_one_caller"
+        ),
+        CheckConstraint(
+            "employee_id IS NOT NULL OR token_id IS NOT NULL", name="ck_employee_tasks_employee"
+        ),
         UniqueConstraint("key_id", "idempotency_key", name="uq_employee_tasks_key_id_idem"),
+        UniqueConstraint("token_id", "idempotency_key", name="uq_employee_tasks_token_id_idem"),
         Index(
             "ix_employee_tasks_employee_id_status_created_at", "employee_id", "status", "created_at"
         ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("etk"))
-    employee_id: Mapped[str] = mapped_column(ForeignKey("employees.id", ondelete="CASCADE"))
+    employee_id: Mapped[str | None] = mapped_column(
+        ForeignKey("employees.id", ondelete="CASCADE"), default=None
+    )
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    key_id: Mapped[str] = mapped_column(ForeignKey("employee_keys.id", ondelete="CASCADE"))
+    key_id: Mapped[str | None] = mapped_column(
+        ForeignKey("employee_keys.id", ondelete="CASCADE"), default=None
+    )
+    token_id: Mapped[str | None] = mapped_column(
+        ForeignKey("personal_tokens.id", ondelete="CASCADE"), default=None
+    )
     thread_id: Mapped[str | None] = mapped_column(
         ForeignKey("assistant_threads.id", ondelete="SET NULL"), default=None
     )
@@ -80,6 +122,7 @@ class EmployeeTask(Base):
     idempotency_key: Mapped[str | None] = mapped_column(String, default=None)
     webhook_url: Mapped[str | None] = mapped_column(String, default=None)
     result_json: Mapped[str | None] = mapped_column(Text, default=None)  # Fernet ciphertext
+    question_json: Mapped[str | None] = mapped_column(Text, default=None)  # Fernet ciphertext
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     notified_waiting: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

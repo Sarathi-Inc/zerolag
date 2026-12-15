@@ -27,7 +27,7 @@ from typing import Any
 
 from jsonschema import exceptions as js_exceptions
 from jsonschema import validators
-from sqlalchemy import and_, delete, func, select, text, update
+from sqlalchemy import and_, delete, exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +36,7 @@ from zerolag.connections import crypto
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem, StandingPermission
 from zerolag.connections.provider import ConnectionProvider
+from zerolag.proxy.tokens import OUTSIDE_DELEGATE, ModelToken
 
 MAX_ITEMS = 50
 MAX_PENDING_PER_AGENT = 20
@@ -188,6 +189,26 @@ def _same_agent(agent_id: str | None):
     return Approval.agent_id.is_(None) if agent_id is None else Approval.agent_id == agent_id
 
 
+async def is_outside_delegate(db: AsyncSession, token_id: str | None) -> bool:
+    """True if `token_id` is a Delegate outside job's token (a personal token's task)."""
+    if token_id is None:
+        return False
+    purpose = await db.scalar(select(ModelToken.purpose).where(ModelToken.id == token_id))
+    return purpose == OUTSIDE_DELEGATE
+
+
+async def _same_caller(db: AsyncSession, token_id: str | None) -> Any:
+    """Which pending cards a new request may share. Every Delegate job has the Assistant's
+    agent id, so a Delegate outside job's card is its token's alone: it shares only its own
+    token's cards, and no other request is merged onto one."""
+    if await is_outside_delegate(db, token_id):
+        return Approval.token_id == token_id
+    outside_card = exists().where(
+        ModelToken.id == Approval.token_id, ModelToken.purpose == OUTSIDE_DELEGATE
+    )
+    return ~outside_card
+
+
 async def create(
     db: AsyncSession,
     *,
@@ -238,6 +259,7 @@ async def create(
                 live,
                 Approval.dedupe_key == key,
                 Approval.requested_by.is_not_distinct_from(requested_by),
+                await _same_caller(db, token_id),
             )
             .order_by(Approval.created_at)
         )
@@ -590,8 +612,11 @@ async def settle_login_requests(
             )
         )
     ).all()
+    # Delegate over a personal token: the approval lets that one job use the login (the browser
+    # checks it there) and never becomes a standing permission.
+    once = await is_outside_delegate(db, approval.token_id)
     for item in items:
-        if await grant_login(db, owner_id, approval.agent_id, item, settings):
+        if once or await grant_login(db, owner_id, approval.agent_id, item, settings):
             item.status = "ok"
         else:
             item.status = "error"

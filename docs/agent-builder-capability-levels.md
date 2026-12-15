@@ -103,6 +103,8 @@ For each level:
 > notice, and provider webhooks, are not built yet.
 >
 > **Outside access (2026-12-15):** AI employees take tasks from your software and agents over REST, MCP and A2A with their own keys; actions still wait for your approval.
+>
+> **Personal tokens (2026-12-15):** your own AI tools (Claude Code and other MCP clients) reach your AI employees, and with a switch Delegate, through Zerolag's MCP server at `/mcp` with a personal token; spend counts toward the agents' share.
 
 **Agent can**
 - Connect to apps like Gmail, using the user's login.

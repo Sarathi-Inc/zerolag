@@ -41,7 +41,7 @@ from zerolag.connections.service import (
     refusal_for,
 )
 from zerolag.knowledge.tool import project_id_for
-from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken
+from zerolag.proxy.tokens import AGENT_PURPOSES, OUTSIDE_DELEGATE, ModelToken
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.registry import ToolContext, ToolDef, ToolResult, register
 
@@ -405,7 +405,9 @@ async def app_actions(request: Request, token: ModelToken, app_slug: str) -> Too
 
 
 async def _calls_last_minute(db: AsyncSession, token: ModelToken) -> int:
-    """App calls by this agent (or dev token) in the last minute: app_run and app_propose."""
+    """App calls by this agent (or dev token) in the last minute: app_run and app_propose.
+    An agent's outside callers' jobs and its own work are counted apart (the token's
+    `outside`), so outside work can't use up the owner's own budget."""
     stmt = (
         select(func.count())
         .select_from(ToolEvent)
@@ -416,7 +418,9 @@ async def _calls_last_minute(db: AsyncSession, token: ModelToken) -> int:
         )
     )
     if token.agent_id is not None:
-        stmt = stmt.where(ToolEvent.agent_id == token.agent_id)
+        stmt = stmt.join(ModelToken, ModelToken.id == ToolEvent.token_id).where(
+            ToolEvent.agent_id == token.agent_id, ModelToken.outside.is_(token.outside)
+        )
     else:
         stmt = stmt.where(ToolEvent.token_id == token.id)
     return int(await db.scalar(stmt) or 0)
@@ -431,7 +435,10 @@ async def _admit(request: Request, token: ModelToken, reads: int = 0) -> list[st
     or None when the call is refused (then nothing is written).
     """
     async with request.app.state.sessionmaker() as db:
+        # One lock per count: outside callers' jobs and the owner's own work apart.
         key = f"app_run:{token.owner_id}:{token.agent_id or token.id}"
+        if token.outside:
+            key += ":outside"
         await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
         if await _calls_last_minute(db, token) + reads > APP_RUN_MINUTE_LIMIT:
             return None
@@ -704,7 +711,11 @@ async def app_run(request: Request, token: ModelToken, data: dict) -> ToolResult
     risk = gated.risk
     helper = _helper(token)
     standing = False
-    if risk != "read" and not helper:
+    # Delegate over a personal token never uses "always allow": every write, send, delete or
+    # pay it tries gets a fresh card. (An employee key's task keeps its employee's standing
+    # permissions, as the owner set them for that employee.) A collaborator's action never
+    # uses one either: it always waits for the owner.
+    if risk != "read" and not helper and token.purpose != OUTSIDE_DELEGATE:
         async with sm() as db:
             standing = await approvals.allowed_by_standing(
                 db, token.owner_id, token.agent_id, app_slug, action, risk

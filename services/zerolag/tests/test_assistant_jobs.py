@@ -910,8 +910,9 @@ async def test_an_outside_job_on_a_paused_employee_is_refused(running, tools):
         )
     with pytest.raises(LookupError):
         await _start(app, owner, chat, agent_id=agent, outside=True)
-    with pytest.raises(LookupError):
-        await _start(app, owner, thread, outside=True)  # Delegate's thread
+    with pytest.raises(ValueError):  # no employee: only Delegate's kind may run outside
+        await _start(app, owner, thread, outside=True)
+    # (Delegate's chat thread used for an outside job: test_outside_delegate.py.)
     async with app.state.sessionmaker() as db:
         await db.execute(
             update(Employee).where(Employee.project_id == agent).values(status="paused")

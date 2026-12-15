@@ -12,20 +12,26 @@ and no-store headers.
 
 With `require_key=False` (the public agent card) it only checks the employee exists with
 outside access on: GET only, no key, no body, no rate limit.
+
+With `mode="token"` (Zerolag's own MCP server at `/mcp`) there is no slug: the bearer is a
+personal token (`tokens.authenticate`, its last use committed), the minute limit counts by
+the token's id, and the caller is a `TokenCaller`. Each mode takes only its own kind: an
+employee key on `/mcp`, or a personal token on `/employees/<slug>/…`, is refused (401).
 """
 
 from collections.abc import Awaitable, Callable, MutableMapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from starlette.requests import Request
 
 from zerolag.employees.models import Employee
-from zerolag.outside import routes
+from zerolag.outside import routes, tokens
+from zerolag.outside.intake import RETRY_AFTER_S, TOO_FAST_TOKEN
 from zerolag.outside.keys import NOT_FOUND, OutsideRefused
-from zerolag.outside.models import EmployeeKey
+from zerolag.outside.models import EmployeeKey, PersonalToken
 from zerolag.runtime.proxy import SLUG
 
 Message = MutableMapping[str, Any]
@@ -44,13 +50,31 @@ class Caller:
     slug: str
 
 
-CALLER: ContextVar[Caller] = ContextVar("outside_caller")
-STATE_KEY = "outside_caller"  # scope["state"][STATE_KEY] holds the same Caller
+@dataclass(frozen=True)
+class TokenCaller:
+    token: PersonalToken
+    owner_id: str
+
+
+CALLER: ContextVar[Caller | TokenCaller] = ContextVar("outside_caller")
+STATE_KEY = "outside_caller"  # scope["state"][STATE_KEY] holds the same caller
 
 
 def caller() -> Caller:
-    """The key calling right now. Raises LookupError outside a guarded call."""
-    return CALLER.get()
+    """The key calling right now. Raises LookupError outside a key-guarded call (a token's
+    call included)."""
+    found = CALLER.get()
+    if isinstance(found, Caller):
+        return found
+    raise LookupError(STATE_KEY)
+
+
+def token_caller() -> TokenCaller:
+    """The personal token calling right now. Raises LookupError outside a token-guarded call."""
+    found = CALLER.get()
+    if isinstance(found, TokenCaller):
+        return found
+    raise LookupError(STATE_KEY)
 
 
 def caller_from_scope(scope: MutableMapping[str, Any]) -> Caller:
@@ -99,10 +123,32 @@ def _replay(body: bytes, receive: Receive) -> Receive:
     return replay
 
 
+async def _key_caller(request: Request, slug: str) -> Caller:
+    employee, key = await routes._caller(request, slug)
+    return Caller(employee=employee, key=key, slug=slug)
+
+
+async def _token_caller(request: Request) -> TokenCaller:
+    app = request.app
+    token = await tokens.authenticate_and_commit(app, routes._bearer(request))
+    if not routes._rate_ok(app, token.id):  # ids differ by prefix: one count with keys' is safe
+        raise OutsideRefused(429, TOO_FAST_TOKEN, RETRY_AFTER_S)
+    return TokenCaller(token=token, owner_id=token.owner_id)
+
+
 class KeyGuard:
-    def __init__(self, inner: ASGIApp, *, require_key: bool = True) -> None:
+    def __init__(
+        self,
+        inner: ASGIApp,
+        *,
+        require_key: bool = True,
+        mode: Literal["key", "token"] = "key",
+    ) -> None:
+        if mode == "token" and not require_key:
+            raise ValueError("a token guard always needs its token")
         self.inner = inner
         self.require_key = require_key
+        self.mode = mode
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Receive, send: Send):
         kind = scope["type"]
@@ -115,18 +161,20 @@ class KeyGuard:
         if kind != "http":
             raise RuntimeError(f"KeyGuard refuses {kind!r} scopes.")
         send = _with_headers(send)
-        slug = _slug(scope)
         request = Request(scope, receive)
         if not self.require_key:
-            await self._card(scope, receive, send, request, slug)
+            await self._card(scope, receive, send, request, _slug(scope))
             return
         try:
-            employee, key = await routes._caller(request, slug)
+            who: Caller | TokenCaller
+            if self.mode == "token":
+                who = await _token_caller(request)
+            else:
+                who = await _key_caller(request, _slug(scope))
             body = await routes._raw_body(request)
         except OutsideRefused as exc:
             await routes._refused(exc)(scope, receive, send)
             return
-        who = Caller(employee=employee, key=key, slug=slug)
         state = scope.get("state")
         if state is None:
             state = scope["state"] = {}
