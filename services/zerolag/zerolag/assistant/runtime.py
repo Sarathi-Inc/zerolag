@@ -390,6 +390,28 @@ def running(app: Any) -> bool:
     return _rt is not None and _rt.app is app
 
 
+def current_app() -> Any | None:
+    """The app whose jobs this process runs (for observers, which get only a job id)."""
+    return _rt.app if _rt is not None else None
+
+
+def run_detached(coro: Awaitable[Any]) -> None:
+    """Run `coro` on the running loop in a clean context (never inside the calling step's
+    workflow context), without waiting for it. Its failure is logged; a shutdown cancels it."""
+    import contextvars
+
+    async def logged() -> None:
+        try:
+            await coro
+        except Exception:
+            log.exception("a detached job task failed")
+
+    task = asyncio.get_running_loop().create_task(logged(), context=contextvars.Context())
+    if _rt is not None:
+        _rt.tasks.add(task)
+        task.add_done_callback(_rt.tasks.discard)
+
+
 class JobRefused(Exception):
     """A plain sentence that is safe to show (too many jobs, not available)."""
 
@@ -1330,7 +1352,8 @@ async def launch(
     # Register the job kinds (`assistant` and its waiters, `employee`).
     import zerolag.assistant.tools
     import zerolag.employees.routines
-    import zerolag.employees.spec  # noqa: F401
+    import zerolag.employees.spec
+    import zerolag.outside.tasks  # noqa: F401  (its observer and drain tick)
 
     loop = asyncio.get_running_loop()
     rt = _Runtime(app, poll_fast_s, poll_slow_s, poll_fast_for_s)
