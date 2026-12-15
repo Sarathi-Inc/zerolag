@@ -58,6 +58,9 @@ export const checkText = (warnings: string[]) => `Checked against your tests: ${
 /** Said next to the time of a change the agent made by itself (a rollback). */
 export const BY_ITSELF = "by itself";
 
+/** Said of a change someone the agent is shared with made. */
+export const BY_COLLABORATOR = "by a collaborator";
+
 /** Fired on `window` after something outside the list (Undo in Self-improvement) changed the
  *  agent's versions: the list reads them again. */
 export const CHANGES_EVENT = "zerolag:changes";
@@ -108,8 +111,10 @@ function VersionItem({
   canRevert,
   goBack,
   onRevert,
+  byCollaborator,
 }: {
   v: AgentVersion;
+  byCollaborator: boolean;
   current: boolean;
   live: boolean;
   busy: boolean;
@@ -129,6 +134,7 @@ function VersionItem({
           {/* an AI employee's version has no build, so no build test results */}
           {employee ? relativeTime(v.createdAt) : `${relativeTime(v.createdAt)} · ${testsText(v)}`}
         </p>
+        {byCollaborator ? <p className="text-[13px] text-muted">By a collaborator</p> : null}
         {v.improvement ? <ImprovementDetails i={v.improvement} /> : null}
         {v.check && v.check.warnings.length > 0 ? (
           <div className="mt-1 flex flex-col gap-1 text-[13px] text-warning">
@@ -172,16 +178,22 @@ export function ChangesList({
   busy,
   employee = false,
   goBack = false,
+  canRevert = true,
   onRevert,
 }: {
   data: Changes;
   busy: boolean;
   employee?: boolean;
+  /** false for a collaborator: only the owner goes back */
+  canRevert?: boolean;
   /** Learning's wording: "Go back to vN" */
   goBack?: boolean;
   onRevert: (n: number) => void;
 }) {
   const currentPlan = data.versions.find((v) => v.number === data.current)?.planVersion;
+  const collaboratorVersions = new Set(
+    data.changes.filter((c) => c.kind === "version" && c.actor === "collaborator").map((c) => c.versionNumber),
+  );
   type Row = { at: string; node: React.ReactNode };
   const rows: Row[] = [
     ...data.versions.map((v) => ({
@@ -194,7 +206,8 @@ export function ChangesList({
           live={v.number === data.live}
           busy={busy}
           employee={employee}
-          canRevert={!employee || v.planVersion === currentPlan}
+          canRevert={canRevert && (!employee || v.planVersion === currentPlan)}
+          byCollaborator={collaboratorVersions.has(v.number)}
           goBack={goBack}
           onRevert={onRevert}
         />
@@ -212,6 +225,8 @@ export function ChangesList({
                 {c.summary.includes(BY_ITSELF) ? null : ` · ${BY_ITSELF}`} · {relativeTime(c.createdAt)}
                 {c.reason && !c.summary.includes(c.reason) ? <span className="block">{c.reason}</span> : null}
               </>
+            ) : c.actor === "collaborator" ? (
+              <>{`${c.summary} · ${BY_COLLABORATOR} · ${relativeTime(c.createdAt)}`}</>
             ) : (
               <>
                 {c.summary} · {relativeTime(c.createdAt)}
@@ -231,7 +246,16 @@ export function ChangesList({
 /** Learning's versions for an agent Zerolag built or an AI employee: a waiting proposal and
  *  Improve first, then its versions (the "vN" everywhere) with Go back, then its saved tests. A
  *  long-running agent has no improver or saved tests, and says so. */
-export function ProjectChanges({ projectId, template = "chat" }: { projectId: string; template?: string }) {
+export function ProjectChanges({
+  projectId,
+  template = "chat",
+  collaborator = false,
+}: {
+  projectId: string;
+  template?: string;
+  /** the reader is a collaborator: no Go back, no Approve */
+  collaborator?: boolean;
+}) {
   const employee = template === "employee";
   const saved = canImprove(template);
   const [data, setData] = useState<Changes | null>(null);
@@ -296,7 +320,13 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
           <h2 id="proposal-h" className="sr-only">
             Proposal
           </h2>
-          <ImprovePanel projectId={projectId} current={data?.current} onChanges={changed} employee={employee} />
+          <ImprovePanel
+            projectId={projectId}
+            current={data?.current}
+            onChanges={changed}
+            employee={employee}
+            collaborator={collaborator}
+          />
         </section>
       ) : null}
       <section aria-labelledby="chg-h" className="flex flex-col gap-4">
@@ -340,7 +370,7 @@ export function ProjectChanges({ projectId, template = "chat" }: { projectId: st
             body={employee ? "Each approved plan is saved here as a version." : "Each ready build is saved here as a version."}
           />
         ) : (
-          <ChangesList data={data} busy={busy} employee={employee} goBack onRevert={setAsking} />
+          <ChangesList data={data} busy={busy} employee={employee} goBack canRevert={!collaborator} onRevert={setAsking} />
         )}
       </section>
       {saved ? (

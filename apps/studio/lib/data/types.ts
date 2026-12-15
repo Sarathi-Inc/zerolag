@@ -115,11 +115,12 @@ export interface UsageReport {
   /** for one project, `spentUsd` is its own spend today and `accountSpentUsd` the account's (which the cap counts) */
   today: {
     spentUsd: number;
-    accountSpentUsd?: number;
-    capUsd: number;
+    /** null for a collaborator: the owner's account figures stay private */
+    accountSpentUsd?: number | null;
+    capUsd: number | null;
     /** account-wide, even for one project: what deployed agents spent today, and their share of the cap */
-    agentSpentUsd: number;
-    agentCapUsd: number;
+    agentSpentUsd: number | null;
+    agentCapUsd: number | null;
     resetsAt: string;
   };
   /** every UTC day in the window, oldest first, zero-filled */
@@ -288,6 +289,8 @@ export interface DraftMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** a user message a collaborator wrote: their email (the owner's own messages have none) */
+  author?: string;
   checklist?: string[];
   question?: DraftQuestion;
 }
@@ -329,6 +332,12 @@ export interface Build {
   /** the fix round in progress (0 for the first try) */
   round?: number;
 }
+/** Who is looking at a project: its owner, or a collaborator it was shared with. */
+export interface ProjectAccess {
+  role: "owner" | "collaborator";
+  ownerEmail: string;
+}
+
 /** A project in the creation flow, as GET /api/projects/{id} returns it. */
 export interface Draft {
   id: string;
@@ -341,6 +350,8 @@ export interface Draft {
   knowledgeMissing?: string[];
   /** the latest build, or null before the plan is approved */
   build: Build | null;
+  /** the reader's role (a collaborator acts as the owner for this agent, minus owner-only things) */
+  access?: ProjectAccess;
   createdAt: string;
   updatedAt: string;
 }

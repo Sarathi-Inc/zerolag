@@ -49,7 +49,7 @@ export interface Scorecard {
 
 /** Who started an improvement: the owner, or the agent (fixes waiting, weekly check, results
  *  dropped, a rule nobody needed). */
-export type ImprovementTrigger = "owner" | "fixes" | "weekly" | "drift" | "tidy";
+export type ImprovementTrigger = "owner" | "collaborator" | "fixes" | "weekly" | "drift" | "tidy";
 
 export type ImprovementStatus = "running" | "review" | "failed" | "approved" | "discarded";
 

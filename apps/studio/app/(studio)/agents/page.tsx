@@ -3,10 +3,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Bot, CloudOff, Plus, Search } from "lucide-react";
-import { listProjects, type ProjectSummary } from "@/lib/data";
+import { listProjects, listSharedProjects, type ProjectSummary, type SharedProject } from "@/lib/data";
 import { lastOpened, listEmployees, type EmployeeSummary } from "@/lib/employees";
 import { ROSTER_FILTERS, buildRoster, filterRoster, rosterSize, type RosterFilter } from "@/lib/roster";
-import { DeployedRosterRow, EmployeeRosterRow, InProgressRow, RosterHead } from "@/components/studio/agent-row";
+import { DeployedRosterRow, EmployeeRosterRow, InProgressRow, RosterHead, SharedRosterRow } from "@/components/studio/agent-row";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/studio/empty-state";
 import { Input } from "@/components/ui/input";
@@ -49,6 +49,7 @@ function Section({
 export default function Page() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
+  const [shared, setShared] = useState<SharedProject[]>([]);
   const [opened, setOpened] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -60,6 +61,11 @@ export default function Page() {
     listProjects().then(
       (p) => live && setProjects(p),
       () => live && setFailed(true),
+    );
+    // Agents other people shared with me: without that list, mine still show.
+    listSharedProjects().then(
+      (s) => live && setShared(s),
+      () => {},
     );
     // Without the employees list they still show, as deployed agents or drafts.
     listEmployees().then(
@@ -77,6 +83,10 @@ export default function Page() {
 
   const roster = projects ? buildRoster(projects, employees, opened) : null;
   const shown = roster ? filterRoster(roster, filter, query) : null;
+  // Shared agents follow the search; a filter other than All is about my own roster.
+  const q = query.trim().toLowerCase();
+  const sharedShown =
+    filter === "All" ? shared.filter((p) => !q || p.title.toLowerCase().includes(q) || p.ownerEmail.toLowerCase().includes(q)) : [];
 
   return (
     <div className="mx-auto w-full max-w-[1100px] pt-6 pb-16 md:pt-8">
@@ -145,7 +155,7 @@ export default function Page() {
           />
         ) : !roster || !shown ? (
           <Skeleton className="h-40 rounded-card" />
-        ) : rosterSize(roster) === 0 ? (
+        ) : rosterSize(roster) === 0 && shared.length === 0 ? (
           <EmptyState
             icon={Bot}
             title="No agents yet"
@@ -156,7 +166,7 @@ export default function Page() {
               </Link>
             }
           />
-        ) : rosterSize(shown) === 0 ? (
+        ) : rosterSize(shown) === 0 && sharedShown.length === 0 ? (
           <EmptyState icon={Bot} title="No agents match" body="Try a different search or filter." />
         ) : (
           <>
@@ -178,6 +188,13 @@ export default function Page() {
               <Section id="ip-h" title="In progress" note="Drafts, plans and builds" quiet>
                 {shown.inProgress.map((p) => (
                   <InProgressRow key={p.id} project={p} />
+                ))}
+              </Section>
+            ) : null}
+            {sharedShown.length ? (
+              <Section id="sh-h" title="Shared with me" note="Agents other people invited you to help with">
+                {sharedShown.map((p) => (
+                  <SharedRosterRow key={p.id} project={p} />
                 ))}
               </Section>
             ) : null}

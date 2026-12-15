@@ -52,7 +52,13 @@ const LABEL_TEXT: Record<FeedbackLabel, string> = {
 
 /** Who gave it. Never the raw user id. */
 export const whoText = (i: Pick<FeedbackItem, "source">) =>
-  i.source === "owner" ? "You" : i.source === "rollback" ? "Left by a rollback" : "A user";
+  i.source === "owner"
+    ? "You"
+    : i.source === "rollback"
+      ? "Left by a rollback"
+      : i.source === "collaborator"
+        ? "A collaborator"
+        : "A user";
 
 export const ratingText = (r: "up" | "down") => (r === "up" ? "Rated 👍" : "Rated 👎");
 

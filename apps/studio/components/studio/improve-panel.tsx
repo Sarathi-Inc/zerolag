@@ -27,6 +27,9 @@ export const MAX_POLL_FAILURES = 30;
 export const MAX_SENTENCE = 200;
 export const MAX_REASON = 300;
 
+/** Shown to a collaborator in place of Approve. */
+export const OWNER_APPROVES = "Only the agent's owner can approve this change.";
+
 /** Chat and io agents and AI employees learn from feedback. */
 export const canImprove = (template: string) => template === "chat" || template === "io" || template === "employee";
 
@@ -245,7 +248,7 @@ function FeedbackBehind({ imp }: { imp: Improvement }) {
         {imp.feedback.map((i) => (
           <li key={i.id} className="flex flex-col gap-1 px-3 py-2 text-[13px]">
             <p className="text-muted">
-              <span className="font-medium text-text">{i.source === "owner" ? "You" : "A user"}</span>
+              <span className="font-medium text-text">{i.source === "owner" ? "You" : i.source === "collaborator" ? "A collaborator" : "A user"}</span>
               {` · ${i.statusText}`}
             </p>
             {i.correction ? <p className="whitespace-pre-wrap text-text">{i.correction}</p> : null}
@@ -294,6 +297,8 @@ export function triggerText(trigger: string | undefined): string {
       return "Started by itself: it was doing worse on real runs";
     case "tidy":
       return "Started by itself: a rule nobody needed for 90 days";
+    case "collaborator":
+      return "Started by a collaborator";
     default:
       return "Started by you";
   }
@@ -316,9 +321,12 @@ export interface ImprovePanelViewProps {
   employee?: boolean;
   /** the agent, for its builder chat ("Open the builder" on a builder request) */
   projectId?: string;
+  /** the reader is a collaborator: only the owner approves */
+  collaborator?: boolean;
 }
 
-/** What started an improvement the agent started by itself (nothing for the owner's own). */
+/** What started an improvement the agent started by itself, or a collaborator (nothing for the
+ *  owner's own). */
 function ByItself({ imp }: { imp: Improvement }) {
   if (!imp.trigger || imp.trigger === "owner") return null;
   return <p className="text-[13px] text-muted">{triggerText(imp.trigger)}</p>;
@@ -368,7 +376,7 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {warnings.length > 0 ? (
+        {p.collaborator ? null : warnings.length > 0 ? (
           <Button disabled={p.busy} onClick={() => p.onApprove(true)}>
             Approve anyway
           </Button>
@@ -384,7 +392,11 @@ function Review({ imp, p }: { imp: Improvement; p: ImprovePanelViewProps }) {
         ) : null}
         <DiscardBox disabled={p.busy} onDiscard={p.onDiscard} />
       </div>
-      {!imp.canApprove && imp.approveBlocked ? <p className="text-[13px] text-danger">{imp.approveBlocked}</p> : null}
+      {p.collaborator ? (
+        <p className="text-[13px] text-muted">{OWNER_APPROVES}</p>
+      ) : !imp.canApprove && imp.approveBlocked ? (
+        <p className="text-[13px] text-danger">{imp.approveBlocked}</p>
+      ) : null}
     </div>
   );
 }
@@ -475,6 +487,7 @@ export function ImprovePanel({
   current,
   onChanges,
   employee = false,
+  collaborator = false,
 }: {
   projectId: string;
   /** the agent's current version from the Changes list; undefined while it loads */
@@ -482,6 +495,8 @@ export function ImprovePanel({
   onChanges: (c: Changes) => void;
   /** an AI employee: approve never deploys, and the copy names it */
   employee?: boolean;
+  /** the reader is a collaborator: no Approve */
+  collaborator?: boolean;
 }) {
   const [latest, setLatest] = useState<LatestImprovement | null>(null);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
@@ -545,6 +560,7 @@ export function ImprovePanel({
   return (
     <ImprovePanelView
       employee={employee}
+      collaborator={collaborator}
       projectId={projectId}
       latest={latest}
       sentence={sentence}

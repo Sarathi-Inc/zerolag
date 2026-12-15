@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import {
   deployAgent, getDeployment, rollbackDeployment, updateDeployment, type Deployment,
 } from "@/lib/data";
-import { useAgent, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import { useAgent, useIsCollaborator, useProject, useRefreshAgent } from "@/components/studio/agent-context";
+import { OwnerOnly, OWNER_ONLY_DEPLOY } from "@/components/studio/owner-only";
 import { ProjectDeploy } from "@/components/studio/project-deploy";
 import { DeployPanel, DeployProgress } from "@/components/studio/deploy-panel";
 import { EmptyState } from "@/components/studio/empty-state";
@@ -91,5 +92,16 @@ function SamplePage() {
 export default function Page() {
   // a real agent deploys for real; sample agents keep their fixtures
   const project = useProject();
+  const collaborator = useIsCollaborator();
+  if (project && collaborator) {
+    return (
+      <section aria-labelledby="dep-owner-h" className="flex flex-col gap-4">
+        <h2 id="dep-owner-h" className="sr-only">
+          Deploy
+        </h2>
+        <OwnerOnly text={OWNER_ONLY_DEPLOY} />
+      </section>
+    );
+  }
   return project ? <ProjectDeploy project={project} /> : <SamplePage />;
 }

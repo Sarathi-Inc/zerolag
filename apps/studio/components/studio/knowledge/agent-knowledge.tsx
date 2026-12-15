@@ -24,10 +24,11 @@ import { DocumentTable } from "./document-table";
 import { TrySearch } from "./try-search";
 import { UploadZone } from "./upload-zone";
 import { useDocumentPolling } from "./use-document-polling";
+import { OWNER_ONLY_KNOWLEDGE } from "@/components/studio/owner-only";
 
 /** An agent's own documents, the company knowledge it reads (with their switches) and "Try it".
  *  `level` is its headings' level: 3 under Setup's "Knowledge it reads" h2. */
-export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
+export function AgentKnowledge({ level = 2, readOnly = false }: { level?: 2 | 3; readOnly?: boolean } = {}) {
   const Heading = level === 3 ? "h3" : "h2";
   const { id } = useParams<{ id: string }>();
   const [data, setData] = useState<Data | null>(null);
@@ -170,7 +171,11 @@ export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
         <EmptyState
           icon={BookOpen}
           title="This agent has no knowledge yet"
-          body="Upload documents here for this agent alone, or add company collections shared with your other agents. Use the sections below."
+          body={
+            readOnly
+              ? OWNER_ONLY_KNOWLEDGE
+              : "Upload documents here for this agent alone, or add company collections shared with your other agents. Use the sections below."
+          }
         />
       ) : null}
 
@@ -178,19 +183,24 @@ export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
         <Heading id="own-docs-title" className="text-xl font-semibold text-text">
           This agent&apos;s documents
         </Heading>
-        <UploadZone
-          upload={(files, onProgress) => uploadAgentDocuments(id, files, onProgress)}
-          existing={names.length}
-          existingNames={names}
-          onUploaded={refresh}
-        />
+        {readOnly ? (
+          <p className="text-[13px] text-muted">{OWNER_ONLY_KNOWLEDGE}</p>
+        ) : (
+          <UploadZone
+            upload={(files, onProgress) => uploadAgentDocuments(id, files, onProgress)}
+            existing={names.length}
+            existingNames={names}
+            onUploaded={refresh}
+          />
+        )}
         {own.length > 0 ? (
           <DocumentTable
             documents={own}
             onChanged={refresh}
             kbId={data.own?.id}
             caption="This agent's documents"
-            toggle={{
+            readOnly={readOnly}
+            toggle={readOnly ? undefined : {
               isPending: (d) => pending(`doc:${d.id}`),
               isOn: (d) => (d as ChecklistDocument).enabled,
               onChange: (d, on) => void onDocument(d as ChecklistDocument, on),
@@ -207,6 +217,7 @@ export function AgentKnowledge({ level = 2 }: { level?: 2 | 3 } = {}) {
         onConnect={(k) => void onConnect(k)}
         pending={pending}
         level={level}
+        readOnly={readOnly}
       />
 
       <TrySearch key={tryKey} search={(q) => searchAgent(id, q)} level={level} />

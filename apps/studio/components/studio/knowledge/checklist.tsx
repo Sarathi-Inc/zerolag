@@ -17,8 +17,10 @@ function ConnectedBase({
   onBase,
   onDocument,
   pending,
+  readOnly,
 }: {
   kb: Connected;
+  readOnly: boolean;
   pending: (key: string) => boolean;
   onBase: (on: boolean) => void;
   onDocument: (d: ChecklistDocument, on: boolean) => void;
@@ -46,7 +48,7 @@ function ConnectedBase({
             {ready} {ready === 1 ? "document" : "documents"} ready
           </p>
         </div>
-        <Switch checked={kb.enabled} disabled={pending(`kb:${kb.id}`)} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
+        <Switch checked={kb.enabled} disabled={readOnly || pending(`kb:${kb.id}`)} aria-label={`Use ${kb.name}`} onCheckedChange={onBase} />
       </div>
       {open ? (
         <ul id={listId} className="border-t border-border">
@@ -60,7 +62,7 @@ function ConnectedBase({
                   <Switch
                     size="sm"
                     checked={d.enabled}
-                    disabled={!kb.enabled || d.status !== "ready" || pending(`doc:${d.id}`)}
+                    disabled={readOnly || !kb.enabled || d.status !== "ready" || pending(`doc:${d.id}`)}
                     aria-label={`Use ${d.title}`}
                     onCheckedChange={(on) => onDocument(d, on)}
                   />
@@ -85,8 +87,11 @@ export function Checklist({
   onConnect,
   pending,
   level = 2,
+  readOnly = false,
 }: {
   pending: (key: string) => boolean;
+  /** a collaborator: they see what the agent reads, only the owner changes it */
+  readOnly?: boolean;
   /** Its heading's level: 3 when it sits under a page section's h2 (an agent's Setup). */
   level?: 2 | 3;
   connected: Connected[];
@@ -105,11 +110,13 @@ export function Checklist({
         <Heading id="company-knowledge-title" className="text-xl font-semibold text-text">
           Company collections
         </Heading>
-        <Button variant="secondary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          <Plus aria-hidden="true" /> Add a collection
-        </Button>
+        {readOnly ? null : (
+          <Button variant="secondary" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+            <Plus aria-hidden="true" /> Add a collection
+          </Button>
+        )}
       </div>
-      {adding ? (
+      {adding && !readOnly ? (
         <div className="mt-3 rounded-card border border-border bg-surface p-4">
           {choices.length === 0 ? (
             <p className="text-[15px] text-muted">
@@ -148,7 +155,14 @@ export function Checklist({
       ) : (
         <ul className="mt-3 flex flex-col gap-3">
           {connected.map((kb) => (
-            <ConnectedBase key={kb.id} kb={kb} onBase={(on) => onBase(kb.id, on)} onDocument={onDocument} pending={pending} />
+            <ConnectedBase
+              key={kb.id}
+              kb={kb}
+              onBase={(on) => onBase(kb.id, on)}
+              onDocument={onDocument}
+              pending={pending}
+              readOnly={readOnly}
+            />
           ))}
         </ul>
       )}

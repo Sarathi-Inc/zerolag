@@ -31,7 +31,9 @@ export async function getUsageToday(): Promise<UsageToday> {
   return api<UsageToday>("/api/usage/today");
 }
 
-/** What deployed agents have used of their share of today's cap. */
-export function agentShareLine(today: UsageReport["today"]): string {
+/** What deployed agents have used of their share of today's cap; null when the figures are
+ *  hidden (a collaborator never sees the owner's account). */
+export function agentShareLine(today: UsageReport["today"]): string | null {
+  if (today.agentSpentUsd == null || today.agentCapUsd == null) return null;
   return `Deployed agents: ${formatUsd(today.agentSpentUsd)} of ${formatUsd(today.agentCapUsd)} today.`;
 }
