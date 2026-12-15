@@ -91,6 +91,24 @@ async def _ended_task(app, *, status: str = "succeeded"):
     return employee, task
 
 
+async def _ended_task_for(app, employee):
+    async with app.state.sessionmaker() as db:
+        key_id = await db.scalar(select(EmployeeTask.key_id).limit(1))
+        task = EmployeeTask(
+            employee_id=employee.id,
+            owner_id=employee.owner_id,
+            key_id=key_id,
+            status="running",
+            input_json=jobs.seal({"input": "y", "data": None}, app.state.settings),
+            webhook_url=HOOK,
+        )
+        db.add(task)
+        await db.flush()
+        await ot._set_status(db, task, "succeeded", None)
+        await db.commit()
+    return employee, task
+
+
 async def _rows(app, task_id: str) -> list[WebhookDelivery]:
     async with app.state.sessionmaker() as db:
         return list(
@@ -314,6 +332,53 @@ async def test_no_secret_or_access_off_gives_up_without_sending(app):
     await wh.deliver_due(app, T0, resolver=public, client_factory=server.factory())
     assert server.seen == []
     assert all(r.gave_up_at is not None for r in await _rows(app, task.id))
+
+
+async def test_a_secret_that_wont_unseal_gives_up_without_sending(app):
+    employee, task = await _ended_task(app)
+    await _due(app, task.id, T0)
+    async with app.state.sessionmaker() as db:
+        (await db.get(Employee, employee.id)).webhook_secret = "not a sealed value"
+        await db.commit()
+    server = Receiver(200)
+    await wh.deliver_due(app, T0, resolver=public, client_factory=server.factory())
+    assert server.seen == []
+    [row] = await _rows(app, task.id)
+    assert row.gave_up_at is not None and row.delivered_at is None and row.attempts == 0
+    # a secret that unseals but isn't base64 gives up too
+    _employee2, task2 = await _ended_task_for(app, employee)
+    async with app.state.sessionmaker() as db:
+        (await db.get(Employee, employee.id)).webhook_secret = jobs.seal(
+            "whsec_not base64!", app.state.settings
+        )
+        await db.commit()
+    await _due(app, task2.id, T0)
+    await wh.deliver_due(app, T0, resolver=public, client_factory=server.factory())
+    assert server.seen == []
+    [row] = await _rows(app, task2.id)
+    assert row.gave_up_at is not None and row.attempts == 0
+
+
+async def test_a_send_that_raises_counts_and_gives_up_after_seven(app, monkeypatch):
+    _employee, task = await _ended_task(app)
+    await _due(app, task.id, T0)
+
+    async def broken(app_, task_):
+        raise RuntimeError("view failed")
+
+    monkeypatch.setattr(ot, "view", broken)
+    server = Receiver(200)
+    now = T0
+    for attempt, wait in enumerate(wh.BACKOFF_S, start=1):
+        await wh.deliver_due(app, now, resolver=public, client_factory=server.factory())
+        [row] = await _rows(app, task.id)
+        assert row.attempts == attempt and row.gave_up_at is None
+        assert row.next_attempt_at == now + timedelta(seconds=wait)
+        now += timedelta(seconds=wait)
+    await wh.deliver_due(app, now, resolver=public, client_factory=server.factory())
+    [row] = await _rows(app, task.id)
+    assert row.attempts == 7 and row.gave_up_at is not None and row.delivered_at is None
+    assert server.seen == []
 
 
 def test_the_tick_is_registered():

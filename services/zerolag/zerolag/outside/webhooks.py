@@ -23,12 +23,13 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from sqlalchemy import select
 
 from zerolag.assistant import runtime as jobs
+from zerolag.connections.crypto import ConnectionsError
 from zerolag.employees.models import Employee
 from zerolag.outside import tasks as ot
 from zerolag.outside.models import EmployeeTask, WebhookDelivery
@@ -44,6 +45,7 @@ ATTEMPTS = len(BACKOFF_S) + 1
 TIMEOUT_S = 10.0
 PREFIX = "whsec_"
 BATCH = 50
+SENDING = 10  # concurrent sends per tick
 # A claimed delivery is not due again for this long, so a second tick never sends it while
 # the first is still sending (a send takes at most TIMEOUT_S); a crash mid-send retries after.
 CLAIM_S = 300
@@ -189,14 +191,29 @@ async def _claim(app: Any, now: datetime) -> list[str]:
     return ids
 
 
+Outcome = Literal["delivered", "failed", "gave_up"]
+
+
+def _secret_of(employee: Employee, settings: Any) -> str | None:
+    """The employee's webhook secret, or None when it is missing or can't be unsealed or
+    decoded (a delivery then gives up at once: no retry would fix it)."""
+    if not employee.webhook_secret:
+        return None
+    try:
+        secret = jobs.unseal(employee.webhook_secret, settings)
+        _key(secret)
+    except (ConnectionsError, ValueError, TypeError, AttributeError):
+        return None
+    return secret if isinstance(secret, str) else None
+
+
 async def _send_one(
     app: Any,
     delivery_id: str,
-    now: datetime,
     resolver: public_fetch.Resolver,
     client_factory: Callable[[], httpx.AsyncClient] | None,
-) -> None:
-    settings = app.state.settings
+) -> Outcome | None:
+    """Send one delivery; None when it is gone."""
     async with app.state.sessionmaker() as db:
         found = (
             await db.execute(
@@ -207,32 +224,33 @@ async def _send_one(
             )
         ).one_or_none()
     if found is None:
-        return
+        return None
     delivery, task, employee = found
-    secret = None
-    if employee.outside_enabled and employee.webhook_secret and task.webhook_url:
-        secret = jobs.unseal(employee.webhook_secret, settings)
-    status: int | None = None
-    if secret:
-        body = _body(app, delivery.event, await ot.view(app, task), employee.slug)
-        stamp = int(time.time())
-        headers = {
-            "webhook-id": delivery.id,
-            "webhook-timestamp": str(stamp),
-            "webhook-signature": sign(secret, delivery.id, stamp, body),
-        }
-        status = await post(
-            task.webhook_url, body, headers, resolver=resolver, client_factory=client_factory
-        )
-    else:
+    secret = _secret_of(employee, app.state.settings) if employee.outside_enabled else None
+    if not secret or not task.webhook_url:
         log.warning("webhook %s not sent: outside access is off or has no secret", delivery.id)
+        return "gave_up"
+    body = _body(app, delivery.event, await ot.view(app, task), employee.slug)
+    stamp = int(time.time())
+    headers = {
+        "webhook-id": delivery.id,
+        "webhook-timestamp": str(stamp),
+        "webhook-signature": sign(secret, delivery.id, stamp, body),
+    }
+    status = await post(
+        task.webhook_url, body, headers, resolver=resolver, client_factory=client_factory
+    )
+    return "delivered" if status is not None and 200 <= status < 300 else "failed"
+
+
+async def _record(app: Any, delivery_id: str, now: datetime, outcome: Outcome) -> None:
     async with app.state.sessionmaker() as db:
         row = await db.get(WebhookDelivery, delivery_id, with_for_update=True)
         if row is None:
             return
-        if not secret:
+        if outcome == "gave_up":
             row.gave_up_at = now
-        elif status is not None and 200 <= status < 300:
+        elif outcome == "delivered":
             row.attempts += 1
             row.delivered_at = now
         else:
@@ -251,14 +269,24 @@ async def deliver_due(
     client_factory: Callable[[], httpx.AsyncClient] | None = None,
 ) -> None:
     """The minute tick: send every due delivery (claimed first, so two ticks never send one
-    twice at once), each on its own so one failure never holds up the rest."""
+    twice at once), at most SENDING at a time. A send that raises counts as a failed attempt,
+    so every delivery ends delivered or given up."""
     ids = await _claim(app, now)
+    gate = asyncio.Semaphore(SENDING)
 
     async def one(delivery_id: str) -> None:
-        try:
-            await _send_one(app, delivery_id, now, resolver, client_factory)
-        except Exception:
-            log.exception("could not send a webhook")
+        async with gate:
+            try:
+                outcome = await _send_one(app, delivery_id, resolver, client_factory)
+            except Exception as exc:  # noqa: BLE001 - id and type only, never the text
+                log.warning("webhook %s failed: %s", delivery_id, type(exc).__name__)
+                outcome = "failed"
+            if outcome is None:
+                return
+            try:
+                await _record(app, delivery_id, now, outcome)
+            except Exception as exc:  # noqa: BLE001 - id and type only, never the text
+                log.warning("webhook %s not recorded: %s", delivery_id, type(exc).__name__)
 
     await asyncio.gather(*(one(i) for i in ids))
 
