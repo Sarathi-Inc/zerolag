@@ -96,6 +96,7 @@ Founding admins (`ZEROLAG_ADMIN_EMAILS`, for example `you@example.com`) see **Se
 Studio. There they invite people, add or remove admins, set each account's daily and monthly spending
 limit, and disable or re-enable accounts, with no restart. `ZEROLAG_SIGNUP_EMAILS` only seeds the
 invite list once per address at startup; after that the Admin page is the source of truth.
+Only founding admins can change spending limits; other admins can invite, promote and disable.
 `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` sets the default monthly limit (blank = none), and limit messages
 name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the person to ask.
 
@@ -105,8 +106,8 @@ name `ZEROLAG_ADMIN_CONTACT_EMAIL` (blank = the first founding admin) as the per
 a generated Postgres password, secure cookies. Coolify must have these variables:
 
 - `SERVICE_PASSWORD_POSTGRES` (Coolify generates it)
-- `ZEROLAG_ADMIN_EMAILS` (founding admins, comma-separated), `ZEROLAG_ADMIN_CONTACT_EMAIL`
-  (optional; blank = the first founding admin), `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` (optional; blank = no monthly limit)
+- `ZEROLAG_ADMIN_EMAILS` (required: comma-separated founding admins; set it before deploying this version, or sign-up would be open)
+- `ZEROLAG_ADMIN_CONTACT_EMAIL` (optional; blank = the first founding admin), `ZEROLAG_DEFAULT_MONTHLY_CAP_USD` (optional; blank = no monthly limit)
 - `ZEROLAG_SIGNUP_EMAILS` (optional: seeds the invite list once per address at startup)
 - `DOCKER_GID` (required: the Docker socket's group id on the host)
 - `ZEROLAG_SECRET_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZEROLAG_BUILDER_MODEL`,

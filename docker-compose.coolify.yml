@@ -36,8 +36,9 @@ services:
       # Seeds the invite list once per address at startup. After that the Admin page
       # (Settings, Admin) is the source of truth for invites.
       ZEROLAG_SIGNUP_EMAILS: ${ZEROLAG_SIGNUP_EMAILS:-}
-      # Founding admins; blank contact email = the first founding admin.
-      ZEROLAG_ADMIN_EMAILS: ${ZEROLAG_ADMIN_EMAILS:-}
+      # Founding admins. Required: with no admin, invite list and sign-up would be open.
+      # Blank contact email = the first founding admin.
+      ZEROLAG_ADMIN_EMAILS: ${ZEROLAG_ADMIN_EMAILS:?set at least one founding admin email}
       ZEROLAG_ADMIN_CONTACT_EMAIL: ${ZEROLAG_ADMIN_CONTACT_EMAIL:-}
       ZEROLAG_SECRET_KEY: ${ZEROLAG_SECRET_KEY:?set a Fernet key}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -60,7 +61,7 @@ services:
       ZEROLAG_KNOWLEDGE_WARM_MODELS: "true"
     # The Docker socket is root-equivalent on the host: whoever controls the API can start
     # any container. It is mounted on the user's own Coolify host by decision of 2026-12-11,
-    # on condition that sign-up stays invite-only (the invite list).
+    # on condition that sign-up stays invite-only (ZEROLAG_ADMIN_EMAILS is required).
     # The API runs as a non-root user, so it joins the socket's group.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
