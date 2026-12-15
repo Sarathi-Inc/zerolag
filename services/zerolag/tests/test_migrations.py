@@ -6,7 +6,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError as ProgrammingError
@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zerolag.db import Base, import_all_models
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
-MIGRATE_DB = "zerolag_migrate_test"
+MIGRATE_DB = side_db("zerolag_migrate_test")
 
 
 async def _recreate_database(admin_url: str) -> None:

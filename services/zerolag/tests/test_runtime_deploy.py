@@ -1006,3 +1006,26 @@ async def test_build_to_deploy_refuses_a_foreign_or_unready_build(app):
             with pytest.raises(deploy._NotReady):
                 await deploy._build_to_deploy(s, project, False, bad)
     await c.aclose()
+
+
+async def test_rotate_key_restarts_the_running_build_not_a_waiting_change(
+    app, upstream_mock, fake_target, agents
+):
+    c, owner, pid, out = await deployed(app, upstream_mock)
+    running = (await runtime(app, pid)).deployed_build_id
+    files, _ = package()
+    async with app.state.sessionmaker() as s:  # a change built and current, not deployed yet
+        b = Build(project_id=pid, owner_id=owner, prd_version=1, status="ready")
+        s.add(b)
+        await s.flush()
+        s.add_all(BuildFile(build_id=b.id, path=k, content=v) for k, v in files.items())
+        await s.commit()
+        waiting = b.id
+    r, shown = await deploy_now(app, c, pid, {"rotateKey": True})
+    assert r.status_code == 200, r.text
+    assert shown["status"] == "running"
+    assert r.json()["apiKey"] != out["apiKey"]
+    assert (await runtime(app, pid)).deployed_build_id == running != waiting
+    r, _ = await deploy_now(app, c, pid)  # a plain deploy still puts the change live
+    assert (await runtime(app, pid)).deployed_build_id == waiting
+    await c.aclose()

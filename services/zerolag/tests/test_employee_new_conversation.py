@@ -7,7 +7,7 @@ from decimal import Decimal
 import httpx
 import pytest
 import pytest_asyncio
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import select, text
@@ -23,7 +23,7 @@ from zerolag.employees import spec as employee_spec
 from zerolag.employees.models import Employee
 from zerolag.memory.models import Memory
 
-DBOS_DB = "zerolag_dbos_test_new_conversation"
+DBOS_DB = side_db("zerolag_dbos_test_new_conversation")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}
 PW = "correct-horse-battery"

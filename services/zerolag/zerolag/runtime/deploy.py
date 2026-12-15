@@ -259,11 +259,28 @@ class _Plan:
     rollback: bool = False  # the agent's own rollback (never watched)
 
 
+async def _running_build(s: Any, project: Project | None) -> Build | None:
+    """The build the running deployment serves, if it is running."""
+    runtime = (
+        await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
+        if project
+        else None
+    )
+    if runtime is not None and runtime.deployed_status == "running" and runtime.deployed_build_id:
+        return await s.get(Build, runtime.deployed_build_id)
+    return None
+
+
 async def _build_to_deploy(
-    s: Any, project: Project | None, rotate_secret: bool, build_id: str | None = None
+    s: Any,
+    project: Project | None,
+    rotate_secret: bool,
+    build_id: str | None = None,
+    rotate_key: bool = False,
 ) -> Build:
-    """The current build; for a secret rotation, the build that is deployed now; for a
-    revert, the given ready build of this project."""
+    """The current build; for a secret rotation, the build that is deployed now; for a key
+    rotation, the running build when there is one (a change waiting for deploy stays
+    waiting); for a revert, the given ready build of this project."""
     if build_id is not None:
         build = await s.get(Build, build_id) if project else None
         if build is None or project is None or build.project_id != project.id:
@@ -272,18 +289,13 @@ async def _build_to_deploy(
             raise _NotReady
         return build
     if not rotate_secret:
-        build = await agents.current_build(s, project.id) if project else None
+        build = await _running_build(s, project) if rotate_key else None
+        if build is None:
+            build = await agents.current_build(s, project.id) if project else None
         if project is None or project.status != "ready" or build is None:
             raise _NotReady
         return build
-    runtime = (
-        await s.scalar(select(AgentRuntime).where(AgentRuntime.project_id == project.id))
-        if project
-        else None
-    )
-    build = None
-    if runtime is not None and runtime.deployed_status == "running" and runtime.deployed_build_id:
-        build = await s.get(Build, runtime.deployed_build_id)
+    build = await _running_build(s, project)
     if build is None:
         raise _Refused(NOT_DEPLOYED_MESSAGE)
     if await agents.task_of(s, build) is None:
@@ -307,7 +319,7 @@ async def _prepare(
     target = app.state.target
     async with app.state.sessionmaker() as s:
         project = await s.get(Project, project_id)
-        build = await _build_to_deploy(s, project, rotate_secret, build_id)
+        build = await _build_to_deploy(s, project, rotate_secret, build_id, rotate_key)
         assert project is not None
         build_id, owner_id = build.id, project.owner_id
         model = await agents.model_of(s, build)

@@ -7,6 +7,8 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from zerolag.builder.change import latest_approved
+from zerolag.builder.models import Project
 from zerolag.builder.routes import CurrentUser, Json, agent_view
 from zerolag.builder.tools import latest_version
 from zerolag.employees.plan import EMPLOYEE
@@ -23,10 +25,21 @@ from zerolag.generate.build import (
 )
 from zerolag.proxy.limits import for_collaborator
 from zerolag.sharing.access import Agent, actor_of
+from zerolag.versions.store import current_build
 
 router = APIRouter(prefix="/api/projects", tags=["builds"])
 
 EMPLOYEE_NOT_REBUILDABLE = "An AI employee isn't built, so there's nothing to rebuild."
+
+
+async def _plan_to_rebuild(db: Any, project: Project) -> int | None:
+    """The plan version Try again builds: the current version's plan, else the latest approved
+    one. A waiting draft or a failed change's plan is never rebuilt by mistake."""
+    build = await current_build(db, project.id)
+    if build is not None:
+        return build.prd_version
+    approved = await latest_approved(db, project.id)
+    return approved.version if approved is not None else None
 
 
 @router.get("/{project_id}/build")
@@ -52,13 +65,14 @@ async def rebuild(
     latest = await latest_version(db, project.id)
     if latest is not None and latest.data.get("template") == EMPLOYEE:
         raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)
-    if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
+    version = await _plan_to_rebuild(db, project)
+    if project.status not in REBUILD_STATES or version is None:
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
-        await start_build(request.app, db, project, latest.version, actor=actor_of(access))
+        await start_build(request.app, db, project, version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await agent_view(access, project)
+    return await agent_view(access, request.app.state.settings, project)
 
 
 @router.post("/{project_id}/rebuild-template")
@@ -74,12 +88,16 @@ async def rebuild_template(
     latest = await latest_version(db, project.id)
     if latest is not None and latest.data.get("template") == EMPLOYEE:
         raise HTTPException(status_code=409, detail=EMPLOYEE_NOT_REBUILDABLE)
-    if project.status not in REBUILD_STATES or latest is None or latest.approved_at is None:
+    if (
+        project.status not in REBUILD_STATES
+        or latest is None
+        or await _plan_to_rebuild(db, project) is None
+    ):
         raise HTTPException(status_code=409, detail=NOT_REBUILDABLE_MESSAGE)
     try:
         slots, warning, prd_version = await plan_template_rebuild(db, project.id)
         await start_build(request.app, db, project, prd_version, slots, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    out = await agent_view(access, project)
+    out = await agent_view(access, request.app.state.settings, project)
     return {**out, "warning": warning} if warning else out

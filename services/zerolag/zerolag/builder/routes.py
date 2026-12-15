@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.deps import current_user
 from zerolag.accounts.models import User
+from zerolag.builder.change import change_view, has_ready_build, is_built_agent, waiting_change
 from zerolag.builder.loop import BusyError, TurnError, run_turn, turn_running
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import Prd, PrdView, tier_for
@@ -84,6 +85,8 @@ def _iso(dt: datetime) -> str:
 
 
 async def _retitle(db: AsyncSession, project: Project) -> None:
+    if await has_ready_build(db, project.id):  # a built agent keeps its title
+        return
     latest = await latest_version(db, project.id)
     if latest is not None:
         project.title = latest.data["name"]
@@ -112,14 +115,19 @@ def _hide_owner_limit(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-async def _draft(db: AsyncSession, project: Project, collaborator: bool = False) -> dict[str, Any]:
+async def _draft(
+    db: AsyncSession, project: Project, settings: Any, collaborator: bool = False
+) -> dict[str, Any]:
     """The project in the Studio's `Draft` shape; `collaborator`: as one of the agent's
     collaborators sees it (the owner's spending refusals hidden)."""
     latest = await latest_version(db, project.id)
     await db.refresh(project)  # onupdate columns are expired by a flush
     build = await build_summary(db, project.id)
+    change = await change_view(db, project, settings)
     if collaborator and build is not None:
         build["error"] = for_collaborator(build["error"])
+    if collaborator and change is not None:
+        change["error"] = for_collaborator(change["error"])
     return {
         "id": project.id,
         "prompt": project.prompt,
@@ -133,6 +141,8 @@ async def _draft(db: AsyncSession, project: Project, collaborator: bool = False)
         "createdAt": _iso(project.created_at),
         "updatedAt": _iso(project.updated_at),
         "build": build,
+        "change": change,
+        "hasReadyBuild": await has_ready_build(db, project.id),
     }
 
 
@@ -183,7 +193,7 @@ async def create_project(
     await scope.db.commit()  # run_turn works on a committed project
     if prompt:
         await _turn(request, scope, project, prompt)
-    return await _draft(scope.db, project)
+    return await _draft(scope.db, project, request.app.state.settings)
 
 
 @router.get("")
@@ -257,17 +267,21 @@ async def _deployments(db: AsyncSession, project_ids: list[str]) -> dict[str, st
     return {project_id: status for project_id, status in rows}
 
 
-async def agent_view(access: AgentAccess, project: Project | None = None) -> dict[str, Any]:
+async def agent_view(
+    access: AgentAccess, settings: Any, project: Project | None = None
+) -> dict[str, Any]:
     """The draft as the signed-in person sees it, with what they may do on it (`access`)."""
-    out = await _draft(access.scope.db, project or access.project, access.role == "collaborator")
+    out = await _draft(
+        access.scope.db, project or access.project, settings, access.role == "collaborator"
+    )
     out["access"] = {"role": access.role, "ownerEmail": access.owner.email}
     return out
 
 
 @router.get("/{project_id}")
-async def get_project(access: Agent) -> dict[str, Any]:
+async def get_project(access: Agent, request: Request) -> dict[str, Any]:
     """The project, with what the signed-in person may do on it (`access`)."""
-    return await agent_view(access)
+    return await agent_view(access, request.app.state.settings)
 
 
 @router.get("/{project_id}/usage")
@@ -338,7 +352,7 @@ async def send_message(
     project = access.project
     author = access.user.email if access.role == "collaborator" else None
     await _turn(request, access.scope, project, body.text, author)
-    return await agent_view(access, project)
+    return await agent_view(access, request.app.state.settings, project)
 
 
 @router.post("/{project_id}/approve")
@@ -358,6 +372,27 @@ async def approve_project(
     if build_running(project.id) or project.status == "building":
         raise HTTPException(status_code=409, detail=busy_message(project.id))
     latest = await latest_version(db, project.id)
+    if await is_built_agent(db, project):
+        waiting = await waiting_change(db, project.id)
+        if waiting is None or latest is None or waiting.id != latest.id:
+            raise HTTPException(status_code=409, detail=APPROVED_MESSAGE)
+        # A change to a built agent builds beside the live version: the status stays.
+        override = body.model_tier if body else None
+        if override is not None and override != latest.data["modelTier"]["tier"]:
+            latest = await _override_tier(request, db, project, latest, override)
+        latest.approved_at = datetime.now(UTC)
+        try:
+            await start_build(
+                request.app,
+                db,
+                project,
+                latest.version,
+                actor=actor_of(access),
+                keep_status=True,
+            )
+        except BuildConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return await agent_view(access, request.app.state.settings, project)
     if (
         access.role == "collaborator"
         and latest is not None
@@ -392,7 +427,7 @@ async def approve_project(
             from zerolag.autonomy import pools  # pools run agents, which import this module
 
             pools.after_plan_version(request.app, project.id, project.owner_id)
-        return await agent_view(access, project)
+        return await agent_view(access, request.app.state.settings, project)
 
     override = body.model_tier if body else None
     if override is not None and override != latest.data["modelTier"]["tier"]:
@@ -403,7 +438,7 @@ async def approve_project(
         await start_build(request.app, db, project, latest.version, actor=actor_of(access))
     except BuildConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return await agent_view(access, project)
+    return await agent_view(access, request.app.state.settings, project)
 
 
 async def _override_tier(

@@ -13,7 +13,7 @@ from decimal import Decimal
 import httpx
 import pytest
 import pytest_asyncio
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select, text, update
@@ -55,7 +55,7 @@ from zerolag.proxy import limits
 from zerolag.proxy.metering import UsageEvent
 from zerolag.proxy.tokens import ModelToken, authenticate, issue_token
 
-DBOS_DB = "zerolag_dbos_test_employees"
+DBOS_DB = side_db("zerolag_dbos_test_employees")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}
 NOT_ALLOWED = "This agent isn't allowed to use that app."

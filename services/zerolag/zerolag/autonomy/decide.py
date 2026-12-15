@@ -30,6 +30,7 @@ from zerolag.autonomy import notices
 from zerolag.autonomy import store as autonomy_store
 from zerolag.autonomy.models import AgentAutonomy
 from zerolag.autonomy.tidy import TIDY_SENTENCE
+from zerolag.builder.change import held_for_deploy
 from zerolag.builder.models import Project
 from zerolag.employees.identity import NotAnEmployee, load_plan
 from zerolag.feedback.models import FeedbackItem
@@ -69,6 +70,7 @@ FROM_COLLABORATORS = (
 OUTSIDE = "Its rules are about actions that reach outside or about approvals."
 SCORER = "The scorer disagrees with your own ratings."
 TOO_BIG = "It changes too many rules."
+UNDEPLOYED_CHANGE = "Its newest plan change isn't deployed yet, so it asks you first."
 # Not on the always-ask list, but an agent at Automatic still asks then:
 PAUSED = "Improving by itself is paused, so it asks before every change."
 NOT_STANDARD = "It doesn't meet the release standard: {rule}."
@@ -181,7 +183,10 @@ async def _collaborators_in(db: AsyncSession, row: Improvement, ids: list[str]) 
 
 async def ask_reason(db: AsyncSession, row: Improvement, card: dict[str, Any] | None) -> str | None:
     """Why this proposal must ask even at Automatic (the always-ask list), or None. Removing
-    a rule nobody needed (`tidy`) always asks."""
+    a rule nobody needed (`tidy`) always asks, and so does any release while a plan change waits
+    for the owner to redeploy it."""
+    if await held_for_deploy(db, row.project_id):
+        return UNDEPLOYED_CHANGE
     if row.trigger == "tidy":
         return TIDY_SENTENCE
     ids = [str(i) for i in row.feedback_ids or []]

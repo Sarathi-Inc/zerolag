@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
+from zerolag.builder.change import held_for_deploy
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
@@ -37,6 +38,7 @@ NO_VERSION = "Build the agent before improving it."
 REVIEW_WAITING = "Approve or discard the proposal that's waiting first."
 NO_CASES = "Add saved test cases first: Improve needs them to measure the change."
 NO_AGENT = "No such agent."
+HELD = "A change to this agent is waiting for you to redeploy it."
 
 
 class Refused(Exception):
@@ -94,6 +96,8 @@ async def start(app: Any, project_id: str, trigger: str) -> Improvement:
         assert version is not None
         if build is not None and not await on_latest_template(db, build):
             raise Refused(TEMPLATE_FIRST_MESSAGE)
+        if trigger != "owner" and await held_for_deploy(db, project.id):
+            raise Refused(HELD)  # a plan change waits for the owner: no surprise go-live
         if build_running(project.id) or project.status == "building":
             raise Refused(busy_message(project.id))
         if runs.busy(project.id):

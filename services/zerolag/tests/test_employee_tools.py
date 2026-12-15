@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 import pytest
 import pytest_asyncio
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import func, select, text
@@ -44,7 +44,7 @@ from zerolag.employees import tools as et
 from zerolag.employees.models import EmployeeScanPage
 from zerolag.proxy.tokens import issue_token
 
-DBOS_DB = "zerolag_dbos_test_employee_tools"
+DBOS_DB = side_db("zerolag_dbos_test_employee_tools")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}
 FIXTURES = Path(__file__).parent / "fixtures"

@@ -86,8 +86,9 @@ docker compose -p zerolag up -d --build   # Postgres, API :8000, Studio :3000, S
 ```
 
 - `scripts/check` runs the service tests in parallel (8 workers) on the throwaway test Postgres:
-  `docker compose -p zerolag up -d testdb` (port 5433, data in memory; each worker makes its own
-  `zerolag_test_gw<N>` database). Plain `uv run pytest` still uses `zerolag_test` on the dev
+  `docker compose -p zerolag up -d testdb` (port 5433, data in memory; each work tree gets its own
+  `zerolag_test_<id>` database, each worker its own `…_gw<N>`, and side databases are named after
+  them, so runs from several work trees can go at once). Plain `uv run pytest` still uses `zerolag_test` on the dev
   Postgres (localhost:5432), one test at a time; set `ZEROLAG_TEST_DATABASE_URL` to use another.
 - Opt-in markers: `ZEROLAG_LIVE=1` (real model calls, costs money), `ZEROLAG_DOCKER=1`
   (real containers).

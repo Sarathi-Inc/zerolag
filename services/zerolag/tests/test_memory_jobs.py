@@ -13,7 +13,7 @@ from decimal import Decimal
 import pytest
 import pytest_asyncio
 from assistant_jobs_support import ECHO, NO_INPUT
-from conftest import TEST_DB_URL
+from conftest import TEST_DB_URL, side_db
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import select, text
@@ -34,7 +34,7 @@ from zerolag.memory.models import Memory
 from zerolag.memory.recall import HEADER
 from zerolag.tools.registry import REGISTRY, ToolDef, ToolResult, register
 
-DBOS_DB = "zerolag_dbos_test_memory"
+DBOS_DB = side_db("zerolag_dbos_test_memory")
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
 FAST = {"poll_fast_s": 0.05, "poll_slow_s": 0.1, "poll_fast_for_s": 0.2}
 MEMORY_OFF = "Memory is off, so nothing was saved."

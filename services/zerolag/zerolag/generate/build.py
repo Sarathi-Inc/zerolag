@@ -284,12 +284,16 @@ async def start_build(
     prd_version: int,
     slots: dict[str, str] | None = None,
     actor: str = "owner",
+    *,
+    keep_status: bool = False,
 ) -> Build:
     """Set the project `building`, add its Build row, commit, and start the build in the
     background. The caller holds the project row lock and has checked the state. With
     `slots`, the build re-renders them on the current template and makes no builder
     model call. `actor`: who started it ("collaborator" for one of the agent's
-    collaborators), recorded on the version it makes."""
+    collaborators), recorded on the version it makes. With `keep_status` (a change to a
+    built agent) the project keeps its status, so the live version stays usable while the
+    change builds."""
     plan = await db.scalar(
         select(PrdVersion.data).where(
             PrdVersion.project_id == project.id, PrdVersion.version == prd_version
@@ -309,7 +313,8 @@ async def start_build(
             checks=[],
         )
         db.add(build)
-        project.status = "building"
+        if not keep_status:
+            project.status = "building"
         await db.commit()  # the build's own sessions must see the rows
     except BaseException:
         _running.discard(project.id)
@@ -625,8 +630,11 @@ async def _finish(
                     new_version = True
                     plan_version, owner_id = kind == "plan", build.owner_id
             project = await s.get(Project, project_id)
-            if not candidate and project is not None and project.status == "building":
-                project.status = status
+            if not candidate and project is not None:
+                if project.status == "building":
+                    project.status = status
+                elif status == "ready" and project.status == "build_failed":
+                    project.status = "ready"  # a change built on a failed agent made it usable
             await s.commit()
     except Exception:
         log.exception("could not record the outcome of build %s", build_id)

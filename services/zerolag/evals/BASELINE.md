@@ -252,3 +252,11 @@ they exercise; both failures are in the improve run.
 The previous run (`7dd457f`) passed 7 of 7; these two failures are run-to-run variation in the
 improve path, not the Automatic-path changes. The eval budget is spent (about $10.4 in all for
 the day's loop eval work), so no re-run was made. Level 8 stays "built after the pilot".
+
+## Edit built agents (2026-12-15)
+
+After the builder learned to change built chat, io and task agents (an optional "Changing a built
+agent" prompt section, added only for built agents), Sonnet 5.5, plans only, `--no-cache`,
+40 cases: **40/40 (100%), all declines pass, $1.57.** The eval driver only starts new agents, so
+the built-agent path is covered by the service tests (`test_change_turns.py`,
+`test_change_build.py`); this run shows nothing else regressed.
