@@ -540,14 +540,16 @@ async def _identity(app: Any, job_id: str) -> AgentIdentity:
         if held is not None and held[1] > time.monotonic():
             return identity.with_token(held[0])
         spec = await _spec(app, job)
-        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only). An AI
-        # employee's: `employee` tokens (also the agents' share of it).
+        # The Assistant's jobs: `assistant` tokens (the owner's daily cap only), or
+        # `assistant_outside` for its outside tasks (also the agents' share of it, like every
+        # outside caller's spend). An AI employee's: `employee` tokens (also the agents' share).
         kind = await db.scalar(select(Project.kind).where(Project.id == job.agent_id))
-        purpose, name = (
-            ("assistant", "Assistant job")
-            if kind == ASSISTANT_KIND
-            else ("employee", "Employee job")
-        )
+        if kind != ASSISTANT_KIND:
+            purpose, name = "employee", "Employee job"
+        elif job.outside:
+            purpose, name = "assistant_outside", "Assistant outside job"
+        else:
+            purpose, name = "assistant", "Assistant job"
         plaintext, row = await issue_token(
             db,
             job.owner_id,
@@ -609,9 +611,11 @@ async def start_job(
     own cap: at MAX_WAITING_JOBS no new job starts.
 
     `outside`: an outside caller's task. The thread must be an outside one (and an outside
-    job needs one), and the employee active. Outside jobs take at most MAX_OUTSIDE_RUNNING of
-    the running slots (OUTSIDE_BUSY), and have their own waiting caps (OUTSIDE_WAITING_FULL):
-    their waiting jobs never count toward the owner's MAX_WAITING_JOBS."""
+    job needs one), and an employee active. With `agent_id` None it is Delegate's outside
+    task (a personal token's), counted by the outside caps under the Assistant identity.
+    Outside jobs take at most MAX_OUTSIDE_RUNNING of the running slots (OUTSIDE_BUSY), and
+    have their own waiting caps (OUTSIDE_WAITING_FULL): their waiting jobs never count toward
+    the owner's MAX_WAITING_JOBS."""
     if not running(app) or not enabled(app):
         raise JobRefused(NOT_SET_UP)
     if kind not in _KINDS:
@@ -657,9 +661,12 @@ async def start_job(
         )
         if thread is None or thread.agent_id != agent_id or thread.outside != outside:
             raise LookupError("no such thread for this owner and agent")
-        if outside and agent_id is None:
-            raise LookupError("an outside job needs an AI employee")
-        if (thread.routine_id is not None or outside) and status != "active":
+        # An employee's routine or outside task needs it active (Delegate is never paused).
+        if (
+            agent_id is not None
+            and (thread.routine_id is not None or outside)
+            and status != "active"
+        ):
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
             select(AssistantJob.id)
@@ -670,6 +677,8 @@ async def start_job(
         if count("running") >= MAX_RUNNING_JOBS:
             raise JobRefused(TOO_MANY_JOBS)
         if outside:
+            if agent_id is None:  # Delegate's outside task: counted under its identity
+                agent_id = (await ensure_identity(db, owner_id)).agent_id
             if count("running", out=True) >= MAX_OUTSIDE_RUNNING:
                 raise JobRefused(OUTSIDE_BUSY)
             if (

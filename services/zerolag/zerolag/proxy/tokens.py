@@ -29,6 +29,7 @@ Purpose = Literal[
     "knowledge",
     "browser",
     "assistant",
+    "assistant_outside",
     "employee",
     "memory",
     "judge",
@@ -38,9 +39,11 @@ Purpose = Literal[
 # owner's Assistant (in-process only): its spend counts toward the owner's daily cap but not
 # the deployed agents' share of it. `employee` is an AI employee's job (in-process only): it
 # counts toward the agents' share, so a runaway routine can't use up the person's whole day.
-AGENT_PURPOSES = ("agent", "assistant", "employee")
+# `assistant_outside` is the Assistant's outside task (a personal token's): it acts as the
+# Assistant everywhere, but like every outside caller it spends from the agents' share.
+AGENT_PURPOSES = ("agent", "assistant", "assistant_outside", "employee")
 # Purposes whose spend counts toward the agents' share of the daily cap.
-SHARE_PURPOSES = ("agent", "employee")
+SHARE_PURPOSES = ("agent", "assistant_outside", "employee")
 # A builder token lives for one turn (it is revoked when the turn ends); this bounds the
 # damage if one leaks or is never revoked. Far above the longest turn.
 BUILDER_TOKEN_TTL = timedelta(minutes=15)
@@ -87,7 +90,7 @@ class ModelToken(Base):
     __table_args__ = (
         CheckConstraint(
             "purpose IN ('builder','preview','agent','dev','knowledge','browser','assistant',"
-            "'employee','memory','judge','improver')",
+            "'assistant_outside','employee','memory','judge','improver')",
             name="ck_model_tokens_purpose",
         ),
     )
