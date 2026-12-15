@@ -101,6 +101,8 @@ For each level:
 > chat, the Assistant for one-off jobs (shown to people as Delegate since 2026-12-12; the code keeps `assistant`), and AI employees: a role, a chat and routines (schedules
 > or new mail, by polling) that run inside Zerolag. Notification channels beyond the in-app
 > notice, and provider webhooks, are not built yet.
+>
+> **Outside access (2026-12-15):** AI employees take tasks from your software and agents over REST with their own keys; MCP and A2A next; actions still wait for your approval.
 
 **Agent can**
 - Connect to apps like Gmail, using the user's login.

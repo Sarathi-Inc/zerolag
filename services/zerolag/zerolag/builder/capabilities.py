@@ -20,7 +20,10 @@ EMPLOYEES = (
 )
 TOOLS = "Agents that search the web, read pages, fetch public data, calculate and know the date"
 CHECKED = "Every agent is tested against example cases from its plan before it's marked ready."
-USE = "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key."
+USE = (
+    "Deployed agents get a REST API, an MCP server and an A2A agent card, behind an API key. "
+    "AI employees can take tasks from your own software over a REST API, with their own keys."
+)
 HISTORY = "Every run is recorded with its cost."
 MEMORY = (
     "Memory: chat agents remember each of their users across conversations (you choose what "
