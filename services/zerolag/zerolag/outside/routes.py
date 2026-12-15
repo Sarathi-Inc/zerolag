@@ -212,6 +212,40 @@ async def create(slug: str, request: Request) -> Response:
     return _json(await ot.view(app, task), 202)
 
 
+async def page_tasks(
+    app: FastAPI, key: EmployeeKey, statuses: list[str] | None, size: int, cursor: str | None
+) -> tuple[list[EmployeeTask], str | None]:
+    """A page of this key's tasks, newest first, and the cursor of the next page (None on the
+    last). `cursor` is a task id of this key's from the page before; any other is refused."""
+    query = select(EmployeeTask).where(EmployeeTask.key_id == key.id)
+    if statuses:
+        query = query.where(EmployeeTask.status.in_(statuses))
+    async with app.state.sessionmaker() as db:
+        if cursor:
+            after = await db.scalar(
+                select(EmployeeTask.created_at).where(
+                    EmployeeTask.id == cursor, EmployeeTask.key_id == key.id
+                )
+            )
+            if after is None:
+                raise OutsideRefused(400, BAD_CURSOR)
+            query = query.where(
+                (EmployeeTask.created_at < after)
+                | ((EmployeeTask.created_at == after) & (EmployeeTask.id < cursor))
+            )
+        rows = list(
+            (
+                await db.scalars(
+                    query.order_by(EmployeeTask.created_at.desc(), EmployeeTask.id.desc()).limit(
+                        size + 1
+                    )
+                )
+            ).all()
+        )
+    page = rows[:size]
+    return page, (page[-1].id if len(rows) > size else None)
+
+
 @router.get(PREFIX + "/v1/tasks")
 async def list_tasks(
     slug: str,
@@ -231,35 +265,9 @@ async def list_tasks(
             size = 0
         if not 1 <= size <= 100:
             raise OutsideRefused(400, BAD_PAGE_LIMIT)
-        query = select(EmployeeTask).where(EmployeeTask.key_id == key.id)
-        if status:
-            query = query.where(EmployeeTask.status == status)
-        async with app.state.sessionmaker() as db:
-            if cursor:
-                after = await db.scalar(
-                    select(EmployeeTask.created_at).where(
-                        EmployeeTask.id == cursor, EmployeeTask.key_id == key.id
-                    )
-                )
-                if after is None:
-                    raise OutsideRefused(400, BAD_CURSOR)
-                query = query.where(
-                    (EmployeeTask.created_at < after)
-                    | ((EmployeeTask.created_at == after) & (EmployeeTask.id < cursor))
-                )
-            rows = list(
-                (
-                    await db.scalars(
-                        query.order_by(
-                            EmployeeTask.created_at.desc(), EmployeeTask.id.desc()
-                        ).limit(size + 1)
-                    )
-                ).all()
-            )
+        page, next_cursor = await page_tasks(app, key, [status] if status else None, size, cursor)
     except OutsideRefused as exc:
         return _refused(exc)
-    page = rows[:size]
-    next_cursor = page[-1].id if len(rows) > size else None
     return _json({"tasks": [await ot.view(app, t) for t in page], "next_cursor": next_cursor})
 
 

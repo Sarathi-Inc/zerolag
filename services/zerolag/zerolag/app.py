@@ -45,6 +45,7 @@ from zerolag.memory.routes import router as memory_router
 from zerolag.models_catalog.catalog import Catalog
 from zerolag.models_catalog.routes import router as models_router
 from zerolag.models_catalog.routing import load_provider_base_urls, load_provider_keys
+from zerolag.outside import a2a as outside_a2a
 from zerolag.outside import mcp as outside_mcp
 from zerolag.outside import routes as outside_routes
 from zerolag.outside.owner_routes import router as outside_owner_router
@@ -279,6 +280,7 @@ def create_app(
     app.include_router(tools_router)  # outside /api: a zlm_ model token, like the gateway
     app.include_router(agent_proxy.router)  # public, outside /api: the agent's own key applies
     app.router.routes.append(outside_mcp.route(app.state.outside_mcp))  # before REST's catch-all
+    app.router.routes.extend(outside_a2a.build(app))  # the same
     app.include_router(outside_routes.router)  # public, outside /api: an employee key applies
 
     return app
