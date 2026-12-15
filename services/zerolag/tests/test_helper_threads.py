@@ -937,3 +937,59 @@ async def test_collaborator_approves_an_employee_plan_change(app):
         403,
         {"detail": "Only the agent's owner can add knowledge, apps or routines."},
     )
+
+
+# --- fix round 2: the owner's Home and agents list ignore collaborators' tests ----------------
+
+
+async def test_home_and_agents_list_ignore_collaborators_tests(mapp):
+    s = await _shared(mapp)
+    tid = await _helper_thread(s)
+    await _done_job(mapp, tid, HELPER_ASK)
+    failed = await _job_on(mapp, await _row(mapp, AssistantThread, tid), "error", s["hid"])
+    async with mapp.state.sessionmaker() as db:
+        (await db.get(AssistantJob, failed)).ended_at = datetime.now(UTC)
+        await db.commit()
+    rows = {p["id"]: p for p in (await s["owner"].get("/api/projects")).json()}
+    row = rows[s["pid"]]
+    assert row["needs_you"] is False and row["runs_week"] == 0
+    home = (await s["owner"].get("/api/home")).json()
+    assert [i for i in home["feed"] if i["kind"] in ("job_done", "job_error")] == []
+    # the control: the owner's own failed job does need them, and shows on Home
+    owner_thread = await _row(mapp, AssistantThread, s["employee"].chat_thread_id)
+    mine = await _job_on(mapp, owner_thread, "error")
+    async with mapp.state.sessionmaker() as db:
+        (await db.get(AssistantJob, mine)).ended_at = datetime.now(UTC)
+        await db.commit()
+    rows = {p["id"]: p for p in (await s["owner"].get("/api/projects")).json()}
+    assert rows[s["pid"]]["needs_you"] is True
+    home = (await s["owner"].get("/api/home")).json()
+    assert [i["kind"] for i in home["feed"] if i["kind"] in ("job_done", "job_error")] == [
+        "job_error"
+    ]
+
+
+async def test_a_removed_collaborators_late_send_starts_nothing(running):
+    """The route's check passed just before the removal committed: `start_job` checks again
+    under the per-owner lock and refuses."""
+    from zerolag.sharing.models import ProjectCollaborator
+
+    app = running
+    s = await _shared(app)
+    tid = await _helper_thread(s)
+    async with app.state.sessionmaker() as db:
+        await db.delete(await db.get(ProjectCollaborator, (s["pid"], s["hid"])))
+        await db.commit()
+    with pytest.raises(jobs.JobRefused, match="That wasn't found."):
+        await jobs.start_job(
+            app,
+            owner_id=s["oid"],
+            thread_id=tid,
+            kind=employee_spec.KIND,
+            messages=[{"role": "user", "content": "Hi"}],
+            agent_id=s["pid"],
+        )
+    async with app.state.sessionmaker() as db:
+        assert (
+            await db.scalars(select(AssistantJob).where(AssistantJob.thread_id == tid))
+        ).all() == []

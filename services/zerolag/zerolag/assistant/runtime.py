@@ -66,6 +66,7 @@ OUTSIDE_BUSY = "Outside tasks are using all their slots right now."
 OUTSIDE_WAITING_FULL = "Too many outside tasks are waiting for approval."
 HELPER_BUSY = "Collaborators already have 2 test conversations running. Try again in a moment."
 HELPER_WAITING_FULL = "Collaborators have 5 test conversations waiting. Try again later."
+NOT_SHARED = "That wasn't found."  # a helper thread whose collaborator was just removed
 NO_EMPLOYEE = "That AI employee isn't available."
 EMPLOYEE_PAUSED = "This AI employee is paused."
 THREAD_BUSY = "Wait for this job to finish or stop it."
@@ -683,6 +684,10 @@ async def start_job(
             raise LookupError("an outside job needs an AI employee")
         if thread.helper_user_id is not None and (thread.routine_id is not None or outside):
             raise LookupError("a helper thread is a chat")
+        if thread.helper_user_id is not None and not await _still_shared(db, thread):
+            # Checked under the per-owner lock `stop_helper_jobs` also takes: a send that
+            # passed the route's check just before the collaborator was removed starts nothing.
+            raise JobRefused(NOT_SHARED)
         if (thread.routine_id is not None or outside) and status != "active":
             raise JobRefused(EMPLOYEE_PAUSED)
         if one_per_thread and await db.scalar(
@@ -770,6 +775,21 @@ async def request_stop(db: AsyncSession, owner_id: str, job_id: str) -> bool:
     return bool(changed)
 
 
+async def _still_shared(db: AsyncSession, thread: AssistantThread) -> bool:
+    """The helper thread's collaborator still shares its AI employee, and the owner is active."""
+    from zerolag.accounts.models import User
+    from zerolag.sharing.models import ProjectCollaborator
+
+    shared = await db.scalar(
+        select(ProjectCollaborator.user_id).where(
+            ProjectCollaborator.project_id == thread.agent_id,
+            ProjectCollaborator.user_id == thread.helper_user_id,
+        )
+    )
+    owner = await db.get(User, thread.owner_id)
+    return shared is not None and owner is not None and owner.disabled_at is None
+
+
 async def stop_helper_jobs(
     db: AsyncSession, owner_id: str, agent_id: str, helper_user_id: str
 ) -> list[str]:
@@ -779,6 +799,10 @@ async def stop_helper_jobs(
     owner. Returns the job ids. The caller commits."""
     from zerolag.browser import runs as browser_runs
 
+    # The lock `start_job` counts under: a helper job is either started before this looks
+    # (and stopped here) or refused there once the removal commits.
+    key = f"assistant_jobs:{owner_id}"
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
     found = list(
         (
             await db.scalars(

@@ -255,6 +255,7 @@ async def _start(
             jobs.NO_EMPLOYEE: 404,
             jobs.HELPER_BUSY: 429,
             jobs.HELPER_WAITING_FULL: 429,
+            jobs.NOT_SHARED: 404,
         }.get(str(exc), 503)
         raise HTTPException(status_code=status, detail=str(exc)) from exc
 

@@ -418,6 +418,7 @@ async def _feed(db: Db, owner: User, since: datetime, delegate: str | None) -> l
             Employee.owner_id == owner.id,
             AssistantJob.status.in_(("done", "error")),
             AssistantJob.ended_at >= since,
+            ~on_helper_thread(),  # a collaborator's test isn't the employee's work
         ),
         select(
             latest.c.ended_at,

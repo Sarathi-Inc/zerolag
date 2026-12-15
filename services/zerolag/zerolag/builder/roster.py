@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from zerolag.assistant.models import AssistantJob
+from zerolag.assistant.models import AssistantJob, on_helper_thread
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.connections.models import Approval
 from zerolag.employees.models import Employee
@@ -99,6 +99,7 @@ async def _jobs_done(
             AssistantJob.agent_id.in_(ids),
             AssistantJob.status == "done",
             AssistantJob.ended_at >= since,
+            ~on_helper_thread(),  # as Home's week card: collaborators' tests left out
         )
         .group_by(AssistantJob.agent_id)
     )
@@ -159,6 +160,7 @@ async def _needs_you(db: AsyncSession, owner_id: str, ids: list[str]) -> set[str
             AssistantJob.owner_id == owner_id,
             Employee.owner_id == owner_id,
             AssistantJob.agent_id.in_(ids),
+            ~on_helper_thread(),  # a collaborator's failed test doesn't need the owner
         )
         .ext(distinct_on(AssistantJob.agent_id))
         .order_by(AssistantJob.agent_id, AssistantJob.created_at.desc())
