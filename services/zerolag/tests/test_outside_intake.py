@@ -57,3 +57,16 @@ async def test_own_task_hides_another_keys_task(running_app, outside_employee_ke
     with pytest.raises(OutsideRefused) as e:
         await intake.own_task(running_app, other, task.id)
     assert (e.value.status, e.value.sentence) == (404, NO_TASK)
+
+
+async def test_start_answers_a_repeated_idempotency_key_past_the_hourly_limit(
+    running_app, settings_low_limits, outside_employee_key
+):
+    employee, key, _ = outside_employee_key
+    first = await intake.start(running_app, employee, key, {"input": "Sort."}, "k")
+    await intake.start(running_app, employee, key, {"input": "Sort."}, None)  # limit is 2
+    with pytest.raises(OutsideRefused) as e:
+        await intake.start(running_app, employee, key, {"input": "Sort."}, "new")
+    assert e.value.status == 429
+    again = await intake.start(running_app, employee, key, {"input": "Sort."}, "k")
+    assert again.id == first.id
