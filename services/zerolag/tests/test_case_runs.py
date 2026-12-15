@@ -123,7 +123,7 @@ async def test_judge_unreachable_is_a_failure(app, upstream_mock):
 
 
 async def test_cap_error_fails_the_run_with_the_cap_sentence(app, upstream_mock):
-    cap = "You've reached today's spend limit of $1.00. It resets at 00:00 UTC."
+    cap = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
     c, pid = await _setup(app, upstream_mock, Judge(error=ModelError(cap)), (JUDGE,))
     body = await _run(c, pid)
     assert body["status"] == "failed" and body["error"] == cap

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
 from zerolag.builder.client import builder_client
-from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, _request_extras, _tool_result
+from zerolag.builder.loop import ERROR_MESSAGE, _request_extras, _tool_result
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.builder.prd import PrdView
 from zerolag.builder.prompt import generation_prompt
@@ -54,7 +54,7 @@ from zerolag.generate.runner import (
 from zerolag.generate.task_runner import _shown as _task_shown
 from zerolag.generate.task_runner import run_task_cases
 from zerolag.knowledge.plan import connect_plan, has_ready_documents
-from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.limits import limit_message
 from zerolag.proxy.tokens import BUILDER_TOKEN_TTL, TASK_BUILD_TOKEN_TTL, ModelToken
 from zerolag.versions.models import AgentVersion
 from zerolag.versions.store import add_version, current_build, current_version, plan_summary
@@ -1000,15 +1000,13 @@ async def _failed(
 
 
 async def _cap_or_error(app: FastAPI, owner_id: str) -> str:
-    """The cap message when the daily cap refused the call; otherwise (a provider rate
-    limit passed through) the generic error. Never raises."""
+    """The spending refusal (with the admin contact) when a limit refused the call;
+    otherwise (a provider rate limit passed through) the generic error. Never raises."""
     try:
         async with app.state.sessionmaker() as s:
             user = await s.get(User, owner_id)
-            if user is not None:
-                cap = effective_cap(user, app.state.settings)
-                if await spent_today(s, owner_id, datetime.now(UTC)) >= cap:
-                    return CAP_MESSAGE.format(cap=f"{cap:.2f}")
+            if message := await limit_message(s, user, app.state.settings, datetime.now(UTC)):
+                return message
     except Exception:
         log.exception("could not check the daily cap for %s", owner_id)
     return ERROR_MESSAGE

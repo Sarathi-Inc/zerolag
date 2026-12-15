@@ -20,7 +20,6 @@ import socket
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +32,7 @@ from zerolag.ids import new_id
 from zerolag.knowledge.models import IngestJob, KbSetting, OntologySuggestion
 from zerolag.knowledge.ontology import active_ontology
 from zerolag.knowledge.scope import carry_switches
-from zerolag.proxy.limits import cap_sentence, effective_cap, spent_today
+from zerolag.proxy.limits import limit_message
 from zerolag.proxy.tokens import ModelToken, issue_token
 from zerolag_knowledge.graph.store import delete_document
 from zerolag_knowledge.ingest import pipeline
@@ -361,15 +360,10 @@ async def revoke_token(app: FastAPI, token_id: str) -> None:
 
 
 async def _cap_reached(app: FastAPI, account_id: str) -> str | None:
-    """The gateway's own cap sentence when today's cap is used up."""
+    """The spending refusal (with the admin contact) when the account may not spend now."""
     async with app.state.sessionmaker() as s:
         user = await s.get(User, account_id)
-        if user is None:
-            return None
-        cap: Decimal = effective_cap(user, app.state.settings)
-        if await spent_today(s, account_id, datetime.now(UTC)) >= cap:
-            return cap_sentence(cap)
-    return None
+        return await limit_message(s, user, app.state.settings, datetime.now(UTC))
 
 
 class _Watch:

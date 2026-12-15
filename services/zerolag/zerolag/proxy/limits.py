@@ -1,9 +1,12 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zerolag.accounts.admin import disabled_sentence
 from zerolag.accounts.models import User
 from zerolag.config import Settings
 from zerolag.proxy.metering import UsageEvent
@@ -11,6 +14,77 @@ from zerolag.proxy.tokens import AGENT_PURPOSES, SHARE_PURPOSES, ModelToken
 from zerolag.tools.models import ToolEvent
 
 _QUANTUM = Decimal("0.000001")
+
+# The model gateway's 429 names the refusal's code in this header; the tool gateway's
+# refusal body carries it as "code".
+LIMIT_HEADER = "x-zerolag-limit"
+
+LimitCode = Literal["daily_limit", "monthly_limit", "agent_share_limit", "account_disabled"]
+
+DISABLED = "This account is disabled."
+_DAILY = "You've reached your daily spending limit of "
+_MONTHLY = "You've reached your monthly spending limit of "
+_SHARE = "Deployed agents have used their share of today's limit "
+# Every refusal sentence starts with one of these (the amounts and times come after).
+LIMIT_PREFIXES = (_DAILY, _MONTHLY, _SHARE, DISABLED)
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why spending is refused. `sentence` is the public form: never the contact email."""
+
+    code: LimitCode
+    sentence: str
+    resets_at: datetime | None
+
+
+def renews_in(at: datetime, now: datetime) -> str:
+    """How long until `at`: "{d} d {h} h", "{h} h {m} m" or "{m} m", at least "1 m"."""
+    minutes = max(int((at - now).total_seconds()) // 60, 1)
+    days, rest = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rest, 60)
+    if days:
+        return f"{days} d {hours} h"
+    if hours:
+        return f"{hours} h {mins} m"
+    return f"{mins} m"
+
+
+def _when(at: datetime, now: datetime) -> str:
+    """`00:00 UTC on 16 Dec (in 3 h 12 m)`, the same in every locale."""
+    return f"00:00 UTC on {at.day} {_MONTHS[at.month - 1]} (in {renews_in(at, now)})"
+
+
+def _next_day(now: datetime) -> datetime:
+    return now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
+def _month_start(now: datetime) -> datetime:
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _next_month(now: datetime) -> datetime:
+    start = _month_start(now)
+    return (
+        start.replace(year=start.year + 1, month=1)
+        if start.month == 12
+        else start.replace(month=start.month + 1)
+    )
+
+
+def with_contact(sentence: str, code: str, settings: Settings) -> str:
+    """The Studio's form of a refusal: who to ask, when a contact email is set."""
+    if code == "account_disabled":
+        return disabled_sentence(settings)
+    email = settings.contact_email()
+    return f"{sentence} To raise it, contact {email}." if email else sentence
+
+
+def is_limit_refusal(text: str | None) -> bool:
+    """Whether `text` is a spending refusal (any of them, with or without the contact)."""
+    return isinstance(text, str) and text.startswith(LIMIT_PREFIXES)
 
 
 def effective_cap(user: User, settings: Settings) -> Decimal:
@@ -26,27 +100,14 @@ def monthly_cap(user: User, settings: Settings) -> Decimal | None:
     return settings.default_monthly_cap_usd
 
 
-def cap_sentence(cap: Decimal) -> str:
-    """The daily-cap refusal, the same for the model and the tool gateway."""
-    return f"Daily spend limit of ${cap:.2f} reached. It resets at 00:00 UTC."
-
-
 def agent_cap(cap: Decimal, settings: Settings) -> Decimal:
     """The part of the daily cap deployed agents may use."""
     return (cap * settings.agent_share_of_cap).quantize(Decimal("0.01"))
 
 
-def agent_cap_sentence(cap: Decimal) -> str:
-    return (
-        f"Today's spend limit for deployed agents (${cap:.2f}) is reached. It resets at 00:00 UTC."
-    )
-
-
-async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
-    """Model plus tool spend since 00:00 UTC; both count toward the one daily cap."""
-    now = now.astimezone(UTC)
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+async def _spent_between(
+    db: AsyncSession, owner_id: str, start: datetime, end: datetime
+) -> Decimal:
     total = Decimal(0)
     for table in (UsageEvent, ToolEvent):
         part = await db.scalar(
@@ -58,6 +119,19 @@ async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal
         )
         total += Decimal(part)
     return total.quantize(_QUANTUM)
+
+
+async def spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
+    """Model plus tool spend since 00:00 UTC; both count toward the one daily cap."""
+    now = now.astimezone(UTC)
+    end = _next_day(now)
+    return await _spent_between(db, owner_id, end - timedelta(days=1), end)
+
+
+async def spent_this_month(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
+    """Model plus tool spend since 00:00 UTC on the 1st of this month."""
+    now = now.astimezone(UTC)
+    return await _spent_between(db, owner_id, _month_start(now), _next_month(now))
 
 
 async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> Decimal:
@@ -82,18 +156,54 @@ async def agent_spent_today(db: AsyncSession, owner_id: str, now: datetime) -> D
     return total.quantize(_QUANTUM)
 
 
+async def limit_refusal(
+    db: AsyncSession, user: User, settings: Settings, now: datetime
+) -> Refusal | None:
+    """Why this account may not spend now, or None: disabled, then the daily limit, then the
+    monthly one."""
+    now = now.astimezone(UTC)
+    if user.disabled_at is not None:
+        return Refusal("account_disabled", DISABLED, None)
+    cap = effective_cap(user, settings)
+    if await spent_today(db, user.id, now) >= cap:
+        at = _next_day(now)
+        return Refusal("daily_limit", f"{_DAILY}${cap:.2f}. It renews at {_when(at, now)}.", at)
+    month = monthly_cap(user, settings)
+    if month is not None and await spent_this_month(db, user.id, now) >= month:
+        at = _next_month(now)
+        return Refusal(
+            "monthly_limit", f"{_MONTHLY}${month:.2f}. It renews at {_when(at, now)}.", at
+        )
+    return None
+
+
+async def limit_message(
+    db: AsyncSession, user: User | None, settings: Settings, now: datetime
+) -> str | None:
+    """The Studio's refusal sentence (with the contact), or None when spending may go on."""
+    if user is None:
+        return None
+    refusal = await limit_refusal(db, user, settings, now)
+    return None if refusal is None else with_contact(refusal.sentence, refusal.code, settings)
+
+
 async def spend_refusal(
     db: AsyncSession, token: ModelToken, user: User, settings: Settings, now: datetime
-) -> str | None:
-    """The refusal sentence if this token may not spend more today, else None.
-    The total cap is checked first, then the agent share for agent tokens."""
-    cap = effective_cap(user, settings)
-    if await spent_today(db, token.owner_id, now) >= cap:
-        return cap_sentence(cap)
+) -> Refusal | None:
+    """Why this token may not spend now, or None. The account's limits come first, then
+    the agents' share for agent tokens."""
+    now = now.astimezone(UTC)
+    if (refusal := await limit_refusal(db, user, settings, now)) is not None:
+        return refusal
     if token.purpose in SHARE_PURPOSES:
-        share = agent_cap(cap, settings)
+        share = agent_cap(effective_cap(user, settings), settings)
         if await agent_spent_today(db, token.owner_id, now) >= share:
-            return agent_cap_sentence(share)
+            at = _next_day(now)
+            return Refusal(
+                "agent_share_limit",
+                f"{_SHARE}(${share:.2f}). It renews at {_when(at, now)}.",
+                at,
+            )
     return None
 
 

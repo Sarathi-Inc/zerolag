@@ -266,7 +266,9 @@ async def test_cap_reached_mid_case(app, upstream_mock):
     files, task_cases = task_package(cases())
     with pytest.raises(CapReached) as exc:
         await _run(app, owner, files, task_cases, tools=["calculator"])
-    assert str(exc.value) == "You've reached today's spend limit of $0.00. It resets at 00:00 UTC."
+    assert str(exc.value).startswith(
+        "You've reached your daily spending limit of $0.00. It renews at 00:00 UTC on "
+    )
     assert script.calls == 0  # the gateway refused before upstream
 
 

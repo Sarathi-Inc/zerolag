@@ -183,7 +183,7 @@ async def test_injection_is_data_in_the_block(app, agent_runs):
 
 
 async def test_cap_refusal_leaves_it_unlabelled(app, agent_runs):
-    cap = "You've reached today's spend limit of $1.00. It resets at 00:00 UTC."
+    cap = "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
     c, _oid, pid = await _setup(app, agent_runs, Judge(error=ModelError(cap)))
     await _rate(c, pid)
     await sorter.wait_idle()

@@ -313,7 +313,7 @@ async def test_start_refusals(app, monkeypatch):
         await s.commit()
     r = await c.post(_url(pid), json={})
     assert r.status_code == 429
-    assert r.json()["detail"].startswith("You've reached today's spend limit")
+    assert r.json()["detail"].startswith("You've reached your daily spending limit")
     async with app.state.sessionmaker() as s:
         (await s.get(User, oid)).daily_cap_usd = None
         await s.commit()

@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from zerolag.assistant import runtime as jobs
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.generate.rules import (
     HEADING,
     MARKER,
@@ -29,6 +28,7 @@ from zerolag.generate.rules import (
 )
 from zerolag.generate.runner import CapReached, _cap_message
 from zerolag.improve.screen import rule_problem
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import issue_token
 from zerolag.versions.judge import (
     UNREACHABLE,
@@ -239,7 +239,7 @@ async def _ask(app: Any, owner_id: str, call: Any, model: str, messages: list[di
     except TimeoutError:
         raise CannotImprove(UNREACHED) from None
     except jobs.ModelError as e:
-        if e.sentence.startswith(CAP_MESSAGE.split("{")[0]):
+        if is_limit_refusal(e.sentence):
             raise CapReached(e.sentence) from None
         if (message := await _cap_message(app, owner_id)) is not None:
             raise CapReached(message) from None

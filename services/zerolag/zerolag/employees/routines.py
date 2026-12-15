@@ -34,7 +34,6 @@ Each run is an `employee` job on the routine's own thread, opened by "Routine: <
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -51,7 +50,7 @@ from zerolag.employees.identity import routine_title
 from zerolag.employees.models import Employee, EmployeeRoutine, EmployeeScanPage
 from zerolag.employees.spec import KIND, routine_limits, routine_messages
 from zerolag.employees.tools import FETCH_EMAILS, GMAIL, _when
-from zerolag.proxy.limits import agent_cap_sentence, cap_sentence
+from zerolag.proxy.limits import is_limit_refusal
 from zerolag.proxy.tokens import ModelToken, issue_token
 
 log = logging.getLogger(__name__)
@@ -93,8 +92,6 @@ _CONNECTION = {
     "Finish connecting that app.",
 }
 _NOT_ALLOWED = "This agent isn't allowed to use that app."
-# The gateway's spend refusals, up to the amount: passed through as they are.
-_SPEND_LIMITS = tuple(f(Decimal(0)).partition("$")[0] for f in (cap_sentence, agent_cap_sentence))
 
 
 def started(count: int | None = None) -> str:
@@ -525,8 +522,8 @@ def _plain(error: Any) -> str:
         return GMAIL_NOT_CONNECTED
     if error == _NOT_ALLOWED:
         return GMAIL_NOT_ALLOWED
-    if isinstance(error, str) and error.startswith(_SPEND_LIMITS):
-        return error  # the daily cap or the agents' share: the real cause, not Gmail
+    if is_limit_refusal(error):
+        return error  # a spending refusal (limit, agents' share, disabled): the real cause
     return GMAIL_FAILED
 
 

@@ -263,6 +263,7 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
     import anthropic
     import httpx2
 
+    from zerolag.proxy.limits import LIMIT_HEADER, with_contact
     from zerolag.proxy.metered import COST_HEADER
 
     async def call(
@@ -300,7 +301,12 @@ def gateway_model_caller(app: Any, plaintext: str) -> ModelCall:
                 body = exc.body if isinstance(exc.body, dict) else {}
                 error = body.get("error") if isinstance(body.get("error"), dict) else body
                 sentence = error.get("message") if isinstance(error, dict) else None
-                raise ModelError(sentence if isinstance(sentence, str) else MODEL_DOWN) from None
+                if not isinstance(sentence, str):
+                    raise ModelError(MODEL_DOWN) from None
+                if code := exc.response.headers.get(LIMIT_HEADER):
+                    # a spending refusal: shown in the Studio, so with who to ask
+                    sentence = with_contact(sentence, code, app.state.settings)
+                raise ModelError(sentence) from None
             raise ModelError() from None
         except anthropic.APIError:
             raise ModelError() from None

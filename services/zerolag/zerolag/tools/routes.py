@@ -105,8 +105,11 @@ def _body(
 Outcome = tuple[int, dict[str, Any]]  # the HTTP status and the JSON body of one tool call
 
 
-def _refuse(status: int, sentence: str) -> Outcome:
-    return status, _body(ok=False, error=sentence)
+def _refuse(status: int, sentence: str, code: str | None = None) -> Outcome:
+    body = _body(ok=False, error=sentence)
+    if code is not None:
+        body["code"] = code  # a spending refusal: daily_limit, monthly_limit, ...
+    return status, body
 
 
 @dataclass(frozen=True)
@@ -181,8 +184,8 @@ KNOWLEDGE_TOO_FAST = "This agent is searching its knowledge too often — slow d
 
 async def _limit(
     db: AsyncSession, token: ModelToken, run_id: str | None, settings, name: str = ""
-) -> str | None:
-    """Steps 5-7: the sentence to refuse with, or None.
+) -> str | tuple[str, str] | None:
+    """Steps 5-7: the sentence to refuse with (with its code for a spending refusal), or None.
 
     Runs while the token's row is locked (authenticate's last_used_at update) and, for an
     agent token, under a per-agent advisory lock: concurrent calls are counted one at a
@@ -215,7 +218,8 @@ async def _limit(
     if await tool_calls_last_minute(db, token, now) >= minute_cap:
         return TOO_FAST
     user = await db.get(User, token.owner_id)
-    return await spend_refusal(db, token, user, settings, now)
+    refusal = await spend_refusal(db, token, user, settings, now)
+    return None if refusal is None else (refusal.sentence, refusal.code)
 
 
 async def _run(tool: ToolDef, data: dict, ctx: ToolContext) -> ToolResult:
@@ -340,10 +344,11 @@ async def run_checked(
     except _TooLarge:
         return _refuse(413, TOO_LARGE)
     # 5-7. per-run, per-minute, daily cap: refusals are recorded, at no cost
-    if sentence := await _limit(db, token, run_id, settings, name):
+    if limited := await _limit(db, token, run_id, settings, name):
+        sentence, code = limited if isinstance(limited, tuple) else (limited, None)
         db.add(_event(token, name, run_id, status="refused", cost_usd=Decimal(0), latency_ms=0))
         await db.commit()
-        return _refuse(429, sentence)
+        return _refuse(429, sentence, code)
     # Admit the call: a placeholder event, committed in the same transaction as the checks
     # (so before the locks are released), makes the next concurrent call count this one.
     # The tool's outcome overwrites it; if that fails, the placeholder still counts.

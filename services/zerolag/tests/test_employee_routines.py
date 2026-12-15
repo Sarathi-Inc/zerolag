@@ -683,7 +683,7 @@ async def test_a_provider_error_backs_off_with_a_plain_sentence(running, mailbox
 async def test_a_used_up_spend_limit_is_named_not_blamed_on_gmail(running, mailbox, monkeypatch):
     """Final review M3: the agents' share (or the daily cap) refusing the poll is shown as
     itself; the cursor stays put and the check backs off as for any failure."""
-    from zerolag.proxy.limits import agent_cap_sentence
+    from zerolag.proxy.limits import Refusal
     from zerolag.tools import routes as tool_routes
 
     app = running
@@ -692,10 +692,13 @@ async def test_a_used_up_spend_limit_is_named_not_blamed_on_gmail(running, mailb
     t0 = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
     cursor = {"after": int(t0.timestamp()), "seen": []}
     await _set(app, routine.id, cursor_json=cursor)
-    sentence = agent_cap_sentence(Decimal("2.00"))
+    sentence = (
+        "Deployed agents have used their share of today's limit ($2.00). "
+        "It renews at 00:00 UTC on 9 Dec (in 15 h 0 m)."
+    )
 
     async def used_up(*a, **k):
-        return sentence
+        return Refusal("agent_share_limit", sentence, None)
 
     monkeypatch.setattr(tool_routes, "spend_refusal", used_up)
     await routines.tick(app, t0)

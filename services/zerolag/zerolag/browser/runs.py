@@ -55,7 +55,7 @@ from zerolag.connections import approvals, crypto
 from zerolag.connections.approvals import ApprovalError, ItemIn
 from zerolag.connections.crypto import ConnectionsError
 from zerolag.connections.models import Approval, ApprovalItem
-from zerolag.proxy.limits import spend_refusal
+from zerolag.proxy.limits import LIMIT_HEADER, spend_refusal, with_contact
 from zerolag.proxy.tokens import AGENT_PURPOSES, ModelToken, issue_token
 from zerolag.tools.models import ToolEvent
 from zerolag.tools.public_fetch import system_resolver
@@ -262,7 +262,11 @@ def gateway_model_caller(
                 body = exc.body if isinstance(exc.body, dict) else {}
                 error = body.get("error") if isinstance(body.get("error"), dict) else body
                 sentence = error.get("message") if isinstance(error, dict) else None
-                raise ModelError(sentence if isinstance(sentence, str) else CAP) from None
+                if not isinstance(sentence, str):
+                    raise ModelError(CAP) from None
+                if code := exc.response.headers.get(LIMIT_HEADER):
+                    sentence = with_contact(sentence, code, app.state.settings)
+                raise ModelError(sentence) from None
             raise ModelError() from None
         except anthropic.APIError:
             raise ModelError() from None
@@ -684,8 +688,9 @@ async def _execute_login(
                     if token is None or user is None:
                         final = ("error", FAILED)
                         return
-                    if await spend_refusal(db, token, user, settings, _now()):
-                        final = ("error", CAP)
+                    refusal = await spend_refusal(db, token, user, settings, _now())
+                    if refusal is not None:
+                        final = ("error", with_contact(refusal.sentence, refusal.code, settings))
                         return
         final = ("error", loop.OUT_OF_TIME)
     except asyncio.CancelledError:
@@ -802,8 +807,9 @@ async def _execute(app: FastAPI, run: _RunInfo, plaintext: str, handle: RunHandl
                 user = await db.get(User, run.owner_id)
                 if token is None or user is None:
                     return FAILED
-                if await spend_refusal(db, token, user, settings, _now()):
-                    return CAP
+                refusal = await spend_refusal(db, token, user, settings, _now())
+                if refusal is not None:
+                    return with_contact(refusal.sentence, refusal.code, settings)
             return None
 
         async def call_model(model: str, system: str, messages: list[dict], tools: list[dict]):

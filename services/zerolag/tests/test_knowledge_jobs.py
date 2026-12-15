@@ -127,7 +127,8 @@ async def test_cap_reached_fails_without_model_calls(kapp, tmp_path, monkeypatch
     jid = await _put(kapp, tmp_path, "a.txt", TEXT)
     jobs.kick(kapp)
     (job,) = await _wait(kapp, [jid])
-    assert job.status == "failed" and "Daily spend limit of $1.00 reached" in job.error
+    assert job.status == "failed"
+    assert job.error.startswith("You've reached your daily spending limit of $1.00.")
     assert llm.calls == []
     async with kapp.state.sessionmaker() as s:
         assert await s.scalar(select(Document.id)) is None
@@ -338,7 +339,7 @@ async def test_cap_hit_mid_ingest_aborts_and_keeps_previous(kapp, tmp_path, monk
         return (
             None
             if calls["n"] == 1
-            else "Daily spend limit of $1.00 reached. It resets at 00:00 UTC."
+            else "You've reached your daily spending limit of $1.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
         )
 
     monkeypatch.setattr(jobs, "_cap_reached", cap)
@@ -346,7 +347,7 @@ async def test_cap_hit_mid_ingest_aborts_and_keeps_previous(kapp, tmp_path, monk
     j2 = await _put(kapp, tmp_path, "plans.txt", TEXT + " Changed text about plans.")
     jobs.kick(kapp)
     (second,) = await _wait(kapp, [j2])
-    assert second.status == "failed" and "Daily spend limit" in second.error
+    assert second.status == "failed" and "daily spending limit" in second.error
     assert [d.id for d in await _indexed(kapp)] == [first.document_id]
 
 

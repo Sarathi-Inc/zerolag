@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from zerolag.builder.loop import CAP_MESSAGE, ERROR_MESSAGE, GAVE_UP_MESSAGE
+from zerolag.builder.loop import ERROR_MESSAGE, GAVE_UP_MESSAGE
 from zerolag.config import Settings
 from zerolag.evals.cases import EvalCase, Expect, load_cases
 from zerolag.evals.driver import (
@@ -133,7 +133,11 @@ def test_report_line() -> None:
 
 
 def test_builder_failure_sentences_are_errors_not_stuck() -> None:
-    for text in (GAVE_UP_MESSAGE, ERROR_MESSAGE, CAP_MESSAGE.format(cap="5.00")):
+    cap = (
+        "You've reached your daily spending limit of $5.00. "
+        "It renews at 00:00 UTC on 16 Dec (in 3 h 12 m). To raise it, contact boss@x.io."
+    )
+    for text in (GAVE_UP_MESSAGE, ERROR_MESSAGE, cap):
         p = project("conversing", user("a bot"), assistant(text))
         assert builder_failure(p) == text
         assert settle(p) == ("error", text)

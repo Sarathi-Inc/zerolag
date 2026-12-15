@@ -277,7 +277,8 @@ async def test_the_daily_cap_stops_the_run_before_the_next_step(app, world):
 
     world.model = Model(("extract", {"what": "x"}), ("done", {"answer": "no"}), on_call=spend)
     run = await _ended(app, (await _start(app, plain))["run_id"])
-    assert (run.status, run.error) == ("error", "Today's limit is reached.")
+    assert run.status == "error"
+    assert run.error.startswith("You've reached your daily spending limit of $1.00. It renews at ")
     assert len(world.model.seen) == 1  # no second model call
     assert run.session_id in world.provider.closed
 

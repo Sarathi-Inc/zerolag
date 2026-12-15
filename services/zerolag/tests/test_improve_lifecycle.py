@@ -350,7 +350,7 @@ async def test_retry_refused_at_the_cap(app, monkeypatch):
         await s.commit()
     r = await c.post(_url(pid, f"/{iid}/retry"), json={})
     assert r.status_code == 429
-    assert r.json()["detail"].startswith("You've reached today's spend limit")
+    assert r.json()["detail"].startswith("You've reached your daily spending limit")
     async with app.state.sessionmaker() as s:
         row = await s.get(Improvement, iid)
         assert (row.status, row.attempt) == ("review", 1)

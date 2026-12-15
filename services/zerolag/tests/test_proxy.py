@@ -192,9 +192,9 @@ async def test_proxy_daily_cap_boundary(app, client, upstream_mock):
     assert r.status_code == 429
     assert r.headers["x-should-retry"] == "false"
     assert r.json()["error"]["type"] == "rate_limit_error"
-    assert (
-        r.json()["error"]["message"]
-        == "Daily spend limit of $20.00 reached. It resets at 00:00 UTC."
+    assert r.headers["x-zerolag-limit"] == "daily_limit"
+    assert r.json()["error"]["message"].startswith(
+        "You've reached your daily spending limit of $20.00. It renews at 00:00 UTC on "
     )
     assert len(seen) == 1
 
@@ -219,9 +219,9 @@ async def test_proxy_refuses_agent_over_share(app, client, upstream_mock):
     assert r.status_code == 429
     assert r.headers["x-should-retry"] == "false"
     assert r.json()["error"]["type"] == "rate_limit_error"
-    assert (
-        r.json()["error"]["message"]
-        == "Today's spend limit for deployed agents ($12.00) is reached. It resets at 00:00 UTC."
+    assert r.headers["x-zerolag-limit"] == "agent_share_limit"
+    assert r.json()["error"]["message"].startswith(
+        "Deployed agents have used their share of today's limit ($12.00). It renews at "
     )
     assert seen == []
 

@@ -13,7 +13,7 @@ from zerolag.db import get_session
 from zerolag.http import anthropic_error
 from zerolag.models_catalog.routing import effective_route, resolve_model_name
 from zerolag.proxy import upstream
-from zerolag.proxy.limits import requests_last_minute, spend_refusal
+from zerolag.proxy.limits import LIMIT_HEADER, requests_last_minute, spend_refusal
 from zerolag.proxy.metered import (
     UNREACHABLE,
     UPSTREAM_BOUND_S,
@@ -114,7 +114,10 @@ async def run_checks(request: Request, db: AsyncSession) -> Checked | Response:
     refusal = await spend_refusal(db, token, user, settings, now)
     if refusal is not None:
         return anthropic_error(
-            429, "rate_limit_error", refusal, headers={"x-should-retry": "false"}
+            429,
+            "rate_limit_error",
+            refusal.sentence,
+            headers={"x-should-retry": "false", LIMIT_HEADER: refusal.code},
         )
 
     # long_running is per token, the count per agent: an agent's tokens must share the flag.

@@ -326,7 +326,7 @@ async def test_replay_cases_token_and_cap(app, monkeypatch):
 
     async def capped(*a, **kw):
         raise jobs.ModelError(
-            "You've reached today's spend limit of $5.00. It resets at 00:00 UTC."
+            "You've reached your daily spending limit of $5.00. It renews at 00:00 UTC on 16 Dec (in 3 h 12 m)."
         )
 
     monkeypatch.setattr(replay, "model_caller", lambda app_, plaintext: capped)

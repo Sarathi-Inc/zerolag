@@ -13,7 +13,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zerolag.accounts.models import User
-from zerolag.builder.loop import CAP_MESSAGE
 from zerolag.builder.models import PrdVersion, Project
 from zerolag.employees.plan import EMPLOYEE
 from zerolag.generate.build import (
@@ -26,7 +25,7 @@ from zerolag.generate.models import Build, BuildFile
 from zerolag.generate.rules import split_rules
 from zerolag.improve import run as improve_run
 from zerolag.improve.models import IMPROVEMENT_TRIGGERS, Improvement
-from zerolag.proxy.limits import effective_cap, spent_today
+from zerolag.proxy.limits import limit_message
 from zerolag.versions import cases as saved
 from zerolag.versions import runs
 from zerolag.versions import store as versions_store
@@ -64,14 +63,9 @@ async def plan_template(db: AsyncSession, project_id: str, build: Build | None) 
 
 
 async def cap_reached(db: AsyncSession, settings: Any, owner_id: str, now: datetime) -> str | None:
-    """The cap sentence when the owner has spent their daily cap; None otherwise."""
-    user = await db.get(User, owner_id)
-    if user is None:
-        return None
-    cap = effective_cap(user, settings)
-    if await spent_today(db, owner_id, now) >= cap:
-        return CAP_MESSAGE.format(cap=f"{cap:.2f}")
-    return None
+    """The spending refusal (with the admin contact) when the owner may not spend now;
+    None otherwise."""
+    return await limit_message(db, await db.get(User, owner_id), settings, now)
 
 
 async def start(app: Any, project_id: str, trigger: str) -> Improvement:
