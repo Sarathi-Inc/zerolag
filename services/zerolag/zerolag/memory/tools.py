@@ -174,11 +174,13 @@ def _refused(sentence: str) -> jobs.ToolOutcome:
 
 async def _state(db, ctx: jobs.JobContext) -> tuple[AssistantJob, AssistantThread] | None:
     """The job and its thread as they are now, or None when memory can't be used (memory off,
-    a private thread, or the job gone)."""
+    a private thread, an outside task's thread, or the job gone)."""
     user = await db.get(User, ctx.owner_id, populate_existing=True)
     job = await db.get(AssistantJob, ctx.job_id, populate_existing=True)
     thread = await db.get(AssistantThread, ctx.thread_id, populate_existing=True)
     if user is None or not user.memory_enabled or job is None or thread is None or thread.private:
+        return None
+    if thread.outside:  # software outside Zerolag never reads or writes the owner's memory
         return None
     return job, thread
 
@@ -401,7 +403,8 @@ def memory_tools(ctx: jobs.JobContext) -> list[jobs.JobTool]:
 
 async def prompt_additions(ctx: jobs.JobContext) -> str:
     """The memory rules and the "About this person" block for the job's system prompt, or ""
-    when memory is off or the thread is private (then the tools aren't offered either)."""
+    when memory is off or the thread is private or an outside task's (then the tools aren't
+    offered either)."""
     settings = ctx.settings
     async with ctx.app.state.sessionmaker() as db:
         if await _state(db, ctx) is None:

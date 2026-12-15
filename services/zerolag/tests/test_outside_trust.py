@@ -1,6 +1,6 @@
-"""Outside access, Tasks 4-5: an outside request is untrusted data; what an outside job asks
-memory to save or forget waits for the owner's approval (like a routine's), and so does a
-knowledge write (a card, written only once approved)."""
+"""Outside access, Tasks 4-5: an outside request is untrusted data; an outside job has no
+memory (no block, no memory tools, no history search: like a private chat), and a knowledge
+write waits for the owner's approval (a card, written only once approved)."""
 
 import asyncio
 import json
@@ -27,6 +27,7 @@ from zerolag.connections.models import Approval, ApprovalItem
 from zerolag.employees import spec as employee_spec
 from zerolag.employees import tools as et
 from zerolag.employees.prompt import UNATTENDED
+from zerolag.memory import tools as memory_tools
 
 DBOS_DB = "zerolag_dbos_test_outside_trust"
 DBOS_URL = make_url(TEST_DB_URL).set(database=DBOS_DB, drivername="postgresql")
@@ -123,41 +124,61 @@ async def _outside_job_on(
     return owner, job_id, thread_id
 
 
-async def test_a_memory_save_from_an_outside_task_waits_for_approval(running):
+async def test_an_outside_task_gets_no_memory_block_and_no_memory_tools(running):
+    """Like a private chat: an outside job never reads or writes the owner's memory or
+    history, so it has no "About this person" block and none of memory's four tools."""
     app = running
-    Script(app, [_remember()], [FINAL])
-    owner, job_id = await _outside_job(app)
-    assert (await _ended(app, job_id)).status == "done"
-    (row,) = await _memories(app, owner)
-    assert row.status == "waiting"
-    assert row.text == FACT
-
-
-async def test_a_forget_from_an_outside_task_waits_for_approval(running):
-    app = running
+    model = Script(app, [FINAL])
     owner, _ = await _owner(app)
-    fact_id = await _add_fact(app, owner)
     agent = (await _employee(app, owner)).project_id
+    await _add_fact(app, owner)  # an active fact the owner's own chats would see
     async with app.state.sessionmaker() as db:
         thread = AssistantThread(owner_id=owner, agent_id=agent, outside=True)
         db.add(thread)
         await db.commit()
         thread_id = thread.id
-    Script(app, [use("forget", {"ids": [fact_id]})], [FINAL])
     job_id = await jobs.start_job(
         app,
         owner_id=owner,
         thread_id=thread_id,
         kind=employee_spec.KIND,
-        messages=employee_spec.outside_messages("Forget it.", None, "Zapier"),
+        messages=employee_spec.outside_messages("Please help.", None, "Zapier"),
         agent_id=agent,
         outside=True,
     )
     assert (await _ended(app, job_id)).status == "done"
-    rows = {r.id: r for r in await _memories(app, owner)}
-    assert rows[fact_id].status == "active"  # not deleted: waits for the owner
-    (removal,) = [r for r in rows.values() if r.removes_id == fact_id]
-    assert removal.status == "waiting"
+    system, tools = model.systems[0], model.tools[0]
+    assert "# About this person" not in system and FACT not in system
+    assert not set(memory_tools.NAMES) & set(tools)
+
+
+async def test_the_owners_employee_chat_still_has_memory(running):
+    """The control for the test above: the same employee's own chat keeps memory."""
+    app = running
+    model = Script(app, [FINAL])
+    owner, _ = await _owner(app)
+    employee = await _employee(app, owner)
+    await _add_fact(app, owner)
+    job_id = await jobs.start_job(
+        app,
+        owner_id=owner,
+        thread_id=employee.chat_thread_id,
+        kind=employee_spec.KIND,
+        messages=[{"role": "user", "content": "Please help."}],
+        agent_id=employee.project_id,
+    )
+    assert (await _ended(app, job_id)).status == "done"
+    assert set(memory_tools.NAMES) <= set(model.tools[0])
+    assert "# About this person" in model.systems[0]
+
+
+async def test_an_outside_task_that_tries_to_remember_saves_nothing(running):
+    """The scripted model calls `remember` anyway: the tool isn't there, nothing is saved."""
+    app = running
+    Script(app, [_remember()], [FINAL])
+    owner, job_id = await _outside_job(app)
+    assert (await _ended(app, job_id)).status == "done"
+    assert await _memories(app, owner) == []
 
 
 async def test_the_outside_prompt_says_unattended_and_untrusted(running):
@@ -318,8 +339,8 @@ async def test_chat_knowledge_write_still_writes_at_once(krunning):
 
 
 async def test_injected_input_cannot_reach_memory_or_knowledge_unseen(krunning):
-    """The scripted model obeys an injected request: the memory save and the knowledge write
-    both end up waiting for the owner; nothing is active or written."""
+    """The scripted model obeys an injected request: the memory save finds no tool (nothing is
+    saved) and the knowledge write waits for the owner; nothing is written."""
     from zerolag_knowledge.models import Document
 
     app = krunning
@@ -330,8 +351,7 @@ async def test_injected_input_cannot_reach_memory_or_knowledge_unseen(krunning):
     )
     owner, job_id, thread_id = await _outside_job_on(app, KB_PLAN, injected)
     await _until(app, job_id, "waiting")
-    (row,) = await _memories(app, owner)
-    assert row.status == "waiting"
+    assert await _memories(app, owner) == []
     approval, _ = await _card(app, thread_id)
     assert approval.status == "pending"
     assert await _ingest_jobs(app) == 0
@@ -340,7 +360,7 @@ async def test_injected_input_cannot_reach_memory_or_knowledge_unseen(krunning):
     await _decide(app, owner, approval.id, approve=False)
     job = await _ended(app, job_id)
     assert job.status == "done", job.error
-    assert [r.status for r in await _memories(app, owner)] == ["waiting"]
+    assert await _memories(app, owner) == []
     assert await _ingest_jobs(app) == 0
 
 
