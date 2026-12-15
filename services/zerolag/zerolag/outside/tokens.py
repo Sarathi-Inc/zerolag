@@ -22,11 +22,14 @@ from zerolag.proxy.tokens import hash_token
 TOKEN_PREFIX = "zlp_"
 MAX_EXPIRY_DAYS = 365
 NAME_MAX = 60
+MAX_EMPLOYEES = 200
 
 BAD_TOKEN = "That token isn't valid."
 NOT_FOUND = "That token wasn't found."
 NOT_YOURS = "Choose AI employees you own."
 BAD_EXPIRY = "Choose an expiry in the future, at most a year away."
+REACHES_NOTHING = "Choose at least one AI employee, or Delegate."
+TOO_MANY_EMPLOYEES = "A token can reach at most 200 AI employees by name. Choose all instead."
 BAD_NAME = "Give the token a name of 1 to 60 characters on one line."
 
 
@@ -57,7 +60,11 @@ async def create(
     now = datetime.now(UTC)
     if expires_at <= now or expires_at > now + timedelta(days=MAX_EXPIRY_DAYS):
         raise OutsideRefused(422, BAD_EXPIRY)
+    if len(employee_ids) > MAX_EMPLOYEES:
+        raise OutsideRefused(422, TOO_MANY_EMPLOYEES)
     chosen = list(dict.fromkeys(employee_ids))  # once each, in order
+    if not all_employees and not chosen and not delegate:
+        raise OutsideRefused(422, REACHES_NOTHING)
     if chosen:
         owned = set(
             await db.scalars(

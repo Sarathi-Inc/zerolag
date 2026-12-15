@@ -306,7 +306,8 @@ async def cancel_queued(
         stmt = stmt.where(EmployeeTask.employee_id == employee_id, EmployeeTask.key_id == key_id)
         sentence = KEY_REVOKED
     else:
-        assert employee_id is not None
+        if employee_id is None:
+            raise ValueError("cancel_queued needs a token, a key or an employee")
         stmt = stmt.where(EmployeeTask.employee_id == employee_id, EmployeeTask.key_id.is_not(None))
         sentence = ACCESS_OFF
     for task in (await db.scalars(stmt.order_by(EmployeeTask.id).with_for_update())).all():

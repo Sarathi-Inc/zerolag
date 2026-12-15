@@ -354,3 +354,25 @@ async def test_another_owner_gets_404_on_every_token_route(app, two_owners):
     async with app.state.sessionmaker() as db:
         row = await db.get(PersonalToken, made["id"])
     assert row.revoked_at is None
+
+
+async def test_a_token_must_reach_something_and_name_at_most_200_employees(app, owner):
+    c, owner_id = owner
+    nothing = {**_body(), "all_employees": False, "employee_ids": [], "delegate": False}
+    r = await c.post(URL, json=nothing)
+    assert r.status_code == 422
+    assert r.json()["detail"] == "Choose at least one AI employee, or Delegate."
+    r = await c.post(URL, json={**nothing, "delegate": True})  # Delegate alone is fine
+    assert r.status_code == 201, r.text
+    employee = await _employee(app, owner_id)
+    r = await c.post(URL, json={**nothing, "employee_ids": [employee.id] * 201})
+    assert r.status_code == 422
+    assert r.json()["detail"] == tokens.TOO_MANY_EMPLOYEES
+    r = await c.post(URL, json={**nothing, "employee_ids": [employee.id] * 200})
+    assert r.status_code == 201 and r.json()["token"]["employee_ids"] == [employee.id]
+
+
+async def test_cancel_queued_needs_a_caller(app):
+    async with app.state.sessionmaker() as db:
+        with pytest.raises(ValueError):
+            await ot.cancel_queued(db, app.state.settings)
