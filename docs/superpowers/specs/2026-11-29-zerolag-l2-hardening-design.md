@@ -74,3 +74,7 @@ re-deriving. It points to docs instead of copying them.
 - L7: storing ratings and corrections on runs (start a level or two before L7).
 - L9 (multi-agent; numbered L8 before 2026-12-13): assign → submit → review hand-offs between agents.
 - Any level: open or local models through named OpenAI-compatible endpoints.
+- With teams/workspaces (added 2026-12-15): custom domains for deployed agents: a workspace
+  subdomain (e.g. `acme.<zerolag domain>`, needs the domain, wildcard DNS and certificate) and/or
+  the customer's own domain (`support.acme.com`: a CNAME to Zerolag, ownership check, automatic
+  Let's Encrypt via Coolify's Traefik). The onboarding "Workspace URL" field was removed until then.

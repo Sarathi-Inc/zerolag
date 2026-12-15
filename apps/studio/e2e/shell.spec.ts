@@ -210,12 +210,8 @@ test.describe("signed out", () => {
     await expect(page).toHaveURL(/\/onboarding$/);
 
     await page.getByLabel("Workspace name").fill("Acme");
-    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme");
-    await expect(page.getByText(".zerolag.app")).toBeVisible();
-    await page.getByLabel("Workspace URL").fill("acme-hq");
-    await page.getByLabel("Workspace name").fill("Acme");
-    await expect(page.getByLabel("Workspace URL")).toHaveValue("acme-hq");
-    await page.getByLabel("Workspace URL").fill("acme");
+    // no workspace URL: per-workspace addresses don't exist yet
+    await expect(page.getByLabel("Workspace URL")).toHaveCount(0);
     await page.getByRole("button", { name: "Create workspace" }).click();
 
     // no template step: the workspace name, then straight to Home
