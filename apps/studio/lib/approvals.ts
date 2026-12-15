@@ -264,9 +264,9 @@ export const isRunning = (a: Approval) =>
   (a.status === "approved" || a.status === "partly_approved") &&
   a.items.some((i) => i.selected && (i.status === "pending" || i.status === "running"));
 
-/** The agent's own words, always shown after this so nobody mistakes them for fact. */
 /** Who asked, when a collaborator's test asked for it. */
 export const askedWhile = (email: string) => `Asked while ${email} was testing`;
+/** The agent's own words, always shown after this so nobody mistakes them for fact. */
 export const agentSays = (text: string) => `The agent says: ${text}`;
 export const secondaryText = (a: Pick<Approval, "summary">, item?: Pick<ApprovalItem, "label">): string[] =>
   [a.summary, item?.label].filter((t): t is string => !!t && t.trim() !== "").map(agentSays);
